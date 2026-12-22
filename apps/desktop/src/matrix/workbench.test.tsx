@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider, type Locale } from '@/i18n'
 
@@ -88,6 +88,7 @@ function frame(
     | 'onDriveRequestClose'
     | 'onAskDrivePreview'
     | 'onOpenDrive'
+    | 'onPanelContext'
   > = {},
   locale: Locale = 'en'
 ) {
@@ -771,7 +772,7 @@ it('brings the app pane forward on repeated route-chip taps even after switching
   expect(screen.getByRole('button', { name: 'Back' }).closest('[hidden]')).toBeNull()
 })
 
-it('merges the app panel into one host row while it is the only tab, and restores the tab strip beside others', async () => {
+describe('an app’s panel is its pinned root tab with ordinary tabs beside it (OR-EXT-6)', () => {
   const app: AppDescriptor = {
     app: 'orchid', app_id: 'orchid-id', app_version_id: 'orchid-v1', name: { en: 'Orchid' }, subtitle: null,
     description: null, icon: null, accent: null, affiliation: 'partner', verified: true,
@@ -784,16 +785,6 @@ it('merges the app panel into one host row while it is the only tab, and restore
     }
   }
 
-  const menu = vi.fn(async () => ({
-    app,
-    routes: [{ id: 'garden', label: { en: 'Garden', vi: 'Vườn' }, icon: 'compass', session: 'required' as const }]
-  }))
-  Object.assign(window.atumMatrix, { apps: { menu, onReturn: () => () => {}, view: {
-    open: vi.fn(async () => ({ viewId: 'orchid-view' })), close: async () => ({ ok: true as const }),
-    setVisibility: async () => ({ ok: true as const }), setBounds: async () => ({ ok: true as const }),
-    focus: async () => ({ ok: true as const }), reload: async () => ({ ok: true as const }), onState: () => () => {}
-  } } })
-
   const dm: MatrixSnapshot = {
     ...state,
     linkedDocument: null,
@@ -801,32 +792,219 @@ it('merges the app panel into one host row while it is the only tab, and restore
     rooms: [{ id: state.roomId!, name: 'Orchid', encrypted: false, direct: true, membership: 'join',
       participants: [{ userId: state.identity!.userId, membership: 'join' }, { userId: app.bot!.user_id, membership: 'join' }] }]
   }
-  const onClose = vi.fn()
-  const view = render(frame(dm, false, false, false, onClose))
-  await screen.findByRole('button', { name: 'Garden' })
-  expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeNull()
-  expect(document.querySelectorAll('[data-app-panel-host-bar]')).toHaveLength(1)
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
 
-  // With the linked document open beside it, the tab strip returns and owns Close again.
-  view.rerender(frame({ ...dm, linkedDocument: state.linkedDocument }, false, false, false, onClose, { documentRequest: 1 }))
-  await waitFor(() => expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeTruthy())
-  expect(document.querySelector('[data-app-panel-host-bar]')).toBeNull()
+  const open = vi.fn(async (_input: { route_id: string }) => ({ viewId: 'orchid-view' }))
+  const closeView = vi.fn(async () => ({ ok: true as const }))
+  const visibility = vi.fn(async (_input: { visible: boolean; overlayActive: boolean }) => ({ ok: true as const }))
+  let emit: (state: Record<string, unknown>) => void = () => {}
 
-  // Sol R1 P1 #4: with the document tab selected, the app's tab stays pinned first on the left
-  // and brings the app page back without being pushed right by opened tabs.
-  const documentTab = await screen.findByRole('tab', { name: state.linkedDocument!.name })
-  fireEvent.click(documentTab)
-  await waitFor(() => expect(documentTab.getAttribute('aria-selected')).toBe('true'))
-  const tabs = screen.getAllByRole('tab')
-  const appTab = screen.getByRole('tab', { name: 'Orchid' })
-  expect(tabs[0]).toBe(appTab)
-  expect(tabs[1]).toBe(documentTab)
-  expect(appTab.getAttribute('aria-selected')).toBe('false')
-  expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).not.toBeNull()
-  fireEvent.click(appTab)
-  await waitFor(() => expect(screen.getByRole('tab', { name: 'Orchid' }).getAttribute('aria-selected')).toBe('true'))
-  expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).toBeNull()
-  expect(screen.getByRole('button', { name: 'Garden' })).toBeTruthy()
+  const route = (id: string, label: string) => ({ id, label: { en: label, vi: label }, icon: 'compass', session: 'required' as const })
+
+  beforeEach(() => {
+    emit = () => {}
+    Object.assign(window.atumMatrix, {
+      apps: {
+        menu: vi.fn(async () => ({ app, routes: [route('garden', 'Garden'), route('shop', 'Shop')] })),
+        onReturn: () => () => {},
+        view: {
+          open, close: closeView, setVisibility: visibility, setBounds: async () => ({ ok: true as const }),
+          focus: async () => ({ ok: true as const }), reload: async () => ({ ok: true as const }),
+          onState: (listener: (value: never) => void) => {
+            emit = value => act(() => listener({ viewId: 'orchid-view', ...value } as never))
+
+            return () => {}
+          }
+        }
+      },
+      consumerBrowser: {
+        onPopup: vi.fn(() => () => undefined), onNotice: vi.fn(() => () => undefined),
+        prepare: browserPrepare, release: browserRelease
+      }
+    })
+  })
+
+  const names = () => screen.getAllByRole('tab').map(each => each.querySelector('.truncate')?.textContent)
+  const tab = (name: string) => screen.getByRole('tab', { name })
+  const chosen = () => screen.getAllByRole('tab').find(each => each.getAttribute('aria-selected') === 'true')?.querySelector('.truncate')?.textContent
+  const closeTab = (name: string) => fireEvent.click(screen.getByRole('button', { name: `Close workspace: ${name}` }))
+
+  const openPage = async (name: string) => {
+    fireEvent.click(tab('Orchid'))
+    fireEvent.click(await screen.findByRole('button', { name }))
+    await waitFor(() => expect(chosen()).toBe(name))
+  }
+
+  it('always draws the strip, with the root tab first, named and undismissable', async () => {
+    const onClose = vi.fn()
+    render(frame(dm, false, false, false, onClose))
+    expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
+    expect(document.querySelector('[data-atum-workspace-tabbar]')).toBeTruthy()
+    expect(names()).toEqual(['Orchid'])
+    expect(tab('Orchid').closest('[data-atum-workspace-pinned]')).toBeTruthy()
+    // The app's own avatar, not a generic glyph.
+    expect(tab('Orchid').querySelector('[data-app-catalog-tile], img')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Close workspace:/u })).toBeNull()
+    // The app's home and Atum's management rows are its content.
+    expect(document.querySelector('[data-app-panel-manage-row]')).toBeTruthy()
+
+    fireEvent.keyDown(tab('Orchid'), { key: 'w', ctrlKey: true })
+    expect(names()).toEqual(['Orchid'])
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('opens pages as closable tabs to its right, once each, and closes to the neighbour or the root', async () => {
+    render(frame(dm))
+    await openPage('Garden')
+    expect(names()).toEqual(['Orchid', 'Garden'])
+    expect(document.querySelector('[data-app-panel-bar]')).toBeTruthy()
+    await openPage('Shop')
+    expect(names()).toEqual(['Orchid', 'Garden', 'Shop'])
+    await openPage('Garden')
+    expect(names()).toEqual(['Orchid', 'Garden', 'Shop'])
+
+    fireEvent.click(tab('Shop'))
+    closeTab('Shop')
+    expect(chosen()).toBe('Garden')
+    expect(closeView).not.toHaveBeenCalled()
+    closeTab('Garden')
+    expect(chosen()).toBe('Orchid')
+    expect(names()).toEqual(['Orchid'])
+    // No page left: its view is closed, not parked.
+    expect(closeView).toHaveBeenCalledExactlyOnceWith('orchid-view')
+    expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
+  })
+
+  it('takes the view off screen on the root tab and keeps the page for its tab', async () => {
+    render(frame(dm))
+    await openPage('Garden')
+    await waitFor(() => expect(visibility).toHaveBeenLastCalledWith({ viewId: 'orchid-view', visible: true, overlayActive: false }))
+    fireEvent.click(tab('Orchid'))
+    expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
+    expect(visibility).toHaveBeenLastCalledWith({ viewId: 'orchid-view', visible: true, overlayActive: true })
+    fireEvent.click(tab('Garden'))
+    expect(visibility).toHaveBeenLastCalledWith({ viewId: 'orchid-view', visible: true, overlayActive: false })
+    expect(open).toHaveBeenCalledOnce()
+    expect(closeView).not.toHaveBeenCalled()
+  })
+
+  it('leads back to the app’s home from one of its own screens', async () => {
+    render(frame(dm))
+    await screen.findByRole('button', { name: 'Garden' })
+    fireEvent.click(document.querySelector('[data-app-panel-manage-row]')!)
+    expect(document.querySelector('[data-app-panel-manage-title]')).toBeTruthy()
+    fireEvent.click(tab('Orchid'))
+    expect(document.querySelector('[data-app-panel-manage-title]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Garden' })).toBeTruthy()
+  })
+
+  it('keeps document and + tabs beside its pages, and each close stays within the panel', async () => {
+    const onClose = vi.fn()
+    const view = render(frame(dm, false, false, false, onClose))
+    await openPage('Garden')
+    view.rerender(frame({ ...dm, linkedDocument: state.linkedDocument }, false, false, false, onClose, { documentRequest: 1 }))
+    const documentTab = await screen.findByRole('tab', { name: state.linkedDocument!.name })
+    await waitFor(() => expect(documentTab.getAttribute('aria-selected')).toBe('true'))
+    expect(names()).toEqual(['Orchid', 'Garden', state.linkedDocument!.name])
+    expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open a new workspace tab' }))
+    expect(names()).toEqual(['Orchid', 'Garden', state.linkedDocument!.name, 'New tab'])
+    expect(chosen()).toBe('New tab')
+    const address = screen.getByRole('textbox', { name: 'Search or type a website' })
+    fireEvent.change(address, { target: { value: 'orchids' } })
+    fireEvent.submit(address.closest('form')!)
+    expect(await screen.findByRole('tab', { name: 'Browser' })).toBeTruthy()
+    expect(names().slice(0, 2)).toEqual(['Orchid', 'Garden'])
+
+    fireEvent.click(tab('Orchid'))
+    expect(document.querySelector('[data-app-bot-panel]')!.closest('[hidden]')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Garden' })).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+    // The page closed with the panel off screen: coming back to the root tab launches nothing behind it.
+    expect(closeView).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledOnce()
+    fireEvent.click(tab('Garden'))
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  })
+
+  it('opens the page a chat chip asks for in its own tab, and the same tab again', async () => {
+    const consumed = vi.fn()
+    const ask = (routeId: string, serial: number) => ({
+      appRouteRequest: { appId: app.app_id, routeId, scope: matrixWorkbenchScope(dm), serial }, onAppRouteRequestConsumed: consumed
+    })
+    const view = render(frame(dm, false, false, false, () => {}, ask('shop', 1)))
+    await waitFor(() => expect(consumed).toHaveBeenCalledWith(1))
+    expect(names()).toEqual(['Orchid', 'Shop'])
+    expect(chosen()).toBe('Shop')
+    fireEvent.click(tab('Orchid'))
+    view.rerender(frame(dm, false, false, false, () => {}, ask('shop', 2)))
+    await waitFor(() => expect(consumed).toHaveBeenCalledWith(2))
+    expect(names()).toEqual(['Orchid', 'Shop'])
+    expect(chosen()).toBe('Shop')
+  })
+
+  it.each(['room', 'device', 'account'])('drops the page and ignores its late events on a %s switch', async change => {
+    const onPanelContext = vi.fn()
+    const shown = (snapshot: MatrixSnapshot) => frame(snapshot, false, false, false, () => {}, { onPanelContext })
+    const view = render(shown(dm))
+    await openPage('Garden')
+    await waitFor(() => expect(open).toHaveBeenCalledOnce())
+    emit({ status: 'ready', panelContext: { revision: 'old', routeId: 'garden' } })
+    expect(onPanelContext.mock.lastCall?.[0]).toMatchObject({ revision: 'old' })
+    const late = emit
+    const roomId = change === 'room' ? '!new:test' : dm.roomId!
+    view.rerender(shown({
+      ...dm, roomId, rooms: [{ ...dm.rooms[0]!, id: roomId }],
+      identity: change === 'device' ? { ...dm.identity!, deviceId: 'NEW' } : dm.identity,
+      petScope: change === 'account' ? 'new:1' : dm.petScope
+    }))
+    expect(onPanelContext.mock.lastCall?.[0]).toBeNull()
+    expect(names()).toEqual(['Orchid'])
+    late({ status: 'ready', panelContext: { revision: 'late', routeId: 'garden' } })
+    expect(onPanelContext.mock.lastCall?.[0]).toBeNull()
+  })
+
+  it('names the selected page to the chat, and nothing the moment another tab is chosen or the panel hides', async () => {
+    const onPanelContext = vi.fn()
+    const last = () => onPanelContext.mock.lastCall?.[0]
+    const shown = (hidden = false, snapshot = dm, props = {}) => frame(snapshot, hidden, false, false, () => {}, { onPanelContext, ...props })
+    const view = render(shown())
+
+    const name = (revision: string, routeId: string) => {
+      emit({ status: 'ready' })
+      emit({ status: 'ready', panelContext: { revision, routeId } })
+      expect(last()).toMatchObject({ appId: app.app_id, revision, scope: matrixWorkbenchScope(dm) })
+    }
+
+    await openPage('Garden')
+    await waitFor(() => expect(open).toHaveBeenCalledOnce())
+    name('r-1', 'garden')
+
+    fireEvent.click(tab('Orchid'))
+    expect(last()).toBeNull()
+
+    fireEvent.click(tab('Garden'))
+    name('r-2', 'garden')
+    fireEvent.click(screen.getByRole('button', { name: 'Open a new workspace tab' }))
+    expect(last()).toBeNull()
+
+    fireEvent.click(tab('Garden'))
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+    name('r-3', 'garden')
+    closeTab('Garden')
+    expect(last()).toBeNull()
+
+    await openPage('Garden')
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(3))
+    name('r-4', 'garden')
+    view.rerender(shown(false, { ...dm, linkedDocument: state.linkedDocument }, { documentRequest: 1 }))
+    await waitFor(() => expect(chosen()).toBe(state.linkedDocument!.name))
+    expect(last()).toBeNull()
+
+    fireEvent.click(tab('Garden'))
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(4))
+    name('r-5', 'garden')
+    view.rerender(shown(true, { ...dm, linkedDocument: state.linkedDocument }, { documentRequest: 1 }))
+    expect(last()).toBeNull()
+  })
 })

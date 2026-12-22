@@ -446,6 +446,49 @@ describe('slice 5: Connect, Reconnect and Agree again (plan §4.4)', () => {
     ).toMatchObject({ state: 'notConnectedBotApi', connect: { action: 'connect', reachable: false } })
   })
 
+  it('lets the panel connect a Bot API app itself, only from a fresh, confirmed, not-linked connection read', () => {
+    const read = (state: 'never_linked' | 'linked' | 'unlinked') => ({
+      status: 'ok' as const,
+      value: { state, connectionRequired: false, available: true, readiness: state === 'linked' ? ('ready' as const) : ('not_linked' as const) }
+    })
+
+    const view = (link: 'never_linked' | 'linked' | 'unlinked', more: Partial<Parameters<typeof accountView>[0]> = {}) =>
+      accountView({
+        ...base,
+        app: app({ mode: 'external_account', state: link }, { transport_mode: 'bot_api' }),
+        status: ok(status('required', link)),
+        connection: read(link),
+        reach: unreachable,
+        connectsHere: true,
+        ...more
+      })
+
+    expect(view('never_linked')).toMatchObject({ connect: { action: 'connect', reachable: true, here: true } })
+    expect(view('unlinked')).toMatchObject({ connect: { action: 'reconnect', reachable: true, here: true } })
+    // The chat's permission is a separate thing: not given or withdrawn, the account can still be linked.
+    expect(view('unlinked', { status: ok(status('revoked', 'unlinked')) })).toMatchObject({ connect: { here: true } })
+    expect(view('linked')).toMatchObject({ connect: null })
+    // A value kept from before, a failed read, or no connection read at all never starts a flow.
+    expect(view('never_linked', { connection: { status: 'loading', cached: read('never_linked').value } })).toMatchObject({
+      stale: true,
+      connect: null
+    })
+    expect(view('never_linked', { connection: { status: 'failed', cached: read('never_linked').value } })).toMatchObject({
+      stale: true,
+      connect: null
+    })
+    expect(view('never_linked', { connection: { status: 'loading' } })).toEqual({ kind: 'loading' })
+    expect(view('never_linked', { connection: null })).toMatchObject({ connect: { action: 'connect', reachable: false } })
+    expect(view('never_linked', { record: record({ unlink: 'unknown', observedAfter: false }) })).toMatchObject({ kind: 'unknown' })
+    // Two answers of one round that disagree about the link: nothing is offered.
+    expect(
+      view('never_linked', {
+        connection: { ...read('never_linked'), round: 1 },
+        status: { status: 'ok', value: status('required', 'linked'), round: 1 }
+      })
+    ).toMatchObject({ kind: 'unknown' })
+  })
+
   it('never offers Connect while linked, loading, unable to check, stale, unknown or still reading the reach', () => {
     const neverLinked = app({ mode: 'external_account', state: 'never_linked' })
 

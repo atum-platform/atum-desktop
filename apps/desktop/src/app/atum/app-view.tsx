@@ -12,6 +12,7 @@ import {
   type AppViewBridge,
   type AppViewError,
   type AppViewNotice,
+  type AppViewPanelContext,
   type AppViewState
 } from '../../../shared/app-view/ipc'
 
@@ -111,6 +112,18 @@ function measure(node: HTMLElement): { x: number; y: number; width: number; heig
   }
 }
 
+/** The corner radius of the side panel's card this view fills, in CSS pixels; 0 where the card is square. */
+function hostCornerRadius(node: HTMLElement): number {
+  if (node.closest('[data-atum-full-frame="true"], [data-atum-drawer="true"]')) {
+    return 0
+  }
+
+  const card = node.closest<HTMLElement>('[data-app-bot-panel]')
+  const radius = card ? Number.parseFloat(getComputedStyle(card).borderBottomLeftRadius) : 0
+
+  return Number.isFinite(radius) ? Math.max(0, radius) : 0
+}
+
 export function AtumAppView({
   app,
   bridge: injectedBridge,
@@ -125,6 +138,7 @@ export function AtumAppView({
   purpose,
   onNavigation,
   onLoadingChange,
+  onPanelContext,
   background,
   panelPresentation: panelCopy
 }: {
@@ -149,6 +163,8 @@ export function AtumAppView({
   onNavigation?: (state: AppViewState) => void
   /** The page is opening or reloading; the panel draws its progress line above the native view. */
   onLoadingChange?: (loading: boolean) => void
+  /** The page main says a message may name, or null the moment that stops being true. */
+  onPanelContext?: (context: (AppViewPanelContext & { viewId: string }) | null) => void
   /** The app's declared page ground (`#rrggbb`); else the host element's own ground. */
   background?: string
   /** Inside the app side panel: host-drawn states (one glyph, one line, one action) with its copy. */
@@ -162,6 +178,8 @@ export function AtumAppView({
   const panelHidden = panelPresentation && hidden
   const navigationCallback = useRef(onNavigation)
   navigationCallback.current = onNavigation
+  const contextCallback = useRef(onPanelContext)
+  contextCallback.current = onPanelContext
   const [offline, setOffline] = useState(panelPresentation && !navigator.onLine)
   useEffect(() => {
     if (!panelPresentation) {return}
@@ -195,6 +213,10 @@ export function AtumAppView({
   const overlayCount = useStore($appViewOverlayCount)
   const [intersecting, setIntersecting] = useState(true)
   const lastBounds = useRef<{ x: number; y: number; width: number; height: number } | null>(null)
+  const lastRadius = useRef(0)
+  /** The navigation main was last asked for; a view coming back for another page waits for that request. */
+  const [requestedRevision, setRequestedRevision] = useState(navigationRevision)
+  const shown = useRef(false)
   /** The latest opening's outcome (its adopted view id, or null), and the view this component holds. */
   const latestOpen = useRef<Promise<string | null> | null>(null)
   const adoptedView = useRef<string | null>(null)
@@ -259,6 +281,7 @@ export function AtumAppView({
       return
     }
 
+    setRequestedRevision(navigationRevision)
     const retryFresh = attempt !== handledAttempt.current
     handledAttempt.current = attempt
     const ownerChanged = (prevBridge !== undefined && prevBridge !== bridge) || (prevApp !== null && prevApp !== app)
@@ -302,7 +325,7 @@ export function AtumAppView({
       }
 
       if (state.viewId !== opened) {
-        if (!replied && state.notice === undefined) {
+        if (!replied && state.notice === undefined && state.panelContext === undefined) {
           const held = early.get(state.viewId)
 
           // A destroyed event never erases a typed refusal held for the same view.
@@ -323,6 +346,17 @@ export function AtumAppView({
         }
 
         return
+      }
+
+      // Likewise what the page may be called in the chat: main says it, and takes it back.
+      if (state.panelContext !== undefined) {
+        contextCallback.current?.(state.panelContext && { ...state.panelContext, viewId: state.viewId })
+
+        return
+      }
+
+      if (state.status !== 'ready') {
+        contextCallback.current?.(null)
       }
 
       // Preserve a typed refusal/error state (e.g. policy_mismatch or crash) if a destroyed event arrives.
@@ -482,6 +516,7 @@ export function AtumAppView({
     return () => {
       active = false
       stopState()
+      contextCallback.current?.(null)
     }
   }, [app, attempt, bridge, fresh, navigationRevision, panelHidden, panelPresentation, purpose, routeId, startParam])
 
@@ -493,13 +528,24 @@ export function AtumAppView({
     }
 
     const bounds = measure(node)
-    setAppViewRect(viewId, hidden || !intersecting ? null : bounds)
 
-    if (!sameBounds(lastBounds.current, bounds)) {
-      lastBounds.current = bounds
-      void bridge.setBounds({ viewId, bounds })
+    // Off screen behind the panel's root tab the host has no box. Main keeps the last real bounds, so
+    // the page comes back at its own size.
+    if (obstructed && bounds.width === 0 && bounds.height === 0) {
+      setAppViewRect(viewId, null)
+
+      return
     }
-  }, [bridge, hidden, intersecting, viewId])
+
+    setAppViewRect(viewId, hidden || !intersecting ? null : bounds)
+    const borderRadius = panelPresentation ? hostCornerRadius(node) : 0
+
+    if (!sameBounds(lastBounds.current, bounds) || lastRadius.current !== borderRadius) {
+      lastBounds.current = bounds
+      lastRadius.current = borderRadius
+      void bridge.setBounds({ viewId, bounds, ...(panelPresentation ? { borderRadius } : {}) })
+    }
+  }, [bridge, hidden, intersecting, obstructed, panelPresentation, viewId])
 
   // Geometry, event-driven only: element resize, visibility, window resize, layout and scroll,
   // and the end of a transition or animation. No polling timer.
@@ -517,7 +563,13 @@ export function AtumAppView({
     const intersection =
       typeof IntersectionObserver === 'function'
         ? new IntersectionObserver(entries => {
-            setIntersecting(entries.some(entry => entry.isIntersecting))
+            const rect = node.getBoundingClientRect()
+
+            // No box behind the root tab is the panel's own doing (`obstructed`), not a page scrolled away.
+            if (!obstructed || rect.width > 0 || rect.height > 0) {
+              setIntersecting(entries.some(entry => entry.isIntersecting))
+            }
+
             report()
           })
         : null
@@ -537,7 +589,7 @@ export function AtumAppView({
       document.removeEventListener('transitionend', onWindow, true)
       document.removeEventListener('animationend', onWindow, true)
     }
-  }, [report, viewId])
+  }, [obstructed, report, viewId])
 
   // A layout effect: when an overlay takes the hold, main is asked to detach
   // the native view before the overlay paints, not after.
@@ -546,8 +598,13 @@ export function AtumAppView({
       return
     }
 
-    const overlayActive = overlayCount > 0 || obstructed
+    // Coming back on screen for another page, the view stays off until main has been asked for that
+    // page: the one it still holds is never drawn, or named to the chat, on the new page's tab.
+    const awaitingPage = !shown.current && requestedRevision !== navigationRevision
+    const overlayActive = overlayCount > 0 || obstructed || awaitingPage
     const attached = !hidden && !offline && !failed && intersecting && !overlayActive
+
+    shown.current = attached
 
     // The view counts as attached until main has answered the request that
     // detaches it: floating surfaces must not return while the native view
@@ -556,16 +613,22 @@ export function AtumAppView({
       setAppViewRect(viewId, null)
     }
 
+    // Main answers the same request with its own withdrawal; the chat does not wait for it.
+    if (!attached) {
+      contextCallback.current?.(null)
+    }
+
     void trackAppViewAttachment(viewId, attached, () =>
       bridge.setVisibility({ viewId, visible: !hidden && !offline && !failed && intersecting, overlayActive })
     )
-  }, [bridge, failed, hidden, intersecting, obstructed, offline, overlayCount, viewId])
+  }, [bridge, failed, hidden, intersecting, navigationRevision, obstructed, offline, overlayCount, requestedRevision, viewId])
 
   // Geometry belongs to the view's lifetime, not each temporary overlay hold.
   useLayoutEffect(
     () => () => {
       if (bridge && viewId) {
         lastBounds.current = null
+        shown.current = false
         setAppViewRect(viewId, null)
         void trackAppViewAttachment(viewId, false, () =>
           bridge.setVisibility({ viewId, visible: false, overlayActive: false })

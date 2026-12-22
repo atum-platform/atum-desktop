@@ -1,15 +1,19 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 
 import { describe, expect, it, type Mock, vi } from 'vitest'
 
-import type { AppViewState } from '../../shared/app-view/ipc'
+import type { AppViewPanelContext, AppViewState } from '../../shared/app-view/ipc'
 import { type AppLaunchIssue, type AppManifestResponse, AppSurfaceError, type BotPanelStatus } from '../../shared/app-view/protocol'
 
 import {
   appViewAcceptLanguages,
   appViewBackground,
+  type AppViewControllerDeps,
   appViewEditMenu,
   type AppViewEditMenuCommand,
+  type AppViewWebPreferences,
   createAppViewController,
   type GuestContentsLike,
   type SessionLike
@@ -62,10 +66,13 @@ type HeaderListener = (
   callback: (response: { requestHeaders?: Record<string, string> }) => void
 ) => void
 
-function fixture() {
+function fixture(
+  options: { manifest?: () => AppManifestResponse } & Pick<Partial<AppViewControllerDeps>, 'panelContext' | 'panelPreload' | 'zoomFactor'> = {}
+) {
+  const { manifest: declared = manifest, ...panelDeps } = options
   let account = { accountKey: 'a'.repeat(64), generation: 1 }
   const guests: Guest[] = []
-  const views: Array<{ setBackgroundColor: Mock<(color: string) => void> }> = []
+  const views: Array<{ setBackgroundColor: Mock<(color: string) => void>; setBorderRadius: Mock<(radius: number) => void> }> = []
   const states: AppViewState[] = []
   const attached = new Set<unknown>()
   const launches: string[] = []
@@ -79,16 +86,23 @@ function fixture() {
   const heldManifests: Array<() => void> = []
   let holdManifests = false
 
+  const preferences: AppViewWebPreferences[] = []
+  /** Reads of the manifest, so a test can tell a refresh from a cached answer. */
+  const reads = { manifest: 0 }
+
   const controller = createAppViewController({
+    ...panelDeps,
     account: () => account,
     knownAppIds: ['partner'],
     surfaces: () => ({
       manifest: async () => {
+        reads.manifest += 1
+
         if (holdManifests) {
           await new Promise<void>(resolve => heldManifests.push(resolve))
         }
 
-        return manifest()
+        return declared()
       },
       launch: async () => {
         launches.push('mint')
@@ -120,7 +134,8 @@ function fixture() {
       webContents: { id: 1, send: (_channel, value) => states.push(value as AppViewState), focus: hostFocus },
       once: () => {}
     }),
-    createView: () => {
+    createView: options => {
+      preferences.push(options)
       const events = new EventEmitter()
       let destroyed = false
 
@@ -165,7 +180,7 @@ function fixture() {
       }
 
       guests.push(guest)
-      const view = { webContents: guest, setBounds: () => {}, setVisible: () => {}, setBackgroundColor: vi.fn<(color: string) => void>() }
+      const view = { webContents: guest, setBounds: () => {}, setVisible: () => {}, setBackgroundColor: vi.fn<(color: string) => void>(), setBorderRadius: vi.fn<(radius: number) => void>() }
       views.push(view)
 
       return view
@@ -216,6 +231,8 @@ function fixture() {
   return {
     controller,
     attached,
+    reads,
+    preferences,
     states,
     launches,
     sessions,
@@ -671,7 +688,11 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     }
 
     const guests: IndexedGuest[] = []
-    const views: Array<{ setBackgroundColor: Mock<(color: string) => void>; setVisible: Mock<(v: boolean) => void> }> = []
+    const views: Array<{
+      setBackgroundColor: Mock<(color: string) => void>
+      setBorderRadius: Mock<(radius: number) => void>
+      setVisible: Mock<(v: boolean) => void>
+    }> = []
     const states: AppViewState[] = []
     const attached = new Set<unknown>()
     const launches: Array<{ app: string; routeId: string; code: number }> = []
@@ -880,7 +901,8 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
           webContents: guest,
           setBounds: () => {},
           setVisible: vi.fn<(v: boolean) => void>(),
-          setBackgroundColor: vi.fn<(color: string) => void>()
+          setBackgroundColor: vi.fn<(color: string) => void>(),
+          setBorderRadius: vi.fn<(radius: number) => void>()
         }
 
         views.push(view)
@@ -1351,7 +1373,7 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
 
     const { viewId } = await f.controller.open({ app: 'demo', route_id: 'home', panelNavigation: true })
     f.controller.setVisibility({ viewId, visible: true, overlayActive: false })
-    f.controller.setBounds({ viewId, bounds: { x: 600, y: 60, width: 500, height: 600 } })
+    f.controller.setBounds({ viewId, bounds: { x: 600, y: 60, width: 500, height: 600 }, borderRadius: 14 })
 
     // Wait for observeLink to complete full binding teardown, partition wipe, and cold recreate.
     await vi.waitFor(() => expect(f.guests).toHaveLength(2))
@@ -1374,6 +1396,8 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     f.guests[1]!.url = `${ORIGIN}/home`
     f.guests[1]!.events.emit('did-finish-load')
     expect(f.attached.has(f.views[1]!)).toBe(true)
+    // The replacement is a new native layer: it takes the card's corners too.
+    expect(f.views[1]!.setBorderRadius).toHaveBeenCalledExactlyOnceWith(14)
     expect(f.states.at(-1)).toEqual({ viewId, status: 'ready' })
   })
 
@@ -1962,5 +1986,448 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
       await expect(f.controller.open({ app: 'demo', route_id: 'home', purpose: 'admin' as never })).rejects.toThrow('route_unknown')
       expect(f.guests).toHaveLength(0)
     })
+  })
+})
+
+describe('app view panel context', () => {
+  const ROOM = '!dm:example'
+
+  // `PANEL_SEAM_DIR` is the platform's assembled run: there, the page's bytes come from the app SDK.
+  const pinned = path.join(__dirname, '../../shared/__fixtures__/panel-context-v1')
+  const read = (dir: string, name: string) => JSON.parse(readFileSync(path.join(dir, name), 'utf8'))
+  const guestFixture = () => read(process.env.PANEL_SEAM_DIR || pinned, 'guest.context.json')
+  const APP: string = read(pinned, 'matrix.event.json')['io.atum.app_bot.panel_context'].app_id
+  const REPORT: string = guestFixture().context.path
+
+  const ENTITY = guestFixture().context.entity
+
+  function reportManifest(embed = true): AppManifestResponse {
+    const base = manifest()
+
+    const route = (id: string, routePath: string) => ({
+      id, label: { vi: id, en: id }, icon: 'house', path: routePath, placements: ['menu'], session: 'required'
+    })
+
+    return {
+      ...base,
+      panelContext: { appId: APP, appVersionId: 'v1', routeIds: ['home', 'reports'], launchPath: LAUNCH_PATH },
+      manifest: {
+        ...base.manifest,
+        ...(embed ? { embed: { profile: 'atum.panel/1', chrome: 'host' } } : {}),
+        routes: [route('home', '/home'), route('reports', '/bao-cao'), route('chat', '/chat'), route('account', '/tai-khoan')]
+      }
+    } as AppManifestResponse
+  }
+
+  function panel(options: { embed?: boolean } = {}) {
+    const current = {
+      surface: reportManifest(options.embed) as AppManifestResponse,
+      roomId: ROOM as string | null,
+      granted: true,
+      expiresAt: Date.now() + 300_000
+    }
+
+    const f = fixture({
+      manifest: () => current.surface,
+      panelPreload: '/panel-preload.js',
+      panelContext: () =>
+        current.granted && current.roomId !== null
+          ? { surface: current.surface, expiresAt: current.expiresAt, roomId: current.roomId }
+          : null
+    })
+
+    const sent = new Map<Guest, Array<{ channel: string; payload: any }>>()
+
+    /** The bytes of a real navigation: it starts, lands and finishes. */
+    const go = (guest: Guest, to: string, inPage = false) => {
+      const url = to.startsWith('https:') ? to : `${ORIGIN}${to}`
+      guest.events.emit('did-start-navigation', {}, url, inPage, true)
+      guest.url = url
+
+      if (inPage) {
+        guest.events.emit('did-navigate-in-page', {}, url, true)
+
+        return
+      }
+
+      guest.events.emit('did-navigate', {}, url)
+      guest.events.emit('did-finish-load')
+      guest.events.emit('did-stop-loading')
+    }
+
+    const contexts = () => f.states.filter(state => 'panelContext' in state).map(state => state.panelContext)
+    const pill = (): AppViewPanelContext | null | undefined => contexts().at(-1)
+
+    const opened = async (to = '/bao-cao', input: Record<string, unknown> = {}) => {
+      const shown = await f.openShown({ route_id: 'reports', ...input })
+      const log: Array<{ channel: string; payload: any }> = []
+      sent.set(shown.guest, log)
+      shown.guest.send = (channel, payload) => log.push({ channel, payload })
+      go(shown.guest, to)
+
+      const ready = () => log.filter(entry => entry.channel === 'atum:panel:context-ready').map(entry => entry.payload)
+
+      const snapshot = (revision = pill()?.revision ?? 'none') =>
+        f.controller.panelContext({ viewId: shown.viewId, revision })
+
+      const viewNonce = () => {
+        // The view nonce is main's own; a test learns it the way the preload does.
+        const raw = f.preferences.at(-1)!.additionalArguments?.[0]
+
+        return raw?.split('=')[1]
+      }
+
+      const relay = (body: Record<string, unknown>, frame: Record<string, unknown> = {}) =>
+        shown.guest.events.emit(
+          'ipc-message',
+          { senderFrame: { url: shown.guest.url, parent: null, ...frame } },
+          'atum:panel:guest',
+          { profile: 'atum.panel/1', nonce: viewNonce(), ...body }
+        )
+
+      const say = (context: unknown, nonce = ready().at(-1)?.nonce, frame?: Record<string, unknown>) =>
+        relay({ type: 'context', message: { profile: 'atum.panel/1', type: 'context', nonce, context } }, frame)
+
+      return { ...shown, ready, relay, say, snapshot, go: (to: string, inPage = false) => go(shown.guest, to, inPage) }
+    }
+
+    return { ...f, current, contexts, pill, opened }
+  }
+
+  it('offers a declared page by route alone, with no page script', async () => {
+    const f = panel({ embed: false })
+    const view = await f.opened('/bao-cao')
+
+    expect(f.pill()).toEqual({ revision: expect.any(String), routeId: 'reports' })
+    expect(view.ready()).toEqual([])
+    expect(view.snapshot()).toEqual({
+      app: 'partner', appId: APP, accountKey: 'a'.repeat(64), generation: 1, roomId: ROOM,
+      context: { surface: 'panel', route_id: 'reports', path: '/bao-cao' }
+    })
+    // Nothing the renderer receives names a URL or a path.
+    expect(JSON.stringify(f.contexts())).not.toContain('/')
+  })
+
+  it('binds the pinned page message to the page on screen and yields the exact snapshot', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+
+    expect(view.ready()).toEqual([{ profile: 'atum.panel/1', type: 'context-ready', nonce: expect.any(String) }])
+    const before = f.pill()!.revision
+    view.relay({ type: 'context', message: { ...guestFixture(), nonce: view.ready()[0].nonce } })
+    expect(f.pill()).toEqual({ revision: expect.any(String), routeId: 'reports', label: ENTITY.label })
+    expect(view.snapshot()?.context).toEqual({ surface: 'panel', route_id: 'reports', path: REPORT, entity: ENTITY })
+    // The pill the person saw before is not this one.
+    expect(view.snapshot(before)).toBeNull()
+    // An omitted entity is an explicit clear.
+    view.say({ path: REPORT })
+    expect(f.pill()).toEqual({ revision: expect.any(String), routeId: 'reports' })
+    expect(view.snapshot()?.context).not.toHaveProperty('entity')
+  })
+
+  it('repeats one nonce on hello and rotates it with every navigation, even to the same path', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+    const first = view.ready()[0].nonce
+
+    view.relay({ type: 'hello' })
+    expect(view.ready().map(entry => entry.nonce)).toEqual([first, first])
+    view.say({ path: REPORT, entity: ENTITY })
+    const revision = f.pill()!.revision
+
+    view.go(REPORT, true)
+    const second = view.ready().at(-1)!.nonce
+    expect(second).not.toBe(first)
+    expect(f.pill()).toEqual({ revision: expect.any(String), routeId: 'reports' })
+    expect(view.snapshot(revision)).toBeNull()
+    // A message queued by the earlier visit names the right path and still changes nothing.
+    view.say({ path: REPORT, entity: ENTITY }, first)
+    expect(f.pill()).not.toHaveProperty('label')
+
+    for (const to of [`${REPORT}?tab=1`, `${REPORT}#muc-2`]) {
+      const held = f.pill()!.revision
+      view.go(to, true)
+      expect(view.snapshot(held)).toBeNull()
+      expect(view.snapshot()?.context.path).toBe(REPORT)
+    }
+  })
+
+  it('never carries A over B and back to A', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+    view.say({ path: REPORT, entity: ENTITY })
+    const [revision, nonce] = [f.pill()!.revision, view.ready().at(-1)!.nonce]
+
+    view.go('/home', true)
+    expect(view.snapshot()?.context).toEqual({ surface: 'panel', route_id: 'home', path: '/home' })
+    view.go(REPORT, true)
+    view.say({ path: REPORT, entity: ENTITY }, nonce)
+    expect(view.snapshot()?.context).toEqual({ surface: 'panel', route_id: 'reports', path: REPORT })
+    expect(view.snapshot(revision)).toBeNull()
+  })
+
+  it('forgets the page the moment a navigation starts, and restores it only if that never lands', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+    view.say({ path: REPORT, entity: ENTITY })
+    const revision = f.pill()!.revision
+
+    view.guest.events.emit('did-start-navigation', {}, `${ORIGIN}/home`, false, true)
+    expect(f.pill()).toBeNull()
+    expect(view.snapshot(revision)).toBeNull()
+    // A subframe is not the page.
+    view.guest.events.emit('did-stop-loading')
+    expect(f.pill()).toEqual({ revision: expect.any(String), routeId: 'reports' })
+    expect(view.snapshot(revision)).toBeNull()
+    const settled = f.pill()!.revision
+    view.guest.events.emit('did-start-navigation', {}, `${ORIGIN}/frame`, false, false)
+    expect(view.snapshot(settled)).not.toBeNull()
+  })
+
+  it('refuses a page message from any other frame, origin, path, nonce or shape', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+    const good = { path: REPORT, entity: ENTITY }
+
+    view.say(good, undefined, { parent: {} })
+    view.say(good, undefined, { url: 'https://evil.example/bao-cao' })
+    view.say(good, '7b1d2c3e-4f50-4a61-8b72-9c83ad94be05')
+    view.relay({ type: 'context', nonce: 'forged', message: { ...guestFixture(), nonce: view.ready()[0].nonce } })
+    view.relay({ type: 'context', message: { ...guestFixture(), nonce: view.ready()[0].nonce }, extra: 1 })
+    view.say({ path: '/bao-cao', entity: ENTITY })
+    view.say({ path: REPORT, entity: { ...ENTITY, label: '<b>x</b>' } })
+    view.say({ path: REPORT, entity: ENTITY, title: 'x' })
+    expect(f.contexts()).toHaveLength(1)
+
+    // The same faults in the current generation also take back what was already open.
+    for (const bad of [{ path: '/bao-cao', entity: ENTITY }, { path: REPORT, entity: { ...ENTITY, label: 'a\u202eb' } }]) {
+      await new Promise(resolve => setTimeout(resolve, 260))
+      view.say(good)
+      expect(f.pill()).toHaveProperty('label')
+      view.say(bad)
+      expect(f.pill()).toEqual({ revision: expect.any(String), routeId: 'reports' })
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 260))
+    view.say(good)
+    view.relay({ type: 'context-refused', contextNonce: 'an-earlier-generation' })
+    expect(f.pill()).toHaveProperty('label')
+    view.relay({ type: 'context-refused', contextNonce: view.ready().at(-1)!.nonce })
+    expect(f.pill()).not.toHaveProperty('label')
+  })
+
+  it('does not treat a previous paint as a finished document on a full navigation', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+    const url = `${ORIGIN}/home`
+    view.guest.events.emit('did-start-navigation', {}, url, false, true)
+    view.guest.url = url
+    view.guest.events.emit('did-navigate', {}, url)
+    expect(f.pill()).toBeNull()
+    expect(view.ready()).toHaveLength(1)
+    view.guest.events.emit('did-finish-load')
+    expect(view.snapshot()?.context.route_id).toBe('home')
+    expect(view.ready()).toHaveLength(2)
+  })
+
+  it('does not grant a non-panel view of the same app access to the chat', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT, { panelNavigation: false })
+    expect(view.ready()).toEqual([])
+    expect(view.snapshot()).toBeNull()
+  })
+
+  it('withdraws the page on every way out of sight', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+
+    const leaves: Array<[string, () => void, () => void]> = [
+      ['hidden', () => f.controller.setVisibility({ viewId: view.viewId, visible: false, overlayActive: false }),
+        () => f.controller.setVisibility({ viewId: view.viewId, visible: true, overlayActive: false })],
+      ['overlay', () => f.controller.setVisibility({ viewId: view.viewId, visible: true, overlayActive: true }),
+        () => f.controller.setVisibility({ viewId: view.viewId, visible: true, overlayActive: false })],
+      ['no size', () => f.controller.setBounds({ viewId: view.viewId, bounds: { x: 0, y: 60, width: 0, height: 0 } }),
+        () => f.controller.setBounds({ viewId: view.viewId, bounds: { x: 600, y: 60, width: 500, height: 600 } })],
+      ['another room', () => { f.current.roomId = null; f.controller.syncPanelContext() },
+        () => { f.current.roomId = ROOM; f.controller.syncPanelContext() }],
+      ['ungranted', () => { f.current.granted = false; f.controller.syncPanelContext() },
+        () => { f.current.granted = true; f.controller.syncPanelContext() }],
+      ['new version', () => {
+        f.current.surface = { ...reportManifest(), manifest: { ...reportManifest().manifest, app: { ...reportManifest().manifest.app, app_version_id: 'v2' } } }
+        f.controller.syncPanelContext()
+      }, () => { f.current.surface = reportManifest(); f.controller.syncPanelContext() }]
+    ]
+
+    for (const [name, leave, back] of leaves) {
+      const held = f.pill()!.revision
+      leave()
+      expect(f.pill(), name).toBeNull()
+      expect(view.snapshot(held), name).toBeNull()
+      back()
+      expect(f.pill(), name).toMatchObject({ routeId: 'reports' })
+      expect(view.snapshot(held), name).toBeNull()
+    }
+
+    // Two rooms with the same app are two different places.
+    const held = f.pill()!.revision
+    f.current.roomId = '!other:example'
+    expect(view.snapshot(held)).toBeNull()
+    expect(view.snapshot()?.roomId).toBe('!other:example')
+  })
+
+  it('needs the window to be the active one to send, though not to show the pill', async () => {
+    const f = panel()
+    const view = await f.opened(REPORT)
+    f.host.focused = false
+    expect(view.snapshot()).toBeNull()
+    expect(f.pill()).toMatchObject({ routeId: 'reports' })
+    f.host.focused = true
+    expect(view.snapshot()).not.toBeNull()
+  })
+
+  it('withdraws on failure, reload, close, a new launch and an account change', async () => {
+    const failed = panel()
+    const one = await failed.opened(REPORT)
+    one.guest.events.emit('did-fail-load', {}, -105, 'failed', `${ORIGIN}${REPORT}`, true)
+    expect(failed.pill()).toBeNull()
+
+    const crashed = panel()
+    const two = await crashed.opened(REPORT)
+    two.guest.events.emit('render-process-gone')
+    expect(crashed.pill()).toBeNull()
+
+    const reloaded = panel()
+    const three = await reloaded.opened(REPORT)
+    three.say({ path: REPORT, entity: ENTITY })
+    const revision = reloaded.pill()!.revision
+    await reloaded.controller.reload(three.viewId)
+    expect(reloaded.pill()).toBeNull()
+    three.go(REPORT)
+    expect(reloaded.pill()).toEqual({ revision: expect.any(String), routeId: 'reports' })
+    expect(three.snapshot(revision)).toBeNull()
+
+    const relaunched = panel()
+    const four = await relaunched.opened(REPORT)
+    await relaunched.controller.open({ app: 'partner', route_id: 'home', panelNavigation: true })
+    expect(relaunched.pill()).toBeNull()
+    expect(four.snapshot()).toBeNull()
+
+    const closed = panel()
+    const five = await closed.opened(REPORT)
+    const closing = closed.controller.close(five.viewId)
+    expect(closed.pill()).toBeNull()
+    await closing
+
+    const revoked = panel()
+    await revoked.opened(REPORT)
+    const revoking = revoked.controller.revokeAccount({ accountKey: 'a'.repeat(64), generation: 1 })
+    expect(revoked.pill()).toBeNull()
+    await revoking
+
+    const switched = panel()
+    const seven = await switched.opened(REPORT)
+    const held = switched.pill()!.revision
+    switched.switchAccount()
+    expect(seven.snapshot(held)).toBeNull()
+    expect(switched.pill()).toBeNull()
+  })
+
+  it('never offers chat, an undeclared page, another origin, a launch URL or a management page', async () => {
+    for (const to of ['/chat', '/ho-so/1', '/', LAUNCH_PATH, `${REPORT}?code=abc`, 'https://evil.example/bao-cao']) {
+      const f = panel()
+      const view = await f.opened(to)
+      expect(f.pill(), to).toBeUndefined()
+      expect(view.ready(), to).toEqual([])
+    }
+
+    const manage = panel()
+    await manage.opened('/bao-cao', { purpose: 'manage' })
+    expect(manage.pill()).toBeUndefined()
+
+    // An unreviewed page below a declared one keeps its route and loses its address.
+    const detail = panel()
+    const view = await detail.opened('/bao-cao/tuan-51')
+    expect(view.snapshot()?.context).toEqual({ surface: 'panel', route_id: 'reports' })
+    view.say({ path: '/bao-cao/tuan-51', entity: ENTITY })
+    expect(view.snapshot()?.context).toEqual({ surface: 'panel', route_id: 'reports' })
+  })
+
+  it('says nothing new at all for an app without the grant', async () => {
+    const f = panel()
+    f.current.granted = false
+    const view = await f.opened(REPORT)
+    view.relay({ type: 'hello' })
+    expect(f.contexts()).toEqual([])
+    expect(view.ready()).toEqual([])
+    expect(f.reads.manifest).toBe(2)
+  })
+
+  it('ends with the grant, and reads it again for a page still open', async () => {
+    const f = panel()
+    f.current.expiresAt = Date.now() + 120
+    const view = await f.opened(REPORT)
+    const reads = f.reads.manifest
+    const held = f.pill()!.revision
+    f.holdManifests(true)
+    await new Promise(resolve => setTimeout(resolve, 160))
+    expect(f.pill()).toBeNull()
+    expect(view.snapshot(held)).toBeNull()
+    expect(f.reads.manifest).toBe(reads + 1)
+    // Asking again does not mean asking repeatedly.
+    f.controller.syncPanelContext()
+    expect(f.reads.manifest).toBe(reads + 1)
+    f.current.expiresAt = Date.now() + 300_000
+    f.releaseManifests()
+    await f.settle()
+    expect(f.pill()).toMatchObject({ routeId: 'reports' })
+    expect(view.snapshot(held)).toBeNull()
+  })
+})
+
+describe('the native view’s own corners (OR-EXT-6)', () => {
+  const bounds = { x: 600, y: 60, width: 500, height: 600 }
+
+  it('rounds the view as it goes on screen, once, and follows the card to square', async () => {
+    const f = fixture()
+    const { viewId, guest, view } = await f.openShown()
+    f.controller.setBounds({ viewId, bounds, borderRadius: 14 })
+    // Nothing painted yet: no layer on screen to round.
+    expect(view.setBorderRadius).not.toHaveBeenCalled()
+    f.ready(guest)
+    expect(f.attached.has(view)).toBe(true)
+    expect(view.setBorderRadius).toHaveBeenCalledExactlyOnceWith(14)
+
+    // A resize, a hide and a return keep the corner without setting it again.
+    f.controller.setBounds({ viewId, bounds: { ...bounds, width: 520 }, borderRadius: 14 })
+    f.controller.setVisibility({ viewId, visible: true, overlayActive: true })
+    f.controller.setVisibility({ viewId, visible: true, overlayActive: false })
+    expect(view.setBorderRadius).toHaveBeenCalledOnce()
+
+    f.controller.setBounds({ viewId, bounds, borderRadius: 0 })
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(0)
+  })
+
+  it('leaves a square host’s view alone and refuses a radius that is not one', async () => {
+    const f = fixture()
+    const { viewId, guest, view } = await f.openShown()
+    f.ready(guest)
+
+    for (const borderRadius of [undefined, 0, -4, Number.NaN, Number.POSITIVE_INFINITY, '14', null]) {
+      f.controller.setBounds({ viewId, bounds, borderRadius: borderRadius as number })
+    }
+
+    expect(view.setBorderRadius).not.toHaveBeenCalled()
+  })
+
+  it('scales with the window’s zoom and never passes half the view', async () => {
+    const f = fixture({ zoomFactor: () => 1.5 })
+    const { viewId, guest, view } = await f.openShown()
+    f.ready(guest)
+    f.controller.setBounds({ viewId, bounds: { x: 100, y: 60, width: 300, height: 300 }, borderRadius: 14 })
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(21)
+    f.controller.setBounds({ viewId, bounds: { x: 100, y: 60, width: 300, height: 300 }, borderRadius: 9_999 })
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(225)
+    f.controller.setBounds({ viewId, bounds: { x: 100, y: 60, width: 299, height: 300 }, borderRadius: Number.MAX_VALUE })
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(224)
   })
 })

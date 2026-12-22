@@ -64,6 +64,8 @@ export interface AppViewBounds {
 export interface AppViewBoundsInput {
   viewId: string
   bounds: AppViewBounds
+  /** The host card's corner radius in the same CSS pixels; absent or 0 for a square host. */
+  borderRadius?: number
 }
 
 export interface AppViewVisibilityInput {
@@ -102,6 +104,16 @@ export type AppViewStatus = 'launching' | 'ready' | 'error' | 'destroyed'
  */
 export type AppViewNotice = 'download_refused' | 'download_busy' | 'download_failed'
 
+/**
+ * The page the composer may say is open: its declared route and, when the page named the item on
+ * it, that item's short label. The revision is opaque; no URL, path or record ID ever leaves main.
+ */
+export interface AppViewPanelContext {
+  revision: string
+  routeId: string
+  label?: string
+}
+
 export interface AppViewState {
   viewId: string
   canGoBack?: boolean
@@ -117,6 +129,11 @@ export interface AppViewState {
    * it and otherwise ignore the message (its `status` merely echoes the current one).
    */
   notice?: AppViewNotice
+  /**
+   * Present only on a context message, which is likewise never a lifecycle change. `null` takes the
+   * page back: consumers drop what they showed at once.
+   */
+  panelContext?: AppViewPanelContext | null
 }
 
 export interface AppViewResultFailure {

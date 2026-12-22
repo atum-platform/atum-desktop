@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -12,7 +12,7 @@ import { APP_VIEW_FALLBACK_GROUND, type AppViewState } from '../../../shared/app
 import { decodeLookPack, type LookPackPublished } from '../../../shared/look-pack'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 
-import { AppBotPanel, type AppPanelHostChrome } from './panel'
+import { AppPanelHost, pageTab, rootTab } from './panel-host.test-support'
 
 // look-pack v1.3 `panel_appearance` on the rendered panel. The app is Platform's synthetic "River"
 // (routes home, reports, iOS variant reports-reader, composer action chat); the panel knows it only
@@ -77,13 +77,12 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(window, 'atumMatrix') })
 
-const frame = ({ outer = 'dark', descriptor = app, chrome, request }: {
+const frame = ({ outer = 'dark', descriptor = app, request }: {
   outer?: 'light' | 'dark'
   descriptor?: AppDescriptor
-  chrome?: AppPanelHostChrome
   request?: { appId: string; routeId: string; scope: string; serial: number }
 } = {}) => <I18nProvider configClient={null} initialLocale="en">
-  <AppBotPanel app={descriptor} botApiRoom={false} chrome={chrome} hidden={false} onBackToChat={() => {}}
+  <AppPanelHost app={descriptor} botApiRoom={false} hidden={false} onBackToChat={() => {}}
     request={request} snapshot={snapshotFor(outer, descriptor)} />
 </I18nProvider>
 
@@ -115,14 +114,14 @@ it('dresses the home in the app default and each page in its own, on the first f
   expect(view().className).toContain('ak-light')
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'home' }))
 
-  // Back to the pages: the app default again, with no round trip.
+  // Back on the root tab: the app default again, with no round trip.
   const reads = menu.mock.calls.length
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  fireEvent.click(rootTab())
   expect(card().dataset.appPanelAppearance).toBe('dark')
   expect(menu.mock.calls.length).toBe(reads)
 })
 
-it('switches pages from the cached menu and themes the portalled menus with the card', async () => {
+it('dresses each page tab from the cached menu, on the frame that selects it', async () => {
   render(frame({ outer: 'dark' }))
   await choosePage('Reader')
   // reports-reader is light under a dark window and a dark app default: Atum's light ground paints first.
@@ -130,19 +129,18 @@ it('switches pages from the cached menu and themes the portalled menus with the 
   expect(card().hasAttribute('data-app-panel-backing')).toBe(true)
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'reports-reader', background: APP_VIEW_FALLBACK_GROUND.light }))
 
-  fireEvent.keyDown(window.document.querySelector('[data-app-panel-switch]')!, { key: 'Enter' })
-  const list = await screen.findByRole('menu')
-  // Portalled to the body, outside the card, yet in the card's theme.
-  expect(card().contains(list)).toBe(false)
-  expect(list.className).toContain('ak-light')
-  expect(list.className).toContain('app-panel-menu')
-
-  fireEvent.click(within(list).getByRole('menuitem', { name: /Reports/ }))
+  fireEvent.click(rootTab())
+  await choosePage('Reports')
   await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'reports' })))
   // reports is undeclared: it inherits the app default, dark, the window's own appearance.
   expect(card().dataset.appPanelAppearance).toBe('dark')
   expect(card().dataset.appPanelAppearanceSource).toBe('app')
   expect(card().hasAttribute('data-app-panel-backing')).toBe(false)
+
+  // Selecting the first page's tab restyles at once, before main has answered.
+  fireEvent.click(pageTab('reports-reader'))
+  expect(card().dataset.appPanelAppearance).toBe('light')
+  expect(card().dataset.appPanelAppearanceSource).toBe('page')
 })
 
 it('keeps the white page base under a dark control backing, with Atum’s ground behind its states', async () => {
@@ -194,17 +192,4 @@ it('never lets a menu read from an older look replace the catalog’s, and drops
   expect(card().className).not.toMatch(/ak-(dark|light)/)
   expect(menu).toHaveBeenCalledTimes(1)
   expect(open).toHaveBeenCalledOnce()
-})
-
-it('leaves the sole tab’s merged host row and its menus in the window’s theme', async () => {
-  render(frame({ outer: 'dark', chrome: { onClose: () => {} } }))
-  await choosePage('Home')
-  const row = window.document.querySelector<HTMLElement>('[data-app-panel-host-bar]')!
-
-  expect(card().contains(row)).toBe(false)
-  expect(row.className).not.toMatch(/ak-(dark|light)/)
-  expect(card().dataset.appPanelAppearance).toBe('light')
-  fireEvent.keyDown(within(row).getByRole('button', { name: 'More' }), { key: 'Enter' })
-  const list = await screen.findByRole('menu')
-  expect(list.className).not.toContain('app-panel-menu')
 })

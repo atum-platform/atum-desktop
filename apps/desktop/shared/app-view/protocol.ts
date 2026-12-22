@@ -1,5 +1,6 @@
 import type { AppManageRoles } from '../app-manage'
 import type { AppPanelPages } from '../app-panel'
+import type { AppPanelContextGrant } from '../app-panel-context'
 /**
  * Server-authored app-view contract shared by native authority adapters.
  *
@@ -85,6 +86,8 @@ export interface AppManifestResponse {
   manage?: AppManageRoles | null
   /** Negotiated `atum.chat-chips/1` static starter chips, decoded beside the manifest. */
   starterChips?: AppStarterChip[] | null
+  /** Negotiated `atum.panel-context/1`: this app version may be told which of its pages is open. */
+  panelContext?: AppPanelContextGrant | null
   manifest: AppManifest
   web_origin: string
   network_origins: AppNetworkOrigin[]

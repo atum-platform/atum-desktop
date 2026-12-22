@@ -391,9 +391,9 @@ div.app-panel-about-row:hover {
   overflow-wrap: anywhere;
 }
 
-/* Atum's one bar over an app page: Back/Forward, the app and its page (a page switcher), More.
-   While the panel is the workbench's only tab it is also the column's host row (Focus, Close,
-   the window controls when the panel owns the frame) and there is no tab strip above it. */
+/* The slim bar over an app page: Back/Forward, Reload, the page's name once it differs from its tab's,
+   Open in browser. The tab strip stands above it in the window's title band, in Atum's own theme; over
+   an Atum-owned screen the bar holds Back and the screen's name. */
 .app-panel-bar {
   position: relative;
   display: flex;
@@ -405,38 +405,6 @@ div.app-panel-about-row:hover {
   border-bottom: 0.5px solid var(--ak-line);
 }
 
-/* The merged row sits in the shell's title band: the band's height (the native view may never
-   rise into it), draggable between its controls, the right edge reserving native window tools. */
-.app-panel-bar--host {
-  height: var(--atum-l-header);
-  padding-inline: var(--ak-s3) max(0.625rem, var(--titlebar-tools-right, 0.625rem));
-  -webkit-app-region: drag;
-}
-
-.app-panel-bar--host :is(button, a, [role='button'], .app-panel-title) {
-  -webkit-app-region: no-drag;
-}
-
-/* The workbench's only tab (REQ-DESKTOP-SHELL-POLISH-ISOLATION-01): the host row is Atum's, in the shell's grey title
-   band across the full width as every screen's is, in the window's own theme (never the app's ink or ground), and the
-   app's declared look is the rounded card under the band, the frame showing between it and the chat's card. */
-.app-panel-frame {
-  display: flex;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.app-panel-frame > .app-panel-bar--host {
-  border-bottom: 0;
-  background: transparent;
-}
-
-.app-panel-frame > .app-panel {
-  height: auto;
-  flex: 1;
-}
-
 .app-panel-title {
   display: flex;
   min-width: 0;
@@ -445,29 +413,11 @@ div.app-panel-about-row:hover {
   font: var(--ak-t-body-strong);
 }
 
-/* The app and its live page; with more than one page it opens the page list. */
-.app-panel-switch {
-  display: inline-flex;
+.app-panel-heading {
   min-width: 0;
-  height: var(--ak-h-md);
-  align-items: center;
-  gap: var(--ak-s2);
-  padding: 0 var(--ak-s2) 0 var(--ak-s1);
-  border-radius: var(--ak-r-sm);
-  color: inherit;
-  font: inherit;
-}
-
-button.app-panel-switch:hover,
-button.app-panel-switch[data-state='open'] {
-  background: var(--ak-fill-quiet);
-}
-
-.app-panel-switch-caret {
-  width: var(--ak-i-sm);
-  height: var(--ak-i-sm);
-  flex-shrink: 0;
-  color: var(--ak-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-panel-bar-spacer {
@@ -519,6 +469,11 @@ button.app-panel-switch[data-state='open'] {
   min-height: 0;
   flex: 1;
   color: var(--ak-ink);
+}
+
+/* Behind the root tab the page's host has no box; its page stays loaded, off screen. */
+.app-panel-view[hidden] {
+  display: none;
 }
 
 /* An app tile with no icon: the accent tile is white ink on the app's colour; with no accent
@@ -718,40 +673,6 @@ button.app-panel-switch[data-state='open'] {
 
 .app-panel[data-app-panel-appearance] [data-app-panel-view][data-app-panel-host-ground] {
   --atum-card: var(--app-panel-host-ground);
-}
-
-/* The bar's menus are portalled to the body, outside the card's theme: they carry its Kit class
-   (panel.tsx), which sets the T3 colour roles (--app-theme-*) on the menu itself. The shell resolves
-   the menu glass once on <body> in the window's theme (styles.css, T3 overlays), so the same recipe
-   is re-declared here to resolve against the menu's own roles; the --ui-* and --dt-* roles cover the
-   menu outside the shell. */
-.app-panel-menu {
-  --t3-popover: var(--app-theme-surface-overlay);
-  --t3-edge: color-mix(in srgb, var(--app-theme-text) 10%, transparent);
-  --t3-dropdown-glass: color-mix(
-    in srgb,
-    var(--t3-popover) 18%,
-    color-mix(in srgb, var(--t3-popover) var(--glass-opacity), transparent)
-  );
-  --t3-menu-shadow: 0 16px 40px -18px rgb(0 0 0 / 55%);
-  --ui-bg-elevated: var(--ak-raised);
-  --ui-stroke-secondary: var(--ak-line-2);
-  --ui-text-tertiary: var(--ak-ink-3);
-  --ui-control-active-background: var(--ak-fill-selected);
-  --dt-foreground: var(--ak-ink);
-  --dt-popover-foreground: var(--ak-ink);
-  --dt-muted-foreground: var(--ak-ink-3);
-}
-
-.app-panel-menu.ak-dark {
-  --t3-edge: color-mix(in srgb, #fff 8%, transparent);
-  --t3-menu-shadow: 0 18px 44px -18px rgb(0 0 0 / 80%);
-}
-
-/* The Kit class brings only its colours here: the menu keeps the window menus' type. */
-.app-panel-menu:is(.ak-light, .ak-dark) {
-  font: inherit;
-  font-size: var(--conversation-text-font-size);
 }
 
 /* The pack's one accent goes to the panel's one primary action, as it goes to the send button. */

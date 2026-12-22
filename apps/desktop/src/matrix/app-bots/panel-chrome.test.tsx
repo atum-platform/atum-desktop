@@ -11,9 +11,9 @@ import type { AppDescriptor } from '../../../shared/app-catalog'
 import type { AppViewState } from '../../../shared/app-view/ipc'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 
-import { AppBotPanel, type AppPanelHostChrome } from './panel'
+import { AppPanelHost, closeTab, pageTab, rootTab, selectedTab } from './panel-host.test-support'
 
-// A4-S1D host chrome. The app is a generic catalog fixture: the panel knows apps only by data.
+// The panel under the workbench's tab strip: a slim bar over a page, none over the app's home. The app is a generic catalog fixture: the panel knows apps only by data.
 const app: AppDescriptor = {
   app: 'orchid', app_id: 'orchid-id', app_version_id: 'orchid-v1', name: { en: 'Orchid' },
   subtitle: null, description: null, icon: null, accent: null, affiliation: 'partner',
@@ -50,6 +50,7 @@ const close = vi.fn(async () => ({ ok: true as const }))
 const reload = vi.fn(async () => ({ ok: true as const }))
 const forward = vi.fn(async () => ({ ok: true as const }))
 const external = vi.fn(async () => ({ ok: true as const }))
+const setBounds = vi.fn(async (_input: unknown) => ({ ok: true as const }))
 let listeners: ((state: AppViewState) => void)[] = []
 const emit = (state: Omit<AppViewState, 'viewId'>, viewId = `view-${viewSerial}`) =>
   act(() => listeners.forEach(fn => fn({ viewId, ...state } as AppViewState)))
@@ -64,7 +65,7 @@ beforeEach(() => {
   Object.assign(window, { atumMatrix: { apps: {
     menu, onReturn: () => () => {}, view: {
       open, close, reload, forward, external, back: vi.fn(async () => ({ ok: true })),
-      setVisibility: async () => ({ ok: true }), setBounds: async () => ({ ok: true }), focus: async () => ({ ok: true }),
+      setVisibility: async () => ({ ok: true }), setBounds, focus: async () => ({ ok: true }),
       onState: (fn: (state: AppViewState) => void) => {
         listeners.push(fn)
 
@@ -75,79 +76,63 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); Reflect.deleteProperty(window, 'atumMatrix') })
 
-const frame = ({ descriptor = app, chrome, request, botApiRoom = false }: {
+const frame = ({ descriptor = app, request, botApiRoom = false }: {
   descriptor?: AppDescriptor
-  chrome?: AppPanelHostChrome
   request?: { appId: string; routeId: string; scope: string; serial: number }
   botApiRoom?: boolean
 } = {}) => <I18nProvider configClient={null} initialLocale="en">
-  <AppBotPanel app={descriptor} botApiRoom={botApiRoom} chrome={chrome} hidden={false} onBackToChat={() => {}}
+  <AppPanelHost app={descriptor} botApiRoom={botApiRoom} hidden={false} onBackToChat={() => {}}
     request={request} snapshot={snapshot} />
 </I18nProvider>
 
 const bars = () => document.querySelectorAll('[data-app-panel-bar]')
 
-const openPage = async (chrome?: AppPanelHostChrome) => {
-  render(frame({ chrome }))
+const openPage = async () => {
+  render(frame())
   fireEvent.click(await screen.findByRole('button', { name: 'Garden' }))
   await waitFor(() => expect(open).toHaveBeenCalledOnce())
 }
 
-it('draws one merged host row as the sole tab: Focus, More and Close beside the page', async () => {
-  const onClose = vi.fn()
-  const onFocus = vi.fn()
-  render(frame({ chrome: { onClose, focus: { active: false, onChange: onFocus } } }))
-  await screen.findByRole('button', { name: 'Garden' })
-  // On the pages home the row still carries the workbench's own controls.
-  expect(bars()).toHaveLength(1)
-  expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name })
 
-  fireEvent.click(screen.getByRole('button', { name: 'Garden' }))
+it('draws no bar of its own on the root tab, and one slim bar of page controls on a page', async () => {
+  render(frame())
+  await screen.findByRole('button', { name: 'Garden' })
+  expect(bars()).toHaveLength(0)
+
+  fireEvent.click(button('Garden'))
   await waitFor(() => expect(open).toHaveBeenCalledOnce())
   expect(bars()).toHaveLength(1)
   const bar = bars()[0] as HTMLElement
-  expect(bar.hasAttribute('data-app-panel-host-bar')).toBe(true)
-  expect(within(bar).getByRole('heading', { name: 'Garden' })).toBeTruthy()
-  fireEvent.click(within(bar).getByRole('button', { name: 'Focus' }))
-  expect(onFocus).toHaveBeenCalledWith(true)
-  fireEvent.click(within(bar).getByRole('button', { name: 'Close' }))
-  expect(onClose).toHaveBeenCalledOnce()
+  expect(document.querySelector('[data-app-bot-panel]')!.contains(bar)).toBe(true)
+  expect(within(bar).getAllByRole('button').map(node => node.getAttribute('aria-label')))
+    .toEqual(['Back', 'Forward', 'Reload', 'Open in browser'])
+  // No page dropdown and no second Focus or Close: the strip above owns tabs and the window's controls.
+  expect(bar.querySelector('[aria-haspopup]')).toBeNull()
+
+  fireEvent.click(rootTab())
+  expect(bars()).toHaveLength(0)
+  expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
 })
 
-it('names the focus toggle for the way back while focused, and omits it where there is no split', async () => {
-  const view = render(frame({ chrome: { onClose: () => {}, focus: { active: true, onChange: () => {} } } }))
-  await screen.findByRole('button', { name: 'Garden' })
-  expect(screen.getByRole('button', { name: 'Show chat' }).getAttribute('aria-pressed')).toBe('true')
-  view.rerender(frame({ chrome: { onClose: () => {} } }))
-  expect(screen.queryByRole('button', { name: /Focus|Show chat/ })).toBeNull()
-})
-
-it('keeps the page bar without workbench controls when other tabs share the workbench', async () => {
+it('names the page in the bar only once it is no longer the one its tab names', async () => {
   await openPage()
-  expect(bars()).toHaveLength(1)
-  expect((bars()[0] as HTMLElement).hasAttribute('data-app-panel-host-bar')).toBe(false)
-  expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'More' })).toBeTruthy()
+  const title = () => screen.getByRole('heading', { level: 2 })
+  expect(title().textContent).toBe('Garden')
+  expect(title().classList.contains('sr-only')).toBe(true)
+  emit({ status: 'ready', matchedRouteId: 'shop' })
+  expect(title().textContent).toBe('Shop')
+  expect(title().classList.contains('sr-only')).toBe(false)
 })
 
-it('shows Forward only when the page has forward history, and walks it', async () => {
+it('enables Forward only when the page has forward history, and walks it', async () => {
   await openPage()
-  expect(screen.queryByRole('button', { name: 'Forward' })).toBeNull()
+  expect(button('Forward').disabled).toBe(true)
   emit({ status: 'ready', canGoBack: true, canGoForward: true, matchedRouteId: 'garden', atRouteRoot: false })
-  fireEvent.click(screen.getByRole('button', { name: 'Forward' }))
+  fireEvent.click(button('Forward'))
   expect(forward).toHaveBeenCalledWith('view-1')
   emit({ status: 'ready', canGoForward: false })
-  expect(screen.queryByRole('button', { name: 'Forward' })).toBeNull()
-})
-
-it('switches pages from the title, with the page shortcuts shown', async () => {
-  await openPage()
-  fireEvent.keyDown(document.querySelector('[data-app-panel-switch]')!, { key: 'Enter' })
-  const list = await screen.findByRole('menu')
-  const items = within(list).getAllByRole('menuitem')
-  expect(items.map(item => item.textContent)).toEqual([expect.stringMatching(/^Garden.*1$/), expect.stringMatching(/^Shop.*2$/)])
-  fireEvent.click(items[1]!)
-  await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' })))
+  expect(button('Forward').disabled).toBe(true)
 })
 
 it('opens a page by its shortcut but never from inside a text field', async () => {
@@ -161,7 +146,7 @@ it('opens a page by its shortcut but never from inside a text field', async () =
   await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' })))
 })
 
-it('leaves Escape alone: the page and its menus own it', async () => {
+it('leaves Escape alone: the page owns it', async () => {
   await openPage()
   const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
   document.querySelector('[data-app-bot-panel]')!.dispatchEvent(event)
@@ -173,15 +158,12 @@ it('leaves Escape alone: the page and its menus own it', async () => {
 it('reloads a loaded page through main, and reopens a failed one as a fresh launch', async () => {
   await openPage()
   emit({ status: 'ready' })
-  fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
-  fireEvent.click(await screen.findByRole('menuitem', { name: /Reload/ }))
+  fireEvent.click(button('Reload'))
   expect(reload).toHaveBeenCalledWith('view-1')
   expect(open).toHaveBeenCalledOnce()
 
-  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   emit({ status: 'error', error: 'load_failed' })
-  fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
-  fireEvent.click(await screen.findByRole('menuitem', { name: /Reload/ }))
+  fireEvent.click(button('Reload'))
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(close).toHaveBeenCalledWith('view-1')
   expect(reload).toHaveBeenCalledOnce()
@@ -190,8 +172,7 @@ it('reloads a loaded page through main, and reopens a failed one as a fresh laun
 it('opens the page’s route root in the browser and says so', async () => {
   await openPage()
   emit({ status: 'ready', matchedRouteId: 'garden' })
-  fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in browser' }))
+  fireEvent.click(button('Open in browser'))
   expect(external).toHaveBeenCalledWith('view-1')
   expect(await screen.findByText('Opened in browser')).toBeTruthy()
 })
@@ -225,8 +206,8 @@ it('opens a valid default page directly when the app is linked and available', a
   menu.mockResolvedValue({ ...baseMenu, pages: [{ routeId: 'garden', glyph: 'heart' }, { routeId: 'shop', glyph: 'article' }], defaultPage: 'shop' })
   render(frame())
   await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'shop' })))
-  // Back still reaches the page list, and the default does not reopen by itself.
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  // The root tab still reaches the page list, and the default does not reopen by itself.
+  fireEvent.click(rootTab())
   expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
   expect(open).toHaveBeenCalledOnce()
 })
@@ -274,7 +255,7 @@ it('never auto-opens the default page in a Bot API room whose external account i
 
   render(frame({ botApiRoom: true }))
   await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'shop' })))
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  fireEvent.click(rootTab())
   expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
   expect(open).toHaveBeenCalledOnce()
 })
@@ -304,7 +285,7 @@ it('switches pages by ⌘/Ctrl+digit only for a page that exists and never from 
   await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' })))
 })
 
-it('passes fresh: true on More -> Reload while the initial open is still pending so the old mount cannot close the replacement (Sol R2 P1)', async () => {
+it('passes fresh: true on Reload while the initial open is still pending so the old mount cannot close the replacement (Sol R2 P1)', async () => {
   let resolveFirst!: (value: { viewId: string }) => void
   let resolveSecond!: (value: { viewId: string }) => void
   open
@@ -316,9 +297,8 @@ it('passes fresh: true on More -> Reload while the initial open is still pending
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
   expect(open).toHaveBeenNthCalledWith(1, expect.objectContaining({ route_id: 'garden', fresh: true }))
 
-  // Trigger More -> Reload while the first open() is still pending.
-  fireEvent.keyDown(screen.getByRole('button', { name: 'More' }), { key: 'Enter' })
-  fireEvent.click(await screen.findByRole('menuitem', { name: /Reload/ }))
+  // Reload while the first open() is still pending.
+  fireEvent.click(button('Reload'))
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(open).toHaveBeenNthCalledWith(2, expect.objectContaining({ route_id: 'garden', fresh: true }))
 
@@ -334,7 +314,7 @@ it('passes fresh: true on More -> Reload while the initial open is still pending
   expect(close).not.toHaveBeenCalledWith('v-new')
 })
 
-it('keeps AtumAppView mounted and reuses one view across dropdown switch, shortcut, and route CTA until goHome (A4-S2D)', async () => {
+it('keeps AtumAppView mounted and reuses one view across page tabs, shortcut, route CTA and the root tab until the last page closes (A4-S2D)', async () => {
   // Simulate main reusing the single live container per {account, generation, app}.
   open.mockResolvedValue({ viewId: 'view-reused' })
 
@@ -343,10 +323,9 @@ it('keeps AtumAppView mounted and reuses one view across dropdown switch, shortc
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
   emit({ status: 'ready', matchedRouteId: 'garden' }, 'view-reused')
 
-  // Switch page via dropdown: no close(), fresh open() on the reused container.
-  fireEvent.keyDown(window.document.querySelector('[data-app-panel-switch]')!, { key: 'Enter' })
-  const list = await screen.findByRole('menu')
-  fireEvent.click(within(list).getAllByRole('menuitem')[1]!)
+  // Another page from the root tab: no close(), a signed launch in the reused container.
+  fireEvent.click(rootTab())
+  fireEvent.click(button('Shop'))
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop' }))
   expect(open).toHaveBeenNthCalledWith(2, expect.not.objectContaining({ fresh: true }))
@@ -362,7 +341,7 @@ it('keeps AtumAppView mounted and reuses one view across dropdown switch, shortc
   // Route CTA with start_param reuses the container without close() and forwards start_param.
   view.rerender(
     <I18nProvider configClient={null} initialLocale="en">
-      <AppBotPanel
+      <AppPanelHost
         app={app}
         botApiRoom={false}
         hidden={false}
@@ -376,12 +355,22 @@ it('keeps AtumAppView mounted and reuses one view across dropdown switch, shortc
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ route_id: 'shop', start_param: 'cta_42' }))
   expect(close).not.toHaveBeenCalled()
 
-  // Returning to page-list home (goHome) unmounts AtumAppView and destroys the view immediately (0 parked views).
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  expect(selectedTab()).toBe('shop')
+
+  // The root tab only takes the view off screen, and its tab brings the same page back: no launch.
+  fireEvent.click(rootTab())
+  fireEvent.click(pageTab('shop'))
+  expect(open).toHaveBeenCalledTimes(4)
+  expect(close).not.toHaveBeenCalled()
+
+  // The last page tab closed: the view goes at once (0 parked views).
+  fireEvent.click(closeTab('garden'))
+  expect(close).not.toHaveBeenCalled()
+  fireEvent.click(closeTab('shop'))
   expect(close).toHaveBeenCalledExactlyOnceWith('view-reused')
 })
 
-it('never lets stale cleanup from an interrupted open destroy a reopened view after goHome -> open same route (Sol R1 P1 #6)', async () => {
+it('never lets stale cleanup from an interrupted open destroy a reopened view after its tab closed and the same page opened (Sol R1 P1 #6)', async () => {
   let resolveFirst!: (value: { viewId: string } | { error: string }) => void
   let resolveSecond!: (value: { viewId: string } | { error: string }) => void
   open
@@ -394,8 +383,8 @@ it('never lets stale cleanup from an interrupted open destroy a reopened view af
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1))
   expect(open).toHaveBeenNthCalledWith(1, expect.objectContaining({ route_id: 'garden', fresh: true }))
 
-  // 2. User returns home (unmounts #1 while open #1 is still pending).
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  // 2. The person closes its tab (unmounts #1 while open #1 is still pending).
+  fireEvent.click(closeTab('garden'))
   expect(await screen.findByRole('button', { name: 'Garden' })).toBeTruthy()
 
   // 3. User clicks Garden again: mount #2 passes fresh: true so main supersedes #1 instead of sharing one viewId.
@@ -419,7 +408,7 @@ it('closes the native view when the panel hides and launches afresh on reopen (S
 
   const view = render(
     <I18nProvider configClient={null} initialLocale="en">
-      <AppBotPanel app={app} botApiRoom={false} hidden={false} onBackToChat={() => {}} snapshot={snapshot} />
+      <AppPanelHost app={app} botApiRoom={false} hidden={false} onBackToChat={() => {}} snapshot={snapshot} />
     </I18nProvider>
   )
 
@@ -429,7 +418,7 @@ it('closes the native view when the panel hides and launches afresh on reopen (S
   // Panel closes -> native view is destroyed immediately (zero parked views).
   view.rerender(
     <I18nProvider configClient={null} initialLocale="en">
-      <AppBotPanel app={app} botApiRoom={false} hidden onBackToChat={() => {}} snapshot={snapshot} />
+      <AppPanelHost app={app} botApiRoom={false} hidden onBackToChat={() => {}} snapshot={snapshot} />
     </I18nProvider>
   )
   await waitFor(() => expect(close).toHaveBeenCalledWith('view-first'))
@@ -437,57 +426,56 @@ it('closes the native view when the panel hides and launches afresh on reopen (S
   // Panel reopens -> brand-new fresh signed launch.
   view.rerender(
     <I18nProvider configClient={null} initialLocale="en">
-      <AppBotPanel app={app} botApiRoom={false} hidden={false} onBackToChat={() => {}} snapshot={snapshot} />
+      <AppPanelHost app={app} botApiRoom={false} hidden={false} onBackToChat={() => {}} snapshot={snapshot} />
     </I18nProvider>
   )
   await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(open).toHaveBeenNthCalledWith(2, expect.objectContaining({ route_id: 'garden', fresh: true }))
 })
 
-// REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10, Moon's panel): as the sole tab, the app's ground and ink
-// filled the window's title band with a flat top edge, so Atum's grey band stopped at the chat. The host row is now
-// Atum's, in the band and the window's theme, and the app's declared look is the rounded card under it.
-it('puts the sole tab’s host row in Atum’s band and the app’s look on the card below it', async () => {
+// REQ-DESKTOP-SHELL-POLISH-ISOLATION-01 (owner 2026-12-10, Moon's panel): the app's ground and ink never reach the
+// window's title band. The band is the workbench's tab strip; the declared look is the rounded card under it.
+it('keeps the app’s look on its own card, under the strip, and answers the page chords from both', async () => {
   const look = {
     profile: 'atum.look-pack/1', version: '1.0.0', name: { en: 'Night', vi: 'Đêm' },
     panel: { background: { light: { base: '#1B1F5C', tone: 'dark', layers: [] } } }
   } as unknown as AppDescriptor['look']
-  const onClose = vi.fn()
-  render(frame({ descriptor: { ...app, look }, chrome: { onClose, focus: { active: false, onChange: () => {} } } }))
+  render(frame({ descriptor: { ...app, look } }))
   await screen.findByRole('button', { name: 'Garden' })
 
-  const bar = bars()[0] as HTMLElement
   const card = document.querySelector<HTMLElement>('[data-app-bot-panel]')!
-  const frameElement = bar.parentElement!
-
-  expect(frameElement.hasAttribute('data-app-panel-frame')).toBe(true)
-  expect([...frameElement.children]).toEqual([bar, card])
-  // The band keeps the window's theme: no app ground, ink or Kit tone reaches the row.
-  expect(card.contains(bar)).toBe(false)
+  expect(card.contains(rootTab())).toBe(false)
   expect(card.getAttribute('data-atum-look')).toBe('pack')
   expect(card.style.getPropertyValue('--look-base')).toBe('#1B1F5C')
   expect(card.classList.contains('ak-dark')).toBe(true)
-  expect(bar.closest('[style*="--look-base"], .ak-dark, .ak-light')).toBeNull()
-  // The page chords still answer from the row as from the card.
-  fireEvent.keyDown(within(bar).getByRole('button', { name: 'Close' }), { key: '1', metaKey: true })
+  expect(rootTab().closest('[style*="--look-base"], .ak-dark, .ak-light')).toBeNull()
+
+  fireEvent.keyDown(rootTab(), { key: '1', metaKey: true })
   await waitFor(() => expect(open).toHaveBeenCalledOnce())
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ route_id: 'garden' }))
-
-  // Beside other tabs the page bar still heads the app's own card.
-  cleanup()
-  open.mockClear()
-  await openPage()
-  expect(document.querySelector('[data-app-bot-panel]')!.contains(bars()[0]!)).toBe(true)
-  expect(document.querySelector('[data-app-panel-frame]')).toBeNull()
 })
 
-it('styles the host row as band, not card, and the card as the full rounded panel', () => {
+it('gives the native view the card’s own corner radius, and none where the card is square', async () => {
+  const style = document.createElement('style')
+  style.textContent = '[data-app-bot-panel] { border-bottom-left-radius: 14px; }'
+  document.head.appendChild(style)
+
+  try {
+    await openPage()
+    await waitFor(() => expect(setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ borderRadius: 14 })))
+    style.textContent = '[data-app-bot-panel] { border-bottom-left-radius: 0px; }'
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ borderRadius: 0 }))
+    expect(setBounds).toHaveBeenCalledTimes(2)
+  } finally { style.remove() }
+})
+
+it('styles the card as the full rounded panel, with no title row of its own', () => {
   const css = readFileSync(resolve(process.cwd(), 'src/matrix/app-bots/panel.css'), 'utf8').replace(/\s+/gu, ' ')
 
-  expect(css).toContain('.app-panel-frame > .app-panel-bar--host { border-bottom: 0; background: transparent; }')
-  expect(css).toContain('.app-panel-frame > .app-panel { height: auto; flex: 1; }')
   // The card keeps its own corners and clip on all four sides.
   expect(css).toMatch(/\.app-panel \{[^}]*overflow: hidden;[^}]*border-radius: var\(--atum-r-panel\);/u)
-  // The band row is the shell's header height, so the card starts exactly where every side panel's card does.
-  expect(css).toMatch(/\.app-panel-bar--host \{ height: var\(--atum-l-header\);/u)
+  // Behind the root tab the page's host has no box, whatever its own display.
+  expect(css).toContain('.app-panel-view[hidden] { display: none; }')
+  expect(css).not.toMatch(/app-panel-(frame|switch|menu|bar--host)/u)
 })

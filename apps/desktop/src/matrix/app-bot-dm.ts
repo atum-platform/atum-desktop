@@ -93,6 +93,65 @@ export function appBotDmUsable(room: Room, ownerId: string, appId: string, botUs
   )
 }
 
+/** What this session knows of the bot chats it is making (sdk.ts `createAppBotRoom`): sync can bring
+ * such a room here before the create has answered, and before its marker or the bot's invitation. */
+export interface AppBotDmsMade {
+  /** The rooms this device made, by id, each with the bot it was made for. */
+  rooms: ReadonlyMap<string, AppBotDmMarker>
+  /** One correlation id per outstanding create. Never infer an app from arrival order. */
+  making: ReadonlyMap<string, AppBotDmMarker>
+}
+
+/** The bot itself has no membership in the room yet (it never joined, was invited, left or was
+ * removed, as far as synced) and nobody else but the person is in it. */
+function awaitsBot(room: Room, ownerId: string, botUserId: string): boolean {
+  return (
+    !room.currentState.getStateEvents(EventType.RoomMember, botUserId) &&
+    room.getMembers().every(
+      member => member.userId === ownerId || (member.membership !== 'join' && member.membership !== 'invite')
+    )
+  )
+}
+
+/**
+ * The bot a chat still being made is for, before it works as the bot's chat (`appBotDmUsable`): the
+ * person is in it alone, for the moment between the create and the bot's invitation arriving here.
+ * Without this the roster listed that room by itself, as an "Empty room", until the rest synced.
+ * Recognised by this device's own record of making it, by the account's marker while nothing has
+ * been written in it, or an exact match in this account's own create event.
+ * A room the bot has left, or anyone else is in, is never one: it stays an ordinary chat.
+ */
+function formingAppBotDm(room: Room, ownerId: string, made: AppBotDmsMade | undefined): AppBotDmMarker | null {
+  if (room.getMyMembership() !== 'join') {
+    return null
+  }
+
+  const marker = appBotDmMarker(room, ownerId)
+  const recorded = made?.rooms.get(room.roomId)
+
+  if (marker) {
+    return appBotDmLastMessageAt(room) === 0 && awaitsBot(room, ownerId, marker.botUserId) ? marker : null
+  }
+
+  const create = room.currentState.getStateEvents(EventType.RoomCreate, '')
+  if (
+    !made ||
+    create?.getSender() !== ownerId ||
+    room.getType() !== undefined ||
+    room.hasEncryptionStateEvent() ||
+    room.currentState.getStateEvents(EventType.RoomName, '') ||
+    room.currentState.getStateEvents(APP_BOT_DM_MARKER, '') ||
+    appBotDmLastMessageAt(room) !== 0
+  ) {
+    return null
+  }
+
+  const id = create.getContent<Record<string, unknown>>()[APP_BOT_DM_MARKER]
+  const bot = recorded ?? (typeof id === 'string' ? made.making.get(id) : undefined)
+
+  return bot && awaitsBot(room, ownerId, bot.botUserId) ? bot : null
+}
+
 /** When the room's latest message was sent, as far back as this device's timeline reaches; 0
  * for a room nobody has written in. */
 export function appBotDmLastMessageAt(room: Room): number {
@@ -325,18 +384,19 @@ function appBotDmInvites(client: MatrixClient, botUserId: string): Room[] {
 
 /**
  * Every room this device holds that is an official bot's chat, for the roster: the rooms that
- * work as its chat, and the rooms the bot has invited the person back to. Which one each bot's
+ * work as its chat, the ones still being made (`formingAppBotDm`), and the rooms the bot has invited
+ * the person back to. Which one each bot's
  * row opens (the room `chooseAppBotDm` would use, so a click lands where the row points) and
  * which ones the person deleted. A deleted chat shows again once something newer than the
  * deletion arrives in it. The personal roster projects pending invitations in Requests.
  */
-export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBot> {
+export function appBotDmRooms(client: MatrixClient, made?: AppBotDmsMade): Map<string, MatrixRoomAppBot> {
   const ownerId = client.getSafeUserId()
-  const bots = new Map<string, { marker: AppBotDmMarker; rooms: Room[] }>()
+  const bots = new Map<string, { marker: AppBotDmMarker; rooms: Room[]; forming: Room[] }>()
 
   const bot = (marker: AppBotDmMarker) => {
     const key = `${marker.appId}\u0000${marker.botUserId}`
-    const value = bots.get(key) ?? { marker, rooms: [] }
+    const value = bots.get(key) ?? { marker, rooms: [], forming: [] }
     bots.set(key, value)
 
     return value
@@ -347,6 +407,13 @@ export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBo
 
     if (marker && appBotDmUsable(room, ownerId, marker.appId, marker.botUserId)) {
       bot(marker).rooms.push(room)
+      continue
+    }
+
+    const forming = formingAppBotDm(room, ownerId, made)
+
+    if (forming) {
+      bot(forming).forming.push(room)
     }
   }
 
@@ -355,7 +422,7 @@ export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBo
 
   const rooms = new Map<string, MatrixRoomAppBot>()
 
-  for (const { marker, rooms: held } of bots.values()) {
+  for (const { marker, rooms: held, forming } of bots.values()) {
     const invites = appBotDmInvites(client, marker.botUserId).filter(room => !rooms.has(room.roomId))
     const all = [...held, ...invites]
     const candidates = all.map(room => appBotDmCandidate(client, room.roomId, marker.appId, marker.botUserId))
@@ -371,6 +438,17 @@ export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBo
         ...(choice.action !== 'create' && choice.roomId === room.roomId ? { current: true as const } : {}),
         ...(pointedId === room.roomId ? { pointer: true as const } : {}),
         ...(hiddenAt !== undefined && candidates[index]!.lastMessageAt <= hiddenAt ? { hidden: true as const } : {})
+      })
+    })
+
+    // The bot's row stands for the chat being made as well, and opens it once it works. Until then
+    // it is never the row's direct select (`appBotDirectRoom` needs the bot in the room).
+    forming.forEach((room, index) => {
+      rooms.set(room.roomId, {
+        appId: marker.appId,
+        botUserId: marker.botUserId,
+        ...(choice.action === 'create' && index === 0 ? { current: true as const } : {}),
+        ...(pointedId === room.roomId ? { pointer: true as const } : {})
       })
     })
   }

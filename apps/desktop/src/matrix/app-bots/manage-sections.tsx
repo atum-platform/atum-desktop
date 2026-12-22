@@ -39,7 +39,14 @@ import {
   type WithdrawRecord
 } from './account-state'
 import type { ManageWords } from './panel-copy'
-import { appBotIntakeTarget, type AppBotSetupReach, appBotSetupReach, NO_SETUP_REACH, parseAppBotIntakeSetup } from './setup-reach'
+import {
+  appBotIntakeTarget,
+  appBotPanelConnects,
+  type AppBotSetupReach,
+  appBotSetupReach,
+  NO_SETUP_REACH,
+  parseAppBotIntakeSetup
+} from './setup-reach'
 import { appBotSetupScope, requestAppBotSetupRefresh } from './setup-refresh'
 
 /** The Atum-owned screens a home row opens inside the panel. */
@@ -67,8 +74,18 @@ interface Confirming {
   expect: MatrixAppManageTarget | null
 }
 
+/** Where a Connect run from this panel stands: main's own phases, and how the last one here failed. */
+export type AppConnectFlow = 'starting' | 'opening' | 'waiting' | 'confirm' | 'confirming' | 'failed' | 'timedOut'
+
 export interface AppManageState {
   account: AccountView
+  /** The Connect flow this screen draws (`connect.here`); null while none is running or failed. */
+  flow: AppConnectFlow | null
+  /** Start the native Connect flow (the browser sign-in). It links nothing until `confirmConnect`. */
+  connect(): void
+  /** The person's own confirmation of the account that came back from the browser. */
+  confirmConnect(): void
+  cancelConnect(): void
   permission: PermissionView
   /** The confirmation open now, and the binding it captured when it opened. */
   confirming: Confirming | null
@@ -181,6 +198,9 @@ export function useAppManage({
   const [busy, setBusy] = useState<'disconnect' | 'withdraw' | null>(null)
   const busyRef = useRef(false)
   const [confirming, setConfirming] = useState<Confirming | null>(null)
+  // The Connect this panel started, by the binding it was started under: only its own failure is said.
+  const [connecting, setConnecting] = useState<{ binding: string; id: string; state: 'starting' | 'begun' | 'failed' } | null>(null)
+  const stepInFlight = useRef<{ binding: string; action: string } | null>(null)
   // Every reconciliation and action takes a ticket; only the latest one may land. An action takes
   // one too, so a read that began before a mutation can never answer after it (R3-B3).
   const ticket = useRef(0)
@@ -466,14 +486,127 @@ export function useAppManage({
         ? NO_SETUP_REACH
         : null
 
+  // The native flow's own prerequisites: the command, and the read that says how it ended.
+  const connectsHere =
+    appBotPanelConnects(app, setupMounted) && Boolean(bridge?.connection) && readsConnection && expect !== null
+
   const account = accountView({
     app,
     status,
     connection,
     record: disconnect,
     busy: busy === 'disconnect',
-    reach
+    reach,
+    connectsHere
   })
+
+  const mine = connecting?.binding === binding ? connecting.state : null
+  const linkedNow = connection?.status === 'ok' ? connection.value.state === 'linked' : slot?.connection?.state === 'linked'
+
+  const flow = ((): AppConnectFlow | null => {
+    // A Disconnect running here uses the same slot; a link that is made has no flow left to draw.
+    if (!connectsHere || busy === 'disconnect' || linkedNow || !mine) {
+      return null
+    }
+
+    // A shared app slot can also belong to the Apps screen, a different room or a newer attempt.
+    if (!slot || slot.panelFlowId !== connecting?.id) {
+      return mine === 'starting' ? 'starting' : mine === 'failed' ? 'failed' : null
+    }
+
+    switch (slot?.phase) {
+      case 'opening':
+
+      case 'waiting':
+
+      case 'confirm':
+
+      case 'confirming':
+        return slot.phase
+
+      case 'failed':
+        return mine === 'starting' ? 'starting' : mine ? (slot.error === 'timed_out' ? 'timedOut' : 'failed') : null
+      default:
+        return mine === 'starting' ? 'starting' : mine === 'failed' ? 'failed' : null
+    }
+  })()
+
+  // Connected: whatever the slot says later is not this Connect's to explain.
+  useEffect(() => {
+    if (linkedNow || connecting?.binding !== binding) {
+      setConnecting(null)
+    }
+  }, [binding, connecting?.binding, linkedNow])
+
+  /** One step of the native flow, for the exact account, room, app and version on screen. */
+  const step = async (action: 'begin' | 'confirm' | 'cancel') => {
+    const captured = binding
+
+    if (!connectsHere || !expect || !bridge?.connection || busyRef.current || bindingRef.current !== captured || hidden) {
+      return
+    }
+
+    const pending = stepInFlight.current
+    if (pending?.binding === captured && (pending.action !== 'begin' || action === 'begin')) {
+      return
+    }
+
+    const id = action === 'begin' ? crypto.randomUUID() : connecting?.id
+    if (!id || (action !== 'begin' && slot?.panelFlowId !== id)) {
+      return
+    }
+
+    const stepTicket = { binding: captured, action }
+    stepInFlight.current = stepTicket
+    if (action === 'begin') {
+      setConnecting({ binding: captured, id, state: 'starting' })
+    }
+
+    let failed = false
+
+    try {
+      // Never `autoConfirm`: that is the setup card's, which asks for the chat permission first. Here
+      // the person confirms the account that came back, and nothing is recorded as a permission.
+      failed = isMatrixAppNotSent(await bridge.connection(app.app_id, action, { expect, panelFlowId: id }))
+    } catch {
+      failed = true
+    }
+
+    if (stepInFlight.current !== stepTicket) {
+      return
+    }
+
+    stepInFlight.current = null
+    if (!live.current || bindingRef.current !== captured) {
+      return
+    }
+
+    if (action === 'cancel' && !failed) {
+      setConnecting(null)
+    } else {
+      setConnecting({ binding: captured, id, state: failed ? 'failed' : 'begun' })
+    }
+
+    if (action === 'confirm' || failed) {
+      // The link and the bot status are read together again, whatever the confirm answered.
+      await reconcile(captured)
+    }
+  }
+
+  /** The last action's line belongs to its moment: a new Connect retires it. */
+  const retireOutcomes = () => {
+    setDisconnect(previous => {
+      if (!previous) {
+        return previous
+      }
+
+      const next = { ...previous, announce: false }
+      rememberDisconnect(memoryKey, next)
+
+      return next
+    })
+    setWithdraw(previous => (previous ? { ...previous, announce: false } : previous))
+  }
 
   const permission = permissionView({ app, status, record: withdraw, busy: busy === 'withdraw', reach })
 
@@ -481,6 +614,26 @@ export function useAppManage({
 
   return {
     account,
+    flow,
+    connect: () => {
+      // Only from the state on screen that offers it, and never twice.
+      if (account.kind !== 'state' || !account.connect?.here || (flow && flow !== 'failed' && flow !== 'timedOut')) {
+        return
+      }
+
+      retireOutcomes()
+      void step('begin')
+    },
+    confirmConnect: () => {
+      if (flow === 'confirm') {
+        void step('confirm')
+      }
+    },
+    cancelConnect: () => {
+      if (flow === 'opening' || flow === 'waiting' || flow === 'confirm') {
+        void step('cancel')
+      }
+    },
     permission,
     confirming,
     askDisconnect: () => setConfirming({ kind: 'disconnect', binding: bindingRef.current, expect }),
@@ -508,17 +661,7 @@ export function useAppManage({
     handOff: () => {
       // The chat's card for this exact owner, room and app version reads again from the start (P1-1).
       requestAppBotSetupRefresh(appBotSetupScope(app, snapshot))
-      setDisconnect(previous => {
-        if (!previous) {
-          return previous
-        }
-
-        const next = { ...previous, announce: false }
-        rememberDisconnect(memoryKey, next)
-
-        return next
-      })
-      setWithdraw(previous => (previous ? { ...previous, announce: false } : previous))
+      retireOutcomes()
     }
   }
 }
@@ -940,6 +1083,71 @@ function HandOff({
   )
 }
 
+/**
+ * Connect run from this screen (a Bot API app): the button, then each step of the native flow as main
+ * reports it. The browser sign-in links nothing by itself: the person confirms the account here.
+ */
+function ConnectHere({
+  appName,
+  connect,
+  manage,
+  words
+}: {
+  appName: string
+  /** The action the confirmed, fresh state offers; null while the state is being read again. */
+  connect: 'connect' | 'reconnect' | null
+  manage: AppManageState
+  words: ManageWords
+}) {
+  const text = words.account
+  const { flow } = manage
+  const failed = flow === 'failed' || flow === 'timedOut'
+  const running = flow !== null && !failed
+
+  const line =
+    flow === 'opening' || flow === 'waiting'
+      ? text.connecting.waiting(appName)
+      : flow === 'confirm'
+        ? text.connecting.confirm
+        : flow === 'starting' || flow === 'confirming'
+          ? text.connecting.confirming
+          : flow === 'failed'
+            ? text.connecting.failed
+            : flow === 'timedOut'
+              ? text.connecting.timedOut
+              : null
+
+  if (!line && !connect) {
+    return null
+  }
+
+  return (
+    <div className="app-panel-manage-actions app-panel-manage-actions--handoff" data-app-panel-connect={flow ?? 'idle'}>
+      <p className="app-panel-manage-line" data-app-panel-manage-line="connect-flow" hidden={!line} role="status">
+        {line}
+      </p>
+      {connect && !running && (
+        <button className="ak-btn ak-btn--primary app-panel-manage-action" data-app-panel-connect-action={connect} onClick={manage.connect} type="button">
+          {connect === 'reconnect' ? text.reconnect : text.connect}
+        </button>
+      )}
+      {(flow === 'opening' || flow === 'waiting' || flow === 'confirm') && (
+        <div className="app-panel-manage-actions">
+          {flow === 'confirm' && (
+            <button className="ak-btn ak-btn--primary app-panel-manage-action" data-app-panel-connect-confirm onClick={manage.confirmConnect} type="button">
+              {text.connecting.confirmAction}
+            </button>
+          )}
+          {/* Not while it is confirming: the confirm is on its way and cannot be called back. */}
+          <button className="ak-btn ak-btn--plain app-panel-manage-action" data-app-panel-connect-cancel onClick={manage.cancelConnect} type="button">
+            {text.connecting.cancel}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** The Atum connection screen: its state, what it is, what it is not, and Disconnect while linked. */
 export function AppAccountScreen({
   app,
@@ -996,7 +1204,8 @@ export function AppAccountScreen({
               {text.disconnect.notDone(appName)}
             </NoticeBand>
           )}
-          {view.kind === 'state' && view.stale && (
+          {/* A running Connect reads the state again at each step: its own line says what is happening. */}
+          {view.kind === 'state' && view.stale && !manage.flow && (
             <NoticeBand data-app-panel-stale role="status" tone="notice">
               {text.staleNotice}
               <CheckAgain label={text.retry} onClick={manage.checkAgain} />
@@ -1017,7 +1226,15 @@ export function AppAccountScreen({
           )}
           <Line>{text.explainAtumConnection(appName)}</Line>
           <Line>{text.explainAppOwnSignIn(appName)}</Line>
-          {view.kind === 'state' && view.connect && (
+          {(manage.flow || (view.kind === 'state' && view.connect?.here)) && (
+            <ConnectHere
+              appName={appName}
+              connect={view.kind === 'state' && view.connect?.here ? view.connect.action : null}
+              manage={manage}
+              words={words}
+            />
+          )}
+          {view.kind === 'state' && view.connect && !view.connect.here && !manage.flow && (
             <HandOff
               action={view.connect.action === 'reconnect' ? text.reconnect : text.connect}
               data={view.connect.action}

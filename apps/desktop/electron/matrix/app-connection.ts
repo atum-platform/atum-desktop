@@ -21,7 +21,7 @@ type AppConnectionAction = 'connection' | 'connect' | 'confirm' | 'disconnect'
 
 export interface AppConnectionDependencies {
   /**
-   * `current` (disconnect only) is checked again by the account right before the request leaves
+   * `current` is checked again by the account right before the request leaves
    * this Mac; when it no longer holds the request throws `app_surface_cancelled` unsent.
    */
   request: (
@@ -68,6 +68,9 @@ export interface AppConnectionDependencies {
 }
 
 export interface AppConnectionBeginOptions {
+  /** Panel only. The original management binding must still hold at dispatch. */
+  current?: () => boolean
+  panelFlowId?: string
   /**
    * Confirm the link as soon as the gated browser return arrives, with no further tap. Only the
    * setup card asks for this: it offers Connect only after the person agreed to the disclosure
@@ -94,6 +97,7 @@ export interface AppConnection {
 }
 
 interface Attempt {
+  readonly bindingHolds?: () => boolean
   readonly slug: string
   readonly path: string
   readonly sequence: number
@@ -190,6 +194,9 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
   }
 
   const publish = (slot: Slot, state: MatrixAppConnectionState) => {
+    if (slot.state.panelFlowId && ['waiting', 'confirm', 'confirming'].includes(state.phase)) {
+      state.panelFlowId = slot.state.panelFlowId
+    }
     slot.state = state
     notify()
   }
@@ -253,9 +260,10 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
 
   const fail = (slot: Slot, attempt: Attempt | undefined, error: MatrixAppConnectionState['error'] = 'unavailable') => {
     const connection = slot.state.connection
+    const panel = slot.state.panelFlowId ? { panelFlowId: slot.state.panelFlowId } : {}
 
     if (attempt) {
-      stop(slot, attempt, { phase: 'failed', ...(connection ? { connection } : {}), error })
+      stop(slot, attempt, { phase: 'failed', ...panel, ...(connection ? { connection } : {}), error })
     } else {
       publish(slot, { phase: 'failed', ...(connection ? { connection } : {}), error })
     }
@@ -364,6 +372,12 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
     }
 
     // A return code is sent at most once; a failed confirm needs a fresh Connect.
+    if (attempt.bindingHolds?.() === false) {
+      fail(slot, attempt)
+
+      return
+    }
+
     attempt.returnCode = undefined
     // The bounded wait is over once the confirm is on the wire: its own outcome decides
     // between linked and failed, never a timer firing while the platform links.
@@ -389,7 +403,7 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
               }
             }
           : {})
-      })
+      }, attempt.bindingHolds ? { current: () => current(slot, attempt) && attempt.bindingHolds!() } : undefined)
 
       if (!current(slot, attempt)) {
         stop(slot, attempt, undefined, false)
@@ -595,13 +609,14 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
 
     const slot = slotFor(slug)
 
+    const panel = options?.panelFlowId ? { panelFlowId: options.panelFlowId } : {}
     if (!owns() || !resourceOrigin) {
       if (slot.attempt) {
         stop(slot, slot.attempt, undefined, false)
       }
 
       // Said, not silent: the person pressed Connect and must see that it did not start.
-      publish(slot, { phase: 'failed', ...(slot.state.connection ? { connection: slot.state.connection } : {}), error: 'unavailable' })
+      publish(slot, { phase: 'failed', ...panel, ...(slot.state.connection ? { connection: slot.state.connection } : {}), error: 'unavailable' })
       report(slug, 'begin', 'unavailable')
 
       return
@@ -611,13 +626,14 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
       stop(slot, slot.attempt)
     }
 
-    publish(slot, { phase: 'opening', ...(slot.state.connection ? { connection: slot.state.connection } : {}) })
+    publish(slot, { phase: 'opening', ...panel, ...(slot.state.connection ? { connection: slot.state.connection } : {}) })
 
     const attempt: Attempt = {
       slug,
       path: `/atum/app-link/${randomBytes(32).toString('base64url')}`,
       sequence: ++sequence,
       autoConfirm: options?.autoConfirm === true,
+      bindingHolds: options?.current,
       startedAt: now(),
       cancelled: false,
       consumed: false
@@ -652,7 +668,13 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
         return
       }
 
-      publish(slot, { phase: 'opening', connection })
+      if (attempt.bindingHolds && (!attempt.bindingHolds() || connection.state === 'linked')) {
+        fail(slot, attempt)
+
+        return
+      }
+
+      publish(slot, { phase: 'opening', ...panel, connection })
       failure = 'callback_failed'
       const redirectUri = await listen(slot, attempt)
 
@@ -663,7 +685,8 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
       }
 
       failure = 'connect_failed'
-      const connected = await deps.request(slug, 'connect', { redirect_uri: redirectUri })
+      const connected = await deps.request(slug, 'connect', { redirect_uri: redirectUri },
+        attempt.bindingHolds ? { current: () => current(slot, attempt) && attempt.bindingHolds!() } : undefined)
 
       if (!current(slot, attempt)) {
         superseded()
@@ -672,6 +695,12 @@ export function createAppConnection(deps: AppConnectionDependencies): AppConnect
       }
 
       failure = 'authorize_invalid'
+      if (attempt.bindingHolds?.() === false) {
+        fail(slot, attempt)
+
+        return
+      }
+
       const start = connectStart(connected, resourceOrigin)
 
       if (!start) {

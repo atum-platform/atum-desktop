@@ -645,3 +645,72 @@ describe('A4-S3 download notices', () => {
     expect(container.querySelector('[data-atum-app-view-notice]')).toBeNull()
   })
 })
+
+describe('the panel’s own view (OR-EXT-6)', () => {
+  const panel = (bridge: Bridge, props: Partial<Parameters<typeof AtumAppView>[0]> = {}) => (
+    <I18nProvider configClient={null} initialLocale="en">
+      <div data-app-bot-panel="demo" style={{ borderBottomLeftRadius: '14px' }}>
+        <AtumAppView app="demo" bridge={bridge} panelPresentation={{ failed: 'Failed', offline: 'Offline' }} routeId="home" {...props} />
+      </div>
+    </I18nProvider>
+  )
+
+  const sized = (width: number) =>
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() =>
+      ({ left: width ? 600 : 0, top: width ? 90 : 0, width, height: width, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect)
+
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('sends the card’s corner radius with its bounds, and again when only the corner changes', async () => {
+    const { bridge, calls } = fakeBridge()
+    const bounds = () => calls.filter(call => call.name === 'setBounds').map(call => call.args[0])
+    sized(500)
+    const view = render(panel(bridge))
+    await waitFor(() => expect(bounds()).toEqual([
+      { viewId: 'view-1', bounds: { x: 600, y: 90, width: 500, height: 500 }, borderRadius: 14 }
+    ]))
+
+    view.container.setAttribute('data-atum-full-frame', 'true')
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(bounds().at(-1)).toMatchObject({ borderRadius: 0 })
+    view.container.removeAttribute('data-atum-full-frame')
+    view.container.querySelector<HTMLElement>('[data-app-bot-panel]')!.style.borderBottomLeftRadius = '0px'
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(bounds()).toHaveLength(2)
+  })
+
+  it('keeps main’s last real bounds while the root tab leaves the page no box', async () => {
+    const { bridge, calls } = fakeBridge()
+    const bounds = () => calls.filter(call => call.name === 'setBounds')
+    sized(500)
+    const view = render(panel(bridge))
+    await waitFor(() => expect(bounds()).toHaveLength(1))
+
+    sized(0)
+    view.rerender(panel(bridge, { obstructed: true }))
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(bounds()).toHaveLength(1)
+    expect(calls.at(-1)).toEqual({ name: 'setVisibility', args: [{ viewId: 'view-1', visible: true, overlayActive: true }] })
+
+    sized(500)
+    view.rerender(panel(bridge))
+    expect(calls.at(-1)).toEqual({ name: 'setVisibility', args: [{ viewId: 'view-1', visible: true, overlayActive: false }] })
+    expect(bounds()).toHaveLength(1)
+    expect(calls.filter(call => call.name === 'open')).toHaveLength(1)
+  })
+
+  it('comes back for another page only after main was asked for that page', async () => {
+    const { bridge, calls } = fakeBridge()
+    const view = render(panel(bridge, { navigationRevision: 1 }))
+    await waitFor(() => expect(calls.some(call => call.name === 'setVisibility')).toBe(true))
+    view.rerender(panel(bridge, { navigationRevision: 1, obstructed: true }))
+    const from = calls.length
+
+    view.rerender(panel(bridge, { navigationRevision: 2, routeId: 'shop' }))
+    const shown = () => calls.slice(from).findIndex(call =>
+      call.name === 'setVisibility' && !(call.args[0] as { overlayActive: boolean }).overlayActive)
+    await waitFor(() => expect(shown()).toBeGreaterThan(-1))
+    expect(calls.slice(from).findIndex(call => call.name === 'open')).toBeLessThan(shown())
+    expect(calls.slice(from).some(call => call.name === 'open')).toBe(true)
+  })
+})

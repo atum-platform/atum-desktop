@@ -10,7 +10,7 @@ import type { MatrixAppMenu, MatrixSnapshot } from '../../../shared/matrix'
 import type { MatrixAppConnection, MatrixAppDisconnectResult, MatrixAppNotSent } from '../../../shared/matrix-apps'
 
 import { resetDisconnectMemoryForTests } from './account-state'
-import { AppBotPanel } from './panel'
+import { AppPanelHost } from './panel-host.test-support'
 
 // One app this client has never heard of: everything below comes from its declarations and reads.
 const app: AppDescriptor = {
@@ -88,7 +88,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(windo
 
 const frame = (descriptor: AppDescriptor = app, snapshot: MatrixSnapshot = baseSnapshot, botApiRoom = false, hidden = false) => (
   <I18nProvider configClient={null} initialLocale="en">
-    <AppBotPanel app={descriptor} botApiRoom={botApiRoom} hidden={hidden} onBackToChat={() => {}}
+    <AppPanelHost app={descriptor} botApiRoom={botApiRoom} hidden={hidden} onBackToChat={() => {}}
       snapshot={{ ...snapshot, apps: { ...snapshot.apps!, apps: [descriptor] } }} />
   </I18nProvider>
 )

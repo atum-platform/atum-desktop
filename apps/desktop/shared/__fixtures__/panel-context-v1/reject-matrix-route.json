@@ -1,0 +1,16 @@
+{
+  "msgtype": "m.text",
+  "body": "Tóm tắt giúp mình nhé",
+  "io.atum.app_bot.panel_context": {
+    "v": 1,
+    "app_id": "00000000-0000-4000-8000-000000000003",
+    "surface": "panel",
+    "route_id": "Reports",
+    "path": "/bao-cao/3f2b6c1e-7a54-4d0e-9a51-0c2f6d1b8e77",
+    "entity": {
+      "kind": "report",
+      "id": "3f2b6c1e-7a54-4d0e-9a51-0c2f6d1b8e77",
+      "label": "Báo cáo tuần 51"
+    }
+  }
+}
