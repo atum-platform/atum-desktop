@@ -148,22 +148,17 @@ export {
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {
-  formatUsageMultiplier,
   gaugeScope,
   gaugeTitle,
-  isPlanFree,
+  hasTopTier,
   PAYMENT_PAUSE_REASON,
   planBlocks,
   planLimit,
-  providerUsageBasis,
   sectionAt,
   splitRecommended,
-  type UsageBasis,
-  usageBasis,
-  type UsageChip,
-  usageChip,
-  type UsageTone,
-  usageTone
+  type UsageLevel,
+  usageLevel,
+  usageTag
 } from './plan-usage'
 export {
   DEFAULT_REASONING_EFFORT,
