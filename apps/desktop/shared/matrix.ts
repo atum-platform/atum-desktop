@@ -66,6 +66,7 @@ import type { MatrixCloudAccessReason } from './matrix-cloud-access'
 import type { MatrixCompanyAvatarPhoto, MatrixCompanyBridge } from './matrix-company'
 import type { MatrixCompanyActivityItem } from './matrix-company-activity'
 import type { MatrixCompanyAISdkCommand } from './matrix-company-ai-sdk'
+import type { MatrixCompanyBaseMacBridge } from './matrix-company-base-mac'
 import type { MatrixCompanyBotProfileBridge } from './matrix-company-bot-profile'
 import type { MatrixCompanyChannelRoomCommand } from './matrix-company-channel-room'
 import type { MatrixCompanyFileSdkCommand } from './matrix-company-files'
@@ -2464,6 +2465,8 @@ export interface MatrixUiBridge {
   companyPeopleRoles?: MatrixCompanyPeopleRolesBridge
   /** Canonical owner-managed company bot profile (`atum.company-bot-profile/1`). */
   companyBotProfile?: MatrixCompanyBotProfileBridge
+  /** REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S3: Company Base Mac (`atum.company-base-mac/1`). */
+  companyBaseMac?: MatrixCompanyBaseMacBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
   /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): per-chat memory pause control and §9.2 send authority. */
