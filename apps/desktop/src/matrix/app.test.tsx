@@ -7398,7 +7398,13 @@ describe('isolated Matrix composition', () => {
       // answers, and with no offer read the chip says the neutral "Atum", never a guess (r2 P2).
       fireEvent.click(await screen.findByRole('button', { name: macRole === 'answering' ? 'Model: GPT-6 Luna' : 'Model: Atum' }))
       const card = await screen.findByRole('dialog', { name: 'Model' })
-      expect(within(card).getByRole('button', { name: CONNECTIONS })).toBeTruthy()
+      expect(within(card).getByRole('button', { name: 'Connections…' })).toBeTruthy()
+
+      // With no model to list, the pane says so and offers Connections too (never a blank pane).
+      if (macRole === 'answering') {
+        expect(within(card).getByText('Couldn’t load Atum models')).toBeTruthy()
+        expect(within(card).getByRole('button', { name: 'Open Connections' })).toBeTruthy()
+      }
     }
   )
 

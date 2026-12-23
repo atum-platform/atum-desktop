@@ -9,6 +9,8 @@ import type { MatrixRoom } from '../../../shared/matrix'
 import type { MatrixWorkBridge, MatrixWorkPlanConsent } from '../../../shared/matrix-work'
 import { MatrixModelPicker, type MatrixModelPickerRelay } from '../model-picker'
 
+import { PROVIDER_TAB_STATES, ProviderTabPicker, type ProviderTabState } from './provider-tabs-gallery'
+
 /**
  * Relay R1 (lane U1) outside the chat, on fixture data (dev only): `?view=relay&relay=<state>`. The picker's plan rows and chip,
  * the Work page's shared-context line, the plan's usage in Settings and the consent sheet when the plan answers chats.
@@ -136,6 +138,13 @@ function RelayPicker({ state }: { state: keyof typeof PICKER_VIEWS }) {
 
 export function PlaygroundRelay() {
   const value = new URLSearchParams(location.search).get('relay') ?? ''
+
+  return (PROVIDER_TAB_STATES as readonly string[]).includes(value)
+    ? <ProviderTabPicker state={value as ProviderTabState} />
+    : <RelayGallery value={value} />
+}
+
+function RelayGallery({ value }: { value: string }) {
   const state: GalleryState = (PLAYGROUND_RELAY_GALLERY as readonly string[]).includes(value) ? (value as GalleryState) : 'picker-selectable'
 
   useEffect(() => {

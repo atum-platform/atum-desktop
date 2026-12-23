@@ -29,9 +29,9 @@ export function AccountPlanMark({ plan, size = 'md' }: { plan: AccountPlan; size
 }
 
 /**
- * The one connect sheet (Work UI spec §3.1, owner Q1). Every Connect opens it. Ask: the plan's mark, "Connect {Plan}", one line, and
- * the one account-level sentence that is the consent (no checkbox). Continue shows Work on T3's own sign-in screen for the plan; the
- * Work title band then says "Finish signing in…" and "… is connected". On a device without Work it says where to connect instead.
+ * The one connect sheet (Work UI spec §3.1, owner Q1). Every Connect opens it. Ask: the plan's mark, "Connect {Plan}"
+ * ("Sign in again with {Plan}" when its sign-in expired), one line, and the one account-level sentence that is the consent (no
+ * checkbox). Continue shows Work on T3's own sign-in screen for the plan; the Work title band then says "Finish signing in…" and "… is connected". On a device without Work it says where to connect instead.
  *
  * Once and done (REQ-WORK-CONSENT-UX-01): when the account's AI plans are already allowed (a confirmed `on` record) and this plan is
  * not paused, there is nothing to ask, so the sheet never shows: a 2nd or 3rd plan goes straight to its sign-in, and that sign-in never
@@ -98,7 +98,9 @@ export function AccountConnectSheet({
           <span className="mb-(--ak-s2)">
             <AccountPlanMark plan={request.plan} />
           </span>
-          <DialogTitle className="ak-state-title">{words.title(request.plan)}</DialogTitle>
+          <DialogTitle className="ak-state-title">
+            {request.reconnect ? words.reconnectTitle(request.plan) : words.title(request.plan)}
+          </DialogTitle>
           <DialogDescription className="ak-state-body">
             {here ? `${words.line(request.plan)} ${words.consent}` : words.needsMac}
           </DialogDescription>
@@ -172,23 +174,5 @@ export function AccountConnectProgress() {
         </button>
       )}
     </span>
-  )
-}
-
-/** The picker's list for a plan with nothing to pick yet: the plan's mark, one line, one Connect (Work UI spec §2.1). */
-export function AccountPlanConnectState({ plan, onConnect }: { plan: AccountPlan; onConnect: () => void }) {
-  const { locale } = useI18n()
-  const copy = connectionsCopy(locale)
-
-  return (
-    <div className="ak-state justify-center py-(--ak-s8)" data-atum-picker-connect={plan}>
-      <span className="mb-(--ak-s2)">
-        <AccountPlanMark plan={plan} />
-      </span>
-      <div className="ak-state-body">{copy.picker.use(plan)}</div>
-      <button className="ak-btn ak-btn--sm" data-atum-picker-connect-action onClick={onConnect} type="button">
-        {copy.connect}
-      </button>
-    </div>
   )
 }

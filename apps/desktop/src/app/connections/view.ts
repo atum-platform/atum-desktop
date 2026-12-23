@@ -142,20 +142,25 @@ export function homeHubName(id: string): string {
 
 /**
  * The picker's rule for one plan in a cloud assistant's list (relay plan §3.1, coordinator 11-23):
- * - not connected anywhere: no rows, the rail mark is hollow, the list is one Connect state;
+ * - not connected anywhere (`connect`): no rows, the rail mark is hollow, the list is one sign-in state;
+ * - connected before, its sign-in expired (`reconnect`): the same, but it asks to sign in again;
  * - connected (fresh or last seen) and the relay carries this plan: ChatGPT's rows follow the relay's own view (`relay`);
  * - connected, but the relay does not carry this plan yet: its models are listed greyed with one line (`in_work`).
  * An asleep or offline Mac never greys a plan: that turn answers on Atum's everyday model before dispatch.
  */
 export type AccountPickerPlan =
-  | { plan: AccountPlan; kind: 'connect' }
+  | { plan: AccountPlan; kind: 'connect' | 'reconnect' }
   | { plan: AccountPlan; kind: 'relay'; models: AccountPlanRow['models'] }
   | { plan: AccountPlan; kind: 'in_work'; models: AccountPlanRow['models'] }
 
 export function accountPickerPlans(view: AccountConnectionsView | null | undefined): AccountPickerPlan[] {
   return accountPlanRows(view).map(row => {
-    if (row.state === 'not_connected' || row.state === 'needs_attention') {
+    if (row.state === 'not_connected') {
       return { plan: row.plan, kind: 'connect' }
+    }
+
+    if (row.state === 'needs_attention') {
+      return { plan: row.plan, kind: 'reconnect' }
     }
 
     return WORK_RELAY_PLANS.includes(row.plan as never)

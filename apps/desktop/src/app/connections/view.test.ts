@@ -65,6 +65,18 @@ describe('the picker rule (relay plan §3.1)', () => {
     ])
   })
 
+  it('tells a plan whose sign-in expired apart from one never connected', () => {
+    const expired: AccountConnectionsView = {
+      ...ACCOUNT_CONNECTIONS_FIXTURE,
+      connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.map(each =>
+        each.id === 'claude' ? { ...each, status: 'needs_attention' as const } : each
+      )
+    }
+
+    expect(accountPickerPlans(expired)).toContainEqual({ plan: 'claude', kind: 'reconnect' })
+    expect(accountPickerPlans(expired)).toContainEqual({ plan: 'antigravity', kind: 'connect' })
+  })
+
   it('never greys a plan because its Mac is asleep: a last-seen plan keeps its models', () => {
     const claude = accountPickerPlans(ACCOUNT_CONNECTIONS_FIXTURE).find(pick => pick.plan === 'claude')
 

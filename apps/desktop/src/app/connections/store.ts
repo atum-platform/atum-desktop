@@ -66,6 +66,8 @@ export const $accountConnections = atom<AccountConnectionsView | null | undefine
 export interface AccountConnectRequest {
   plan: AccountPlan
   mode?: 'connect' | 'allow'
+  /** The plan was connected before and its sign-in expired: the sheet says "Sign in again with {Plan}". The steps are the same. */
+  reconnect?: true
   /**
    * True when signing in should NOT grant or modify account-level Work consent (e.g., an already-on
    * skipped sheet or an undisclosed onboarding plan row).
@@ -147,11 +149,12 @@ export function accountConnectOrigin(pane: MatrixSettingsPane | null): WorkSetti
 export function openAccountConnect(
   plan: AccountPlan,
   mode: AccountConnectRequest['mode'] = 'connect',
-  options?: { skipConsentGrant?: boolean; origin?: WorkSettingsOrigin }
+  options?: { skipConsentGrant?: boolean; reconnect?: boolean; origin?: WorkSettingsOrigin }
 ): void {
   $accountConnect.set({
     plan,
     mode,
+    ...(options?.reconnect ? { reconnect: true } : {}),
     ...(options?.skipConsentGrant ? { skipConsentGrant: true } : {}),
     ...(options?.origin ? { origin: options.origin } : {})
   })

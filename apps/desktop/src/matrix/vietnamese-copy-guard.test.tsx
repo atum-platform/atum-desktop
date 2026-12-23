@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi as mock } from 'vitest'
 
+import { CONNECTIONS_COPY } from '@/app/connections/copy'
 import { WORK_CONSENT_COPY } from '@/app/connections/work-consent-copy'
 import { I18nProvider } from '@/i18n'
 import { vi } from '@/i18n/vi'
@@ -19,6 +20,7 @@ import { matrixAppCopy } from './app-copy'
 import { botCommsCopy } from './bot-comms-copy'
 import { invitePrivacyCopy, InvitePrivacySetting } from './invite-privacy-settings'
 import { mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
+import { MODEL_PICKER_COPY } from './model-picker-copy'
 import { petCopy } from './pet-copy'
 import { scenarioSnapshot } from './playground/fixtures'
 import { richContentCopy } from './rich-content-copy'
@@ -166,6 +168,8 @@ describe('the Vietnamese words', () => {
       botComms: botCommsCopy('vi'),
       invitePrivacy: invitePrivacyCopy.vi,
       workConsent: WORK_CONSENT_COPY.vi,
+      modelPicker: MODEL_PICKER_COPY.vi,
+      connections: CONNECTIONS_COPY.vi,
       googleBoundary: MATRIX_GOOGLE_BOUNDARY_COPY.vi,
       attestation: matrixAttestationCopy('vi'),
       attestationClaude: matrixAttestationCopy('vi', 'claude'),
