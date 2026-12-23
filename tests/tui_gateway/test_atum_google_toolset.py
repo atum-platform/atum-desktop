@@ -21,14 +21,14 @@ def test_google_folds_in_only_with_the_atum_launch_environment(monkeypatch):
 
 
 def test_the_google_toolset_resolves_to_the_atum_google_tool():
-    import toolsets
+    from tools import toolsets
 
     assert toolsets.validate_toolset("atum_google")
     assert "atum_google" in toolsets.resolve_toolset("atum_google")
 
 
 def test_first_learning_resolves_only_approved_reads_and_memory():
-    import toolsets
+    from tools import toolsets
 
     assert toolsets.validate_toolset("atum_first_learning")
     assert set(toolsets.resolve_toolset("atum_first_learning")) == {

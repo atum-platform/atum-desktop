@@ -103,7 +103,7 @@ def test_recover_payload_without_session_id_uses_resolver_and_deletes_file(
     monkeypatch.setattr("gateway.shutdown_flush._get_flush_dir", lambda: flush_dir)
     ts = int(time.time())
     payload = {
-        "session_key": "agent:main:whatsapp:dm:15551234567",
+        "session_key": "agent:main:whatsapp:dm:12025550133",
         "reason": "shutdown",
         "ts": ts,
         "data": {"text": "lost message"},
@@ -117,7 +117,7 @@ def test_recover_payload_without_session_id_uses_resolver_and_deletes_file(
     count = recover_pending_to_db(mock_store, session_resolver=resolver)
 
     assert count == 1
-    resolver.assert_called_once_with("agent:main:whatsapp:dm:15551234567", not_after=ts)
+    resolver.assert_called_once_with("agent:main:whatsapp:dm:12025550133", not_after=ts)
     routed_store.messages.append.assert_called_once_with(
         "sid-resolved", NewMessage(role="user", content="lost message", timestamp=ts)
     )
@@ -253,7 +253,7 @@ def _overflow_event(text: str, session_id: str = "20260901_120000_fifo"):
     event.text = text
     event.session_id = session_id
     event.platform = "telegram"
-    event.sender_id = "1572286605"
+    event.sender_id = "9992625274"
     event.sender_name = "tester"
     event.reply_to = None
     event.media = None

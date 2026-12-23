@@ -54,7 +54,7 @@ def _rig(tmp_path, monkeypatch, *, extra: dict, create_fails: bool = False):
     db = storage_handle(tmp_path)
     _seed_two_topic_bindings(db)  # topic mode on; topic "222" is the most recently bound
     # The stub session store names every topic-lane session "sess-topic"; the binding FK needs its row.
-    seed_session(db, "sess-topic", "telegram", user_id="208214988")
+    seed_session(db, "sess-topic", "telegram", user_id="940856520")
     runner = _make_runner(session_db=db)
     runner.config.platforms[Platform.TELEGRAM].extra.update(extra)
     runs: list[dict] = []
@@ -124,7 +124,7 @@ async def test_opt_in_root_dm_opens_new_topic_and_reply_lands_there(tmp_path, mo
     event = await _deliver_root_dm(adapter)
 
     adapter._bot.create_forum_topic.assert_awaited_once()
-    assert adapter._bot.create_forum_topic.await_args.kwargs["chat_id"] == 208214988
+    assert adapter._bot.create_forum_topic.await_args.kwargs["chat_id"] == 940856520
     assert event.source.thread_id == str(NEW_TOPIC_ID)
     assert len(runs) == 1, "the root-DM message must run as a turn, not get the lobby reminder"
     (reply,) = _reply_calls(adapter)
@@ -132,8 +132,8 @@ async def test_opt_in_root_dm_opens_new_topic_and_reply_lands_there(tmp_path, mo
     # The root-DM message lives outside the new topic: it can't be the reply anchor there.
     assert reply.kwargs.get("reply_to_message_id") is None
     # The new topic is a bound session lane, so the next message inside it continues this session.
-    binding = db.routing.get_topic_binding(chat_id="208214988", thread_id=str(NEW_TOPIC_ID))
-    assert binding is not None and binding.user_id == "208214988"
+    binding = db.routing.get_topic_binding(chat_id="940856520", thread_id=str(NEW_TOPIC_ID))
+    assert binding is not None and binding.user_id == "940856520"
     db.close()
 
 
@@ -185,9 +185,9 @@ async def test_receiving_secondary_bot_controls_opt_in(tmp_path, monkeypatch, la
     second.gateway_runner = runner
     second.set_owner_profile("probe-secondary")
     runner._profile_adapters = {"probe-secondary": {Platform.TELEGRAM: second}}
-    db.routing.enable_topic_mode(chat_id="208214988", user_id="208214988", profile_name="probe-secondary")
-    seed_session(db, "secondary-old", "telegram", user_id="208214988", profile_name="probe-secondary")
-    db.routing.bind_topic(chat_id="208214988", thread_id="333", user_id="208214988",
+    db.routing.enable_topic_mode(chat_id="940856520", user_id="940856520", profile_name="probe-secondary")
+    seed_session(db, "secondary-old", "telegram", user_id="940856520", profile_name="probe-secondary")
+    db.routing.bind_topic(chat_id="940856520", thread_id="333", user_id="940856520",
                           profile_name="probe-secondary", session_key="secondary-old-route",
                           session_id="secondary-old")
     done = asyncio.Event()
@@ -197,7 +197,7 @@ async def test_receiving_secondary_bot_controls_opt_in(tmp_path, monkeypatch, la
 
     runner._wire_adapter_handlers(second, message_handler=capture, authorization_check=lambda *_a, **_k: True,
                                   platform_event_handler=AsyncMock())
-    source = second.build_source(chat_id="208214988", user_id="208214988", chat_type="dm", message_id="4242")
+    source = second.build_source(chat_id="940856520", user_id="940856520", chat_type="dm", message_id="4242")
     event = MessageEvent(text="root prompt", source=source, message_id="4242")
     second._text_batch_delay_seconds = second._text_batch_split_delay_seconds = 0
     second._enqueue_text_event(event)
@@ -277,10 +277,10 @@ async def test_transferred_root_dm_takes_the_topics_prompt_inputs(tmp_path, monk
     channel prompt and skill, not the root chat's (the same inputs a message inside the topic gets)."""
     target = "222" if create_fails else str(NEW_TOPIC_ID)
     extra = {"dm_topic_auto_transfer": True,
-             "channel_prompts": {"208214988": "root prompt", target: "topic prompt"}}
+             "channel_prompts": {"940856520": "root prompt", target: "topic prompt"}}
     _runner, adapter, db, _runs = _rig(tmp_path, monkeypatch, extra=extra, create_fails=create_fails)
-    adapter._dm_topics["208214988:Research"] = int(target)
-    adapter._dm_topics_config = [{"chat_id": 208214988, "topics": [{"name": "Research", "skill": "arxiv"}]}]
+    adapter._dm_topics["940856520:Research"] = int(target)
+    adapter._dm_topics_config = [{"chat_id": 940856520, "topics": [{"name": "Research", "skill": "arxiv"}]}]
 
     event = await _deliver_root_dm(adapter)
 

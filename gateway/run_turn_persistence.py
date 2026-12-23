@@ -14,6 +14,26 @@ import time
 from agent.i18n import t
 from agent.turn_failure_copy import failed_turn_notice
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE
+
+
+def _failed_turn_boundary(turn_messages, *, atum: bool = False, effects_unknown: bool = False) -> dict[str, str]:
+    """Build a display row while keeping the provider's replay bytes stable."""
+    import agent.turn_failure_copy as _tfc
+    fn = getattr(_tfc, "failed_turn_boundary", None)
+    if callable(fn):
+        return fn(turn_messages, atum=atum, effects_unknown=effects_unknown)
+    notice = PARTIAL_FAILED_TURN_NOTICE if effects_unknown else failed_turn_notice(turn_messages)
+    boundary = {"role": "assistant", "content": notice, "display_kind": FAILED_TURN_DISPLAY_KIND}
+    if atum:
+        boundary["api_content"] = notice
+        if notice == PARTIAL_FAILED_TURN_NOTICE:
+            boundary["content"] = (
+                "I stopped partway, so some of it may already be done. "
+                "Ask me to carry on and I'll check what's finished first."
+            )
+        else:
+            boundary["content"] = "I couldn't finish that. Send it again and I'll try once more."
+    return boundary
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
@@ -133,9 +153,9 @@ class GatewayTurnPersistenceMixin:
         # the exchange in silence, and the visible fallback would be runtime text it answers (#137027).
         if not automatic_notices_allowed(_silence_source):
             _silence_reply_expected = False
-        if _intentional_silence and not self._silence_allowed_for_source(
-            _silence_source, _silence_kind, _silence_reply_expected, agent_result,
-        ):
+        if (_intentional_silence and not agent_result.get("wallet_empty")
+                and not self._silence_allowed_for_source(
+                    _silence_source, _silence_kind, _silence_reply_expected, agent_result)):
             logger.warning(
                 "silence marker rejected on a user turn: platform=%s chat=%s",
                 _platform_name, source.chat_id or "unknown",
@@ -184,7 +204,7 @@ class GatewayTurnPersistenceMixin:
             if _intentional_silence and not local_silent:
                 response = ''  # a failed marker-only turn needs the ordinary failure explanation
             _intentional_silence = local_silent
-        if not _intentional_silence:
+        if not _intentional_silence and not agent_result.get("provider_recovery_status"):
             response = strip_trailing_silence_marker(response)
             # A bot peer gets the model's own words only: the runtime's retry hints and "not
             # processed" lines are new inbound messages for its turn loop (#137027).
@@ -356,18 +376,30 @@ class GatewayTurnPersistenceMixin:
         response = str(response or "").strip()
         return f"{response}\n\n{notice}" if response else notice
 
-    def _hmwa_failed_turn_notice(self, agent_result):
+    def _hmwa_failed_turn_boundary(self, source, session_key, agent_result=None):
         """Choose retry guidance without assuming completed tool effects can be repeated safely."""
         from gateway.media_repair import _current_turn_messages
-        # Compaction resets the persistence offset to zero to rewrite history, not to
-        # attribute retained tool calls to this turn. Prefer the agent's result anchor.
-        messages = agent_result.get("messages") or []
-        start = agent_result.get("current_turn_user_idx")
-        if type(start) is int and 0 <= start < len(messages) and messages[start].get("role") == "user":
-            return failed_turn_notice(messages[start:])
-        return failed_turn_notice(_current_turn_messages(messages, agent_result.get("history_offset", 0)))
+        from hermes_cli.config import cfg_get, load_config_readonly
 
-    async def _hmwa_close_failed_turn(self, session_id, notice):
+        turn_messages = ()
+        if agent_result is not None:
+            # Compaction resets the persistence offset to zero to rewrite history, not to
+            # attribute retained tool calls to this turn. Prefer the agent's result anchor.
+            messages = agent_result.get("messages") or []
+            start = agent_result.get("current_turn_user_idx")
+            if type(start) is int and 0 <= start < len(messages) and messages[start].get("role") == "user":
+                turn_messages = messages[start:]
+            else:
+                turn_messages = _current_turn_messages(messages, agent_result.get("history_offset", 0))
+        state = self._peek_session_state(session_key)
+        atum = getattr(state.turn.agent, "_atum_instructions", None) if state else None
+        if not isinstance(atum, bool):
+            # Workers and pre-agent exceptions may have no local AIAgent. Use the runtime profile.
+            with suppress(Exception), self._profile_scope_for_source(source):
+                atum = cfg_get(load_config_readonly(), "agent", "atum_instructions")
+        return _failed_turn_boundary(turn_messages, atum=atum is True, effects_unknown=agent_result is None)
+
+    async def _hmwa_close_failed_turn(self, session_id, boundary):
         """Append the gateway-owned assistant boundary iff the durable tail is open (a user row, or the
         tool row of a call that ran before the failure).
 
@@ -377,9 +409,7 @@ class GatewayTurnPersistenceMixin:
         second assistant row."""
         if await self.async_session_store.transcript_tail_role(session_id) not in OPEN_TURN_TAIL_ROLES:
             return
-        await self.async_session_store.append_to_transcript(session_id, {
-            "role": "assistant", "content": notice, "timestamp": time.time(), "display_kind": FAILED_TURN_DISPLAY_KIND,
-        })
+        await self.async_session_store.append_to_transcript(session_id, {**boundary, "timestamp": time.time()})
 
     def _hmwa_classify_turn_failure(self, agent_result, history, session_entry):
         """Classify a finished turn for transcript persistence. Returns
@@ -664,7 +694,8 @@ class GatewayTurnPersistenceMixin:
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
-                await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result))
+                boundary = self._hmwa_failed_turn_boundary(source, session_key, agent_result)
+                await self._hmwa_close_failed_turn(sid, boundary)
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.
@@ -827,6 +858,14 @@ class GatewayTurnPersistenceMixin:
     ):
         """Final delivery decisions: intentional silence, voice reply, streamed-turn media/footer.
         Returns the text for the adapter to send, or ``None`` when already delivered."""
+        if agent_result.get("provider_recovery_status"):
+            # Keep only the model's partial, with the receipt delivering status separately.
+            if diagnostic_wake_muted(event) or agent_result.get("already_sent"):
+                return None
+            return agent_result.get("final_response") or None
+        if agent_result.get('wallet_empty') is True:
+            # The trusted 0462 host notice outbox owns this refusal's only DM.
+            return None
         if diagnostic_wake_muted(event):
             return None
         # Intentional silence is a delivery decision: the [SILENT] turn stays persisted (alternation).
@@ -923,6 +962,7 @@ class GatewayTurnPersistenceMixin:
         if is_content_policy_exception(e, prepared.history, last_prompt_tokens):
             return await self._hmwa_content_policy_error_reply(e, event, source, session_entry, session_key, prepared)
         # Replay can coalesce inputs; only this input's durable marker establishes ownership.
+        boundary = self._hmwa_failed_turn_boundary(source, session_key)
         try:
             if prepared.message_text is not None and session_entry is not None:
                 _owned = await self.async_session_store.has_input_owner(
@@ -933,7 +973,7 @@ class GatewayTurnPersistenceMixin:
                         session_entry.session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()),
                     )
                 # Tool effects are unknown after an exception.
-                await self._hmwa_close_failed_turn(session_entry.session_id, PARTIAL_FAILED_TURN_NOTICE)
+                await self._hmwa_close_failed_turn(session_entry.session_id, boundary)
         except Exception:
             logger.debug("Failed to persist inbound user message after agent exception", exc_info=True)
         # Never expose raw exception types/messages to end users (info-leakage risk).
@@ -974,7 +1014,7 @@ class GatewayTurnPersistenceMixin:
         # real cause, so its details line is not the chat apology with the log pointer cut off.
         local_error = f"{error_type_name(e)}: {e}"[:500] if source.platform == Platform.LOCAL else None
         return record_unexecuted_failure(self._hmwa_add_failed_turn_notice(
-            t("gateway.errors.generic_failed_with_hint", hint=status_hint), PARTIAL_FAILED_TURN_NOTICE,
+            t("gateway.errors.generic_failed_with_hint", hint=status_hint), boundary["content"],
         ), error=local_error)
 
     async def _hmwa_content_policy_error_reply(self, e, event, source, session_entry, session_key, prepared):

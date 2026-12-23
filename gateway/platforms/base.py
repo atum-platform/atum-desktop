@@ -1,6 +1,7 @@
 """Base platform adapter interface; every platform adapter inherits from BasePlatformAdapter."""
 
 import asyncio
+import sqlite3
 import contextlib
 import inspect
 import ipaddress
@@ -1797,6 +1798,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     # answer, and an acknowledgement would silently abandon the task (#57056). Read generically via
     # ``getattr(adapter, "interactive_resume", True)`` — no per-platform branching at the call site.
     interactive_resume: bool = True
+    # Opt into per-turn crash classification using the canonical tool/result rows.
     # Port-binding adapter that answers ``/p/<profile>/...`` for every served profile on the default
     # listener under ``gateway.multiplex_profiles``. Declared per adapter (not in a central list) so
     # ``hermes gateway migrate`` can tell "URL changes" from "this profile would be skipped" as new
@@ -4114,13 +4116,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             # Only the policy reads bind the routed profile; the send stays in the launch scope
             # as before, so delivery bookkeeping keeps landing where boot-time recovery reads it.
             with self._media_delivery_scope(event.source):
-                content = None if diagnostic_wake_muted(event) else self.warning_text(
-                    t("gateway.errors.generic_failed"),  # raw exception text can carry credentials (logged above)
-                    t("gateway.notify.turn_error"),
-                    logical_platform=event.source.platform, chat_id=event.source.chat_id, metadata=_thread_metadata)
+                # The traceback stays in the log. Never prescribe a destructive session reset
+                # or expose internal exception details in a last-resort owner notice.
+                content = None if diagnostic_wake_muted(event) else t("gateway.notify.turn_error")
             if content is None or not sender_may_see_activity(self, event):  # a failure before admission
                 return _thread_metadata  # never answers a sender the gate would drop
-            await self.send(chat_id=event.source.chat_id, content=content, metadata=_thread_metadata)
+            await self.send(chat_id=event.source.chat_id, content=content,
+                            reply_to=_reply_anchor_for_event(event), metadata=_thread_metadata)
         except Exception as notify_err:
             logger.error(
                 "[%s] Failed to send error notification to user: %s", self.name, notify_err, exc_info=True)

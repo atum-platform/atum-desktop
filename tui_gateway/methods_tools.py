@@ -229,7 +229,18 @@ def _session_toolsets(session) -> tuple:
     if agent is not None:
         return getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None)
     with _session_profile_runtime_scope(session or {}):
-        return _load_enabled_toolsets(_resolve_agent_platform(_session_source(session))), _load_disabled_toolsets()
+        if (session or {}).get("reply_only"):
+            return [], []
+        learning = (session or {}).get("first_learning") or _load_cfg().get("atum_first_learning") is True
+        if learning:
+            from tui_gateway.desktop_ui_bridge import wire
+            wire()  # pre-submit catalog reads must see the bridge that agent construction will bind
+            return ["atum_first_learning"], _load_disabled_toolsets()
+        enabled = _load_enabled_toolsets(_resolve_agent_platform(_session_source(session)))
+        disabled = _load_disabled_toolsets()
+        if (session or {}).get("shared_room"):
+            disabled = sorted(set(disabled or []) | set(SHARED_ROOM_DISABLED_TOOLSETS))
+        return enabled, disabled
 
 
 def _toolset_rows(params: dict, *, with_tools: bool) -> list[dict]:
@@ -324,6 +335,14 @@ def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
             with _session_profile_runtime_scope(sess):
                 enabled = carry_onboarding_toolset(_load_enabled_toolsets(getattr(agent, "platform", None)), agent)
                 disabled = _load_disabled_toolsets()
+                if sess.get("reply_only"):
+                    enabled = []
+                elif sess.get("first_learning"):
+                    enabled = ["atum_first_learning"]
+                if sess.get("shared_room"):
+                    disabled = sorted(set(disabled or []) | set(SHARED_ROOM_DISABLED_TOOLSETS))
+                if os.environ.get("ATUM_PET_INTENTS") == "reply" and not sess.get("pet_surface"):
+                    disabled = sorted(set(disabled or []) | {"pet"})
                 refresh(agent, enabled_override=enabled, disabled_override=disabled,
                         quiet_mode=True, preserve_prefix=preserve_prefix)
         except Exception as _exc:
@@ -1180,12 +1199,23 @@ def _(rid, params: dict, session) -> dict:
         return _err(rid, 4009, busy_message("rollback restore", bool(session.get("_manual_compress_active"))))
 
     def go(mgr, cwd):
+        if not mgr.enabled:
+            return {"success": False, "code": "checkpoints_disabled", "error": "Checkpoints are disabled for this session"}
         if reason := _container_checkpoint_refusal(session, mgr, cwd):
             return {"success": False, "error": reason}
+        if file_path:
+            from agent.checkpoints.manager import _validate_file_path
+            if problem := _validate_file_path(file_path, cwd):
+                return {"success": False, "code": "path_outside_workspace", "error": problem}
+        try:
+            resolved = _resolve_checkpoint_hash(mgr, cwd, target)
+        except ValueError as exc:
+            return {"success": False, "code": "checkpoint_not_found", "error": str(exc)}
+        if resolved not in {str(row.get("hash") or "") for row in (mgr.list_checkpoints(cwd) or [])}:
+            return {"success": False, "code": "checkpoint_not_found", "error": "Checkpoint does not belong to this workspace"}
         # A whole-tree restore keeps the user's hand-edits unless ``all`` (main's --all), as on the owner.
-        commit = _resolve_checkpoint_hash(mgr, cwd, target)
-        taken = _tools_mod("agent.checkpoints.undo_hint").checkpoint_taken_at(cwd, commit)
-        result = mgr.restore(cwd, commit, file_path=file_path or None,
+        taken = _tools_mod("agent.checkpoints.undo_hint").checkpoint_taken_at(cwd, resolved)
+        result = mgr.restore(cwd, resolved, file_path=file_path or None,
                              safe=not file_path and params.get("all") is not True)
         if result.get("success") and not file_path:
             removed = 0
@@ -1364,7 +1394,8 @@ def _(rid, params: dict) -> dict:
             action="create", name=jid, schedule=params.get("schedule", ""), prompt=params.get("prompt", ""),
             repeat=int(params["repeat"]) if str(params.get("repeat", "")).strip().isdigit() else None,
             continuity=is_truthy_value(params.get("continuity")) if params.get("continuity") is not None else None,
-            deliver=_str_arg(params, "deliver") or None)
+            deliver=(params.get("deliver") or None) if isinstance(params.get("deliver"), str) else None,
+            model=(params.get("model") or None) if isinstance(params.get("model"), str) else None)
         return _ok(rid, json.loads(raw))
     if action in {"remove", "pause", "resume"}:
         return _ok(rid, json.loads(cronjob(action=action, job_id=jid)))

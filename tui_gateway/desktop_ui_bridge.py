@@ -310,11 +310,12 @@ def wire() -> None:
         from tools import desktop_ui
 
         desktop_ui.set_emitter(_desktop_ui_emit)
-        desktop_ui.set_requester(_desktop_ui_request)
+        if callable(set_req := getattr(desktop_ui, "set_requester", None)):
+            set_req(_desktop_ui_request)
         _wired = True
         from tools.registry import invalidate_check_fn_cache
 
         invalidate_check_fn_cache()
-        from model_tools import _clear_tool_defs_cache
+        from tools.schemas import _clear_tool_defs_cache
 
         _clear_tool_defs_cache()

@@ -6,7 +6,9 @@ import sys
 import threading
 from types import SimpleNamespace
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends import local as _local_backend
+
+LocalEnvironment = _local_backend.LocalEnvironment
 
 
 def test_turn_binds_current_agent_identity_in_reused_terminal(tmp_path, monkeypatch):

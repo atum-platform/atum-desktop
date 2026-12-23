@@ -29,7 +29,7 @@ def vietnamese(monkeypatch):
 ])
 def test_busy_reply_routes_nfd_whole_message(monkeypatch, reply, verb, args):
     runner = GatewayBusySessionMixin()
-    monkeypatch.setattr("tools.approval.has_blocking_approval", lambda _: True)
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: True)
     runner._handle_approve_command = AsyncMock(return_value=None)
     runner._handle_deny_command = AsyncMock(return_value=None)
     runner._delivery_adapter_for = lambda _: None
@@ -43,7 +43,7 @@ def test_busy_reply_routes_nfd_whole_message(monkeypatch, reply, verb, args):
 
 def test_busy_sentence_does_not_act(monkeypatch):
     runner = GatewayBusySessionMixin()
-    monkeypatch.setattr("tools.approval.has_blocking_approval", lambda _: True)
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: True)
     event = MessageEvent(text=unicodedata.normalize("NFD", "tôi không đồng ý"))
     assert not asyncio.run(runner._route_plaintext_approval_while_busy(event, "session"))
     assert event.text == unicodedata.normalize("NFD", "tôi không đồng ý")
@@ -59,7 +59,7 @@ def test_slash_confirm_nfd_reply(monkeypatch, reply, choice):
     from tools import slash_confirm
 
     monkeypatch.setattr(slash_confirm, "get_pending", lambda _: {"confirm_id": "id"})
-    monkeypatch.setattr("tools.approval.has_blocking_approval", lambda _: False)
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: False)
     resolve = AsyncMock(return_value="resolved")
     monkeypatch.setattr(slash_confirm, "resolve", resolve)
     monkeypatch.setattr(slash_confirm, "clear_if_stale", lambda _: None)

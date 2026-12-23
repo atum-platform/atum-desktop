@@ -63,7 +63,7 @@ def test_configured_platform_still_enabled_and_only_it_is_imported(tmp_path, cas
         "dotenv": ({"dotenv": "TELEGRAM_BOT_TOKEN=123456:fake-token-abcdef\n"}, "telegram", "telegram"),
         # sms is enabled by TWILIO_* (its manifest requires_env), not an SMS_ prefix.
         "manifest_env": ({"env": {"TWILIO_ACCOUNT_SID": "ACfake", "TWILIO_AUTH_TOKEN": "x",
-                                  "TWILIO_PHONE_NUMBER": "+15550000000"}}, "sms", "sms"),
+                                  "TWILIO_PHONE_NUMBER": "+12025550111"}}, "sms", "sms"),
     }[case]
     result = _load(tmp_path, **kwargs)
     assert want in result["enabled"]

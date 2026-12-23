@@ -69,7 +69,7 @@ def test_storage_permissions_visible_to_separate_healthcheck(tmp_path, monkeypat
 ])
 def test_gofer_is_distinct_from_cross_vm_filesystems(tmp_path, monkeypatch, fstype, release, expected):
     from types import SimpleNamespace
-    import hermes_state_wal as wal
+    import sqlite_support as wal
     monkeypatch.setattr(wal.sys, 'platform', 'linux')
     monkeypatch.setattr(wal.os, 'uname', lambda: SimpleNamespace(release=release))
     mounts = tmp_path / 'mountinfo'

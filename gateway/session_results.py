@@ -72,6 +72,14 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+    if row.get('principal_id') == CRON_PRINCIPAL_ID and 'cron_result' not in result['result']:
+        # Provider-owned recovery still settles the native cron receipt; the scheduler
+        # resumes delivery from this result instead of replaying inference.
+        result['result']['cron_result'] = [
+            outcome == 'completed', '', response or '',
+            None if outcome == 'completed' else outcome,
+        ]
     if value.get('silenced') is True and outcome == 'completed':
         # Preserve the structured receipt and model-facing rows, but never replay the
         # suppressed marker or the prose that a transform replaced.

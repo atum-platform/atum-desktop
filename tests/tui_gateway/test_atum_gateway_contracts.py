@@ -1668,7 +1668,7 @@ class _BareAgent:
 
 
 def test_get_usage_active_subagents_zero(monkeypatch):
-    import tools.async_delegation as ad_mod
+    import agent.subagents.background as ad_mod
     monkeypatch.setattr(ad_mod, "active_count", lambda: 0)
     usage = server._get_usage(_BareAgent())
     assert usage["active_subagents"] == 0

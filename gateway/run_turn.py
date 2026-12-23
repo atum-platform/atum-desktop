@@ -18,7 +18,6 @@ import threading
 import time
 from agent.i18n import t
 from agent.session_activity import format_iteration_progress
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.bot_peer_notices import automatic_notices_allowed
@@ -163,6 +162,17 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return None
 
     async def _handle_message_with_agent(self, event, source, _quick_key: str, run_generation: int):
+        from hermes_cli.turn_admission import admission_turn_id, bind_admission_source
+        import uuid
+
+        token = admission_turn_id.set(str(uuid.uuid4()))
+        try:
+            with bind_admission_source(event):
+                return await self._handle_message_with_agent_admitted(event, source, _quick_key, run_generation)
+        finally:
+            admission_turn_id.reset(token)
+
+    async def _handle_message_with_agent_admitted(self, event, source, _quick_key: str, run_generation: int):
         """Inner handler that runs under the _running_agents sentinel guard."""
         _msg_start_time = time.time()
         _platform_name = source.platform.value if hasattr(source.platform, "value") else str(source.platform)
@@ -204,7 +214,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 reply_expected=event.reply_expected,
                 persist_user_display_metadata={
                     "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
-                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
+                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event),
+                },
                 message_type=event.message_type,
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )
@@ -231,6 +242,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 self._hmwa_discard_stale_result(source, _quick_key, run_generation)
                 return None
 
+            if agent_result.get("turn_exit_reason") == "admission_denied":
+                from gateway.session_results import execution_result, record_unexecuted_failure
+
+                captured = execution_result.get()
+                if captured is not None:
+                    captured["result"] = dict(agent_result, messages=[])
+                return record_unexecuted_failure(agent_result["final_response"])
+
             response, _intentional_silence, agent_messages = await self._hmwa_shape_agent_response(
                 agent_result, source, history, session_entry, session_key,
                 _quick_key, run_generation, _run_start_session_id, _platform_name, _msg_start_time,
@@ -250,7 +269,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
             if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(source):
-                response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
+                boundary = self._hmwa_failed_turn_boundary(source, session_key, agent_result)
+                response = self._hmwa_add_failed_turn_notice(response, boundary["content"])
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
                 agent_result, response, session_entry, session_key, source, event=event,
             )
@@ -1473,7 +1493,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, turn_ctx: TurnContext, adapter: Any, response: Any, result: Any, stream_task: Any,
     ) -> None:
         """Deliver the first response before a queued follow-up runs, unless streaming already did."""
-        if turn_ctx.mute_notification_reply:
+        if turn_ctx.mute_notification_reply or (isinstance(result, dict) and result.get("wallet_empty")):
             return
         session_key = turn_ctx.session_key
         _sc = turn_ctx.stream_consumer_holder[0]

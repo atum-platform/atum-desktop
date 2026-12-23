@@ -128,6 +128,10 @@ _answerable: Callable[[str], bool] = lambda sid: True
 # ``clients(sid)``: the attached client transports that answer server→client requests — the set whose
 # unanimous NOT_SHOWN_CODE decline settles a window-owned request (session_transports.py).
 _clients: Callable[[str], list] = lambda sid: []
+# Session-less background work (desktop cron) addresses the authenticated host
+# rather than a chat window. The server binds a broadcast sink for that one
+# request class; False means no connected host accepted the frame.
+_broadcast: Callable[[dict], bool] = lambda frame: False
 
 # Error code a client answers when none of its windows shows the request's session, and the refusal the
 # tool reports once every attached client said so. Mirrored in apps/desktop server-requests.ts.
@@ -135,17 +139,32 @@ NOT_SHOWN_CODE = 4404
 NOT_SHOWN_MESSAGE = ("No Hermes Desktop window is showing this chat, so its preview, terminal and tour are out "
                      "of reach. Ask the user to open this chat in the Desktop app, then retry.")
 
+# Per-method answer gates (``gate_answers``): who may settle a request of that method, given the request
+# and the transport its response arrived on (None: an in-process relay). Atum's device bridge requires a
+# device answer to come from a client attached to the request's own session.
+_answer_gates: dict[str, Callable[[ServerRequest, Any], bool]] = {}
+
+
+def gate_answers(method: str, accept: Callable[[ServerRequest, Any], bool]) -> None:
+    """Admit a response to a *method* request only when ``accept(request, transport)`` is true; a refused
+    response settles nothing (the request stays open until a real answer, its timeout or a cancel)."""
+    _answer_gates[method] = accept
+
+
 # Client transports that sent ``client.capabilities {server_requests: true}`` (identity set: StdioTransport
 # has __slots__ and cannot be weak-referenced; ws.py forgets a peer on disconnect).
 _answering_clients: set = set()
 
 
 def bind_sinks(write_json: Callable[[dict], Any], emit: Callable[[str, str, dict], Any],
-               answerable: Callable[[str], bool], clients: Callable[[str], list] | None = None) -> None:
-    global _write, _emit, _answerable, _clients
+               answerable: Callable[[str], bool], clients: Callable[[str], list] | None = None,
+               broadcast: Callable[[dict], bool] | None = None) -> None:
+    global _write, _emit, _answerable, _clients, _broadcast
     _write, _emit, _answerable = write_json, emit, answerable
     if clients is not None:
         _clients = clients
+    if broadcast is not None:
+        _broadcast = broadcast
 
 
 def advertise(transport: Any, server_requests: bool) -> None:
@@ -180,7 +199,7 @@ def _emit_cancel(req: ServerRequest, reason: str) -> None:
     _emit("request.cancel", req.sid, {"id": req.id, "method": req.method, "reason": reason})
 
 
-def _register(req: ServerRequest) -> None:
+def _register(req: ServerRequest, write: Callable[[dict], Any] | None = None) -> Any:
     from tui_gateway.contracts import registry as contracts
 
     contract = contracts.SERVER_REQUESTS.get(req.method)
@@ -198,7 +217,7 @@ def _register(req: ServerRequest) -> None:
         req.writing = True
         _open[req.id] = req
     try:
-        (req.transport.write if req.transport is not None else _write)(frame)
+        result = (write or (req.transport.write if req.transport is not None else _write))(frame)
     finally:
         with _lock:
             req.writing = False
@@ -206,6 +225,7 @@ def _register(req: ServerRequest) -> None:
     if withdrawn is not None:
         # cancel() landed between publish and write: its request.cancel must follow the frame, not precede it.
         _emit_cancel(req, withdrawn)
+    return result
 
 
 def send(method: str, sid: str, params: dict, *, timeout: float | None,
@@ -254,6 +274,41 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
         if req.qids is not None:
             return settle_batch(locked, ended="timed_out")
     return None
+
+
+def request_host(method: str, params: dict, *, timeout: float = 45) -> str:
+    """Ask every connected host client and return its serialized ``value``.
+
+    Unlike a session request, background cron delivery has no chat/window id.
+    Registration still uses the same contract, settlement, cancellation and
+    timeout machinery, so a late or duplicate answer cannot revive the run.
+    """
+    req = ServerRequest("", method, params)
+    if _register(req, _broadcast) is False:
+        with _lock:
+            _open.pop(req.id, None)
+        return ""
+    try:
+        req.event.wait(timeout)
+    except BaseException:
+        with _lock:
+            still_open = _open.pop(req.id, None) is req
+        if still_open:
+            _emit_cancel(req, "interrupted")
+        raise
+    with _lock:
+        timed_out = _open.pop(req.id, None) is req
+        answered, result = req.answered, req.result
+    if not answered:
+        if timed_out:
+            _emit_cancel(req, "timeout")
+        return ""
+    value = result.get("value") if isinstance(result, dict) else None
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return json.dumps(value, ensure_ascii=False)
 
 
 def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | None], None]) -> Callable[[str], None]:
@@ -321,6 +376,12 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
         return False
     if _is_not_shown(frame) and (pinned is None or pinned.transport is None):
         return _decline(rid, transport)
+    with _lock:
+        gated = _open.get(rid)
+    gate = _answer_gates.get(gated.method) if gated is not None else None
+    if gate is not None and not gate(gated, transport):
+        logger.warning("server request %s (%s): response from a client outside its session refused", rid, gated.method)
+        return False
     with _lock:
         req = _open.get(rid)
         if req is None:
@@ -407,6 +468,17 @@ def open_requests(sid: str) -> list[dict]:
     return [req.snapshot() for req in reqs]
 
 
+def open_request(request_id: str) -> dict | None:
+    """A copy of one open request for trusted bridge validation.
+
+    The request registry remains authoritative; callers receive no event,
+    waiter, callback, transport or mutable internal object.
+    """
+    with _lock:
+        req = _open.get(request_id)
+        return req.snapshot() if req is not None else None
+
+
 def open_request_count() -> int:
     """Unanswered server→client requests across every session: the process is waiting on a
     human (clarify, approval, sudo, secret, ...) and must not be treated as idle."""
@@ -439,6 +511,8 @@ def is_response_frame(obj: Any) -> bool:
 
 
 def reset_for_tests() -> None:
+    global _broadcast
     with _lock:
         _open.clear()
         _answering_clients.clear()
+    _broadcast = lambda frame: False

@@ -35,12 +35,15 @@ def _build_branch_agent(session: dict, new_sid: str, new_key: str, history: list
         with _profile_build_scope(parent_home):
             agent = _make_agent_in_context(new_sid, new_key, session_db=branch_db, persistence=branch_persistence,
                                            platform_override=source,
+                                           async_delivery=session.get("async_delivery") is not False,
+                                           **{flag: bool(session.get(flag)) for flag in PROFILE_FLAGS},
                                            cwd_override=_session_cwd(session),
                                            context_cwd_is_launch_artifact=_context_cwd_is_launch_artifact(session),
                                            auth_user_id=parent_user_id)
             _init_session(new_sid, new_key, agent, list(history), cols=session.get("cols", 80),
                           cwd=_session_cwd(session), session_db=branch_db, source=source, profile_home=parent_home,
-                          explicit_cwd=bool(session.get("explicit_cwd")))
+                          explicit_cwd=bool(session.get("explicit_cwd")),
+                          async_delivery=session.get("async_delivery") is not False)
             _transfer_db_to_agent(agent, branch_db)
             branch_owns_db, branch_persistence = False, None
         if new_sid in _sessions:
@@ -200,7 +203,8 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
             if new_sid in _sessions:
                 _sessions[new_sid]["branch_title"] = title
     response = {"session_id": new_sid, "stored_session_id": new_key, "title": title, "parent": old_key,
-                "message_count": len(history), "info": _session_info(agent, _sessions.get(new_sid))}
+                "message_count": len(history), "info": _session_info(agent, _sessions.get(new_sid)),
+                "async_delivery": (_sessions.get(new_sid) or {}).get("async_delivery") is not False}
     if omit_messages:
         response["messages_omitted"] = True
     else:

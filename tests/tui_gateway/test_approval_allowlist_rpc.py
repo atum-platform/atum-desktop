@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-import tools.approval as approval
+import approval.gate as approval
 import tui_gateway.server as srv
 
 

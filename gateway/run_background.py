@@ -130,7 +130,10 @@ class GatewayBackgroundMixin:
                 response = repair_explicit_computer_use_media_paths(response, result.get("messages", []))
 
             preview = prompt[:60] + ("..." if len(prompt) > 60 else "")
-            header = t("gateway.background.complete_header", preview=preview)
+            header = (
+                "" if result and result.get("turn_exit_reason") == "admission_denied"
+                else t("gateway.background.complete_header", preview=preview)
+            )
             images, media_files, text_content = [], [], ""
             if response:
                 media_files, response = adapter.extract_media(response)

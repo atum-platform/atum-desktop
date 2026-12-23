@@ -293,7 +293,7 @@ def _canonical_edit_target(session: dict, args: dict) -> tuple[Path | None, Path
     if not raw_path:
         return None, cwd
     try:
-        from tools.file_tools import _resolve_path_for_task
+        from tools.builtin.files.tool import _resolve_path_for_task
 
         key = str(session.get("session_key") or "default")
         return Path(_resolve_path_for_task(raw_path, key)).expanduser().resolve(), cwd

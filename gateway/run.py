@@ -1109,7 +1109,6 @@ _ASSISTANT_REPLAY_FIELDS: tuple[str, ...] = (
     "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items", "codex_message_items",
     "finish_reason")
 
-
 def _build_replay_entry(
     role: str, content: Any, msg: dict[str, Any], preserve_timestamp: bool = False
 ) -> dict[str, Any]:
@@ -1865,10 +1864,7 @@ def _bridge_config_to_env(_cfg: dict) -> None:
     _auxiliary_cfg = _cfg.get("auxiliary", {})
     if _auxiliary_cfg and isinstance(_auxiliary_cfg, dict):
         _bridge_auxiliary_config_to_env(_auxiliary_cfg)
-    # config.yaml is the documented, authoritative source for these settings — it unconditionally wins over
-    # .env values. Previously the guards below read `if X not in os.environ` and let stale .env entries
-    # (e.g. HERMES_MAX_ITERATIONS=60 written by an old `hermes setup` run) silently shadow the user's
-    # current config. See PR #18413 / the 60-vs-500 max_turns incident.
+    # Preserve state, recovery and failure handling across interrupted operations.
     _agent_cfg = _cfg.get("agent", {})
     _bridge_max_turns_to_env(_agent_cfg)
     _bridge_section_to_env(_agent_cfg, _AGENT_ENV_BRIDGE)
@@ -4365,7 +4361,8 @@ def _replace_target_belongs_to_other_profile(existing_pid: int) -> bool:
     try:
         from gateway.status import (
             _get_pid_path, _get_process_hermes_home, _get_process_start_time, _pid_from_record,
-            _read_pid_record, _record_looks_like_gateway, _read_process_cmdline, _same_hermes_home)
+            _read_pid_record, _record_looks_like_gateway, _read_process_cmdline, _same_hermes_home,
+            process_epoch_matches)
         our_home = _get_process_hermes_home()
 
         def refuse(msg: str, *args, level=logging.WARNING) -> bool:
@@ -4374,7 +4371,8 @@ def _replace_target_belongs_to_other_profile(existing_pid: int) -> bool:
 
         # Bound claim: the record must name THIS pid with THIS live start time, else it proves nothing.
         record = _read_pid_record(_get_pid_path())
-        if not isinstance(record, dict) or not _record_looks_like_gateway(record):
+        if (not isinstance(record, dict) or not _record_looks_like_gateway(record)
+                or not process_epoch_matches(record)):
             return refuse("no valid gateway pid record to prove ownership of PID %s.", existing_pid)
         record_pid = _pid_from_record(record)
         if record_pid != existing_pid:

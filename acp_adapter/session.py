@@ -633,7 +633,7 @@ class SessionManager:
 
         from run_agent import AIAgent
         from agent.skill_utils import parse_config_string_list
-        from hermes_cli.config import load_config
+        from hermes_cli.config import load_config, resolve_turn_limit
         from hermes_cli.runtime_provider import resolve_runtime_provider
         from tools.toolsets import _get_platform_tools, enabled_mcp_server_names
         from hermes_constants import resolve_reasoning_config
@@ -656,6 +656,12 @@ class SessionManager:
         kwargs = {
             "platform": "acp", "quiet_mode": True, "session_id": session_id, "session_db": self._get_db(),
             "persistence": self._get_persistence(),
+            # Keep every host surface on the same explicit max-turn contract:
+            # an absent/null value is unlimited, while a configured positive
+            # integer is the shared turn budget.
+            "max_iterations": resolve_turn_limit(
+                config["agent"].get("max_turns") if isinstance(config.get("agent"), dict) else None
+            ),
             "enabled_toolsets": list(enabled_toolsets),
             # agent.disabled_toolsets is subtracted at tool granularity by the agent, as on the CLI/gateway/cron.
             "disabled_toolsets": (list(disabled_toolsets) if disabled_toolsets is not None

@@ -910,7 +910,7 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
     handle = lambda events, deferred: _notif_handle_ready(
         sid, session, events, emitted, process_registry, format_process_notification, deferred)
     last_kanban_poll = last_loop_poll = 0.0
-    while not stop_event.is_set() and not session.get("_finalized"):
+    while not stop_event.is_set() and not session.get("_finalized") and session.get("async_delivery") is not False:
         now = time.monotonic()
         # Completions whose owner process died after this one started (#97202); throttled per profile home.
         async_delegation.maybe_sweep_orphaned_completions(queue)
@@ -946,7 +946,10 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
             notification_park.unhold(parked)
     # Drain remaining events after the stop signal so nothing is lost on shutdown: unowned ones park for their
     # owner's return; foreign ones (and delegations the park refused) go back to the shared queue afterwards, even
-    # when routing one of them raised (#140718).
+    # when routing one of them raised (#140718). A session that opted out of async delivery
+    # meanwhile (Atum) runs no turn for them: they stay queued.
+    if session.get("async_delivery") is False:
+        return
     deferred: list = []
     ready = take_ready(queue, 0)
     try:
@@ -1007,9 +1010,12 @@ _notification_pollers: list = []
 
 
 def _start_notification_poller(sid: str, session: dict) -> threading.Event:
-    """Start the background notification poller for a TUI session (thread name is greppable)."""
-    _wire_desktop_sinks()
+    """Start the background notification poller for a TUI session (thread name is greppable).
+    Atum: a session that declared ``async_delivery: false`` gets none; its client drives every turn."""
     stop = threading.Event()
+    if session.get("async_delivery") is False:
+        return stop
+    _wire_desktop_sinks()
     t = threading.Thread(target=_notification_poller_loop, args=(stop, sid, session), daemon=True, name=f"tui-notif-poller-{sid}")
     _notification_pollers[:] = [(s, th) for (s, th) in _notification_pollers if th.is_alive()] + [(stop, t)]
     t.start()

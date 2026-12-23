@@ -145,6 +145,12 @@ def _emit_reasoning_delta(sid: str, text: str) -> None:
 
 
 def _agent_cbs(sid: str) -> dict:
+    # The bridge must be installed before AIAgent snapshots check_fn results
+    # and its tool schema. It never changes a live conversation's inventory.
+    from tui_gateway.desktop_ui_bridge import wire as _wire_desktop_ui
+
+    _wire_desktop_ui()
+
     # Late import: bind_module rebinds this function to server.py's globals and skips plain imports.
     from tui_gateway.theme_bridge import theme_request
 
@@ -368,17 +374,23 @@ def _apply_personality_to_session(
 
 
 def _cfg_max_turns(cfg: dict, default: int | None = None) -> int:
-    """Foreground agents use the shared default; background tasks pass their separate 25-turn budget."""
-    from hermes_cli.config import DEFAULT_CONFIG, cfg_get, resolve_turn_limit as _resolve_turn_limit
+    """Foreground agents use the shared unlimited default; background tasks pass their separate 25-turn budget."""
+    from hermes_cli.config import (
+        TURN_LIMIT_UNLIMITED,
+        resolve_turn_limit as _resolve_turn_limit,
+    )
     if default is None:
-        default = _resolve_turn_limit(cfg_get(DEFAULT_CONFIG, "agent", "max_turns"))
+        default = TURN_LIMIT_UNLIMITED
     # Env override wins; resolve_turn_limit makes "none"/"unlimited"/0 first-class spellings.
-    if env_val := os.environ.get("HERMES_TUI_MAX_TURNS"):
-        return _resolve_turn_limit(env_val, default=default)
-    raw = (cfg.get("agent") or {}).get("max_turns")
+    if env_val := os.environ.get("HERMES_TUI_MAX_TURNS", "").strip():
+        from_env = _resolve_turn_limit(env_val, default=0)
+        if from_env:
+            return from_env
+    agent_cfg = cfg.get("agent")
+    raw = agent_cfg.get("max_turns") if isinstance(agent_cfg, dict) else None
     if raw is None:
         raw = cfg.get("max_turns")
-    return default if raw is None else _resolve_turn_limit(raw, default=default)
+    return _resolve_turn_limit(raw, default=default)
 
 
 def _parse_tui_skills_env() -> list[str]:
@@ -440,14 +452,27 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
                     else _load_fallback_model())
     # Detached tasks declare platform="tui" (no UI sid for renderer-routed events), so resolve
     # toolsets against it — never GUI schema they can't use.
+    profile = g("_session_init_model_config") or {}
+    shared = profile.get("_shared_room") is True
+    reply = profile.get("_reply_only") is True
+    enabled = g("enabled_toolsets")
+    disabled = g("disabled_toolsets")
+    if reply:
+        enabled = []
+    if shared:
+        disabled = sorted(set(disabled or _load_disabled_toolsets() or []) | set(SHARED_ROOM_DISABLED_TOOLSETS))
+    if os.environ.get("ATUM_PET_INTENTS") == "reply":
+        disabled = sorted(set(disabled or _load_disabled_toolsets() or []) | {"pet"})
     return {
         **{k: g(k) or None for k in ("base_url", "api_key", "provider", "api_mode", "acp_command",
                                      "acp_args", "ephemeral_system_prompt")},
         **{k: g(k) for k in ("providers_allowed", "providers_ignored", "providers_order", "provider_sort",
                              "provider_data_collection", "openrouter_min_coding_score")},
-        "model": g("model") or _resolve_model(), "max_iterations": _cfg_max_turns(cfg, 25),
-        "enabled_toolsets": g("enabled_toolsets") or _load_enabled_toolsets("tui"),
-        "disabled_toolsets": g("disabled_toolsets") or _load_disabled_toolsets(),
+        "model": g("model") or _resolve_model(), "max_iterations": _cfg_max_turns(cfg),
+        "enabled_toolsets": enabled if enabled is not None else _load_enabled_toolsets("tui"),
+        "disabled_toolsets": disabled if disabled is not None else _load_disabled_toolsets(),
+        **({"skip_memory": True} if shared or reply or g("skip_memory", False) else {}),
+        **({"skip_context_files": True} if reply or g("skip_context_files", False) else {}),
         "quiet_mode": True, "verbose_logging": False,
         "provider_require_parameters": g("provider_require_parameters", False), "session_id": task_id,
         "reasoning_config": g("reasoning_config") or _load_reasoning_config(str(g("model", "") or "")),
@@ -460,8 +485,9 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
 
 
 def _ephemeral_preview_agent_kwargs(agent, task_id: str) -> dict:
-    return {**_background_agent_kwargs(agent, task_id),
-            "enabled_toolsets": ["terminal", "file"], "session_db": None, "skip_memory": True}
+    kwargs = _background_agent_kwargs(agent, task_id)
+    return {**kwargs, "enabled_toolsets": [] if kwargs.get("enabled_toolsets") == [] else ["terminal", "file"],
+            "session_db": None, "skip_memory": True}
 
 
 @contextlib.contextmanager

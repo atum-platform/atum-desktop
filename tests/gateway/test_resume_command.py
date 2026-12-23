@@ -825,22 +825,22 @@ class TestHandleSessionsCommand:
         caller keys on user_id_alt and the row can't prove that participant."""
         db = _storage_handle(tmp_path)
         # Persisted rows carry only user_id (no user_id_alt column).
-        seed_session(db, "victim_alt_group", "signal", user_id="+15550001111",
-                         chat_id="signal-group", chat_type="group")
-        seed_session(db, "victim_alt_dm", "signal", user_id="+15550001111")  # no chat_id
+        seed_session(db, "victim_alt_group", "signal", user_id="+12025550109",
+                     chat_id="signal-group", chat_type="group")
+        seed_session(db, "victim_alt_dm", "signal", user_id="+12025550109")  # no chat_id
         runner = _make_runner(session_db=db)
         runner._gateway_session_origin_for_id = lambda sid: None  # persisted-only
 
         # Per-user group: attacker shares user_id but has a different user_id_alt
         # → different session key → must fail closed (was: allowed via user_id).
         attacker = SessionSource(platform=Platform.SIGNAL, chat_id="signal-group",
-                                 chat_type="group", user_id="+15550001111",
+                                 chat_type="group", user_id="+12025550109",
                                  user_id_alt="attacker-uuid")
         assert await runner._resume_target_allowed(attacker, "victim_alt_group",
                                                    allow_override=False) is False
         # No-chat_id DM keyed purely on the participant: same block.
         dm_attacker = SessionSource(platform=Platform.SIGNAL, chat_id=None,
-                                    chat_type="dm", user_id="+15550001111",
+                                    chat_type="dm", user_id="+12025550109",
                                     user_id_alt="attacker-uuid")
         assert await runner._resume_target_allowed(dm_attacker, "victim_alt_dm",
                                                    allow_override=False) is False

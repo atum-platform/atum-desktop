@@ -22,6 +22,32 @@ def _normalize_completion_path(path_part: str) -> str:
     return expanded
 
 
+_ATUM_WORKSPACE_ROOT_FILE = "atum-workspace-root"
+_ATUM_WORKSPACE_ROOT_MARKER_ENV = "ATUM_WORKSPACE_ROOT_MARKER"
+
+
+def _atum_workspace_root() -> str | None:
+    """Default cwd for chats under an official Atum account (Atum Office Phase 0).
+
+    The desktop records the active account's private workspace root -- the root
+    the filesystem broker resolves the assistant's document writes against -- so
+    new chats, ``@file:`` context refs, checkpoints and ``rollback.restore`` all
+    share one root. Only consulted when this backend runs behind the Atum
+    filesystem broker; an explicit session cwd still wins.
+    """
+    if not os.environ.get("ATUM_FILESYSTEM_CAPABILITY_REQUIRED"):
+        return None
+    raw_marker = os.environ.get(_ATUM_WORKSPACE_ROOT_MARKER_ENV, "").strip()
+    marker = Path(raw_marker) if raw_marker else Path(get_hermes_home()) / _ATUM_WORKSPACE_ROOT_FILE
+    if not marker.is_absolute() or marker.is_symlink() or not marker.is_file():
+        return None
+    try:
+        raw = marker.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return raw if raw and os.path.isdir(raw) else None
+
+
 def _completion_cwd(params: dict | None = None) -> str:
     params = params or {}
     # Provenance for the client-sent ``cwd`` (#52589): the desktop seeds a new chat's cwd
@@ -40,6 +66,9 @@ def _completion_cwd(params: dict | None = None) -> str:
         if (client_cwd and not params.get("cwd_explicit")) or not (client_cwd or session_cwd):
             raise
         profile_home = None
+    if not client_cwd and not session_cwd and (workspace := _atum_workspace_root()):
+        if profile_home is None or not _cwd_is_remote(profile_home):
+            return workspace
     if not params.get("cwd_explicit") and client_cwd:
         if profile_cwd := _profile_workspace_cwd(profile_home):
             return profile_cwd
@@ -47,7 +76,7 @@ def _completion_cwd(params: dict | None = None) -> str:
     # env var; the dashboard's in-memory gateway does NOT inherit the PTY child's bridged TERMINAL_CWD, so a configured
     # terminal.cwd is read directly.
     named_ssh = profile_home is not None and _cwd_is_remote(profile_home)
-    raw = str(client_cwd or session_cwd or _profile_default_cwd(profile_home)
+    raw = str(client_cwd or session_cwd or (None if named_ssh else _atum_workspace_root()) or _profile_default_cwd(profile_home)
               # A named ssh profile never inherits the LAUNCH profile's host cwd: its remote default is ~.
               or ("~" if named_ssh else "") or _launch_configured_cwd()
               or os.environ.get("TERMINAL_CWD") or _sandbox_workspace_cwd(None) or os.getcwd())
@@ -581,6 +610,7 @@ def _workdir_row_model_config(session: dict) -> tuple[str, dict]:
             model_config[flag] = True
     if isinstance(composer_profile := session.get("composer_override_profile"), dict):
         model_config["composer_override_profile"] = composer_profile
+    model_config.update({"_" + flag: True for flag in PROFILE_FLAGS if session.get(flag) is True})
     from approval.yolo import with_session_yolo  # a /yolo toggled before the row existed
     return row_model, with_session_yolo(model_config, session.get("session_key") or "") or model_config
 

@@ -145,10 +145,9 @@ async def test_live_durable_matrix_routes_to_running_agent_or_blocking_approval(
     from gateway.run import GatewayRunner
     from gateway.session import SessionSource
     from gateway.session_authority import SessionAuthority, initialize_session_authority
-    from hermes_state_runtime import list_session_admissions
     from plugins.platforms.matrix.adapter import MatrixAdapter
-    from tools.approval import _gateway_queues
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval.gate import _gateway_queues
+    from approval.gateway_wait import _ApprovalEntry
     from tests.waiting import async_wait_until
 
     monkeypatch.setenv('MATRIX_ALLOWED_USERS', '@alice:example.org')
@@ -185,14 +184,14 @@ async def test_live_durable_matrix_routes_to_running_agent_or_blocking_approval(
         else:
             await async_wait_until(lambda: running.interrupt.called, timeout=10, what='native live interrupt')
             assert answer in str(running.interrupt.call_args)
-            await async_wait_until(lambda: any(list_session_admissions(
-                authority.db, session_id=sid, pending_only=False) for sid in authority.sessions),
+            await async_wait_until(lambda: any(authority.persistence.admissions.list(
+                session_id=sid, pending_only=False) for sid in authority.sessions),
                 timeout=10, what='follow-up durably admitted')
-        admitted = [row for sid in authority.sessions for row in list_session_admissions(
-            authority.db, session_id=sid, pending_only=False)]
+        admitted = [row for sid in authority.sessions for row in authority.persistence.admissions.list(
+            session_id=sid, pending_only=False)]
         assert len(admitted) == (0 if answer == 'yes' else 1)
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         _gateway_queues.pop(key, None)
-        authority.db.close()
+        authority.persistence.close()

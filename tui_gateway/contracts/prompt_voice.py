@@ -39,6 +39,11 @@ class PromptSubmitParams(SessionParams):
     surface: str | None = None  # a ClientSurface value; unknown values clear the surface
     voice_context: str | None = None  # recent spoken transcript, model input only (voice-live)
     voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
+    people_facts: bool | None = None  # trusted stdio controller opt-in for turn-bound people facts
+    chat_id: str | None = None  # Atum/Matrix room bound to this turn for schedule delivery
+    submission_id: str | None = None
+    surface_context: JsonValue | None = None
+    submission_attachments: list[JsonValue] = Field(default_factory=list)
     voice_aside: VoiceAside | None = None  # said aloud as an aside's follow-up (agent/voice_turn_route.py)
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
     title_preview: str | None = None
@@ -66,6 +71,7 @@ class PromptSubmitStatus(WireEnum):
     queued = "queued"
     steered = "steered"
     redirected = "redirected"
+    duplicate = "duplicate"
     cancelled = "cancelled"  # a stale generated resume admitted no turn
 
 
@@ -86,6 +92,7 @@ class PromptSubmitResult(Result):
     # the OWNER's FIFO (``status: queued``) and runs there after the current turn; nothing runs here.
     admission_id: str | None = None
     forwarded: bool | None = None
+    receipt: JsonValue | None = None
 
 
 method("prompt.submit", params=PromptSubmitParams, result=PromptSubmitResult,
@@ -396,6 +403,7 @@ class ApprovalRespondParams(SessionParams):
 
     choice: str | None = None  # default "deny"
     all: bool | None = None
+    pattern_key: str | None = None
     request_id: str | None = None
     reason: str | None = None
 
@@ -406,6 +414,32 @@ class ApprovalRespondResult(Result):
 
 method("approval.respond", params=ApprovalRespondParams, result=ApprovalRespondResult,
        doc="Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid).")
+
+
+class ApprovalAllowlistListParams(Params):
+    prefix: str | None = None
+
+
+class ApprovalAllowlistListResult(Result):
+    entries: list[str]
+
+
+method("approval.allowlist.list", params=ApprovalAllowlistListParams,
+       result=ApprovalAllowlistListResult,
+       doc="List durable approval keys, optionally filtered by prefix.")
+
+
+class ApprovalAllowlistRemoveParams(Params):
+    pattern_key: str
+
+
+class ApprovalAllowlistRemoveResult(Result):
+    removed: bool
+
+
+method("approval.allowlist.remove", params=ApprovalAllowlistRemoveParams,
+       result=ApprovalAllowlistRemoveResult,
+       doc="Revoke one durable approval key across disk and live sessions.")
 
 
 # ── voice ─────────────────────────────────────────────────────────────────────────────────────

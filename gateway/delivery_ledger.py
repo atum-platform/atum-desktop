@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 
 from gateway.dead_targets import classify_dead_error
@@ -27,6 +28,10 @@ from persistence.authority.coordination import ClaimedObligation, OwnerStamp, Re
 
 logger = logging.getLogger(__name__)
 _DB_LOCK = threading.Lock()
+# Explicit process-prefix seam retained for callers/tests. Default identity is
+# durable per private process home (one home per agent/audience), never per boot.
+_MATRIX_SEND_PROCESS_PREFIX = None
+
 
 # Redelivery policy knobs (deliberately not config — the ledger is gated by
 # ``gateway.delivery_ledger`` and these only matter in the rare recovery path).
@@ -181,6 +186,100 @@ def _store():
     return open_persistence(_scope())
 
 
+def _db_path():
+    return _scope().profile_dir / "state.db"
+
+
+def _initialize_matrix_schema(conn) -> None:
+    from sqlite_support import add_column_if_missing
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS delivery_obligations (
+            obligation_id TEXT PRIMARY KEY,
+            session_key TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            thread_id TEXT,
+            content TEXT NOT NULL,
+            state TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            owner_pid INTEGER,
+            owner_started_at INTEGER,
+            last_error TEXT,
+            adapter_profile TEXT,
+            routing_metadata TEXT
+        )"""
+    )
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
+    if "owner_boot_epoch" not in cols:
+        add_column_if_missing(conn, "delivery_obligations", "owner_boot_epoch", "owner_boot_epoch TEXT")
+    if "adapter_profile" not in cols:
+        add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
+    if "matrix_send_plan" not in cols:
+        add_column_if_missing(conn, "delivery_obligations", "matrix_send_plan", "matrix_send_plan TEXT")
+    if "source_event_id" not in cols:
+        add_column_if_missing(conn, "delivery_obligations", "source_event_id", "source_event_id TEXT")
+
+
+def _connect():
+    from hermes_cli.sqlite_util import open_db
+    return open_db(_db_path(), db_label="state.db (delivery_ledger)", busy_timeout_ms=10_000,
+                   row_factory=None, initialize=_initialize_matrix_schema)
+
+
+def _transaction():
+    from hermes_cli.sqlite_util import transaction
+    return transaction(_connect())
+
+
+def matrix_sender_id(configured: Optional[str] = None) -> str:
+    """Persist one sender per agent/audience home, with a provisioning override.
+
+    Different processes sharing an account must have distinct private homes and
+    configured IDs. A restarted process keeps its home/ID; no PID or boot nonce.
+    """
+    if configured is not None and not re.fullmatch(r"[A-Za-z0-9-]{1,128}", configured):
+        raise ValueError("Matrix sender_id must be 1-128 letters, digits or hyphens")
+    with _DB_LOCK, _transaction() as conn:
+        conn.execute('CREATE TABLE IF NOT EXISTS matrix_sender_identity (id INTEGER PRIMARY KEY CHECK(id=1), sender TEXT NOT NULL)')
+        conn.execute('INSERT OR IGNORE INTO matrix_sender_identity VALUES (1,?)', (configured or uuid.uuid4().hex,))
+        sender = conn.execute('SELECT sender FROM matrix_sender_identity WHERE id=1').fetchone()[0]
+        if configured is not None and sender != configured:
+            raise ValueError("Matrix sender_id differs from persisted process identity")
+        return sender
+
+
+def matrix_transaction_id(suffix: Optional[str] = None, *, sender_id: Optional[str] = None) -> str:
+    """Namespace every Matrix publication, including unledgered controls/media."""
+    return f"hermes_{sender_id or _MATRIX_SEND_PROCESS_PREFIX or matrix_sender_id()}_{suffix or uuid.uuid4().hex}"
+
+
+def matrix_send_plan(obligation_id: str, chat_id: str, chunks: list, *, sender_id: Optional[str] = None) -> list:
+    """Freeze exact Matrix wire content and per-chunk transaction IDs before any send.
+
+    Reuse the existing final-delivery authority, not a second transport outbox.
+    The obligation ID is already durable; server deduplication is scoped to the
+    same Matrix account/access-token session across restarts.
+    """
+    sender_id = sender_id or _MATRIX_SEND_PROCESS_PREFIX or matrix_sender_id()
+    with _DB_LOCK, _transaction() as conn:
+        row = conn.execute('SELECT chat_id,matrix_send_plan,source_event_id FROM delivery_obligations WHERE obligation_id=?',
+                           (obligation_id,)).fetchone()
+        if row is None or row[0] != str(chat_id):
+            raise RuntimeError('Matrix send requires its durable delivery obligation')
+        if row[1]:
+            return json.loads(row[1])
+        source_event_id = row[2]
+        plan = [{'txn_id': matrix_transaction_id(hashlib.sha256(f'{obligation_id}:{i}'.encode()).hexdigest(), sender_id=sender_id),
+                 'content': dict(chunk, **({'org.hermes.source_event_id': source_event_id,
+                     'org.hermes.final_chunk': {'index': i + 1, 'total': len(chunks)}}
+                     if source_event_id else {}))} for i, chunk in enumerate(chunks)]
+        conn.execute('UPDATE delivery_obligations SET matrix_send_plan=? WHERE obligation_id=?',
+                     (json.dumps(plan), obligation_id))
+        return plan
+
+
 def _start_time(pid: int) -> Optional[int]:
     try:
         from gateway.status import get_process_start_time  # lazy: tests monkeypatch gateway.status
@@ -194,8 +293,15 @@ def _owner_stamp() -> tuple[int, Optional[int]]:
     return pid, _start_time(pid)
 
 
-def _owner_alive(pid: Any, started_at: Any) -> bool:
-    """True when the recorded owning process still exists (pid + start time)."""
+_EPOCH_UNSET = object()
+
+
+def _owner_alive(pid: Any, started_at: Any, boot_epoch: Any = _EPOCH_UNSET) -> bool:
+    """True when the owner belongs to this instantiation and its process is live."""
+    if boot_epoch is not _EPOCH_UNSET:
+        from gateway.status import process_epoch_matches
+        if not process_epoch_matches({"boot_epoch": boot_epoch}):
+            return False
     if not pid:
         return False
     try:
@@ -230,34 +336,68 @@ def compute_obligation_id(session_key: str, message_ref: str, content: str) -> s
 
 def record_obligation(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                       thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
-                      routing_metadata: Optional[dict] = None) -> None:
+                      routing_metadata: Optional[dict] = None,
+                      source_event_id: Optional[str] = None) -> None:
     """Record a final response as owed to the platform (state='pending'); the store prunes old rows
     in the same write."""
+    from gateway.fault_injection import hit
+    hit("H12")
+    from gateway.status import get_process_epoch
     pid, started = _owner_stamp()
-    with _DB_LOCK, _store() as store:
-        store.coordination.record_delivery_obligation(
-            obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, adapter_profile=adapter_profile,
-            owner=OwnerStamp(pid=pid, started_at=started),
-            routing_metadata=json.dumps(_routing_snapshot(routing_metadata)))
+    epoch = get_process_epoch()
+    with _DB_LOCK:
+        # Matrix final replies freeze their wire send plan on the obligation row; never
+        # overwrite an existing row (and its matrix_send_plan) on redelivery.
+        skip_replace = False
+        if platform == "matrix":
+            with _transaction() as conn:
+                if conn.execute("SELECT 1 FROM delivery_obligations WHERE obligation_id=?",
+                                (obligation_id,)).fetchone() is not None:
+                    skip_replace = True
+        if not skip_replace:
+            with _store() as store:
+                store.coordination.record_delivery_obligation(
+                    obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
+                    thread_id=thread_id, content=content, adapter_profile=adapter_profile,
+                    owner=OwnerStamp(pid=pid, started_at=started),
+                    routing_metadata=json.dumps(_routing_snapshot(routing_metadata)))
+            if epoch is not None or source_event_id is not None:
+                with _transaction() as conn:
+                    conn.execute(
+                        "UPDATE delivery_obligations SET owner_boot_epoch=?, source_event_id=? WHERE obligation_id=?",
+                        (epoch, source_event_id, obligation_id))
+    hit("H8")
 
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None) -> None:
+                            adapter_profile: Optional[str] = None, source_event_id: Optional[str] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
     since *since* (the turn start), and idempotent across boots that die before their sweep."""
-    with _DB_LOCK, _store() as store:
-        store.coordination.record_crash_left_reply(
-            obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+    with _DB_LOCK:
+        with _store() as store:
+            store.coordination.record_crash_left_reply(
+                obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
+                thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+        if source_event_id is not None:
+            with _transaction() as conn:
+                conn.execute(
+                    "UPDATE delivery_obligations SET source_event_id=? WHERE obligation_id=? AND source_event_id IS NULL",
+                    (source_event_id, obligation_id))
 
 
 def mark_attempting(obligation_id: str) -> None:
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_attempting(obligation_id=obligation_id)
+
+
+def get_delivery_state(obligation_id: str) -> Optional[str]:
+    """Inspect an existing obligation without claiming or resending it."""
+    with _DB_LOCK, _transaction() as conn:
+        row = conn.execute('SELECT state FROM delivery_obligations WHERE obligation_id=?', (obligation_id,)).fetchone()
+        return row[0] if row else None
 
 
 def mark_delivered(obligation_id: str) -> None:
@@ -276,6 +416,7 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
     Runtime recovery claims before clearing ``resume_pending`` so two reconnect paths cannot send the
     same row; if the flag cannot be cleared no send was attempted and the claim must not consume the
     redelivery budget. Fail-closed to the exact current process instance and ``attempting`` state."""
+    from gateway.status import get_process_epoch
     pid, started = _owner_stamp()
     if started is None:
         return False
@@ -317,12 +458,13 @@ def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
 
 def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Optional[set] = None,
                       deliverable_targets: Optional[set] = None) -> list[dict[str, Any]]:
-    """Claim undelivered rows owned by dead processes; return them for redelivery.
+    """Claim undelivered rows whose owner incarnation is gone; return them for redelivery.
 
     Claiming atomically re-stamps the owner to THIS process, moves the row to 'attempting' and increments
     ``attempts`` (the UPDATE is guarded on the previous owner stamp, so a second gateway racing the same
     sweep cannot double-claim).
-    Rows over the attempts cap or stale cutoff become 'abandoned'. ``deliverable_platforms`` restricts
+    Rows over the attempts cap or stale cutoff become 'abandoned' even when their recorded
+    owner appears live. A missing legacy Linux boot epoch cannot establish liveness. ``deliverable_platforms`` restricts
     claiming to platforms the caller can send on this boot: ``attempts`` is the redelivery budget and
     must only be spent on a real send, else a platform that failed to connect burns one attempt per boot
     and hits the cap having never been sent once (the stale cutoff still bounds untouched rows).
@@ -335,6 +477,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
     timer does once the wait has passed. A legacy row without ``adapter_profile`` is normalised to
     ``'default'`` on claim or adoption (the caller only accepts such rows when it is not multiplexed),
     because the runtime sweep matches profiles exactly and could otherwise never claim it."""
+    from gateway.status import get_process_epoch
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
     with _DB_LOCK, _store() as store:
         # Owners are probed between the owner read and the sweep's write; an owner left out counts as live.
@@ -361,6 +504,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
     past their ``retry_not_before`` deadline, same attempts/staleness bounds, every update guarded by the
     prior owner stamp and ``failed`` state. Claimed rows always carry a marker (the failed send's ack is not safe to
     infer): the reconnect one, or the rate-limit one for a flood-refused row."""
+    from gateway.status import get_process_epoch, process_epoch_matches
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
     if started is None:  # PID alone cannot distinguish this process from a stale row left after PID
         return []        # reuse; runtime replay is optional, so fail closed (startup recovery remains).

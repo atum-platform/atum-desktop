@@ -7,6 +7,12 @@ from tui_gateway.transport import current_transport
 
 from .method_ctx import bind_module
 
+SHARED_ROOM_DISABLED_TOOLSETS = (
+    "memory", "session_search", "skills", "atum_google", "atum_google_readonly", "atum_chats",
+    "atum_mac", "atum_agents", "cronjob",
+)
+
+
 def _env_model_seed() -> str:
     """The launch-scoped model seed (``hermes --tui -m``, hosted provisioning); "" when unset."""
     return (os.environ.get("HERMES_MODEL", "") or os.environ.get("HERMES_INFERENCE_MODEL", "")).strip()
@@ -16,10 +22,12 @@ def _resolve_model() -> str:
     if env := _env_model_seed():
         return env
     m = _load_cfg().get("model", "")
-    if isinstance(m, dict):
-        return str(m.get("default", "") or "").strip()
-    if isinstance(m, str) and m:
+    if isinstance(m, dict) and str(m.get("default", "") or "").strip():
+        return str(m["default"]).strip()
+    if isinstance(m, str) and m.strip():
         return m.strip()
+    if managed := os.environ.get("ATUM_MANAGED_MODEL_DEFAULT", "").strip():
+        return managed
     # No env seed / config preference: the cost-safe silent default (cache-only read), never an unpicked flagship.
     with contextlib.suppress(Exception):
         from hermes_cli.models import get_preferred_silent_default_model
@@ -62,7 +70,9 @@ def _resolve_startup_runtime() -> tuple[str, str | None]:
     if explicit_provider := os.environ.get("HERMES_TUI_PROVIDER", "").strip():
         return model, explicit_provider
     if not (explicit_model := _env_model_seed()):
-        return model, None
+        configured, provider = _config_model_target()
+        managed = os.environ.get("ATUM_MANAGED_MODEL_DEFAULT", "").strip()
+        return model, "atum-managed" if managed and model == managed and not configured and not provider else None
     with contextlib.suppress(Exception):
         from hermes_cli.model_switch import resolve_startup_model_route
         from hermes_cli.models import detect_static_provider_for_model
@@ -208,7 +218,7 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
     """Merge the agent's CURRENT runtime identity onto the row's persisted ``model_config``. Falsy agent
     attributes DELETE the key rather than skip the write: resume reads provider/endpoint from this JSON
     (model column written separately), so a stale provider would route the resumed chat to the wrong endpoint."""
-    config = dict(existing or {})
+    config = {**(existing or {}), **(getattr(agent, "_session_init_model_config", None) or {})}
     agent = _session_route_view(agent)
     attr = lambda k: str(getattr(agent, k, "") or "").strip()
     model, base_url = attr("model"), attr("base_url")
@@ -345,7 +355,17 @@ def _gui_surface_toolsets(platform: str) -> set[str]:
     ``platform`` is the SESSION's source, never a process env var: the desktop may drive a URL/cloud
     backend where ``HERMES_DESKTOP`` is unset (AGENTS.md surface rule)."""
     from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-    return set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" else {"project"}
+    enabled = set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" else {"project"}
+    if is_truthy_value(os.environ.get("HERMES_DESKTOP")):
+        enabled.add("atum_apps")
+        if platform == "matrix":
+            enabled.update({"atum_store", "atum_agents", "atum_agent_tasks", "atum_chats", "atum_mac"})
+    if is_truthy_value(os.environ.get("ATUM_WORD_COMPANION")):
+        enabled.add("word_document")
+    from tools.atum_google_tool import available as google_available
+    if google_available():
+        enabled.add("atum_google")
+    return enabled
 
 
 def _with_session_toolsets(selection, platform: str) -> list[str]:
@@ -409,12 +429,38 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
     return (built_in + mcp_valid) or False
 
 
+def _explicit_tool_free_profile(cfg: dict) -> bool:
+    """Whether the controller closed both extension surfaces for this runtime.
+
+    An empty CLI list alone can be ordinary user configuration, but the cloud
+    classifier deliberately closes both platform toolsets and plugins.  That
+    combined profile must beat coding posture, operator pins, MCP recovery, and
+    service-gated tools even when an older config transport omits the sweep
+    discriminator.
+    """
+    platform_toolsets = cfg.get("platform_toolsets")
+    plugins = cfg.get("plugins")
+    return (
+        isinstance(platform_toolsets, dict)
+        and platform_toolsets.get("cli") == []
+        and isinstance(plugins, dict)
+        and plugins.get("enabled") == []
+    )
+
+
 def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
     """The agent's toolsets for this session (None = all): an explicit HERMES_TUI_TOOLSETS pin; else the
     coding posture (coding_context collapses to coding toolset + enabled MCP servers in a code workspace);
     else the configured CLI toolsets. Client-surface toolsets fold in here — only this surface can answer them.
     An explicitly saved EMPTY list (``platform_toolsets.cli: []`` that resolves to nothing) is a
     zero-tool state and returns [] — never None, which would mean unrestricted (#82010)."""
+    # A cloud classifier has no tool authority, including operator pins and coding recovery.
+    # Resolve this immutable profile before any generic surface/MCP expansion.
+    cfg = _load_cfg()
+    if cfg.get("atum_followup_sweep") is True or _explicit_tool_free_profile(cfg):
+        return []
+    if cfg.get("atum_first_learning") is True or cfg.get("atum_first_run_google") is True:
+        return ["atum_first_learning"]
     session_platform = platform or _resolve_session_platform()
     explicit = [item.strip() for item in os.environ.get("HERMES_TUI_TOOLSETS", "").split(",") if item.strip()]
     fallback_notice = None
@@ -661,7 +707,9 @@ def _make_agent(
     model_override: dict | str | None = None, provider_override: str | None = None,
     reasoning_config_override: dict | None = None, service_tier_override: str | None = None,
     platform_override: str | None = None, context_cwd_is_launch_artifact: bool | None = None,
-    cwd_override: str | None = None, auth_user_id: str | None = None, persistence=None):
+    cwd_override: str | None = None, auth_user_id: str | None = None,
+    shared_room: bool = False, reply_only: bool = False, pet_surface: bool = False,
+    first_learning: bool = False, persistence=None):
     # AC-4 test seam: dead unless armed by the isolated certify harness.
     from tui_gateway.synthetic_turn import maybe_build_synthetic_agent
     synthetic = maybe_build_synthetic_agent(session_id or key, model_override)
@@ -678,7 +726,14 @@ def _make_agent(
     # Load hooks alongside the same profile config used to construct this agent.
     from agent.shell_hooks import register_from_config
     register_from_config(cfg)
-    system_prompt = _startup_system_prompt(cfg, session_id or key)
+    learning_mode = first_learning or cfg.get("atum_first_learning") is True or cfg.get("atum_first_run_google") is True
+    if learning_mode and (shared_room or reply_only or cfg.get("atum_followup_sweep") is True):
+        raise ValueError("first_learning_profile_conflict")
+    if shared_room or reply_only:
+        from hermes_cli.config import resolve_ephemeral_system_prompt_from_config
+        system_prompt = resolve_ephemeral_system_prompt_from_config(cfg)
+    else:
+        system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)
     _pr = _load_provider_routing()
@@ -686,6 +741,31 @@ def _make_agent(
     ignore_rules = is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
     with _sessions_lock:
         session = _sessions.get(sid)
+    from tui_gateway.awareness_provider import build_memory_manager
+    resolved_db = session_db if session_db is not None else _get_db()
+    resolved_persistence = persistence if session_db is not None else _launch_persistence()
+    if session and session.get("_managed_memory_binding"):
+        if ignore_rules or shared_room or reply_only or learning_mode:
+            raise ValueError("memory_binding_invalid")
+        from tui_gateway.managed_memory import build_cloud_memory
+        managed_kwargs = build_cloud_memory(session, sid, session_id or key, resolved_db)
+        awareness_manager = managed_kwargs.get("memory_manager")
+    else:
+        awareness_manager = None if shared_room or reply_only else build_memory_manager(session, sid, session_id or key)
+    selected = [] if reply_only else (["atum_first_learning"] if learning_mode else _load_enabled_toolsets(platform))
+    if (cfg.get("platform_toolsets") or {}).get("cli") == []:
+        selected = []
+    if not (shared_room or reply_only or learning_mode):
+        selected = onboarding_toolsets(selected, resolved_db, session_id or key, persistence=resolved_persistence)
+    disabled = set(_load_disabled_toolsets() or [])
+    if shared_room:
+        disabled.update(SHARED_ROOM_DISABLED_TOOLSETS)
+    pet_admitted = os.environ.get("ATUM_PET_INTENTS") == "reply" and pet_surface and not (shared_room or reply_only or learning_mode or cfg.get("atum_followup_sweep") is True)
+    if os.environ.get("ATUM_PET_INTENTS") == "reply" and not pet_admitted:
+        disabled.add("pet")
+    pet_admitted = pet_admitted and selected != []
+    if pet_admitted and selected is not None and "pet" not in selected:
+        selected = [*selected, "pet"]
     # Built for the user's computer a Desktop connection declared (tui_gateway/user_device_sidecar.py).
     with user_device_sidecar.build_scope(sid, (session or {}).get("transport") or current_transport()):
         agent = AIAgent(
@@ -698,10 +778,8 @@ def _make_agent(
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
             service_tier=service_tier_override if service_tier_override is not None else _load_service_tier(),
-            enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform),
-                                                 session_db if session_db is not None else _get_db(), session_id or key,
-                                                 persistence=persistence if session_db is not None else _launch_persistence()),
-            disabled_toolsets=_load_disabled_toolsets(),
+            enabled_toolsets=selected,
+            **({"disabled_toolsets": sorted(disabled)} if disabled else {}),
             # OpenRouter provider_routing prefs (gateway + CLI parity).
             providers_allowed=_pr.get("only"), providers_ignored=_pr.get("ignore"), providers_order=_pr.get("order"),
             provider_sort=_pr.get("sort"), provider_require_parameters=_pr.get("require_parameters", False),
@@ -710,15 +788,32 @@ def _make_agent(
             # The dashboard login identity reaches memory providers as the runtime user, like a gateway user id.
             # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.
             user_id=auth_user_id if auth_user_id is not None else _session_auth_user_id(session),
-            session_db=session_db if session_db is not None else _get_db(),
-            persistence=persistence if session_db is not None else _launch_persistence(),
+            session_db=resolved_db, persistence=resolved_persistence,
             ephemeral_system_prompt=system_prompt or None,
             checkpoints_enabled=_resolve_checkpoints_enabled(cfg),
             pass_session_id=is_truthy_value(os.environ.get("HERMES_TUI_PASS_SESSION_ID")),
-            skip_context_files=ignore_rules, skip_memory=ignore_rules, fallback_model=_load_fallback_model(),
+            skip_context_files=ignore_rules or reply_only, skip_memory=ignore_rules or shared_room or reply_only, fallback_model=_load_fallback_model(),
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
-            prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
+            prefill_messages=None if shared_room or reply_only else (_load_prefill_messages() or None),
+            memory_manager=awareness_manager,
+            **_agent_cbs(sid))
+    agent._session_init_model_config = {
+        **(getattr(agent, "_session_init_model_config", None) or {}),
+        **{"_" + flag: True for flag, value in zip(PROFILE_FLAGS, (shared_room, reply_only, pet_surface, first_learning)) if value},
+    }
+    if pet_admitted:
+        from tui_gateway.pet_intents import PetIntentBuffer
+        agent._pet_intent_buffer = PetIntentBuffer()
+    if learning_mode:
+        allowed = {"read_file", "search_files", "memory", "session_search", "skills_list", "skill_view",
+                   "atum_chats", "atum_mac", "atum_google_readonly"}
+        from tools.schemas import get_tool_definitions
+        catalog = get_tool_definitions(enabled_toolsets=selected, disabled_toolsets=sorted(disabled),
+                                       quiet_mode=True, skip_tool_search_assembly=True)
+        names = {tool["function"]["name"] for tool in catalog}
+        if not {"read_file", "search_files", "memory", "atum_chats"} <= names or not names <= allowed:
+            raise RuntimeError("first_learning_tools_unavailable")
     if context_cwd_is_launch_artifact is None:
         context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     agent._context_cwd_is_launch_artifact = bool(context_cwd_is_launch_artifact)

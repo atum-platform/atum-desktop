@@ -29,6 +29,12 @@ def _turn_isolation_enabled(cfg: dict | None = None) -> bool:
 
 
 def _session_uses_compute_host(session: dict, cfg: dict | None = None) -> bool:
+    # Awareness binds callbacks and revocation authority to this process's
+    # authenticated client transport. Until the compute-host wire carries that
+    # authority as a first-class contract, keep such sessions in-process rather
+    # than silently constructing an unbound provider in the child.
+    if session.get("_atum_awareness_binding") is not None:
+        return False
     # Routes lazy sessions whose AIAgent was never built in-process; already-built
     # sessions keep the in-process path unless a prior isolated turn marked host ownership.
     # A chat whose Desktop declared the user's computer stays in-process: the device route and its
@@ -55,14 +61,15 @@ def _get_compute_host_supervisor(cfg: dict | None = None):
 def _compute_host_turn_frame(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None) -> dict:
+    display_metadata: dict | None = None, surface_context: dict | None = None,
+    submission_receipt: dict | None = None, resume_request: bool = False) -> dict:
     with session["history_lock"]:
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
         # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
         attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
-    return {
+    return ({
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
         **({"display_kind": display_kind} if display_kind else {}), "history": history,
@@ -83,6 +90,7 @@ def _compute_host_turn_frame(
         "pending_model_switch": session.get("pending_model_switch"),
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
+        **{flag: bool(session.get(flag)) for flag in PROFILE_FLAGS},
         "source": _session_source(session), "attached_images": attached_images,
         "attached_media": attached_media,
         "auth_user_id": _session_auth_user_id(session),
@@ -92,6 +100,9 @@ def _compute_host_turn_frame(
         # our own entry ("Session ... already has a live owner"). No lease held = no vouch, and
         # the child keeps its legacy self-claim path (fail-closed refusal on conflict).
         "active_session_lease": _active_session_lease_vouch(session)}
+        | ({"surface_context": surface_context} if surface_context is not None else {})
+        | ({"submission_receipt": submission_receipt} if submission_receipt is not None else {})
+        | ({"resume_request": True} if resume_request else {}))
 
 
 def _active_session_lease_vouch(session: dict) -> dict | None:
@@ -296,11 +307,17 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
                 session["_metadata_message_count"] = int(frame.get("message_count") or 0)
     info = frame.get("session_info")
     if isinstance(info, dict):
-        session["_metadata_mirror"] = {**_metadata_mirror(session), **info}
+        mirror = {**_metadata_mirror(session), **info}
+        # The current host owns this snapshot. Omission means unavailable, not an
+        # invitation to retain another run's instructions identity.
+        if "instructions_runtime" not in info:
+            mirror.pop("instructions_runtime", None)
+        session["_metadata_mirror"] = mirror
         session["_metadata_mirror_updated_at"] = time.time()
 
 
-def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -> None:
+def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -> bool | None:
+    is_error = frame.get("type") == "turn.error"
     with session["history_lock"]:
         _compute_host_adopt_frame_meta(session, frame)
         session["running"] = False
@@ -310,9 +327,15 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
     # The isolated turn carried the queued model switch to the compute host, whose
     # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
     # (kept on error so the fail-open in-process path can still apply it).
-    if frame.get("type") != "turn.error":
+    if not is_error:
         session.pop("pending_model_switch", None)
-    if frame.get("type") == "turn.error":
+    if is_error and frame.get("reason") == "crash" and session.get("async_delivery") is not False:
+        from tui_gateway import server
+        from tui_gateway.request_recovery import resume_pending
+
+        if resume_pending(server, sid, session):
+            return True
+    if is_error:
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
     _apply_compute_host_metadata_mirror(session, frame)
@@ -327,11 +350,15 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
 def _submit_prompt_to_compute_host(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None, goal_reply=None) -> dict:
+    display_metadata: dict | None = None, surface_context: dict | None = None,
+    submission_receipt: dict | None = None, resume_request: bool = False, goal_reply=None) -> dict:
     cfg = _load_dashboard_process_isolation_config()
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
-                                     display_kind=display_kind, display_metadata=display_metadata)
+                                     display_kind=display_kind, display_metadata=display_metadata,
+                                     surface_context=surface_context,
+                                     submission_receipt=submission_receipt,
+                                     resume_request=resume_request)
     if goal_reply is not None:
         frame["goal_reply"] = goal_reply
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque

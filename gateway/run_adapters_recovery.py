@@ -743,7 +743,7 @@ class GatewaySecondaryReconnectMixin:
                         # it (an attempt that swallowed the cancel still sees it) or gives the slot away.
                         slot = ((self._profile_failed_platforms or {}).get(profile_name) or {}).get(platform)
                         superseded = bool(current_task and current_task.cancelling()) or slot not in (None, current_task)
-                        if platform not in profile_map and not superseded:
+                        if (platform not in profile_map or profile_map[platform] is adapter) and not superseded:
                             profile_map[platform] = adapter
                             # Free the slot now, as the launch profile's install does: a fatal on this adapter
                             # during the awaits below must queue a new reconnect, not find this one (#166987).

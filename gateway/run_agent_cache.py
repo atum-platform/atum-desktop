@@ -302,6 +302,8 @@ class GatewayAgentCacheMixin:
         would clobber it). Best-effort: a failed write must never disrupt a turn. The running-turn
         set also feeds the day's peak of chats running at once (in memory, see shared_metrics_busy)."""
         from gateway.run import _write_runtime_status_quiet
+        if self._active_work_count():
+            self._sleep_idle_since = None
         _write_runtime_status_quiet(active_agents=self._active_work_count())
         observe_running_chats(key for key, _ in self._running_agent_items())
 
@@ -552,6 +554,7 @@ class GatewayAgentCacheMixin:
             return
         state = self._peek_session_state(session_key)
         running_agent = state.turn.agent if state else None
+        stopped_event = state.turn.event if state else None
         from gateway.run_plugin_injection import person_input_joined_turn
         person_input_joined_turn(self, session_key)  # /stop, /new: a plugin turn's wait ends at once
         _generation_at_interrupt = self._interrupt_running_turn(
@@ -578,6 +581,8 @@ class GatewayAgentCacheMixin:
 
                 _invoke_hook(
                     "agent_loop_stopped",
+                    source_event_id=getattr(stopped_event, "message_id", None),
+                    admission_id=getattr(stopped_event, "_presentation_admission_id", None),
                     session_key=session_key,
                     platform=source.platform.value if source.platform else "",
                     reason=interrupt_reason,

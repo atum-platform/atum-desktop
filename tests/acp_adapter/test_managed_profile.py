@@ -138,7 +138,7 @@ def test_profile_disables_connections_and_title_inference_before_a_turn(tmp_path
     from agent.title_generator import _auto_title_enabled
     from hermes_cli.tools_config import _get_platform_tools
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     profile = ROOT / 'acp_adapter/profiles'
     cfg = hermes_yaml.safe_load((profile / 'self-work.yaml').read_text())

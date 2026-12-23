@@ -134,10 +134,17 @@ event("free_tier.challenge", FreeTierChallengePayload,
 
 
 class ErrorPayload(Payload):
-    """Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals)."""
+    """Session-level failure with optional closed diagnostic metadata.
+
+    Exception text belongs only in ``message``; ``class``/``kind`` come from
+    ``tui_gateway.error_diagnostic``'s fixed vocabularies. ``code`` also carries
+    bounded JSON-RPC numbers and existing closed gateway codes.
+    """
 
     message: str
-    code: str | None = None
+    class_: str | None = Field(default=None, alias="class")
+    code: int | str | None = None
+    kind: str | None = None
     error_surface: ErrorSurface | None = None
 
 
@@ -167,8 +174,10 @@ class MessageStartPayload(Payload):
     notification_category: str | None = None
     text: str | None = None
     #: ``stream_segments.TurnSegments`` identity of the prompt turn; a client that sees the same id again is
-    #: looking at a re-sent frame of the turn it already has, not a new turn.
+    #: looking at a re-sent frame of the turn it already has, not a new turn. Also binds host callbacks and
+    #: deferred pet intents to one immutable execution.
     turn_id: str | None = None
+    submission_id: str | None = None
 
 
 event("message.start", MessageStartPayload,
@@ -315,6 +324,8 @@ class MessageCompletePayload(Payload):
     text: str | JsonValue = ""
     usage: Usage | None = None
     status: TurnStatus | None = None
+    pet_intents: list[dict[str, str]] | None = None
+    pending_steer_ids: list[str] | None = None
     reasoning: str | None = None
     warning: str | None = None
     response_previewed: bool | None = None
@@ -465,6 +476,45 @@ class ToolStartPayload(Payload):
 event("tool.start", ToolStartPayload, doc="A tool call began (stable id + full args).")
 
 
+class ToolEditFileKind(WireEnum):
+    """What a file edit did to one file (``tool_progress._build_edit_payload``)."""
+
+    created = "created"
+    modified = "modified"
+    deleted = "deleted"
+
+
+class ToolEditFile(Payload):
+    """One file an edit touched; ``restore_path`` is relative to the checkpoint's working dir ("" when none)."""
+
+    path: str
+    restore_path: str
+    kind: ToolEditFileKind
+
+
+class ToolEditCheckpoint(Payload):
+    """The checkpoint an edit can be restored from."""
+
+    hash: str
+    working_dir: str
+
+
+class ToolEdit(Payload):
+    """``tool_progress._build_edit_payload`` (Atum Office): what a ``write_file`` / ``patch`` call changed,
+    with the checkpoint it can be restored from and a bounded diff."""
+
+    session_id: str
+    turn_id: str
+    tool_call_id: str
+    tool: str
+    working_dir: str
+    files: list[ToolEditFile]
+    checkpoint: ToolEditCheckpoint | None = None
+    diff: str | None = None
+    diff_truncated: bool
+    restore_available: bool
+
+
 class ToolCompletePayload(Payload):
     """``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools."""
 
@@ -476,6 +526,7 @@ class ToolCompletePayload(Payload):
     summary: str | None = None
     result_text: str | None = None
     inline_diff: str | None = None
+    edit: ToolEdit | None = None
     todos: list[JsonValue] | None = None
     revision: int | None = None
     labels: list[ToolLabel] | None = None
@@ -921,6 +972,21 @@ event("pet.generate.progress", PetGenerateProgressPayload, doc="Pet base-draft g
 event("pet.hatch.progress", PetHatchProgressPayload, doc="Pet hatch (row drawing) progress.")
 
 
+# ── Atum check-ins ───────────────────────────────────────────────────────────────────────────
+
+
+class HeartbeatSettledPayload(Payload):
+    """``cron.check_ins.settle`` releases the app's claimed local occurrence."""
+
+    claimed_at: int
+    slot: str
+    outcome: str
+
+
+event("heartbeat.settled", HeartbeatSettledPayload,
+      doc="A claimed local check-in finished, skipped, or stayed silent.")
+
+
 # ── change watcher signals (payload is {} today) ─────────────────────────────────────────────
 
 
@@ -993,7 +1059,7 @@ event("groups.changed", GroupsChangedPayload,
 
 __all__ = [
     "BillingBlock", "BillingStepUpVerificationPayload", "BrowserProgressPayload", "ChangeSignalPayload", "ErrorPayload",
-    "ErrorSurface", "FreeTierChallengePayload", "GatewayReadyPayload", "GroupsChangedPayload",
+    "ErrorSurface", "FreeTierChallengePayload", "GatewayReadyPayload", "GroupsChangedPayload", "HeartbeatSettledPayload",
     "MessageCompletePayload", "MessageInterimPayload", "MessageReaction", "MessageReactionPayload", "MoaAggregatingPayload",
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
@@ -1011,3 +1077,25 @@ __all__ = [
     "TurnStatus", "VoicePartialPayload", "VoiceStatusPayload",
     "VoiceTranscriptPayload", "WakeDetectedPayload",
 ]
+
+
+class ManagedMemoryRequestPayload(Payload):
+    request_id: str
+    request: JsonValue = None
+
+
+for _memory_kind in ('retrieve', 'current', 'invalidate'):
+    event(f'atum.memory.{_memory_kind}.request', ManagedMemoryRequestPayload,
+          doc='Ask the trusted cloud controller for bound memory authority or retrieval.')
+
+
+class PeopleFactsRequestPayload(Payload):
+    request_id: str
+    turn_id: str
+
+
+event(
+    "atum.people_facts.request",
+    PeopleFactsRequestPayload,
+    doc="Ask the trusted controller for turn-scoped people facts at the first model request.",
+)

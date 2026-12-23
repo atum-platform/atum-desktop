@@ -44,6 +44,7 @@ from agent.voice_turn_route import session_runtime_view
 from agent.compaction_display import project_compaction_message_for_display
 from session_rules.turns import describe_skill_invocation, stamp_message_uid
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
+from tui_gateway.room_session_profiles import PROFILE_FLAGS, stored_profile, live_profile
 from tui_gateway import git_probe, stream_segments, user_device_sidecar  # user_device_sidecar: for the method modules
 from tui_gateway.checkpoints import (_load_checkpoints_enabled, _resolve_checkpoint_hash,
                                      resolve_checkpoints_enabled as _resolve_checkpoints_enabled)
@@ -192,7 +193,7 @@ _LONG_HANDLERS = frozenset({
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",
     "browser.manage", "cli.exec", "complete.path", "complete.slash", "llm.oneshot", "model.options",
-    "pet.cells", "pet.gallery", "pet.generate", "pet.hatch", "pet.info", "pet.select", "pet.thumb",
+    "pet.cells", "pet.gallery", "pet.generate", "pet.hatch", "pet.info", "pet.select", "pet.sheet", "pet.thumb",
     "image.render", "learning.frames", "plugins.manage", "plugins.catalog.lookup", "reload.mcp", "mcp.servers.test",
     "mcp.servers.oauth.start",
     "process.list", "profiles.configure", "profiles.create", "profiles.describe", "profiles.get_asset",
@@ -201,7 +202,7 @@ _LONG_HANDLERS = frozenset({
     "projects.record_repos", "projects.for_cwd", "projects.tree", "projects.project_sessions",
     "setup.runtime_check", "setup.status", "free_tier.provision", "voice.toggle", "voice.record", "voice.tts", "wake.start",
     "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
-    "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+    "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "store.runtime.reconcile", "slash.exec",
     "subagent.list", "subagent.tail", "subagent.interrupt",
     "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
     "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
@@ -577,6 +578,16 @@ def write_json(obj: dict) -> bool:
 
 
 def _event_frame(event: str, sid: str, payload: dict | None = None) -> dict:
+    if event == "message.interim" and isinstance(payload, dict):
+        from agent.history_commentary import visible_commentary
+
+        # Both native interim callback paths meet here. Project only display text;
+        # provider history/reasoning and final-answer delivery remain untouched.
+        payload = dict(payload)
+        with _session_profile_runtime_scope(_sessions.get(sid) or {}):
+            for field in ("text", "redacted_text"):
+                if isinstance(payload.get(field), str):
+                    payload[field] = visible_commentary(payload[field])
     _contracts.check_payload(event, payload)
     params: dict = {"type": event, "session_id": sid, **({"payload": payload} if payload is not None else {})}
     return {"jsonrpc": "2.0", "method": "event", "params": params}
@@ -591,9 +602,25 @@ def _emit(event: str, sid: str, payload: dict | None = None) -> bool:
 
 from tui_gateway import server_requests as _server_requests
 
+
+def _broadcast_server_request_frame(frame: dict) -> bool:
+    """Deliver a session-less server request to each connected host client."""
+    with _live_transports_lock:
+        targets = list(_live_transports)
+    delivered = False
+    for transport in targets:
+        try:
+            transport.write(frame)
+            delivered = True
+        except Exception:
+            logger.debug("host request write failed method=%s", frame.get("method"), exc_info=True)
+    return delivered
+
+
 _server_requests.bind_sinks(lambda frame: write_json(frame), lambda event, sid, payload: _emit(event, sid, payload),
                             lambda sid: _session_client_answers_requests(sid),
-                            lambda sid: _session_answering_clients(sid))
+                            lambda sid: _session_answering_clients(sid),
+                            _broadcast_server_request_frame)
 
 
 # Live WS peer transports (maintained by tui_gateway.ws): the only route for session-less background
@@ -933,7 +960,9 @@ def _set_session_context(session_key: str, cwd: str | None = None, *, ui_session
             session_id = getattr(sess.get("agent"), "session_id", None) or session_key
         return set_session_vars(
             session_key=session_key, session_id=session_id, source=source,
-            profile=profile, cwd=resolved, ui_session_id=ui_session_id, cron_session="")
+            chat_id=str((sess or {}).get("chat_id") or ""),
+            profile=profile, cwd=resolved, ui_session_id=ui_session_id, cron_session="",
+            async_delivery=(sess or {}).get("async_delivery") is not False)
     return []
 
 
@@ -959,8 +988,6 @@ def _ask(method: str, sid: str, params: dict, timeout: float | None = 300, trans
     result = server_requests.send(method, sid, params, timeout=timeout, transport=transport)
     value = (result or {}).get("value", "")
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-
-
 
 def _clarify_timeout_seconds() -> float | None:
     """Clarify wait for the TUI/desktop bridge from the canonical config (gateway/CLI parity); 300s
@@ -1482,6 +1509,9 @@ def _session_info(agent, session: dict | None = None) -> dict:
         "usage": _session_usage_snapshot(session),
         "profile_name": profile_name_for_home(sess.get("profile_home")) or _current_profile_name(),
     }
+    mirrored_runtime = mirror.get("instructions_runtime")
+    if isinstance(mirrored_runtime, dict):
+        info["instructions_runtime"] = copy.deepcopy(mirrored_runtime)
     with contextlib.suppress(Exception):
         from hermes_cli import __release_date__
         from hermes_cli.version_info import get_version_info
@@ -1489,6 +1519,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
         info.update(version=get_version_info().base_version, release_date=__release_date__)
     live_agent = agent is not None and not sess.get("_compute_host_active")
     if live_agent:
+        skills_scanned = False
         with contextlib.suppress(Exception):
             from tools.schemas import get_toolset_for_tool
             info["tools"] = {}
@@ -1498,6 +1529,26 @@ def _session_info(agent, session: dict | None = None) -> dict:
         with contextlib.suppress(Exception):
             from hermes_cli.banner import get_available_skills
             info["skills"] = get_available_skills()
+            skills_scanned = True
+        runtime_instructions = getattr(agent, "_atum_instructions_runtime", None)
+        if isinstance(runtime_instructions, dict):
+            runtime_skills = getattr(agent, "_atum_runtime_skills", None)
+            if runtime_skills is None and skills_scanned:
+                runtime_skills = tuple(sorted({
+                    name
+                    for names in info["skills"].values()
+                    if isinstance(names, list)
+                    for name in names
+                    if isinstance(name, str) and name
+                }))
+                agent._atum_runtime_skills = runtime_skills
+            info["instructions_runtime"] = {
+                "version": 1,
+                "source": runtime_instructions.get("source", "default"),
+                "sections": [dict(section) for section in runtime_instructions.get("sections", [])
+                             if isinstance(section, dict)],
+                "skills": list(runtime_skills) if runtime_skills is not None else None,
+            }
     info["mcp_servers"] = []
     with contextlib.suppress(Exception):
         from tools.mcp.manager import get_mcp_status
@@ -1635,12 +1686,12 @@ def _hydrate_session_cwd(sid: str, key: str, session_db, profile_home: str | Non
 
 
 
-# Pet helpers are fail-open throughout: a decode hiccup degrades to a static fallback rather than
-# breaking the (cosmetic) pet surface.
+# Pet sprite payloads have one owner, agent/pet/payload.py (the pet's size, v4 extra rows, v5
+# presentation): pet.info, pet.hatch and pet.sheet answer one shape. Helpers stay fail-open: a
+# decode hiccup degrades to a static fallback rather than breaking the (cosmetic) pet surface.
+from agent.pet.payload import _pet_sheet_revision, _pet_sprite_payload
 _pet_payload_cache_lock = threading.Lock()
 _pet_payload_cache: dict[tuple, dict] = {}
-
-
 def _pet_cfg() -> dict:
     """``display.pet`` from the canonical config ({} on any failure)."""
     with contextlib.suppress(Exception):
@@ -1657,45 +1708,6 @@ def _pet_config_scale() -> float:
     with contextlib.suppress(Exception):
         return float(_pet_cfg().get("scale", constants.DEFAULT_SCALE) or constants.DEFAULT_SCALE)
     return constants.DEFAULT_SCALE
-
-
-def _pet_sprite_payload(pet, *, scale: float) -> dict:
-    """Renderer payload (spritesheet bytes + geometry) for *pet* — one shape for ``pet.info`` (active
-    mascot) and ``pet.hatch`` (unadopted preview)."""
-    import base64
-    from agent.pet import constants
-    try:
-        stat = pet.spritesheet.stat()
-        cache_key = (str(pet.spritesheet), stat.st_mtime_ns, stat.st_size, pet.slug, pet.display_name, round(scale, 4))
-    except Exception:
-        cache_key = None
-    if cache_key is not None:
-        with _pet_payload_cache_lock:
-            cached = _pet_payload_cache.get(cache_key)
-        if cached is not None:
-            return _clone_pet_payload(cached)
-    try:  # real (padding-trimmed) frame count per state; {} → the canvas uses the static framesPerState
-        from agent.pet import render
-        frames_by_state = render.state_frame_counts(str(pet.spritesheet))
-    except Exception:
-        frames_by_state = {}
-    raw = pet.spritesheet.read_bytes()
-    mime = "image/png" if pet.spritesheet.suffix.lower() == ".png" else "image/webp"
-    payload = {
-        "slug": pet.slug, "displayName": pet.display_name, "mime": mime,
-        "spritesheetBase64": base64.standard_b64encode(raw).decode("ascii"),
-        "spritesheetRevision": _pet_sheet_revision(pet.spritesheet), "frameW": constants.FRAME_W,
-        "frameH": constants.FRAME_H, "framesPerState": constants.FRAMES_PER_STATE,
-        "framesByState": frames_by_state,
-        "framesByRow": _pet_row_frame_counts(pet.spritesheet), "loopMs": constants.LOOP_MS,
-        "scale": scale, "stateRows": _pet_state_rows(pet.spritesheet),
-    }
-    if cache_key is not None:
-        with _pet_payload_cache_lock:
-            _pet_payload_cache[cache_key] = payload
-            while len(_pet_payload_cache) > 8:
-                _pet_payload_cache.pop(next(iter(_pet_payload_cache)))
-    return _clone_pet_payload(payload)
 
 
 def _pet_active_selection():
@@ -1723,6 +1735,14 @@ def _pet_gen_sweep(root, *, max_age_s: float = 3600.0) -> None:
             shutil.rmtree(child, ignore_errors=True)
     except Exception as exc:
         logger.debug("pet-gen sweep failed: %s", exc)
+    # And the pets dir's own abandoned publishes (a crash between staging and
+    # rename), which nothing lists as pets but which are disk.
+    try:
+        from agent.pet import store
+
+        store.sweep_stale_staging()
+    except Exception as exc:
+        logger.debug("pet staging sweep failed: %s", exc)
 
 
 def _pet_png_data_uri(path, *, max_px: int = 160) -> str:
@@ -1974,6 +1994,7 @@ from . import (
     methods_display as _methods_display, methods_display_watch as _methods_display_watch,
     methods_onboarding as _methods_onboarding, methods_i18n as _methods_i18n, methods_machine as _methods_machine,
     methods_shared_metrics as _methods_shared_metrics, methods_plugin_catalog as _methods_plugin_catalog)
+from . import methods_atum as _methods_atum, methods_atum_pets as _methods_atum_pets
 
 for _m in (
     _session_registry, _agent_factory, _slash_worker_client, _store_handles,
@@ -1989,4 +2010,6 @@ for _m in (
     _methods_connectors_account, _methods_display, _methods_display_watch, _methods_onboarding,
     _methods_i18n, _methods_machine, _methods_shared_metrics, _methods_plugin_catalog):
     _m.register(sys.modules[__name__])
+_methods_atum.register(sys.modules[__name__])
+_methods_atum_pets.register(sys.modules[__name__])  # wraps methods_session's native pet handlers
 del _m

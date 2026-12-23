@@ -258,7 +258,7 @@ def test_real_turn_gates_post_turn_completion_drain_by_async_capability(
 
     _configure_real_prompt_turn(monkeypatch, tmp_path)
     monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-    import tools.process_registry_awaiting as awaiting
+    import agent.completion_notices.awaiting as awaiting
 
     prompts = []
     drained = []
@@ -294,7 +294,7 @@ def test_stopped_false_poller_leaves_pending_completion_queued(monkeypatch):
     """Opting out after a poller exists cannot fall through to shutdown drain."""
     import queue
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     pending = queue.Queue()
     event = {"type": "completion", "session_id": "pending-process"}

@@ -758,7 +758,23 @@ def _native_recovery_bindings(runner, authority):
     with owner_scope(authority):
         if (store := authority_persistence(authority)) is None:
             raise StoreUnavailable(f'no storage handle for {authority.profile_id}')
-        pending = store.admissions.pending_targets(statuses=frozenset({'queued', 'unknown'}))
+        pending = set(store.admissions.pending_targets(statuses=frozenset({'queued', 'unknown'})))
+        db = getattr(authority, 'db', None)
+        if db is None:
+            bound = store._bound_store() if hasattr(store, '_bound_store') else store
+            db = bound.holder() if hasattr(bound, 'holder') else None
+        if db is not None and hasattr(db, '_read_all'):
+            from gateway.session_results import admission_result
+            failed_rows = db._read_all(
+                "SELECT a.* FROM session_admissions a "
+                "WHERE a.status='terminal' AND a.outcome='failed' AND a.owner_epoch != ? "
+                "AND NOT EXISTS (SELECT 1 FROM session_admissions b "
+                "WHERE b.target_session_id=a.target_session_id AND b.status!='queued' AND b.seq>a.seq)",
+                (authority.epoch,))
+            for row in failed_rows:
+                saved = admission_result(store, row['admission_id']) or {}
+                if str(saved.get('result', {}).get('failure_reason', '')).startswith('session_persistence_failed:'):
+                    pending.add(row['target_session_id'])
         bindings = [(owner, origin, runner._adapter_for_source(origin))
                     for entry in runner.session_store.list_sessions() if entry.origin is not None
                     for owner in [authority.logical_owner(entry.session_id)] if owner in pending

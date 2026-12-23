@@ -80,9 +80,13 @@ def _profile_build_scope(profile_home):
     return _session_profile_runtime_scope({"profile_home": str(profile_home) if profile_home else None})
 
 
-def _make_agent_in_context(sid: str, key: str, **kwargs):
-    """``_make_agent`` with the session context bound for the build and cleared after."""
+def _make_agent_in_context(sid: str, key: str, *, async_delivery: bool = True, **kwargs):
+    """``_make_agent`` with the session context bound for the build and cleared after. A session
+    that opted out of async delivery (Atum) is not registered yet: declare it for the build."""
     tokens = _set_session_context(key, cwd=kwargs.get("cwd_override"))
+    if not async_delivery:
+        from gateway.session_context import declare_stateless_channel
+        declare_stateless_channel()
     try:
         return _make_agent(sid, key, session_id=key, **kwargs)
     finally:
@@ -231,6 +235,16 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     transcript server-side and omits it from the reply."""
     # ``profile`` (app-global remote mode): stored so the build and every turn re-bind HERMES_HOME.
     profile_home = _profile_home(profile := (params.get("profile") or "").strip() or None)
+    # Awareness (recall) authority must be host-stamped with live generation and revocation checks.
+    # Until a trusted native lifecycle adapter supplies it, a caller-provided binding is refused
+    # (fail-closed, as the pre-merge constructor did). Absent keeps the upstream memory stack.
+    if params.get("awareness_binding") is not None:
+        return _err(rid, 4003, "atum_awareness_native_activation_unavailable")
+    from tui_gateway.managed_memory import admission, echo
+    try:
+        managed_binding = admission(params, current_transport() or _stdio_transport, _stdio_transport)
+    except ValueError:
+        return _err(rid, 4003, "memory_binding_invalid")
     # Reject an incoherent model×provider pair BEFORE any state exists: minting it only defers the
     # failure to the first turn's provider 404 (#96817). Custom/unknown providers stay permissive.
     from .methods_session_model_guard import model_override_conflict
@@ -254,6 +268,10 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                 if session is not None:
                     # Refresh the TTL so back-to-back retries don't age out mid-flight.
                     _idempotency_keys[idem_key] = (existing_sid, now_for_gc)
+                    if (session.get("_managed_memory_binding") != managed_binding
+                            or session.get("_native_historical_socket") !=
+                               ((params.get("managed_memory") or {}).get("historicalSocket") if managed_binding else None)):
+                        return _err(rid, 4003, "memory_binding_invalid")
                     history = session["history"]
                     override = session.get("model_override") or {}
                     # Same result shape as the fresh-create path below: branch_stored
@@ -263,6 +281,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                     # renderer is exactly what the method exists to avoid.
                     return _ok(rid, {
                         "session_id": existing_sid, "stored_session_id": session["session_key"],
+                        **echo(session),
                         "message_count": len(history),
                         **({"messages_omitted": True} if copy_parent_history
                            else {"messages": _history_to_messages(history, profile_home=session.get("profile_home"))}),
@@ -274,6 +293,11 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                 # fall through and create a fresh one under the same key.
                 _idempotency_keys.pop(idem_key, None)
     (sid, source), key = _new_runtime_ids(params), _new_session_key()
+    if managed_binding is not None:
+        key = managed_binding['sessionId']
+        with _profile_db(params) as db:
+            if db is None or db.get_session(key) is not None:
+                return _err(rid, 4003, "memory_fresh_session_required")
     history = _coerce_seed_history(params.get("messages"))
     # Branch: links back so list_sessions_rich keeps it visible and the sidebar nests it.
     parent_session_id = _str_param(params, "parent_session_id") or None
@@ -289,6 +313,10 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
             try:
                 display_history = [m.as_openai_message() for m in
                                    persistence.messages.read_resume_conversations(parent_session_id).display]
+                parent_row = persistence.sessions.get(parent_session_id) if hasattr(persistence, "sessions") else None
+                parent_room_profile = stored_profile(
+                    {"model_config": parent_row.model_config} if parent_row is not None else None
+                )
             except Exception as exc:
                 return _err(rid, 4008, f"nothing to branch — {exc}")
             history = _branch_parent_history(display_history, parent_session_id, persistence)  # ty: ignore[unresolved-reference]
@@ -310,9 +338,13 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
         with _profile_build_scope(profile_home):
             profile_model, profile_provider = _config_model_target()
         composer_override_profile = {"model": profile_model, "provider": profile_provider}
+    room_flags = {flag: _flag(params, flag) for flag in PROFILE_FLAGS} if not copy_parent_history else dict(zip(PROFILE_FLAGS, parent_room_profile))
     now = time.time()
     with _sessions_lock:
+        if managed_binding is not None and any(s.get("session_key") == key for s in _sessions.values()):
+            return _err(rid, 4003, "memory_fresh_session_required")
         _sessions[sid] = {
+            **room_flags,
             "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
             "close_on_disconnect": _flag(params, "close_on_disconnect"),
             "active_session_lease": None,  # claimed lazily on the first turn (_ensure_active_session_slot)
@@ -329,10 +361,15 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
             "pending_hidden": _flag(params, "hidden"), "room_plumbing": _flag(params, "room_plumbing"),
             "follow_profile_config": _flag(params, "follow_profile_config"),
             "profile_home": str(profile_home) if profile_home is not None else None,
+            "_managed_memory_binding": managed_binding,
+            "_native_historical_socket": ((params.get("managed_memory") or {}).get("historicalSocket")
+                                           if managed_binding else None),
+            "_atum_awareness_binding": None,  # host-stamped only; see the refusal above
             "running": False, "session_key": key, "show_reasoning": _load_show_reasoning(), "source": source,
             "slash_worker": None, "tool_progress_mode": _load_tool_progress_mode(), "tool_started_at": {},
             "transport": current_transport() or _stdio_transport,
-            "auth_user_id": _transport_auth_user_id(current_transport())}
+            "auth_user_id": _transport_auth_user_id(current_transport()),
+            "async_delivery": _requested_async_delivery(params) is not False}
         _register_session_cwd(_sessions[sid])
         if idem_key is not None:
             _idempotency_keys[idem_key] = (sid, now)
@@ -375,6 +412,8 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     messages = _history_to_messages(history, profile_home=profile_home)  # hidden seed rows are not on the wire; count what is (as resume does)
     return _ok(rid, {
         "session_id": sid, "stored_session_id": key, "message_count": len(messages),
+        "async_delivery": _sessions[sid]["async_delivery"],
+        **echo(_sessions[sid]),
         **({"messages_omitted": True} if copy_parent_history else {"messages": messages}),
         "info": {**_lazy_info_route(_sessions[sid], override), "tools": {}, "skills": {}, "cwd": cwd, "branch": git_probe.branch(cwd),
                  "project": _project_info_for_cwd(cwd), "lazy": True, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
@@ -547,6 +586,8 @@ class _Resume:
             self.target, cols=self.cols, cwd=cwd, history=history, lease=None, source=source,
             close_on_disconnect=_flag(self.params, "close_on_disconnect"),
             profile_home=self.profile_home, explicit_cwd=bool(self.profile_resume_cwd), **extra)
+        record.update(dict(zip(PROFILE_FLAGS, stored_profile(self.found))))
+        record["async_delivery"] = _requested_async_delivery(self.params) is not False
         if follows_profile:
             record.update(follow_profile_config=True, composer_override_profile=(
                 model_config.get("composer_override_profile") if overrides and overrides.get("model_override") else None))
@@ -765,10 +806,31 @@ def _resume_reuse_live(ctx: _Resume, sid: str, session: dict) -> dict:
         return _resume_reuse_live_locked(ctx, sid, session)
 
 
+def _live_prompt_stale_reason(agent, prompt: str) -> str | None:
+    """Classify a cached live prompt lazily at the resume boundary."""
+    from agent.conversation_loop import _stored_prompt_stale_reason
+
+    return _stored_prompt_stale_reason(agent, prompt)
+
+
 def _resume_reuse_live_locked(ctx: _Resume, sid: str, session: dict) -> dict:
     """Reuse with _session_resume_lock already held (including the eager double-check)."""
     if (refusal := _reattach_refusal(ctx.rid, sid, session)) is not None:
         return refusal
+    if live_profile(session) != tuple(_flag(ctx.params, flag) for flag in PROFILE_FLAGS):
+        return _err(ctx.rid, 4009, "session profile mismatch; create a new session")
+    if (refusal := _apply_live_async_delivery(ctx.rid, sid, session, _requested_async_delivery(getattr(ctx, "params", None) or {}))) is not None:
+        return refusal
+    agent = session.get("agent")
+    cached_prompt = getattr(agent, "_cached_system_prompt", None)
+    if agent is not None and cached_prompt:
+        if _live_prompt_stale_reason(agent, cached_prompt) in {
+            "instructions",
+            "place",
+        }:
+            # Reconnect remains cheap; the next turn rebuilds and persists at
+            # the ordinary cache boundary.
+            agent._cached_system_prompt = None
     _cancel_ws_orphan_reap(sid)  # unconditionally: the fast path must never race the reap Timer
     payload = _live_session_payload(sid, session, cols=ctx.cols, touch=True, omit_messages=ctx.omit_messages,
                                     transport=current_transport() or _stdio_transport,
@@ -888,6 +950,8 @@ def _resume_eager(ctx: _Resume) -> dict:
             agent = _make_agent_in_context(
                 sid, ctx.target, session_db=ctx.db, persistence=ctx.persistence,
                 platform_override=source,
+                async_delivery=_requested_async_delivery(getattr(ctx, "params", None) or {}) is not False,
+                **dict(zip(PROFILE_FLAGS, stored_profile(ctx.found))),
                 cwd_override=ctx.profile_resume_cwd or None,
                 context_cwd_is_launch_artifact=(source in _LAUNCH_CWD_NOT_A_WORKSPACE and not ctx.profile_resume_cwd),
                 auth_user_id=_transport_auth_user_id(current_transport()), **stored_runtime_overrides)
@@ -902,7 +966,8 @@ def _resume_eager(ctx: _Resume) -> dict:
         try:
             with _profile_build_scope(ctx.profile_home):
                 _init_session(sid, ctx.target, agent, history, cols=ctx.cols, cwd=ctx.profile_resume_cwd, session_db=ctx.db,
-                              source=source, profile_home=ctx.profile_home, explicit_cwd=bool(ctx.profile_resume_cwd))
+                              source=source, profile_home=ctx.profile_home, explicit_cwd=bool(ctx.profile_resume_cwd),
+                              async_delivery=_requested_async_delivery(getattr(ctx, "params", None) or {}) is not False)
                 # Ownership TRANSFER: the agent holds the handle for life (AIAgent.close() releases it). The
                 # owns_db drop is UNCONDITIONAL — the session is registered against the handle, so the finally
                 # must not close it even if the transfer was refused (a leak beats "closed database" every
@@ -951,6 +1016,8 @@ def _(rid, params: dict) -> dict:
         if (resp := _resume_locate(ctx)) is not None:
             return resp
         _resume_follow_tip(ctx)
+        if stored_profile(ctx.found) != tuple(_flag(params, flag) for flag in PROFILE_FLAGS):
+            return _err(rid, 4009, "session profile mismatch; create a new session")
         if (resp := _resume_guard(ctx)) is not None:
             return resp
         ctx.profile_resume_cwd = (_resumable_stored_cwd(_str_param(ctx.found, "cwd"), ctx.profile_home)
@@ -958,20 +1025,74 @@ def _(rid, params: dict) -> dict:
         with _session_resume_lock:  # fast path: reuse a session live IN THIS PROFILE, never another's
             live = _find_live_session_by_key(ctx.target, ctx.profile_home)
         if live is not None:
-            return _resume_reuse_live(ctx, *live)
+            response = _echo_async_delivery(_resume_reuse_live(ctx, *live), params)
+            _resume_managed_pending(response)
+            return response
         from persistence.conversation.sessions import session_yolo_enabled
         from approval.yolo import restore_session_yolo  # a fresh backend starts with an empty set
         restore_session_yolo(ctx.target, session_yolo_enabled((ctx.found or {}).get("model_config")))
         if ctx.lazy:
-            return _resume_lazy(ctx)
-        return _resume_eager(ctx) if ctx.eager_build else (
-            _resume_deferred(ctx) if ctx.defer_history else _resume_cold(ctx))
+            return _echo_async_delivery(_resume_lazy(ctx), params)
+        response = _echo_async_delivery(_resume_eager(ctx) if ctx.eager_build else (
+            _resume_deferred(ctx) if ctx.defer_history else _resume_cold(ctx)), params)
+        _resume_managed_pending(response)
+        return response
     finally:
         # A dedicated profile store this resume still owns is released here; its handle beside it with it.
         if ctx.owns_db and ctx.db is not None:
             with contextlib.suppress(Exception):
                 ctx.db.close()
         _release_persistence(ctx.persistence)
+
+
+def _apply_live_async_delivery(rid, sid: str, session: dict, requested: bool | None) -> dict | None:
+    """Atum: an explicit ``async_delivery`` on a live session's resume; omitted keeps its value.
+    Never changed under a running turn (4009). Opting out stops the session's notification poller."""
+    if requested is None or requested == (session.get("async_delivery") is not False):
+        return None
+    with session["history_lock"]:
+        if session.get("running"):
+            return _err(rid, 4009, "session busy; async_delivery cannot change")
+        session["async_delivery"] = requested
+        stop = None if requested else session.pop("_notif_stop", None)
+    if stop is not None:
+        stop.set()
+    if requested and session.get("agent") is not None and session.get("_notif_stop") is None:
+        session["_notif_stop"] = _start_notification_poller(sid, session)
+    return None
+
+
+def _echo_async_delivery(response: dict, params: dict) -> dict:
+    """Atum: the resumed record's ``async_delivery`` in the reply (the Matrix runner and the
+    cloud controller refuse a session that does not confirm its opt-out). Only when asked, or when
+    the record opted out: any other resume payload stays exactly upstream's."""
+    result = response.get("result") if isinstance(response, dict) else None
+    sid = result.get("session_id") if isinstance(result, dict) else None
+    with _sessions_lock:
+        session = _sessions.get(sid) if isinstance(sid, str) else None
+    if session is not None and ("async_delivery" in params or session.get("async_delivery") is False):
+        result["async_delivery"] = session.get("async_delivery") is not False
+    return response
+
+
+def _resume_managed_pending(response: dict) -> None:
+    """Best-effort continuation of one accepted Atum request after attach."""
+    if not isinstance(response, dict) or response.get("error"):
+        return
+    result = response.get("result")
+    sid = result.get("session_id") if isinstance(result, dict) else None
+    if not isinstance(sid, str) or not sid:
+        return
+    with _sessions_lock:
+        session = _sessions.get(sid)
+    if session is None:
+        return
+    try:
+        from tui_gateway import server
+        from tui_gateway.request_recovery import resume_pending
+        resume_pending(server, sid, session)
+    except Exception:
+        logger.warning("Pending managed task recovery failed for %s", sid, exc_info=True)
 
 
 # ── cwd / workspace / live-session bookkeeping ───────────────────────
@@ -1466,6 +1587,7 @@ def _(rid, params: dict) -> dict:
     from agent.pet import store
     pet_cfg = _pet_display_cfg()
     installed = {p.slug: p for p in store.installed_pets()}
+    bundled = {p.slug: p for p in store.bundled_pets()}
     gallery: list[dict] = []
     try:
         from agent.pet.manifest import fetch_manifest, prefetch
@@ -1475,7 +1597,8 @@ def _(rid, params: dict) -> dict:
         for entry in [] if local_only else fetch_manifest():
             gallery.append({
                 "slug": entry.slug, "displayName": entry.display_name, "installed": entry.slug in installed,
-                "spritesheetUrl": entry.spritesheet_url,
+                "bundled": entry.slug in bundled, "spritesheetUrl": entry.spritesheet_url,
+                "price": {"kind": "free"},
                 # No popularity metric; petdex's hand-picked set (by asset path) is closest.
                 "curated": "/curated/" in entry.spritesheet_url,
                 "generated": entry.slug in installed and installed[entry.slug].generated})
@@ -1483,11 +1606,39 @@ def _(rid, params: dict) -> dict:
         logger.debug("pet.gallery manifest fetch failed: %s", exc)
     seen = {item["slug"] for item in gallery}
     gallery.extend(
-        {"slug": slug, "displayName": pet.display_name, "installed": True, "spritesheetUrl": "",
-         "generated": pet.generated}
-        for slug, pet in installed.items() if slug not in seen)
+        {
+            "slug": slug,
+            "displayName": (installed.get(slug) or pet).display_name,
+            "installed": slug in installed,
+            "bundled": slug in bundled,
+            "spritesheetUrl": "",
+            "generated": bool(installed.get(slug) and installed[slug].generated),
+            "price": {"kind": "free"},
+        }
+        for slug, pet in {**bundled, **installed}.items() if slug not in seen
+    )
     return _ok(rid, {"enabled": is_truthy_value(pet_cfg.get("enabled"), default=False),
                      "active": str(pet_cfg.get("slug", "") or ""), "pets": gallery})
+
+
+@_pet_method(
+    "pet.sheet",
+    slug=True,
+    fail_open=lambda params: {"ok": False, "slug": _str_param(params, "slug")},
+)
+def _(rid, params: dict, slug: str) -> dict:
+    """Renderable sprite payload for an installed, bundled, or pinned petdex pet."""
+    from agent.pet import constants, store
+    from agent.pet.payload import _pet_sprite_payload
+
+    pet = store.sheet_for(slug, source_url=str(params.get("url") or ""))
+    if pet is None:
+        return _ok(rid, {"ok": False, "slug": slug})
+    scale = float(params.get("scale") or constants.DEFAULT_SCALE)
+    payload = _pet_sprite_payload(pet, scale=scale)
+    if name := _str_param(params, "displayName"):
+        payload["displayName"] = name
+    return _ok(rid, {"ok": True, **payload})
 
 
 @_pet_method("pet.select", slug=True)

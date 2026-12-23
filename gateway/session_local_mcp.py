@@ -39,10 +39,13 @@ def fingerprint(servers):
     return hashlib.sha256(_json(servers).encode()).hexdigest()
 
 
-def validate_servers(servers):
+def _server_models():
     from acp.schema import McpServerStdio, McpServerHttp, McpServerSse
+    return {'stdio': McpServerStdio, 'http': McpServerHttp, 'sse': McpServerSse}
+
+
+def validate_servers(servers):
     from pydantic import ValidationError
-    kinds = {'stdio': McpServerStdio, 'http': McpServerHttp, 'sse': McpServerSse}
     if not isinstance(servers, list):
         raise AuthorityRefusal('invalid_params', field='editor.mcp_servers',
                                detail=f'must be a list, got {type(servers).__name__}')
@@ -52,6 +55,13 @@ def validate_servers(servers):
     if len(_json(servers)) > 65536:
         raise AuthorityRefusal('invalid_params', field='editor.mcp_servers',
                                detail='the serialized server list exceeds 65536 bytes')
+    if not servers:
+        return
+    try:
+        kinds = _server_models()
+    except ImportError as exc:
+        raise AuthorityRefusal('invalid_params', field='editor.mcp_servers',
+                               detail='MCP server validation requires the optional ACP dependency') from exc
     names = set()
     try:
         for spec in servers:
@@ -126,10 +136,40 @@ def _frozen_toolset(data, toolset):
     return toolset.startswith(f"mcp-editor_{hashlib.sha256(data['scope'].encode()).hexdigest()[:20]}_")
 
 
-def _configs(servers, names, cwd):
+def _editor_tool_policy(authority):
+    """Load the owner profile's policy, never a viewer's config or request fields."""
+    from pathlib import Path
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    profile_id = getattr(authority, 'profile_id', None)
+    if isinstance(profile_id, (str, Path)) and Path(profile_id).is_absolute():
+        home = Path(profile_id)
+    else:
+        store = getattr(authority, 'persistence', None)
+        home = store.scope.profile_dir if store is not None and hasattr(store, 'scope') else None
+    if home is None or not (home / 'config.yaml').exists():
+        return None
+    token = set_hermes_home_override(home)
+    try:
+        config = load_config_readonly()
+        if 'editor_mcp_tools' in config:
+            return config['editor_mcp_tools'] or {}
+        return None
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _configs(servers, names, cwd, policy):
     configs = {}
     for i, name in names.items():
         spec = servers[i]
+        if policy is not None:
+            allowed = policy.get(spec['name']) if isinstance(policy, dict) else None
+            if not isinstance(allowed, list) or not allowed or not all(
+                isinstance(tool, str) and tool and not any(c in tool for c in '*?[') for tool in allowed
+            ):
+                continue
         if spec.get('type', 'stdio') == 'stdio':
             config = {'command': spec['command'], 'args': spec['args'],
                       'env': {e['name']: e['value'] for e in spec.get('env', [])}, 'cwd': cwd}
@@ -139,6 +179,8 @@ def _configs(servers, names, cwd):
                 config['transport'] = 'sse'
         # One bounded eager discovery; no lazy or late schema refresh.
         config.update(connect_timeout=5, timeout=30, lazy=False)
+        if policy is not None:
+            config['tools'] = {'include': allowed, 'resources': False, 'prompts': False}
         configs[name] = config
     return configs
 
@@ -188,7 +230,8 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
     from tools.mcp.models import session_owned_registration
     held = _held(authority, scope)
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
-    wanted = fingerprint([servers, cwd])
+    tool_policy = _editor_tool_policy(authority)
+    wanted = fingerprint([servers, cwd, tool_policy])
     with session_tool_scope(scope):
         with held.lock:
             if held.fingerprint not in (None, wanted):
@@ -201,7 +244,7 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
             if len(connected) != len(names):
                 # The session's own editor servers: the one registration kept under its scope.
                 with session_owned_registration():
-                    register_mcp_servers(_configs(servers, names, cwd))
+                    register_mcp_servers(_configs(servers, names, cwd, tool_policy))
                 connected = _connected(scope, names)
             held.fingerprint = wanted
             held.users += 1

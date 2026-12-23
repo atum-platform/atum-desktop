@@ -46,8 +46,8 @@ def store(tmp_path):
 def _make_source() -> SessionSource:
     return SessionSource(
         platform=Platform.TELEGRAM,
-        user_id="170829464",
-        chat_id="170829464",
+        user_id="961192246",
+        chat_id="961192246",
         chat_type="dm",
         thread_id="544520",
     )
@@ -121,7 +121,7 @@ class TestBranchRoutingColumns:
         # THIS is the bug: without the fix, these are all None, because
         # create_session() at branch time never received them — only the
         # (now-crashed) switch_session() call would have backfilled them.
-        assert row["chat_id"] == "170829464", (
+        assert row["chat_id"] == "961192246", (
             "branched session lost chat_id — unroutable if a crash lands "
             "between create_session() and switch_session()"
         )
@@ -129,7 +129,7 @@ class TestBranchRoutingColumns:
         assert row["thread_id"] == "544520"
         # user_id and session_key are also required for the fallback lookup
         # path (the peer-tuple match) when session_key-based lookup fails
-        assert row["user_id"] == "170829464", (
+        assert row["user_id"] == "961192246", (
             "branched session lost user_id — fallback peer-tuple lookup "
             "in find_latest_gateway_session_for_peer can never match"
         )
@@ -147,7 +147,7 @@ class TestBranchRoutingColumns:
         import json as _json
 
         origin = _json.loads(row["origin_json"])
-        assert origin.get("chat_id") == "170829464"
+        assert origin.get("chat_id") == "961192246"
         assert origin.get("thread_id") == "544520"
 
         _ = real_switch_session  # silence unused

@@ -251,7 +251,7 @@ def test_readiness_opens_zero_sqlite_connections_when_wal_lost_or_corrupt_latche
 ):
     """Sol R1 P2-2: when deleted_wal_generation or storage corruption is already latched,
     neither _probe_state_db nor _recovery_health opens state.db via sqlite3.connect."""
-    from hermes_state_health import mark_storage_corrupt, reset_storage_state
+    from persistence.sqlite._state.health import mark_storage_corrupt, reset_storage_state
 
     home = tmp_path / ".hermes"
     home.mkdir()

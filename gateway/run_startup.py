@@ -531,9 +531,11 @@ class GatewayStartupMixin:
             if adapter is None:
                 continue
             content = row["content"]
-            if row.get("needs_marker"):
+            if row.get("needs_marker") and row["platform"] != "matrix":
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
+            if row["platform"] == "matrix":
+                metadata = dict(metadata or {}, delivery_obligation_id=row["obligation_id"])
             try:
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
                 send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
@@ -739,6 +741,7 @@ class GatewayStartupMixin:
     async def _consume_clean_shutdown_marker(self, marker_path) -> int:
         """Discard orphan turn markers before consuming a clean-exit receipt. Raises (fail closed):
         continuing with the old receipt would let a later unclean exit masquerade as clean."""
+        await self._ledger_crash_left_replies(2**62)
         discarded = await self.async_session_store.discard_active_turn_markers()
         marker_path.unlink()
         return discarded
@@ -785,9 +788,13 @@ class GatewayStartupMixin:
             started = started_at.timestamp()  # aware UTC marker; a pre-upgrade naive one reads as local
             if started < cutoff:
                 continue
+            history = await self.async_session_store.load_transcript(session_id)
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
-                                          started, origin, silence_decision=decision, active_token=token)
+            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
+            source_id = next(
+                (m.get('platform_message_id') or m.get('message_id')
+                 or (m.get('display_metadata') or {}).get('inbound_message_id')
+                 for m in reversed(history) if m.get('role') == 'user'), None)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
@@ -795,7 +802,7 @@ class GatewayStartupMixin:
                     record_crash_left_reply,
                     obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
+                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile, source_event_id=source_id)
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered
@@ -823,6 +830,10 @@ class GatewayStartupMixin:
         if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
                 or _interrupted_fragment(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
             return None  # an interrupted fragment (handle_api_interrupt) is never delivered as the answer
+        if last.get('display_kind') == 'wallet_empty' or (last.get('display_metadata') or {}).get('wallet_empty') is True:
+            from agent.atum_wallet import enabled
+            if enabled():
+                return ""  # 0462 owns delivery, including recovery after a crash.
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery
@@ -1319,7 +1330,8 @@ class GatewayStartupMixin:
         for _t in _pending_tasks:
             _t.cancel()
         await asyncio.gather(*_pending_tasks, return_exceptions=True)
-        # Then tear down adapters whose connect succeeded — never registered, so stop() won't reach them.
+        # Then tear down adapters whose connect succeeded; defensive disconnect also withdraws
+        # their early native-admission binding (aggregation has not run yet).
         _connected_ok = [
             _t for _t in _task_map
             if _t not in _pending_tasks and not _t.cancelled() and _t.exception() is None and _t.result()[3] == "ok"

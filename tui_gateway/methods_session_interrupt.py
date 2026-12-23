@@ -93,6 +93,26 @@ def _(rid, params: dict) -> dict:
                     resume_wake = False
                     return _ok(rid, {"status": "not_interrupted", "interrupted": False})
         sid = str(params.get("session_id") or "")
+        stop_persist_failed = False
+        from tui_gateway.managed_model_failure import managed_identity
+        if os.environ.get("ATUM_FILESYSTEM_CAPABILITY_REQUIRED") == "1" and (
+            managed_identity(session) or session.get("agent") is None
+        ):
+            from tui_gateway.request_recovery import latch_stop
+            from tui_gateway.surface_context import capabilities
+            try:
+                with session["history_lock"]:
+                    session["_turn_cancel_requested"] = True
+                    latch_stop(
+                        session.get("profile_home") or _hermes_home,
+                        capabilities(_hermes_home, session),
+                    )
+            except Exception:
+                stop_persist_failed = True
+                logger.warning(
+                    "Could not persist task interruption for %s",
+                    params.get("session_id"),
+                )
         _note_user_input(session)
         _note_turn_pause(session, params.get("resume") is True)
         if _session_uses_compute_host(session):
@@ -103,6 +123,13 @@ def _(rid, params: dict) -> dict:
             except Exception as exc:  # health: allow BLE001 -- the bridge raises transport-specific errors unknown here; logged, and Stop recovers the session instead of failing
                 logger.warning("session.interrupt: compute-host interrupt failed for %s: %s", sid, exc)
                 _recover_unreachable_compute_host_turn(sid, session, inflight_at_interrupt)
+            if stop_persist_failed:
+                return _err(
+                    rid,
+                    5030,
+                    "The task was interrupted here, but Atum could not save that Stop for restart recovery. "
+                    "Keep the app open and press Stop again before restarting.",
+                )
             return _ok(rid, {"status": "interrupted", "turn_isolation": True})
         # No agent wait: a turn parked on the deferred build already honors _turn_cancel_requested. Waiting here
         # failed Stop with 5032 once the build failed or outlived 30s (and started a build for a lazy session), so
@@ -114,6 +141,13 @@ def _(rid, params: dict) -> dict:
         with session["history_lock"]:
             active_marker_key = str(session.pop("_active_turn_marker_key", "") or "")
         _retire_turn_marker(session, active_marker_key)
+        if stop_persist_failed:
+            return _err(
+                rid,
+                5030,
+                "The task was interrupted here, but Atum could not save that Stop for restart recovery. "
+                "Keep the app open and press Stop again before restarting.",
+            )
         return _ok(rid, {"status": "interrupted"})
     finally:
         if resume_wake:
@@ -124,12 +158,25 @@ def _(rid, params: dict) -> dict:
 
 
 def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str,
-                      voice: str | None = None) -> dict:
+                      voice: str | None = None, steer_id: str | None = None) -> dict:
     """``agent.<verb>(text)``; on acceptance record it on the live turn (mid-turn resume rebuilds the bubble)
     and purge queued self-copies so post-turn drain cannot re-fire the old prompt. ``voice``: the client
     heard it said aloud (``params.voice_aside``, agent/voice_turn_route.py)."""
     try:
-        accepted = getattr(session["agent"], verb)(text, **({"voice": voice} if voice else {}))
+        if steer_id is not None:
+            with session["history_lock"]:
+                if session.get("_atum_steer_admission_closed"):
+                    return _ok(rid, {"status": "rejected", "text": text, "steer_id": steer_id})
+                tickets = session.setdefault("_atum_steer_tickets", {})
+                if steer_id in tickets:
+                    if tickets[steer_id] != text:
+                        return _err(rid, 4002, "steer_id already names different text")
+                    return _ok(rid, {"status": accepted_status, "text": text, "steer_id": steer_id})
+                accepted = session["agent"].steer(text, ticket=steer_id, **({"voice": voice} if voice else {}))
+                if accepted:
+                    tickets[steer_id] = text
+        else:
+            accepted = getattr(session["agent"], verb)(text, **({"voice": voice} if voice else {}))
     except Exception as exc:
         return _err(rid, 5000, f"{verb} failed: {exc}")
     if accepted:
@@ -141,7 +188,8 @@ def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status:
             # restart the pre-correction prompt.
             _drop_queued_duplicates_of_inflight_user(session)
             session["last_active"] = time.time()
-    return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text})
+    return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text,
+                     **({"steer_id": steer_id} if steer_id is not None else {})})
 
 
 def _queue_correction(rid, session: dict, text: str) -> dict:
@@ -172,6 +220,11 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
     ``supported(agent)`` gates 4010."""
     @method(name)
     def _(rid, params: dict) -> dict:
+        steer_id = params.get("steer_id")
+        if steer_id is not None:
+            if verb != "steer" or not isinstance(steer_id, str) or re.fullmatch(
+                    r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", steer_id) is None:
+                return _err(rid, 4002, "invalid steer_id")
         text = (params.get("text") or "").strip()
         attachments = params.get("attachments")
         if attachments is not None and verb != "steer":
@@ -195,6 +248,8 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
         # drains when compression finishes (the Discord-gateway contract; mirrors the
         # interrupt→queue demotion in gateway/run_busy.py for the channel busy path).
         if _session_compression_in_flight(session):
+            if steer_id is not None:
+                return _ok(rid, {"status": "rejected", "text": text, "steer_id": steer_id})
             return _queue_correction(rid, session, text)
         if not supported(agent):
             return _err(rid, 4010, unsupported)
@@ -212,11 +267,11 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
             except AuthorityRefusal:
                 return _err(rid, 4002, "invalid attachments")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
             delivered = steer_media_text(text, [ref["path"] for ref in committed["media"]], committed["media_types"])
-            response = _apply_correction(rid, session, verb, delivered, accepted_status, voice)
+            response = _apply_correction(rid, session, verb, delivered, accepted_status, voice, steer_id)
             if isinstance(response.get("result"), dict):
                 response["result"]["text"] = text  # the ack echoes what the client sent
             return response
-        return _apply_correction(rid, session, verb, text, accepted_status, voice)
+        return _apply_correction(rid, session, verb, text, accepted_status, voice, steer_id)
 
 
 # Inject text into the next tool result without interrupting (AIAgent.steer(): no new user turn, no role

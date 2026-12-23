@@ -289,6 +289,7 @@ def detect_unclean_exit(home: Optional[Path] = None) -> Optional[dict[str, Any]]
 def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Path]) -> Optional[dict[str, Any]]:
     if not sentinel or sentinel.get("phase") != "running":
         return None
+    from gateway.status import process_epoch_matches
     from process_identity import persistent_record_pidns_checkable
     if not persistent_record_pidns_checkable(sentinel.get("pidns")):
         # Written in another PID namespace, so its pid means nothing here (#123081). The home's
@@ -296,7 +297,8 @@ def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Pa
         from gateway.runtime_ownership import runtime_lock_held_elsewhere
         if runtime_lock_held_elsewhere(_home_path(home)):
             return None
-    elif _pid_is_sentinel_owner(sentinel.get("pid"), sentinel.get("start_time"), sentinel.get("create_time")):
+    elif process_epoch_matches(sentinel) and _pid_is_sentinel_owner(
+            sentinel.get("pid"), sentinel.get("start_time"), sentinel.get("create_time")):
         return None  # live owner — planned takeover in flight, not a death
     evidence: dict[str, Any] = {
         "prior_pid": sentinel.get("pid"), "prior_started_at": sentinel.get("started_at"),
@@ -448,9 +450,12 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
     except Exception:
         logger.debug("Unclean-exit detection failed", exc_info=True)
     try:
+        from gateway.status import get_process_epoch
         from process_identity import pid_namespace_id
-        claim: dict[str, Any] = {"phase": "running", "pid": os.getpid(), "pidns": pid_namespace_id(),
-                                 "start_time": time.time(), "started_at": _now_iso()}
+        claim: dict[str, Any] = {
+            "boot_epoch": get_process_epoch(), "phase": "running", "pid": os.getpid(),
+            "pidns": pid_namespace_id(), "start_time": time.time(), "started_at": _now_iso(),
+        }
         # Process birth (psutil), distinct from ``start_time`` (the ledger claim, seconds later once
         # imports finish): the Windows start attestation binds PIDs to birth time (#110020 review).
         from hermes_cli.process_identity import _process_create_time

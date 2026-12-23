@@ -101,7 +101,7 @@ def _deferred_build_agent_kwargs(current: dict, session_db) -> dict:
     stored conversation id so the upgrade continues it; a cold deferred resume restores the full persisted
     runtime identity (like the eager resume's overrides splat) so the build can't drop the provider. No
     stored runtime, or an unroutable provider → this session's picked model/effort/tier, else the default."""
-    kw = {"session_db": session_db, "context_cwd_is_launch_artifact": _context_cwd_is_launch_artifact(current),
+    kw = {**{flag: bool(current.get(flag)) for flag in PROFILE_FLAGS}, "session_db": session_db, "context_cwd_is_launch_artifact": _context_cwd_is_launch_artifact(current),
           "platform_override": _session_source(current), "cwd_override": _session_cwd(current)}
     if resume_sid := current.get("resume_session_id"):
         kw["session_id"] = resume_sid
@@ -121,6 +121,9 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
     """Post-build wiring; returns whether the approval notify got registered. Approval prompts route to the
     client; the self-improvement "💾 …" summary is emitted as review.summary (no print surface), honoring
     display.memory_notifications."""
+    if sid in _sessions:
+        config = getattr(agent, "_session_init_model_config", None) or {}
+        _sessions[sid].update({flag: config.get("_" + flag, _sessions[sid].get(flag, False)) is True for flag in PROFILE_FLAGS})
     notify_registered = False
     with contextlib.suppress(Exception):
         from approval.gate import load_permanent_allowlist, register_gateway_notify
@@ -299,7 +302,10 @@ def _start_agent_build(sid: str, session: dict) -> None:
             _announce_built_agent(sid, key, current, agent)
         except (Exception, ConfigBackendUnavailable) as e:  # health: allow BLE001 -- reported as agent_error + error event
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
+            from tui_gateway.error_diagnostic import error_diagnostic
             from agent.error_surface import build_error_surface_from_exception
+
+            current["agent_error_diagnostic"] = error_diagnostic(e)
             current["agent_error"] = str(e)
             # The client shows only the message; without this line a backend serving several profiles
             # keeps no trace of which profile's chat could not start, or why (#162590, #159884).
@@ -314,8 +320,10 @@ def _start_agent_build(sid: str, session: dict) -> None:
             # for the client; older clients keep matching the text.
             _emit("error", sid, {
                 "message": agent_init_failed_message(e),
-                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {}),
-                **({"error_surface": auth_or_provider_surface} if auth_or_provider_surface is not None else {})})
+                **current["agent_error_diagnostic"],
+                "code": "provider_not_configured" if isinstance(e, ProviderNotConfiguredError) else 5032,
+                **({"error_surface": auth_or_provider_surface} if auth_or_provider_surface is not None else {}),
+            })
         finally:
             _finish_agent_build(
                 sid, key, current, notify_registered=notify_registered, scopes=scopes, session_db=session_db,
@@ -364,7 +372,7 @@ def _sess_building(params, rid):
 def _init_session(
     sid: str, key: str, agent, history: list, cols: int = 80, cwd: str | None = None,
     session_db=None, source: str | None = None, profile_home: str | None = None,
-    explicit_cwd: bool = False):
+    explicit_cwd: bool = False, async_delivery: bool = True):
     now = time.time()
     with _sessions_lock:
         _sessions[sid] = {
@@ -381,6 +389,7 @@ def _init_session(
             # Async events go to the transport that created the session (stdio for Ink, WS for the dashboard).
             "transport": current_transport() or _stdio_transport,
             "auth_user_id": _transport_auth_user_id(current_transport()),
+            "async_delivery": bool(async_delivery),
         }
         _session_todo_state(_sessions[sid])
     _hydrate_session_cwd(sid, key, session_db, profile_home)
@@ -414,6 +423,20 @@ def _maybe_notify_auto_prune(sid: str, profile_home: str | None) -> None:
 
     from agent.memory_provider import spawn_context_thread
     spawn_context_thread(_work, name="auto-prune-advice").start()
+
+
+def _requested_async_delivery(params: dict) -> bool | None:
+    """Atum: the ``async_delivery`` a session.create/resume asks for, or None when omitted.
+
+    A request/response client (the Matrix runner on the Mac, the cloud controller) drives every
+    turn itself and exports or ends the process once its turn is answered, so it declares
+    ``async_delivery: false``: the record carries it, ``_set_session_context`` binds it into
+    ``set_session_vars(async_delivery=...)`` (upstream's stateless-channel capability: background
+    delegations run synchronously, ``notify_on_complete`` is dropped, ``cronjob run`` refused), and
+    no notification, goal, recovery or auto-continue turn starts on its own."""
+    if "async_delivery" not in params:
+        return None
+    return is_truthy_value(params.get("async_delivery"))
 
 
 def _new_session_key() -> str:

@@ -16,6 +16,10 @@ class TerminalFailureText(DiagnosticText):
     surfaces drop this copy whatever its length or shape (#72131)."""
 
 
+class ProviderRecoveryText(DiagnosticText):
+    """Retry diagnostics for local renderers and live activity, never messaging chat posts."""
+
+
 def is_warning_status(event_type: str, message: str) -> bool:
     return event_type == "warn" or isinstance(message, DiagnosticText)
 

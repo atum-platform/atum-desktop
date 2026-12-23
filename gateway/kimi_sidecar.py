@@ -17,7 +17,9 @@ from gateway.claude_sidecar import (
     _kill_process_tree,
     _read_prompt_files,
 )
-from tools.environments.local import hermes_subprocess_env
+from terminal_backends import local as _local_backend
+
+hermes_subprocess_env = _local_backend.hermes_subprocess_env
 
 
 KIMI_SIDECAR_TRANSCRIPT_MARKER = "<!-- hermes:kimi-sidecar -->"

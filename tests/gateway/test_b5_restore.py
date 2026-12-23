@@ -11,17 +11,20 @@ from plugins.platforms.matrix.intake import MatrixIntakeStore
 
 @pytest.fixture
 def pair(tmp_path):
-    from hermes_state import SessionDB
-    from hermes_state_runtime import begin_runtime_epoch, admit_session_input
-    db = SessionDB(db_path=tmp_path / 'state.db')
-    db.create_session('s', 'matrix')
+    from persistence.conversation.sessions import NewSession
+    from persistence.sqlite.authority._admission_store import admit_session_input
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+    from persistence_assembly import open_persistence, profile_scope
+    pstore = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = pstore._bound_store().holder()
+    pstore.sessions.create(NewSession(session_id='s', source='matrix'))
     epoch = begin_runtime_epoch(db, instance_id='fixture')
-    row = admit_session_input(db, epoch=epoch, principal_id='messaging:test', session_id='s',
+    row, _ = admit_session_input(db, epoch=epoch, principal_id='messaging:test', session_id='s',
         request_id='$event', payload={'native_text_v1': {'source': {'chat_id': '!room'}}, 'text': 'hello'})
     store = MatrixIntakeStore(tmp_path / 'intake.sqlite3')
     yield db, store, row, epoch
     store.close()
-    db.close()
+    pstore.close()
 
 
 @pytest.mark.parametrize('status', ['terminal', 'queued', 'started', 'unknown', 'missing'])

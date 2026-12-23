@@ -10,7 +10,11 @@ from unittest.mock import MagicMock, patch
 
 from acp_adapter import session as acp_session
 from acp_adapter.session import SessionManager, SessionState
-from hermes_state import SessionDB
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence.sqlite.conversation._store.messages import archive_and_compact, get_messages_as_conversation
+from tests.fixtures.storage_read import session_row
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 def _mock_agent():
@@ -339,11 +343,11 @@ class TestListAndCleanup:
         manager.save_session(state.session_id)
 
         db = manager._get_db()
-        messages = db.get_messages_as_conversation(state.session_id)
+        messages = db.messages.read_conversation(state.session_id)
         assert len(messages) == 1
-        assert messages[0]["role"] == "user"
-        assert messages[0]["content"] == "original"
-        assert isinstance(messages[0].get("timestamp"), (int, float))
+        assert messages[0].role == "user"
+        assert messages[0].content == "original"
+        assert isinstance(messages[0].timestamp, (int, float))
 
     def test_save_session_preserves_agent_archived_history(self, tmp_path):
         """Regression: ACP _persist must not destroy compression-archived rows.
@@ -355,7 +359,8 @@ class TestListAndCleanup:
         index entries with them) on every save — silent data loss for any ACP
         conversation long enough to compress.
         """
-        db = SessionDB(tmp_path / "state.db")
+        db = storage_handle(tmp_path)
+        holder = db._bound_store().holder()
 
         def factory():
             # Mimic a live ACP agent: it persists to *this* db and has already
@@ -369,16 +374,14 @@ class TestListAndCleanup:
         manager = SessionManager(agent_factory=factory, db=db)
         state = manager.create_session(cwd="/work")
 
-        db.create_session(state.session_id, "acp")
+        db.sessions.create(NewSession(session_id=state.session_id, source="acp"))
 
         # Simulate the agent's own persistence: it flushed the live transcript,
         # then compression archived the pre-compaction turns and inserted a
         # compacted summary as the new active set.
-        db.append_message(
-            session_id=state.session_id, role="user", content="archived needle"
-        )
-        db.archive_and_compact(
-            state.session_id, [{"role": "user", "content": "compacted summary"}]
+        db.messages.append(state.session_id, NewMessage(role="user", content="archived needle"))
+        archive_and_compact(
+            holder, state.session_id, [{"role": "user", "content": "compacted summary"}]
         )
 
         # ACP's in-memory history only tracks the post-compaction (active) set.
@@ -388,11 +391,11 @@ class TestListAndCleanup:
         # The archived pre-compaction turn must survive and stay discoverable.
         contents = [
             m["content"]
-            for m in db.get_messages(state.session_id, include_inactive=True)
+            for m in get_messages_as_conversation(holder, state.session_id, include_inactive=True)
         ]
         assert "archived needle" in contents
         assert "compacted summary" in contents
-        hits = {r["session_id"] for r in db.search_messages("needle")}
+        hits = {r.session_id for r in db.search.search_messages("needle", include_inactive=True)}
         assert state.session_id in hits
 
     def test_save_session_still_replaces_when_agent_not_self_persisting(self, manager):
@@ -408,13 +411,13 @@ class TestListAndCleanup:
         state.history = [{"role": "user", "content": "v1"}]
         manager.save_session(state.session_id)
         assert [
-            m["content"] for m in db.get_messages_as_conversation(state.session_id)
+            m.content for m in db.messages.read_conversation(state.session_id)
         ] == ["v1"]
 
         state.history = [{"role": "user", "content": "v2 replaced"}]
         manager.save_session(state.session_id)
         assert [
-            m["content"] for m in db.get_messages_as_conversation(state.session_id)
+            m.content for m in db.messages.read_conversation(state.session_id)
         ] == ["v2 replaced"]
 
     def test_save_session_preserves_archived_rows_on_model_switch(self, tmp_path):
@@ -431,7 +434,8 @@ class TestListAndCleanup:
         """
         from types import SimpleNamespace
 
-        db = SessionDB(tmp_path / "state.db")
+        db = storage_handle(tmp_path)
+        holder = db._bound_store().holder()
         # Use a mock agent factory so create_session doesn't spin up a real
         # AIAgent (which needs credentials and leaks provider-probe state across
         # xdist workers). The factory's agent does NOT own persistence to db.
@@ -440,14 +444,12 @@ class TestListAndCleanup:
         )
         state = manager.create_session(cwd="/work")
 
-        db.create_session(state.session_id, "acp")
+        db.sessions.create(NewSession(session_id=state.session_id, source="acp"))
 
         # Session flushed a live turn, then compaction archived it.
-        db.append_message(
-            session_id=state.session_id, role="user", content="archived needle"
-        )
-        db.archive_and_compact(
-            state.session_id, [{"role": "user", "content": "compacted summary"}]
+        db.messages.append(state.session_id, NewMessage(role="user", content="archived needle"))
+        archive_and_compact(
+            holder, state.session_id, [{"role": "user", "content": "compacted summary"}]
         )
 
         # Model switch: a fresh agent bound to THIS db but not yet self-created.
@@ -460,11 +462,11 @@ class TestListAndCleanup:
         # Archived pre-compaction turn survives and stays discoverable.
         contents = [
             m["content"]
-            for m in db.get_messages(state.session_id, include_inactive=True)
+            for m in get_messages_as_conversation(holder, state.session_id, include_inactive=True)
         ]
         assert "archived needle" in contents
         assert "compacted summary" in contents
-        hits = {r["session_id"] for r in db.search_messages("needle")}
+        hits = {r.session_id for r in db.search.search_messages("needle", include_inactive=True)}
         assert state.session_id in hits
 
 
@@ -507,7 +509,7 @@ class TestPersistence:
             "hermes_cli.runtime_provider.resolve_runtime_provider",
             fake_resolve_runtime_provider,
         )
-        db = SessionDB(tmp_path / "state.db")
+        db = storage_handle(tmp_path)
 
         with patch("run_agent.AIAgent", side_effect=fake_agent):
             manager = SessionManager(db=db)
@@ -520,10 +522,10 @@ class TestPersistence:
         state = manager.create_session(cwd="/project")
         db = manager._get_db()
         assert db is not None
-        assert db.get_session(state.session_id) is None  # abandoned drafts are not durable sessions
+        assert session_row(db, state.session_id) is None  # abandoned drafts are not durable sessions
         state.history.append({"role": "user", "content": "first real turn"})
         manager.save_session(state.session_id)
-        row = db.get_session(state.session_id)
+        row = session_row(db, state.session_id)
         assert row is not None
         assert row["source"] == "acp"
         # cwd stored in model_config JSON
@@ -560,9 +562,9 @@ class TestPersistence:
         manager.save_session(state.session_id)
 
         db = manager._get_db()
-        messages = db.get_messages_as_conversation(state.session_id)
+        messages = db.messages.read_conversation(state.session_id)
         assert len(messages) == 1
-        assert messages[0]["content"] == "test"
+        assert messages[0].content == "test"
 
 
 
@@ -605,12 +607,12 @@ class TestPersistence:
         state.history.append({"role": "user", "content": "Investigate broken ACP history in Zed"})
         manager.save_session(state.session_id)
         db = manager._get_db()
-        db.set_session_title(state.session_id, "Fix Zed ACP history")
+        db.sessions.set_title(state.session_id, "Fix Zed ACP history")
 
         listing = manager.list_sessions(cwd="/named")
         assert listing[0]["title"] == "Fix Zed ACP history"
 
-        db.set_session_title(state.session_id, "")
+        db.sessions.set_title(state.session_id, "")
         listing = manager.list_sessions(cwd="/named")
         assert listing[0]["title"].startswith("Investigate broken ACP history")
 
@@ -659,7 +661,7 @@ class TestPersistence:
 
         # Should also be persisted in DB.
         db = manager._get_db()
-        row = db.get_session(sid)
+        row = session_row(db, sid)
         mc = json.loads(row["model_config"])
         assert mc["cwd"] == "/new"
 
@@ -667,7 +669,7 @@ class TestPersistence:
         """get_session should not restore non-ACP sessions from DB."""
         db = manager._get_db()
         # Manually create a CLI session in the DB.
-        db.create_session(session_id="cli-session-123", source="cli", model="test")
+        db.sessions.create(NewSession(session_id="cli-session-123", source="cli", model="test"))
         # Should not be found via ACP SessionManager.
         assert manager.get_session("cli-session-123") is None
 
@@ -679,9 +681,9 @@ class TestPersistence:
         manager.save_session(state.session_id)
 
         db = manager._get_db()
-        results = db.search_messages("nginx")
+        results = db.search.search_messages("nginx")
         assert len(results) > 0
-        session_ids = {r["session_id"] for r in results}
+        session_ids = {r.session_id for r in results}
         assert state.session_id in session_ids
 
     def test_tool_calls_persisted(self, manager):
@@ -781,7 +783,7 @@ class TestPersistence:
             "hermes_cli.runtime_provider.resolve_runtime_provider",
             fake_resolve_runtime_provider,
         )
-        db = SessionDB(tmp_path / "state.db")
+        db = storage_handle(tmp_path)
 
         with patch("run_agent.AIAgent", side_effect=fake_agent):
             manager = SessionManager(db=db)
@@ -822,7 +824,7 @@ class TestPersistence:
             "hermes_cli.runtime_provider.resolve_runtime_provider",
             fake_resolve_runtime_provider,
         )
-        db = SessionDB(tmp_path / "state.db")
+        db = storage_handle(tmp_path)
 
         with patch("run_agent.AIAgent", side_effect=fake_agent):
             manager = SessionManager(db=db)

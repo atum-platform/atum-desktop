@@ -7,8 +7,9 @@ History:
   values, newly-added platforms) were silently dropped from the resume
   picker — users reported "lots of sessions are missing from browse
   but exist in .hermes/sessions."
-- The handler now deny-lists only the internal/noisy source ``tool``
-  (sub-agent runs) and surfaces every other source to the picker.
+- The handler deny-lists internal/noisy sources, including ``tool``
+  (sub-agent runs) and the private advisory execution scope, while surfacing
+  every ordinary user-facing source to the picker.
 - The default ``limit`` raised from 20 to 200 so longer-running users
   can scroll through their history without hitting an artificial cap.
 """
@@ -48,10 +49,11 @@ def _call(limit: int | None = None):
 
 
 def test_session_list_surfaces_all_user_facing_sources(monkeypatch, tmp_path):
-    """acp / webhook / custom sources should all appear; only ``tool`` is hidden."""
+    """Ordinary sources appear; internal tool and advisory scopes do not."""
     rows = [
         {"id": "tui-1", "source": "tui", "started_at": 9},
         {"id": "tool-1", "source": "tool", "started_at": 8},
+        {"id": "kanban-1", "source": "kanban", "started_at": 8},
         {"id": "tg-1", "source": "telegram", "started_at": 7},
         {"id": "acp-1", "source": "acp", "started_at": 6},
         {"id": "cli-1", "source": "cli", "started_at": 5},
@@ -74,7 +76,8 @@ def test_session_list_surfaces_all_user_facing_sources(monkeypatch, tmp_path):
     assert "webhook-1" in ids, "webhook sessions were being hidden by the old allow-list"
     assert "custom-1" in ids, "custom HERMES_SESSION_SOURCE values were being hidden"
 
-    # Only internal sub-agent runs stay hidden.
+    # Internal sessions, including scoped advisory transcripts, stay hidden.
     assert "tool-1" not in ids
+    assert "kanban-1" not in ids
 
 

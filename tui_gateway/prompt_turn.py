@@ -411,6 +411,8 @@ def _goal_followup_after_turn(
     chain once ``running`` is released, or None.  Compression failures are never judge
     input: the error text is not work toward the goal, and judging it spends a turn."""
     goal_followup = None
+    if session.get("async_delivery") is False:
+        return None  # Atum: a request/response client drives every turn; no judge call, no continuation
     compression_exhausted = bool(isinstance(result, dict) and result.get("compression_exhausted"))
     try:
         recovery_prompt, recovery_notice = _plan_goal_compression_recovery(
@@ -521,6 +523,8 @@ def _run_post_turn_followups(
             _enqueue_prompt(session, steer, session.get("transport"))
     if _drain_queued_prompt(rid, sid, session):
         return
+    if session.get("async_delivery") is False:
+        return  # Atum: no goal or completion turn after an opted-out session's turn (its events stay queued)
     if goal_followup:
         with _session_turn_admission(session) as admitted:
             if not admitted or session.get("running"):
@@ -582,6 +586,13 @@ class _TurnRun:
     prompt_text: str = ""
     marker_key: str = ""
     receipt_attempted: bool = False
+    surface_context: dict | None = None
+    submission_receipt: dict | None = None
+    resume_request: bool = False
+    delivered_capture: dict | None = None
+    surface_image: Any = None
+    submission_status: str = "error"
+    superseded: bool = False
 
 
 def _adopt_out_of_band_turns(session: dict) -> None:
@@ -797,6 +808,10 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     cols = session.get("cols", 80)
     streamer = make_stream_renderer(cols)
     prompt = text
+    if st.resume_request:
+        # The enriched user message and request checkpoint already exist. A
+        # continuation must not restage attachments or append another user row.
+        return "", "", cols, streamer
     if isinstance(prompt, str) and "@" in prompt:
         from agent.context_references import preprocess_context_references
         from agent.model_metadata import get_model_context_length
@@ -813,6 +828,20 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
                 "error", sid, {"message": "\n".join(ctx.warnings) or "Context injection refused."})
             return None
         prompt = ctx.message
+    if st.surface_context:
+        from tui_gateway.surface_context import capture_block, stage_file, stage_image
+        st.delivered_capture = stage_file(st.surface_context, cwd)
+        prompt = str(prompt) + capture_block(st.delivered_capture)
+        from agent.context_references import estimate_tokens_rough
+        from agent.model_metadata import get_model_context_length
+        context_length = get_model_context_length(
+            getattr(agent, "model", "") or _resolve_model(),
+            config_context_length=getattr(agent, "_config_context_length", None))
+        if estimate_tokens_rough(prompt) > max(1024, context_length // 2):
+            raise ValueError("Captured context exceeds this model's input budget")
+        st.surface_image = stage_image(st.surface_context)
+        if st.surface_image:
+            images.append(str(st.surface_image))
     st.prompt_text = prompt if isinstance(prompt, str) else ""
     run_message: Any = _route_turn_images(agent, prompt, images) if images else prompt
     from agent.notification_presentation import event_presentation_muted
@@ -922,10 +951,12 @@ def _invoke_agent(
     _usage_stop, _usage_thread = _start_usage_ticker(sid, agent)
     try:
         from agent.notification_presentation import notification_turn, event_presentation_muted
+        from tui_gateway.surface_context import bind_managed_submission
         device_token = user_device_sidecar.bind(sid, str(session.get("session_key") or ""), session.get("transport"))
         try:
             with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
-                st.result = agent.run_conversation(run_message, **st.run_kwargs)
+                with bind_managed_submission(agent, st.submission_receipt, recover=st.resume_request):
+                    st.result = agent.run_conversation(run_message, **st.run_kwargs)
                 # A held last line that never became a marker is part of the reply: deliver it.
                 if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):
                     _emit_delta(rest)
@@ -936,6 +967,25 @@ def _invoke_agent(
         # roll the client's usage back to a stale snapshot (unbounded join: same worst case).
         _usage_stop.set()
         _usage_thread.join()
+    if st.surface_context and st.delivered_capture and isinstance(st.result, dict):
+        presentation = {
+            "prompt_text": text,
+            "surface_context": {k: v for k, v in st.delivered_capture.items()
+                                if k not in ("image_data_url", "file_data_url")},
+        }
+        db = getattr(agent, "_session_db", None)
+        current_key = getattr(agent, "session_id", None) or session.get("session_key")
+        run_message = st.run_kwargs.get("persist_user_message") if isinstance(st.run_kwargs, dict) else None
+        if db is not None:
+            db.set_latest_matching_message_display_kind(
+                current_key, role="user", content=run_message,
+                display_kind="surface_context", display_metadata=presentation)
+        if isinstance(st.result.get("messages"), list):
+            for message in reversed(st.result["messages"]):
+                if message.get("role") == "user" and message.get("content") == run_message:
+                    message["display_kind"] = "surface_context"
+                    message["display_metadata"] = presentation
+                    break
 
 
 def _turn_owned_user_row(session: dict, st: _TurnRun, text: Any) -> tuple[str, int] | None:
@@ -1078,6 +1128,16 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
             committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)))
 
 
+def _settle_atum_steer_tickets(session: dict, agent) -> list[str] | None:
+    """Close admission before publishing the native ticket fates; unread inputs stay controller-owned."""
+    with session["history_lock"]:
+        session["_atum_steer_admission_closed"] = True
+        tickets = session.pop("_atum_steer_tickets", None)
+    if tickets is None:
+        return None
+    return sorted(ticket for ticket in tickets if agent.withdraw_steer(ticket))
+
+
 def _retain_refused_turn(agent, result: dict) -> None:
     """Take the refused turn out of the agent's durable model transcript, keeping it for display."""
     from agent.agent_init_session import agent_interface
@@ -1098,8 +1158,6 @@ def _pause_mark(session: dict, status: str) -> dict:
     turn = session.get("inflight_turn")
     pause = turn.pop("_pause", None) if isinstance(turn, dict) else None
     return {"paused": True} if status == "interrupted" and pause is True else {}
-
-
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
     """``(payload, raw, status)`` for message.complete; retains/clears the inflight turn and
     settles the hosted-room terminal receipt."""
@@ -1130,6 +1188,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     if _is_bot_mode_session(session):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
+    if (pending_steers := _settle_atum_steer_tickets(session, agent)) is not None:
+        payload["pending_steer_ids"] = pending_steers
     if receipt:
         payload["persisted_turn"] = receipt
     if last_reasoning:
@@ -1195,6 +1255,10 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
 
 def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseException) -> None:
     """Except-path of the turn: crash log, history restore, terminal error frame."""
+    from agent.request_checkpoint import CheckpointSuperseded
+    if isinstance(e, CheckpointSuperseded):
+        st.superseded = True
+        return
     import traceback
 
     from storage_user_copy import error_type_name
@@ -1250,6 +1314,15 @@ def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
             _persist_live_session_system_prompt(session)
         except Exception:
             logger.debug("TUI one-turn model restore failed", exc_info=True)
+    try:
+        if not st.superseded:
+            from tui_gateway.surface_context import finish_submission
+            finish_submission(st.submission_receipt, st.submission_status)
+    except Exception:
+        logger.warning("Could not finalize surface submission receipt", exc_info=True)
+    if st.surface_image is not None:
+        with contextlib.suppress(Exception):
+            st.surface_image.unlink(missing_ok=True)
     scopes = st.scopes
     with contextlib.suppress(Exception):
         if scopes.approval is not None:
@@ -1307,7 +1380,13 @@ def _run_prompt_submit(
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
-    turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
+    turn_author: dict | None = None, report_ownership_refusal: bool = True,
+    surface_context: dict | None = None, submission_receipt: dict | None = None,
+    resume_request: bool = False, people_facts: bool = False, goal_reply: Any = None) -> bool:
+    # Keep these local because focused seam tests rebind this function with a
+    # deliberately minimal globals dictionary.
+    import contextlib
+    import uuid
     # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
@@ -1343,12 +1422,20 @@ def _run_prompt_submit(
         "kind=%s chars=%s images=%d",
         sid, session.get("session_key") or "", getattr(agent, "session_id", "") or "",
         display_kind or "user", len(text) if isinstance(text, str) else "-", len(images))
+    turn_id = f"{session.get('session_key') or sid}:{uuid.uuid4().hex}"
+    with session["history_lock"]:
+        session["active_turn_id"] = turn_id
+        session["_atum_steer_admission_closed"] = False
     # The turn's wire identity: _emit stamps its message.* frames from it (stream_segments.py), so the
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
     if not muted:
-        _emit("message.start", sid)
+        submission_id = (submission_receipt or {}).get("key", "").rsplit(":", 1)[-1]
+        _emit("message.start", sid, {
+            "turn_id": turn_id,
+            **({"submission_id": submission_id} if submission_id else {}),
+        })
 
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport
@@ -1357,11 +1444,22 @@ def _run_prompt_submit(
         runtime_session_token = _current_runtime_session_record.set(session)
         st = _TurnRun(
             session["agent"], session.pop("one_turn_model_restore", None), terminal_callback,
-            receipt_committed=terminal_callback is None)
+            receipt_committed=terminal_callback is None,
+            surface_context=surface_context, submission_receipt=submission_receipt,
+            resume_request=resume_request)
         st.marker_key = _record_turn_marker(session, text, auto_continue=terminal_callback is None,
             notification_category=(display_metadata or {}).get("notification_category"))
         goal_followup = None
+        pet_buffer = getattr(st.agent, "_pet_intent_buffer", None)
+        pet_callback = pet_token = None
+        people_facts_bridge = None
         try:
+            from tui_gateway.pet_intents import PetIntentBuffer
+            if isinstance(pet_buffer, PetIntentBuffer):
+                from tools.pet_tool import bind_turn_callback
+                pet_callback = pet_buffer.begin(turn_id)
+                pet_token = bind_turn_callback(pet_callback)
+                st.agent.pet_callback = pet_callback
             prepared = _prepare_turn_input(sid, session, st, text, images, display_metadata)
             if prepared is None:
                 if st.terminal_callback is not None and not st.receipt_attempted:
@@ -1371,12 +1469,33 @@ def _run_prompt_submit(
                     st.receipt_committed = True
                 return
             prompt, run_message, persist_run_message, cols, streamer = prepared
-            _invoke_agent(
-                sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text, persist_run_message=persist_run_message)
+            if people_facts:
+                from agent.people_facts import bind_people_facts_provider
+                from tui_gateway.people_facts import GatewayPeopleFactsBridge
+
+                people_facts_bridge = GatewayPeopleFactsBridge(session, sid, turn_id=turn_id)
+                session["_people_facts_bridge"] = people_facts_bridge
+                with bind_people_facts_provider(
+                    st.agent,
+                    people_facts_bridge.fetch,
+                    timeout_seconds=people_facts_bridge.timeout_seconds,
+                    is_active=people_facts_bridge.live,
+                ):
+                    _invoke_agent(
+                        sid, session, st, prompt, run_message, streamer, images, display_kind,
+                        display_metadata, turn_author, text, persist_run_message=persist_run_message)
+            else:
+                _invoke_agent(
+                    sid, session, st, prompt, run_message, streamer, images, display_kind,
+                    display_metadata, turn_author, text, persist_run_message=persist_run_message)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
+            st.submission_status = status
+            if pet_callback is not None:
+                intents = pet_buffer.finish(pet_callback, success=status == "complete")
+                if intents:
+                    payload["pet_intents"] = intents
             if status == "complete":
                 # Before message.complete: the desktop re-reads the sign-in offer on that event.
                 from tui_gateway.free_tier_task_done import note_task_done
@@ -1393,6 +1512,19 @@ def _run_prompt_submit(
         except Exception as e:
             _recover_turn_exception(sid, session, st, e)
         finally:
+            if people_facts_bridge is not None:
+                people_facts_bridge.close()
+                if session.get("_people_facts_bridge") is people_facts_bridge:
+                    session.pop("_people_facts_bridge", None)
+            with contextlib.suppress(Exception):
+                _settle_atum_steer_tickets(session, st.agent)
+            if pet_callback is not None:
+                pet_buffer.finish(pet_callback, success=False)
+                if getattr(st.agent, "pet_callback", None) is pet_callback:
+                    st.agent.pet_callback = None
+            if pet_token is not None:
+                from tools.pet_tool import reset_turn_callback
+                reset_turn_callback(pet_token)
             _release_turn_scopes(sid, session, st)
             try:  # a raising settle step must not skip the trim / HERMES_HOME reset
                 _current_runtime_session_record.reset(runtime_session_token)
@@ -1402,6 +1534,7 @@ def _run_prompt_submit(
                 with session["history_lock"]:
                     session["running"] = False
                     session["last_active"] = time.time()
+                    session.pop("active_turn_id", None)
                     session.pop("_turn_user_input", None)  # per turn: never leaks into the next one
                     if not st.error_retained:
                         _clear_inflight_turn(session)

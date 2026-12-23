@@ -60,7 +60,9 @@ def test_legal_long_wait_can_complete_without_stop_or_resubmit(db, monkeypatch, 
         rpc.states[sid]['pending_approval'] = {
             'request_id': 'approval-1', 'command': 'read-only fixture', 'choices': ['once', 'deny']}
     actions = []
-    runtime = _runtime(store, rpc, turn_timeout_seconds=7200,
+    # This test advances the turn deadline with a fake monotonic clock. Keep
+    # the unrelated real-time room lease comfortably above loaded-runner noise.
+    runtime = _runtime(store, rpc, turn_timeout_seconds=7200, lease_ttl_seconds=30,
                        pending_action=lambda room, member, action: actions.append(action))
     monkeypatch.setattr(runtime._wake, 'wait', lambda timeout: None)
 

@@ -103,7 +103,8 @@ def _scoped_lock_record_is_stale(existing: dict[str, Any], existing_pid: Optiona
             "in %s is held or cannot be checked; treating it as live.", existing.get("scope") or "?",
             existing_pid, existing.get("pidns"), existing.get("hermes_home") or "an unrecorded home")
         return False
-    if existing_pid is None or not _status._pid_exists(existing_pid):
+    if (existing_pid is None or not _status.process_epoch_matches(existing)
+            or not _status._pid_exists(existing_pid)):
         return True
     recorded_start = existing.get("start_time")
     current_start = _status._get_process_start_time(existing_pid)

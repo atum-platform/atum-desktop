@@ -20,7 +20,7 @@ _DEFAULT_ENV = {
     "GATEWAY_ALLOW_ALL_USERS": "true", "GATEWAY_ALLOWED_USERS": "default-admin",
     "TEAMS_ALLOW_ALL_USERS": "true", "TEAMS_ALLOWED_USERS": "default-admin",
     "MATRIX_ALLOWED_USERS": "@default-admin:example.org", "MATRIX_IGNORE_USER_PATTERNS": r"^@spam:.*",
-    "WHATSAPP_ALLOWED_USERS": "+15550001111", "SLACK_ALLOW_BOTS": "all", "SLACK_API_HUMAN_USERS": "U0DEFAULT",
+    "WHATSAPP_ALLOWED_USERS": "+12025550109", "SLACK_ALLOW_BOTS": "all", "SLACK_API_HUMAN_USERS": "U0DEFAULT",
     "LINE_ALLOW_ALL_USERS": "true", "LINE_ALLOWED_USERS": "Udefault",
     "EMAIL_ALLOWED_USERS": "bot2-admin@example.org",
 }
@@ -92,9 +92,9 @@ _GATES = [
     ("whatsapp.open_dm", {"GATEWAY_ALLOW_ALL_USERS": "true"},
      lambda: __import__("gateway.platforms.whatsapp_common", fromlist=["WhatsAppBehaviorMixin"]).WhatsAppBehaviorMixin._open_dm_opted_in(_whatsapp()),
      False, True),
-    ("whatsapp.live_allow_from", {"WHATSAPP_ALLOWED_USERS": "+15559998888"},
+    ("whatsapp.live_allow_from", {"WHATSAPP_ALLOWED_USERS": "+12025550120"},
      lambda: __import__("gateway.platforms.whatsapp_common", fromlist=["WhatsAppBehaviorMixin"]).WhatsAppBehaviorMixin._live_dm_allow_from(_whatsapp()),
-     set(), {"+15559998888"}),
+     set(), {"+12025550120"}),
     ("teams.card_action", {"TEAMS_ALLOWED_USERS": "clicker"},
      lambda: __import__("plugins.platforms.teams.adapter", fromlist=["TeamsAdapter"]).TeamsAdapter._card_action_denied(
          SimpleNamespace(aad_object_id="clicker")) is None,

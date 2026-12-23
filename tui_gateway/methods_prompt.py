@@ -691,7 +691,7 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, 
 
 def _run_after_agent_ready(
     rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author=None,
-    hosted_images=None,
+    hosted_images=None, surface_context=None, submission_receipt=None, resume_request=False, people_facts=False,
 ):
     """Turn thread body: patient wait for a deferred build (a slow build must not eat the
     accepted in-flight message), then run."""
@@ -720,10 +720,13 @@ def _run_after_agent_ready(
                 if session.get("_turn_cancel_requested")
                 else "Session no longer running before the agent was ready")})
             return
+    extra_kwargs = {"people_facts": True} if people_facts else {}
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
         image_paths=hosted_images, terminal_callback=hosted_terminal_callback, turn_author=turn_author,
-        goal_reply=None if display_kind or turn_author or hosted_terminal_callback else text)
+        surface_context=surface_context, submission_receipt=submission_receipt,
+        resume_request=resume_request,
+        goal_reply=None if display_kind or turn_author or hosted_terminal_callback else text, **extra_kwargs)
 
 
 _TRUNCATION_PARAMS = (
@@ -890,6 +893,44 @@ def _(rid, params: dict) -> dict:
     session, err = _sess_nowait(params, rid)
     if err:
         return err
+    from tui_gateway.people_facts import admission as _people_facts_admission
+    try:
+        people_facts_enabled = _people_facts_admission(
+            params, session, current_transport() or _stdio_transport, _stdio_transport
+        )
+    except ValueError:
+        return _err(rid, 4003, "people_facts_binding_invalid")
+    chat_id = params.get("chat_id")
+    if chat_id is not None:
+        if (not isinstance(chat_id, str) or not chat_id or len(chat_id) > 1024
+                or any(ord(ch) < 32 for ch in chat_id)):
+            return _err(rid, 4004, "invalid chat_id")
+        session["chat_id"] = chat_id
+    else:
+        session.pop("chat_id", None)
+
+    from tui_gateway.surface_context import (
+        capabilities, claim_submission, submission_status, validate_capture,
+    )
+    submission_id = params.get("submission_id")
+    capture = receipt = receipt_handle = owner = None
+    receipt_home = session.get("profile_home") or _hermes_home
+    if params.get("surface_context") is not None and not submission_id:
+        return _err(rid, 4004, "surface context requires submission_id")
+    if submission_id:
+        try:
+            owner = capabilities(_hermes_home, session)
+            capture = validate_capture(params.get("surface_context"), owner, _session_cwd(session))
+            previous = submission_status(receipt_home, owner, submission_id)
+            if previous["status"] != "unknown":
+                _, receipt, _ = claim_submission(
+                    receipt_home, owner, submission_id, text, capture,
+                    params.get("submission_attachments", []), params.get("truncate_before_user_ordinal"))
+                return _ok(rid, {"status": "duplicate", "receipt": receipt})
+        except (ValueError, TypeError) as exc:
+            return _err(rid, 4004, str(exc))
+        except Exception:
+            return _err(rid, 5030, "submission receipt unavailable")
     from bots.relay import DeliveryAuthor
 
     # Only the relay handler can build a DeliveryAuthor. A dict here is a client claiming a sender.
@@ -950,6 +991,8 @@ def _(rid, params: dict) -> dict:
                 break
             if internal_hosted_submit:
                 return _err(rid, 4091, "hosted room member session is busy")
+            if submission_id:
+                return _err(rid, 4009, "session busy; frozen submission has not been accepted")
             busy_transport = t or session.get("transport")
         if has_truncation:
             # A rewind/edit/restore/regenerate must land as a truncation, never as a
@@ -973,6 +1016,35 @@ def _(rid, params: dict) -> dict:
         internal_hosted_submit)
     if err is not None:
         return err
+    if submission_id:
+        if has_truncation:
+            with session["history_lock"]:
+                session["running"] = False
+                _clear_inflight_turn(session)
+            _release_active_session_slot(session)
+            return _err(rid, 4004, "captured submissions cannot truncate history")
+        try:
+            claimed, receipt, receipt_handle = claim_submission(
+                receipt_home, owner, submission_id, text, capture,
+                params.get("submission_attachments", []), None)
+        except (ValueError, TypeError) as exc:
+            with session["history_lock"]:
+                session["running"] = False
+                _clear_inflight_turn(session)
+            _release_active_session_slot(session)
+            return _err(rid, 4004, str(exc))
+        except Exception:
+            with session["history_lock"]:
+                session["running"] = False
+                _clear_inflight_turn(session)
+            _release_active_session_slot(session)
+            return _err(rid, 5030, "submission receipt unavailable")
+        if not claimed:
+            with session["history_lock"]:
+                session["running"] = False
+                _clear_inflight_turn(session)
+            _release_active_session_slot(session)
+            return _ok(rid, {"status": "duplicate", "receipt": receipt})
     if turn_isolation:
         if turn_author:
             logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",
@@ -992,10 +1064,13 @@ def _(rid, params: dict) -> dict:
                          sid, exc_info=True)
         isolated_response = _submit_prompt_to_compute_host(
             rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
+            surface_context=capture, submission_receipt=receipt_handle,
             **({"goal_reply": ""} if turn_author or internal_hosted_submit else {}))
         if not isolated_response.get("error"):
             # The truncation already happened inline above (memory + DB).
             isolated_response["result"].update(survivor_fields)
+            if receipt is not None:
+                isolated_response["result"]["receipt"] = receipt
             return isolated_response
         # An ordinal/id alone is not consent. A client that carries a leftover ordinal into an ORDINARY
         # submit sends a request that is indistinguishable, field by field, from a real rewind — same
@@ -1020,12 +1095,13 @@ def _(rid, params: dict) -> dict:
     run_thread = threading.Thread(
         target=lambda: _run_after_agent_ready(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
-            hosted_images),
+            hosted_images, capture, receipt_handle, False, people_facts_enabled),
         daemon=True, name=f"prompt-submit-{sid}")
     # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
     session["_run_thread"] = run_thread
     run_thread.start()
-    return _ok(rid, {"status": "streaming", **survivor_fields})
+    return _ok(rid, {"status": "streaming", **survivor_fields,
+                     **({"receipt": receipt} if receipt is not None else {})})
 
 
 @method("clipboard.paste")
@@ -1326,7 +1402,11 @@ def _(rid, params: dict) -> dict:
         from tui_gateway.side_attachments import side_run_message
         kwargs = _background_agent_kwargs(session["agent"], task_id)
         with _side_agent_session_db(kwargs.get("session_db")) as session_db, _persistence_for(session_db) as persistence:
-            agent = AIAgent(**{**kwargs, "session_db": session_db, "persistence": persistence})
+            from tui_gateway.room_session_profiles import inherit_profile
+            agent = inherit_profile(
+                AIAgent(**{**kwargs, "session_db": session_db, "persistence": persistence}),
+                session["agent"],
+            )
             try:
                 result = agent.run_conversation(
                     user_message=side_run_message(agent, text, files), task_id=task_id)
@@ -1396,10 +1476,11 @@ def _(rid, params: dict) -> dict:
             {"task_id": task_id, "text": f"Starting hidden restart agent{history_note}"})
         # Deliberately NOT closed via AIAgent.close(): it would kill the background
         # server this task exists to leave running.
-        result = AIAgent(
+        from tui_gateway.room_session_profiles import inherit_profile
+        result = inherit_profile(AIAgent(
             **_ephemeral_preview_agent_kwargs(session["agent"], task_id),
             **_preview_restart_callbacks(parent, task_id),
-        ).run_conversation(
+        ), session["agent"]).run_conversation(
             user_message=prompt, task_id=task_id, conversation_history=parent_history or None)
         return _final_response_text(result)
 
@@ -1447,7 +1528,8 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 4002, "id and an object result required")
     from tui_gateway import server_requests
     frame = {"jsonrpc": "2.0", "id": request_id, "result": result}
-    if server_requests.resolve_response(frame) or _relay_compute_host_response(frame):
+    # The caller's transport: a request whose method is gated (Atum device calls) checks who answers.
+    if server_requests.resolve_response(frame, current_transport()) or _relay_compute_host_response(frame):
         return _ok(rid, {"status": "ok"})
     return _ok(rid, {"status": "expired"})
 
@@ -1487,11 +1569,42 @@ def _(rid, params: dict) -> dict:
         session = _approval_respond_session_fallback(params)
         if session is None:
             return err
+    kwargs = {
+        "resolve_all": params.get("all", False),
+        "request_id": params.get("request_id"),
+    }
+    if params.get("pattern_key") is not None:
+        kwargs["pattern_key"] = params["pattern_key"]
     return _approval_reply(
         rid, "resolved",
         lambda a: a.resolve_gateway_approval(
-            session["session_key"], params.get("choice", "deny"),
-            resolve_all=params.get("all", False), request_id=params.get("request_id")))
+            session["session_key"], params.get("choice", "deny"), **kwargs))
+
+
+@method("approval.allowlist.list")
+def _(rid, params: dict) -> dict:
+    prefix = params.get("prefix", "")
+    if not isinstance(prefix, str):
+        return _err(rid, 4002, "prefix must be a string")
+    try:
+        from approval.gate import list_permanent_approvals
+
+        return _ok(rid, {"entries": list_permanent_approvals(prefix)})
+    except Exception as exc:
+        return _err(rid, 5004, str(exc))
+
+
+@method("approval.allowlist.remove")
+def _(rid, params: dict) -> dict:
+    pattern_key = params.get("pattern_key")
+    if not isinstance(pattern_key, str) or not pattern_key.strip():
+        return _err(rid, 4002, "pattern_key required")
+    try:
+        from approval.gate import revoke_approval
+
+        return _ok(rid, {"removed": revoke_approval(pattern_key.strip())})
+    except Exception as exc:
+        return _err(rid, 5004, str(exc))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

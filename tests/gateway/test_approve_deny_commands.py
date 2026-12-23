@@ -150,11 +150,11 @@ class TestBlockingGatewayApproval:
         assert len(_gateway_queues[session_key]) == 1
 
     def test_exact_pattern_resolves_matching_entry_instead_of_fifo(self):
-        from tools.approval import (
+        from approval.gate import (
             resolve_gateway_approval,
             _gateway_queues,
         )
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         session_key = "test-exact"
         e1 = _ApprovalEntry({"command": "first", "pattern_key": "first"})
         e2 = _ApprovalEntry({"command": "second", "pattern_key": "second"})
@@ -166,11 +166,11 @@ class TestBlockingGatewayApproval:
         assert _gateway_queues[session_key] == [e1]
 
     def test_unscoped_response_cannot_resolve_exact_only_entry(self):
-        from tools.approval import (
+        from approval.gate import (
             resolve_gateway_approval,
             _gateway_queues,
         )
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         session_key = "test-exact-only"
         exact = _ApprovalEntry({
             "command": "native authority",
@@ -187,11 +187,11 @@ class TestBlockingGatewayApproval:
 
     def test_unregister_signals_all_entries(self):
         """unregister_gateway_notify signals all waiting entries to prevent hangs."""
-        from tools.approval import (
+        from approval.gate import (
             register_gateway_notify, unregister_gateway_notify,
             _gateway_queues,
         )
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gateway_wait import _ApprovalEntry
         session_key = "test-cleanup"
         register_gateway_notify(session_key, lambda d: None)
 
@@ -205,8 +205,8 @@ class TestBlockingGatewayApproval:
 
     def test_clear_session_denies_and_signals_all_entries(self):
         """clear_session must wake blocked entries during boundary cleanup."""
-        from tools.approval import clear_session, _gateway_queues
-        from tools.approval_gateway_wait import _ApprovalEntry
+        from approval.gate import clear_session, _gateway_queues
+        from approval.gateway_wait import _ApprovalEntry
 
         session_key = "test-boundary-cleanup"
         e1 = _ApprovalEntry({"command": "cmd1"})

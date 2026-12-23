@@ -40,7 +40,13 @@ def test_generated_files_are_current(gen):
 _EMIT_HELPERS = ("_emit", "_broadcast_global_event", "_voice_emit", "_pet_emit", "_emit_tool_lifecycle")
 _LITERAL_EMIT = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_EMIT_HELPERS)))
 _OWNER_EMIT = re.compile(r"\b_fd_emit\(\s*\w+,\s*\"([a-z_][a-z0-9_.]*)\"")  # methods_voice: (owner, event, payload)
-_REQUEST_HELPERS = ("server_requests\\.send", "server_requests\\.send_async", "_ask", "_read_block")
+_REQUEST_HELPERS = (
+    "server_requests\\.send",
+    "server_requests\\.send_async",
+    "server_requests\\.request_host",
+    "_ask",
+    "_read_block",
+)
 _LITERAL_REQUEST = re.compile(r"\b(?:{})\(\s*\"([a-z_][a-z0-9_.]*)\"".format("|".join(_REQUEST_HELPERS)))
 # The user-device requests go to the one declaring connection through its route (tools/user_device).
 _DEVICE_REQUEST = re.compile(r"\broute\.request\(\s*\"(device\.[a-z_]+)\"")
@@ -89,6 +95,8 @@ def emitted_event_names() -> set[str]:
     names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / current_path("gateway/local_viewer_events.py"))))
     for sender in ("gateway/session_completion_notes.py", "gateway/session_prompt_suggestion.py"):
         names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path(sender))))
+    from cron.check_ins import SETTLED_EVENT
+    names.add(SETTLED_EVENT)
     return names
 
 
@@ -96,6 +104,8 @@ def sent_server_requests() -> set[str]:
     names: set[str] = set()
     for src in (REPO / current_path("tui_gateway")).glob("*.py"):
         names.update(_LITERAL_REQUEST.findall(_read(src)))
+    from cron.check_ins import GATE_EVENT, OFF_EVENT
+    names.update((GATE_EVENT, OFF_EVENT))
     for sender in _DEVICE_REQUEST_SENDERS:
         names.update(_DEVICE_REQUEST.findall(_read(REPO / current_path(sender))))
     for src in (REPO / "gateway").glob("*.py"):

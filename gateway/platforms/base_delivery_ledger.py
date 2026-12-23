@@ -7,9 +7,12 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
 import logging
+import sqlite3
 from typing import Any, Awaitable, Callable, Optional
 
+from gateway.config import Platform
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
+from persistence.core.errors import PersistenceError
 
 logger = logging.getLogger("gateway.platforms.base")
 
@@ -23,9 +26,21 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
     would have no tenant to send to."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
     send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
-    obligation_id = await adapter._record_delivery_obligation(
-        event, session_key, text_content, delivery_adapter, is_ephemeral_response,
-        routing_metadata=send_metadata)
+    delay = 1
+    while True:
+        try:
+            obligation_id = await adapter._record_delivery_obligation(
+                event, session_key, text_content, delivery_adapter, is_ephemeral_response,
+                routing_metadata=send_metadata)
+            break
+        except (OSError, sqlite3.Error, PersistenceError):
+            # Keep the native marker while storage is unavailable. Retry the same
+            # obligation before sending, including when no process restart occurs.
+            logger.error("Final reply journal unavailable; retaining turn marker and retrying in %ss", delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 300)
+    if obligation_id is not None and event.source.platform == Platform.MATRIX:
+        send_metadata = dict(send_metadata or {}, delivery_obligation_id=obligation_id)
     result = await send(delivery_adapter, obligation_id, send_metadata)
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
@@ -109,16 +124,20 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
             _ledger_id = getattr(event, "message_id", "")
         obligation_id = compute_obligation_id(
             session_key, str(_ledger_id or ""), text_content)
+        platform_name = str(getattr(source.platform, "value", source.platform))
         await asyncio.to_thread(
             record_obligation, obligation_id=obligation_id, session_key=session_key,
-            platform=str(getattr(source.platform, "value", source.platform)),
+            platform=platform_name,
             chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
             content=text_content,
             adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
-            routing_metadata=routing_metadata)
+            routing_metadata=routing_metadata,
+            **({"source_event_id": str(_ledger_id or "")} if platform_name == "matrix" else {}))
         await asyncio.to_thread(mark_attempting, obligation_id)
         return obligation_id
     except Exception:
+        if str(getattr(event.source.platform, "value", event.source.platform)) == "matrix":
+            raise  # never send an unledgered durable Matrix final response
         logger.debug("delivery ledger record failed", exc_info=True)
         return None
 

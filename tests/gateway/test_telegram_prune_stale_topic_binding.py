@@ -40,9 +40,9 @@ from tests.fixtures.storage_seed import seed_session
 def _seed_binding(
     db,
     *,
-    chat_id: str = "5595856929",
+    chat_id: str = "9778105649",
     thread_id: str = "15287",
-    user_id: str = "5595856929",
+    user_id: str = "9778105649",
     session_id: str = "sess-target",
 ) -> None:
     seed_session(db, session_id, "telegram", user_id=user_id)
@@ -61,16 +61,16 @@ class TestDeleteTelegramTopicBinding:
         _seed_binding(db, thread_id="15287")
         # Sanity check — binding present before prune.
         assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         ) is not None
 
         removed = db.routing.delete_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         )
 
         assert removed == 1
         assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         ) is None
         db.close()
 
@@ -84,16 +84,16 @@ class TestDeleteTelegramTopicBinding:
         _seed_binding(db, thread_id="15418", session_id="sess-fresh")
 
         removed = db.routing.delete_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         )
         assert removed == 1
 
         # Stale binding is gone; the fresh one survives.
         assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         ) is None
         assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15418",
+            chat_id="9778105649", thread_id="15418",
         ) is not None
         db.close()
 
@@ -107,20 +107,20 @@ class TestPruneClearsTopicModeWhenLastBindingGone:
     def test_clears_enabled_when_last_binding_pruned(self, tmp_path):
         db = open_persistence(profile_scope(home=tmp_path))
         db.routing.enable_topic_mode(
-            chat_id="5595856929", user_id="5595856929",
+            chat_id="9778105649", user_id="9778105649",
         )
         _seed_binding(db, thread_id="15287")
         assert db.routing.is_topic_mode_enabled(
-            chat_id="5595856929", user_id="5595856929",
+            chat_id="9778105649", user_id="9778105649",
         ) is True
 
         removed = db.routing.delete_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         )
 
         assert removed == 1
         assert db.routing.is_topic_mode_enabled(
-            chat_id="5595856929", user_id="5595856929",
+            chat_id="9778105649", user_id="9778105649",
         ) is False
         db.close()
 
@@ -154,10 +154,10 @@ class TestPruneStaleDmTopicBindingHelper:
         _seed_binding(db, thread_id="15287")
 
         adapter = _bare_adapter(db)
-        adapter._prune_stale_dm_topic_binding("5595856929", 15287)
+        adapter._prune_stale_dm_topic_binding("9778105649", 15287)
 
         assert db.routing.get_topic_binding(
-            chat_id="5595856929", thread_id="15287",
+            chat_id="9778105649", thread_id="15287",
         ) is None
         db.close()
 
@@ -194,19 +194,19 @@ class TestRecoveryAfterPrune:
 
         db = open_persistence(profile_scope(home=tmp_path))
         db.routing.enable_topic_mode(
-            chat_id="5595856929", user_id="5595856929",
+            chat_id="9778105649", user_id="9778105649",
         )
 
         for sid, thread in (("sess-A", "111"), ("sess-B", "222")):
-            seed_session(db, sid, "telegram", user_id="5595856929")
+            seed_session(db, sid, "telegram", user_id="9778105649")
             db.routing.bind_topic(
-                chat_id="5595856929",
+                chat_id="9778105649",
                 thread_id=thread,
-                user_id="5595856929",
+                user_id="9778105649",
                 session_key=build_session_key(SessionSource(
                     platform=Platform.TELEGRAM,
-                    user_id="5595856929",
-                    chat_id="5595856929",
+                    user_id="9778105649",
+                    chat_id="9778105649",
                     user_name="tester",
                     chat_type="dm",
                     thread_id=thread,
@@ -232,8 +232,8 @@ class TestRecoveryAfterPrune:
         # General topic id so the recovery walk actually runs.
         before = runner._recover_telegram_topic_thread_id(SessionSource(
             platform=Platform.TELEGRAM,
-            user_id="5595856929",
-            chat_id="5595856929",
+            user_id="9778105649",
+            chat_id="9778105649",
             user_name="tester",
             chat_type="dm",
             thread_id="1",  # General/stripped reply — triggers recovery
@@ -242,7 +242,7 @@ class TestRecoveryAfterPrune:
 
         # User deletes topic 222 in Telegram → adapter prunes.
         db.routing.delete_topic_binding(
-            chat_id="5595856929", thread_id="222",
+            chat_id="9778105649", thread_id="222",
         )
 
         # Now recovery falls back to topic 111 (the surviving
@@ -250,8 +250,8 @@ class TestRecoveryAfterPrune:
         # behaviour change the bug report asks for.
         after = runner._recover_telegram_topic_thread_id(SessionSource(
             platform=Platform.TELEGRAM,
-            user_id="5595856929",
-            chat_id="5595856929",
+            user_id="9778105649",
+            chat_id="9778105649",
             user_name="tester",
             chat_type="dm",
             thread_id="1",

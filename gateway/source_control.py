@@ -6,16 +6,19 @@ from pathlib import Path
 async def _cancel_native_source(authority, room, event, sender):
     """Cancel only this source, or interrupt its exact native claimed generation."""
     from gateway.config import Platform
-    from gateway.session_contract import Principal, SessionRef
+    from gateway.session_authority import admission_row
+    from gateway.session_contract import SessionActor, SessionRef
     from gateway.session_envelope import restore_native_source
-    from hermes_state_runtime import RuntimeStoreError, get_session_admission
-    candidates = await asyncio.to_thread(authority.db._read_all,
-        "SELECT admission_id FROM session_admissions WHERE request_id=? AND principal_id LIKE 'messaging:%'", (event,))
-    actor = Principal('messaging-control', authority.profile_id,
-                      frozenset({'session:submit', 'session:control'}), 'source-stop')
-    for candidate in candidates:
-        row = await asyncio.to_thread(get_session_admission, authority.db, admission_id=candidate['admission_id'])
-        if row is None or 'native_text_v1' not in row['payload']:
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import AuthorityRefusal
+
+    store = authority_persistence(authority)
+    candidates = [admission_row(r) for r in await store.aio.admissions.match(request_id=event)
+                  if r.principal_id.startswith('messaging:')]
+    actor = SessionActor('messaging-control', authority.profile_id,
+                         frozenset({'session:submit', 'session:control'}), 'source-stop')
+    for row in candidates:
+        if 'native_text_v1' not in row['payload']:
             continue
         origin = restore_native_source(row['payload'], authority.runner)
         if origin.platform != Platform.MATRIX or (origin.chat_id, origin.user_id) != (room, sender):
@@ -28,7 +31,7 @@ async def _cancel_native_source(authority, room, event, sender):
                     continue
             if row['status'] == 'started':
                 await authority.interrupt(actor, ref, row['generation'])
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             if exc.reason != 'stale_generation':
                 raise
             # Settled while stopping: never redirect an old Stop to its successor.

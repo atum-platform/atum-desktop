@@ -19,7 +19,7 @@ async def test_private_stop_targets_native_source_and_survives_receipt_reopen(tm
     from gateway.session import SessionSource
     from gateway.session_authority import SessionAuthority, initialize_session_authority
     from hermes_constants import get_hermes_home
-    from hermes_state_runtime import claim_session_input, get_session_admission, settle_session_input
+    from persistence.sqlite.authority._admission_store import claim_session_input, get_session_admission, settle_session_input
     from plugins.platforms.matrix.adapter import MatrixAdapter
     from plugins.platforms.matrix.presentation import adapter_class, Outbox
     monkeypatch.setenv('MATRIX_ALLOWED_USERS', '@owner:example.org')
@@ -44,8 +44,9 @@ async def test_private_stop_targets_native_source_and_survives_receipt_reopen(tm
                            user_id='@owner:example.org', chat_type='dm')
     receipt = await authority.admit_native(MessageEvent(text='queued', source=source, message_id='$target'))
     later = await authority.admit_native(MessageEvent(text='later', source=source, message_id='$later'))
+    holder = authority.persistence._bound_store().holder()
     if claimed:
-        row = claim_session_input(authority.db, epoch=authority.epoch, session_id=receipt.ref.session_id)
+        row = claim_session_input(holder, epoch=authority.epoch, session_id=receipt.ref.session_id)
     server = GatewayControlServer(home)
     register_source_stop(server, runner, asyncio.get_running_loop())
     params = dict(profile_id=str(home), room=source.chat_id, event='$target', sender=source.user_id, action='stop')
@@ -56,7 +57,7 @@ async def test_private_stop_targets_native_source_and_survives_receipt_reopen(tm
     try:
         result = await asyncio.to_thread(query_gateway_control, home, 'stop-source', params=params, timeout=8)
         assert result == {'accepted': True, 'receipt': {k: params[k] for k in ('room', 'event', 'sender')}}
-        assert get_session_admission(authority.db, admission_id=later.admission_id)['status'] == 'queued'
+        assert get_session_admission(holder, admission_id=later.admission_id)['status'] == 'queued'
         if claimed:
             assert authority.pending_stops[receipt.ref.session_id] == row['generation']
             from types import SimpleNamespace
@@ -64,12 +65,12 @@ async def test_private_stop_targets_native_source_and_survives_receipt_reopen(tm
             stopped_agent = SimpleNamespace(interrupt=Mock(), clear_interrupt=Mock())
             authority.adopt_agent(receipt.ref.session_id, row['generation'], stopped_agent)
             assert stopped_agent.interrupt.called
-            settle_session_input(authority.db, epoch=authority.epoch, admission_id=receipt.admission_id,
+            settle_session_input(holder, epoch=authority.epoch, admission_id=receipt.admission_id,
                                  generation=row['generation'], outcome='interrupted')
         else:
-            saved = get_session_admission(authority.db, admission_id=receipt.admission_id)
+            saved = get_session_admission(holder, admission_id=receipt.admission_id)
             assert (saved['status'], saved['outcome']) == ('terminal', 'cancelled')
-        successor = claim_session_input(authority.db, epoch=authority.epoch, session_id=later.ref.session_id)
+        successor = claim_session_input(holder, epoch=authority.epoch, session_id=later.ref.session_id)
         adapter._presentation_box.db.close()
         adapter._presentation_box = Outbox(path)
         params['action'] = 'receipt'
@@ -80,4 +81,4 @@ async def test_private_stop_targets_native_source_and_survives_receipt_reopen(tm
     finally:
         await server.stop()
         adapter._presentation_box.db.close()
-        authority.db.close()
+        authority.persistence.close()

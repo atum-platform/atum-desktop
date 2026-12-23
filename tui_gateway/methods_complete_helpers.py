@@ -134,6 +134,12 @@ def _abs_completion_prefix_exists(path_part: str) -> bool:
 def _model_picker_context(agent):
     """Keep the legacy one-argument helper and its launch-model fallback."""
     from hermes_cli.inventory import session_picker_context
+    if agent is None:
+        model, launch_provider = _resolve_startup_runtime()
+        ctx = session_picker_context(None, fallback_model=model or _resolve_model())
+        if isinstance(ctx, dict):
+            return {**ctx, "current_provider": launch_provider or ctx.get("current_provider")}
+        return ctx.with_overrides(current_provider=launch_provider or ctx.current_provider)
     return session_picker_context(agent, fallback_model=None if getattr(agent, "model", None) else _resolve_model())
 
 

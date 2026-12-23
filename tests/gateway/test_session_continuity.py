@@ -1,22 +1,4 @@
-"""Regression tests for gateway session continuity (#82616).
-
-Incident shape (Aug 2026, production): a /new reset's DB writes both failed
-silently → the routing index moved to a new session id that had NO row →
-the row was later lazily materialized with no identity columns → a gateway
-crash pruned sessions.json → restart recovery resolved the chat to the
-days-old zombie predecessor (still open, still keyed) → the user's DM
-time-traveled three days back.
-
-Four fixes under test:
-  1. Identity lands atomically in the session INSERT (origin_json,
-     display_name, parent_session_id in db_create_kwargs).
-  2. record_gateway_session_peer self-heals a missing row (INSERT on
-     absent id) so identity-less lazy writers can never be first.
-  3. load_transcript follows the write-side reroute chain + durable
-     compression tip; read exceptions are WARNING not silent [].
-  4. find_latest_gateway_session_for_peer ranks by last_activity_at and
-     returns an empty-but-keyed row instead of None.
-"""
+"""Preserve recovery, isolation and completion behavior across failures."""
 
 import json
 import time
@@ -41,9 +23,9 @@ def db(tmp_path):
 
 PEER = dict(
     source="telegram",
-    user_id="6308981865",
-    session_key="agent:main:telegram:dm:6308981865",
-    chat_id="6308981865",
+    user_id="9553407030",
+    session_key="agent:main:telegram:dm:9553407030",
+    chat_id="9553407030",
     chat_type="dm",
     thread_id=None,
 )
@@ -76,7 +58,7 @@ def _mk_session(db, session_id, *, key=True, started_at=None, last_activity_at=N
 
 class TestIdentityAtInsert:
     def test_insert_session_row_persists_origin_and_display_name(self, db):
-        origin = json.dumps({"platform": "telegram", "chat_id": "6308981865"})
+        origin = json.dumps({"platform": "telegram", "chat_id": "9553407030"})
         seed_session(
             db, "s1", "telegram",
             session_key=PEER["session_key"], chat_id=PEER["chat_id"],
@@ -103,9 +85,7 @@ class TestIdentityAtInsert:
 
 class TestPeerRecorderSelfHeal:
     def test_recorder_inserts_missing_row_with_full_identity(self, db):
-        """The incident's core gap: routing points at a session id whose
-        create_session write failed. The peer refresh must create the row
-        with identity, not silently no-op."""
+        """Preserve recovery, isolation and completion behavior across failures."""
         sid = "20260806_161836_" + uuid.uuid4().hex[:8]
         assert session_row(db, sid) is None
         db.routing.record_session_peer(

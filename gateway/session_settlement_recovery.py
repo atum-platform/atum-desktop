@@ -27,6 +27,8 @@ def _transfers(authority, live, row):
 
 
 async def recover_failed_settlement(authority, row):
+    from persistence.core.errors import CorruptStoreError, StoreReplaced
+    from hermes_state import StateDbCorruptError, StateDbReplacedError
     # A full disk or held SQLite writer may also block the recovery stamp. Retain this owner
     # and its captured result until the storage fence can commit; never manufacture a reply.
     # A full disk does not clear on its own: double the wait per attempt up to the cap and say so
@@ -37,6 +39,8 @@ async def recover_failed_settlement(authority, row):
             from gateway.session_runtime_workers import track_mutation
             writer = track_mutation(authority, asyncio.to_thread(_mark_unknown, authority, row))
             return await asyncio.shield(writer)
+        except (CorruptStoreError, StoreReplaced, StateDbCorruptError, StateDbReplacedError):
+            raise
         except (OSError, *STORE_FAILURES) as exc:
             if not is_disk_full_error(exc):
                 await asyncio.sleep(1)
@@ -252,9 +256,13 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
     lives only in memory. Retrying is exact: a write that committed before reporting failure is
     read back by ``finish_result``, and a failure after the commit (``settled`` set) never retries.
     A fence refusal (``AuthorityRefusal``) is not transient and is raised at once."""
+    from persistence.core.errors import CorruptStoreError, StoreReplaced
+    from hermes_state import StateDbCorruptError, StateDbReplacedError
     for delay in (*_SETTLE_RETRY_DELAYS_S, None):
         try:
             return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
+        except (CorruptStoreError, StoreReplaced, StateDbCorruptError, StateDbReplacedError):
+            raise
         except (OSError, *STORE_FAILURES) as exc:
             if 'settled' in settlement or (delay is None and not is_disk_full_error(exc)):
                 raise
@@ -382,39 +390,55 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                     status = await recover_failed_settlement(authority, row)
                 except AuthorityRefusal:
                     # Ownership moved; this owner may only release its process-local observers.
-                    authority._pause(ref, 'unknown_execution')
+                    authority._fail_waiter_and_pause(
+                        ref, AuthorityRefusal('unknown_execution'), admission_id=admission_id)
                     return False
-                # Discard can race the off-loop recovery stamp; its terminal decision wins.
-                from gateway.session_authority import admission_row
-                current = admission_row(authority_persistence(authority).admissions.get(admission_id=admission_id))
-                status = current['status']
-                if status == 'unknown':
-                    from gateway.session_ingress import retain_unsettled_delivery
-                    retain_unsettled_delivery(authority, admission_id)
-                    authority._publish_pending(ref)
-                    authority._pause(ref, 'unknown_execution')
+                except Exception as rec_exc:
+                    # Fatal storage halt (e.g. DeletedWalGeneration / CorruptStoreError):
+                    # fail the local waiter promptly instead of stranding the adapter/typing loop.
+                    logger.exception(
+                        'Recovery of failed settlement for admission %s halted', admission_id)
+                    authority._fail_waiter_and_pause(ref, rec_exc, admission_id=admission_id)
                     return False
-                # A write can commit before reporting failure. Re-read its exact result,
-                # then publish the terminal outcome rather than inventing uncertainty.
-                from gateway.session_results import admission_result
-                # Read before the lock (no storage I/O under it: persistence.core.io_guard). A discard
-                # commits outside that lock too, so holding it across the read ordered nothing.
-                captured = admission_result(authority_persistence(authority), admission_id)
-                with live.event_stream.lock:
-                    authority.pending_results.pop(admission_id, None)
-                    settled = current
-                    if captured is None:
-                        # An operator discarded uncertainty while recovery yielded. There is
-                        # no committed answer to replay; its queued successor may now run.
-                        authority.pending_deliveries.pop(admission_id, None)
-                        waiter = authority.waiters.pop(admission_id, None)
-                        if waiter is not None and not waiter.done():
-                            waiter.set_exception(AuthorityRefusal('unknown_execution'))
-                        discarded = True
-                        return True
-                    response = captured['result'].get('final_response') or ''
-                publish_terminal(authority, ref, row, settled, response, captured,
-                                 shown=bool(settlement.get('shown')))
+                try:
+                    # Discard can race the off-loop recovery stamp; its terminal decision wins.
+                    from gateway.session_authority import admission_row
+                    current = admission_row(authority_persistence(authority).admissions.get(admission_id=admission_id))
+                    status = current['status']
+                    if status == 'unknown':
+                        from gateway.session_ingress import retain_unsettled_delivery
+                        retain_unsettled_delivery(authority, admission_id)
+                        authority._publish_pending(ref)
+                        authority._pause(ref, 'unknown_execution')
+                        return False
+                    # A write can commit before reporting failure. Re-read its exact result,
+                    # then publish the terminal outcome rather than inventing uncertainty.
+                    from gateway.session_results import admission_result
+                    # Read before the lock (no storage I/O under it: persistence.core.io_guard). A discard
+                    # commits outside that lock too, so holding it across the read ordered nothing.
+                    captured = admission_result(authority_persistence(authority), admission_id)
+                    with live.event_stream.lock:
+                        authority.pending_results.pop(admission_id, None)
+                        settled = current
+                        if captured is None:
+                            # An operator discarded uncertainty while recovery yielded. There is
+                            # no committed answer to replay; its queued successor may now run.
+                            authority.pending_deliveries.pop(admission_id, None)
+                            authority.native_waiters.discard(admission_id)
+                            authority._admission_session_map().pop(admission_id, None)
+                            waiter = authority.waiters.pop(admission_id, None)
+                            if waiter is not None and not waiter.done():
+                                waiter.set_exception(AuthorityRefusal('unknown_execution'))
+                            discarded = True
+                            return True
+                        response = captured['result'].get('final_response') or ''
+                    publish_terminal(authority, ref, row, settled, response, captured,
+                                     shown=bool(settlement.get('shown')))
+                except Exception as rec_exc:
+                    logger.exception(
+                        'Post-recovery handling for admission %s halted', admission_id)
+                    authority._fail_waiter_and_pause(ref, rec_exc, admission_id=admission_id)
+                    return False
         finally:
             # The stamp names a claimed, unsettled execution. Left in place, idle
             # mutations (session.updated) would carry a terminal generation and
@@ -428,7 +452,11 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             authority.pending_steers.pop(ref.session_id, None)
             authority.adopted.pop(ref.session_id, None)
             from gateway.session_queued_controls import publish_transfers
-            publish_transfers(authority, ref, row['generation'])
+            try:
+                publish_transfers(authority, ref, row['generation'])
+            except Exception:
+                logger.exception(
+                    'Transfer publication after admission %s failed', admission_id)
             if settled is None or discarded:
                 # Uncommitted (unknown or discarded): the user is not told an answer the FIFO lost.
                 authority.pending_deliveries.pop(admission_id, None)

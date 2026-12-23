@@ -268,8 +268,18 @@ class ComputeHost:
             with contextlib.suppress(Exception):
                 import hermes_undo
                 hermes_undo.on_user_message_appended(session["session_key"])
-            with contextlib.suppress(Exception):
-                server._persist_branch_seed(session)
+            try:
+                seed_persisted = server._persist_branch_seed(session)
+            except Exception:
+                seed_persisted = not session.get("seeded_history")
+            if session.get("seeded_history") and not seed_persisted:
+                with session["history_lock"]:
+                    session["running"] = False
+                    server._clear_inflight_turn(session)
+                self.emit({"type": "turn.error", "sid": sid, "request_id": request_id, "reason": "seed_persist_failed", "message": "seeded session history could not be persisted; check storage or start a new session; existing history was preserved"})
+                return
+            text = frame.get("text") if "text" in frame else frame.get("prompt", "")
+            context_kwargs = {key: frame[key] for key in ("surface_context", "submission_receipt", "resume_request") if key in frame}
             # JSON turns the queue's (submission time, text) tuples into lists. Only
             # queue frames carry this projection; ordinary rich input stays ordinary input.
             reply = frame.get("goal_reply", "" if frame.get("display_kind") else text)
@@ -279,7 +289,8 @@ class ComputeHost:
                 request_id, sid, session, text, display_kind=frame.get("display_kind") or None,
                 goal_reply=reply,
                 display_metadata=(frame.get("display_metadata")
-                                  if isinstance(frame.get("display_metadata"), dict) else None))
+                                  if isinstance(frame.get("display_metadata"), dict) else None),
+                **context_kwargs)
             run_thread = session.get("_run_thread")
             if run_thread is not None and hasattr(run_thread, "join"):
                 while run_thread.is_alive():
@@ -378,6 +389,7 @@ class ComputeHost:
                 reasoning_config_override=frame.get("reasoning_config_override"),
                 service_tier_override=frame.get("service_tier_override"),
                 platform_override=frame.get("source"),
+                **{flag: frame.get(flag) is True for flag in server.PROFILE_FLAGS},
                 cwd_override=str(frame.get("cwd") or "") or None,
                 context_cwd_is_launch_artifact=bool(
                     frame.get("context_cwd_is_launch_artifact", False)),
@@ -400,9 +412,17 @@ class ComputeHost:
             token = bind_transport(self._transport)
             try:
                 server._init_session(
-                    sid, key, agent, list(history), cols=int(frame.get("cols") or 80),
-                    cwd=str(frame.get("cwd") or "") or None, session_db=session_db,
-                    source=frame.get("source"), explicit_cwd=bool(frame.get("explicit_cwd")))
+                    sid,
+                    key,
+                    agent,
+                    list(history),
+                    cols=int(frame.get("cols") or 80),
+                    cwd=str(frame.get("cwd") or "") or None,
+                    session_db=session_db,
+                    source=frame.get("source"),
+                    seeded_history=bool(frame.get("seeded_history")),
+                    explicit_cwd=bool(frame.get("explicit_cwd")),
+                )
             finally:
                 reset_transport(token)
         except Exception:
@@ -411,16 +431,26 @@ class ComputeHost:
             server._sessions[sid] = {
                 "agent": agent, "session_key": key, "history": list(history),
                 "history_lock": threading.Lock(),
-                "history_version": int(frame.get("history_version") or 0), "inflight_turn": None,
-                "created_at": time.time(), "last_active": time.time(), "running": False,
-                "attached_images": [], "image_counter": 0,
-                "cwd": str(frame.get("cwd") or os.getcwd()), "cols": int(frame.get("cols") or 80),
+                "history_version": int(frame.get("history_version") or 0),
+                "inflight_turn": None,
+                "created_at": time.time(),
+                "last_active": time.time(),
+                "running": False,
+                "seeded_history": bool(frame.get("seeded_history")),
+                "attached_images": [],
+                "image_counter": 0,
+                "cwd": str(frame.get("cwd") or os.getcwd()),
                 "explicit_cwd": bool(frame.get("explicit_cwd")),
-                "slash_worker": None, "show_reasoning": server._load_show_reasoning(),
-                "tool_progress_mode": server._load_tool_progress_mode(), "edit_snapshots": {},
-                "tool_started_at": {}, "model_override": frame.get("model_override"),
+                "cols": int(frame.get("cols") or 80),
+                "slash_worker": None,
+                "show_reasoning": server._load_show_reasoning(),
+                "tool_progress_mode": server._load_tool_progress_mode(),
+                "edit_snapshots": {},
+                "tool_started_at": {},
+                "model_override": frame.get("model_override"),
                 "source": server._resolve_session_source(frame.get("source")),
-                "transport": self._transport}
+                "transport": self._transport,
+            }
         session = server._sessions[sid]
         session["transport"] = self._transport
         # The host pipe names no login; the record carries the one the gateway stamped at creation.

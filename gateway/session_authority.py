@@ -196,6 +196,40 @@ async def keyed_turn(table, key, *, queued=None):
             del table[key]
 
 
+class _TrackedWaiters(dict):
+    """Waiter map that records each inserted admission's owning session_id on demand so
+    waiters registered outside ``_receipt()`` (e.g. ``session_bot._watch_reply``) remain
+    discoverable per session if storage halts while other sessions are live."""
+    def __init__(self, authority):
+        super().__init__()
+        self._authority = authority
+
+    def _track(self, admission_id):
+        sessions = self._authority._admission_session_map()
+        if admission_id in sessions:
+            return
+        try:
+            row = authority_persistence(self._authority).admissions.get(admission_id=admission_id)
+        except Exception:
+            return
+        if row is not None:
+            target = row.target_session_id if hasattr(row, 'target_session_id') else row.get('target_session_id')
+            if target:
+                sessions[admission_id] = target
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self._track(key)
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            super().__setitem__(key, default)
+            self._track(key)
+            return default
+        self._track(key)
+        return self[key]
+
+
 class SessionAuthority:
     def __init__(self, runner, *, profile_id, instance_id, epoch, persistence):
         self.runner = runner
@@ -211,7 +245,8 @@ class SessionAuthority:
         self.detached_hold_slots = {}
         self._detached_hold_checks = {}
         self._managed_reattaching = {}
-        self.waiters = {}
+        self._admission_sessions = {}
+        self.waiters = _TrackedWaiters(self)
         self.events = {}
         self.native_waiters = set()
         # Queued native admission id -> its admitting event's raw_message (an adapter with
@@ -568,10 +603,21 @@ class SessionAuthority:
                 return
         raise AuthorityRefusal('not_found')
 
+    def _admission_session_map(self):
+        sessions = getattr(self, '_admission_sessions', None)
+        if sessions is None:
+            sessions = self._admission_sessions = {}
+        return sessions
+
     def _receipt(self, row):
         status, outcome = row['status'], row['outcome']
         if outcome == STEERING:  # handed to the running claim: it reads as that execution until settled
             status, outcome = 'started', None
+        sessions = self._admission_session_map()
+        if status == 'terminal':
+            sessions.pop(row['admission_id'], None)
+        else:
+            sessions[row['admission_id']] = row['target_session_id']
         return AdmissionReceipt(row['admission_id'], SessionRef(self.profile_id, row['target_session_id']),
                                 row['seq'], status, outcome, row['owner_epoch'] or self.epoch, row['generation'])
 
@@ -782,13 +828,108 @@ class SessionAuthority:
             if reason == 'session_busy' and admission_id not in self.native_waiters:
                 continue
             self.native_waiters.discard(admission_id)
+            self._admission_session_map().pop(admission_id, None)
             waiter = self.waiters.pop(admission_id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_exception(AuthorityRefusal(reason))
 
+    def _fail_waiter(self, admission_id, exc):
+        """Drop local delivery/waiter state for one admission and fail its waiter promptly."""
+        self.pending_deliveries.pop(admission_id, None)
+        self.native_waiters.discard(admission_id)
+        self._admission_session_map().pop(admission_id, None)
+        waiter = self.waiters.pop(admission_id, None)
+        if waiter is not None and not waiter.done():
+            waiter.set_exception(exc)
+
+    def _fail_admission_waiters(self, admission_id, exc):
+        """Fail the local waiter and any Bot reply watcher for one admission."""
+        self._fail_waiter(admission_id, exc)
+        watchers = getattr(self, '_bot_reply_watchers', None) or {}
+        for watcher in list(watchers.values()):
+            if isinstance(watcher, tuple) and watcher and watcher[0] == admission_id:
+                watcher_fut = watcher[2] if len(watcher) >= 3 else None
+                if watcher_fut is not None and not watcher_fut.done():
+                    watcher_fut.set_exception(exc)
+
+    def _fail_waiter_and_pause(self, ref, exc, *, admission_id=None, pause_reason='unknown_execution'):
+        """Release the active admission waiter (if any) with ``exc`` and attempt a best-effort
+        session pause without letting a halted store or non-pending rows (e.g. terminal/steering
+        or recovered Bot watchers) strand process-local waiters."""
+        if admission_id is not None:
+            self._fail_waiter(admission_id, exc)
+        pause_failed = False
+        pause_exc = None
+        try:
+            self._pause(ref, pause_reason)
+        except Exception as rec_exc:
+            pause_failed = True
+            pause_exc = rec_exc
+            import logging
+            logging.getLogger(__name__).warning(
+                'Session %s pause cleanup failed while storage halted; failing tracked waiters',
+                ref.session_id, exc_info=True)
+        # Unconditionally fail all remaining process-local waiters owned by ref.session_id
+        # (including terminal/steering admissions excluded from list_session_admissions and
+        # recovered Bot watchers), whether _pause() succeeded or failed.
+        for aid, sid in list(self._admission_session_map().items()):
+            if sid == ref.session_id:
+                self._fail_waiter(aid, exc)
+        live = self.sessions.get(ref.session_id)
+        if live is not None:
+            with live.event_stream.lock:
+                steer_entry = self.steer_transfers.pop(ref.session_id, None)
+        else:
+            steer_entry = self.steer_transfers.pop(ref.session_id, None)
+        if steer_entry is not None:
+            for aid in list(steer_entry[1]):
+                self._fail_admission_waiters(aid, exc)
+        watchers = getattr(self, '_bot_reply_watchers', None) or {}
+        receipt_index = getattr(self, '_bot_receipt_index', None) or {}
+        for key, watcher in list(watchers.items()):
+            owner_entry = receipt_index.get(key)
+            if owner_entry is not None and len(owner_entry) >= 2 and owner_entry[1] == ref.session_id:
+                watcher_aid = watcher[0] if isinstance(watcher, tuple) and watcher else None
+                if watcher_aid is not None:
+                    self._fail_waiter(watcher_aid, exc)
+                watcher_fut = watcher[2] if isinstance(watcher, tuple) and len(watcher) >= 3 else None
+                if watcher_fut is not None and not watcher_fut.done():
+                    watcher_fut.set_exception(exc)
+        if pause_failed:
+            from persistence.core.errors import StoreReplaced
+            replaced_types = [StoreReplaced]
+            try:
+                from hermes_state import StateDbReplacedError
+                replaced_types.append(StateDbReplacedError)
+            except Exception:
+                pass
+            replaced_tuple = tuple(replaced_types)
+            db_halted = isinstance(exc, replaced_tuple) or isinstance(pause_exc, replaced_tuple)
+            if len(self.sessions) <= 1 or db_halted:
+                for aid in list(self.waiters):
+                    self._fail_waiter(aid, exc)
+
     async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None, coalesce=None):
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay, coalesce=coalesce)
+
+    async def native_transport_receipt(self, event):
+        """Find a transport replay before busy controls can act on it again.
+
+        Used only after gateway authorization; the ordinary native ledger remains
+        the authority, including for started/unknown/terminal admissions.
+        """
+        import json
+        source = event.source
+        sid, _route = await asyncio.to_thread(self._reserve_route, source)
+        identity = json.dumps([source.profile, source.platform.value, source.chat_id,
+                               source.thread_id, source.user_id], separators=(',', ':'))
+        row = await asyncio.to_thread(
+            authority_persistence(self).admissions.find,
+            principal_id='messaging:' + identity,
+            session_id=sid, request_id=event.message_id,
+        )
+        return self._receipt(admission_row(row)) if row else None
 
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
@@ -972,6 +1113,8 @@ class SessionAuthority:
 
     def _admitted(self, ref, event, row):
         if event is not None:
+            if (transport_commit := getattr(event, '_on_transport_commit', None)) is not None:
+                transport_commit(self._receipt(row))
             event._gateway_accepted = True
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:
                 committed()  # a queued slash command's ack follows its commit (``_queue_command_turn``)
@@ -1011,6 +1154,13 @@ class SessionAuthority:
                 target = self.physical_target(SessionRef(self.profile_id, sid))
                 source, route = await check_native_route(self.runner, native[-1]['payload'], target,
                                                     available_source, adapter)
+                for row in rows:
+                    if row['status'] == 'unknown' and 'native_text_v1' in row['payload']:
+                        await check_native_route(self.runner, row['payload'], target, available_source, adapter)
+                        from gateway.turn_recovery import recover_unknown
+                        await asyncio.to_thread(recover_unknown, authority_persistence(self), row, self.epoch)
+                rows = [admission_row(row) for row in authority_persistence(self).admissions.list(
+                    session_id=sid, pending_only=False)]
                 for row in rows:
                     if row['status'] != 'queued':
                         continue
@@ -1254,6 +1404,7 @@ class SessionAuthority:
         # Published once: a later exact retry re-collects media but never repeats the completion.
         self.cancel_obligations.discard(admission_id)
         self.native_waiters.discard(admission_id)
+        self._admission_session_map().pop(admission_id, None)
         self.take_admission_raw(admission_id)
         drop_producer_turn(self, admission_id)
         waiter = self.waiters.pop(admission_id, None)
@@ -1567,7 +1718,10 @@ class SessionAuthority:
                 await apply_deferred_pick(self, ref, live)
             if first is not None and live.source.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import restore_local_session
-                restore_local_session(self, ref.session_id)
+                # This may read state.db while another process owns the SQLite writer. Under the
+                # DELETE-journal safety fallback, that read can wait behind the writer too; keep it
+                # off the authority loop just like the reopen/claim writes below.
+                await asyncio.to_thread(restore_local_session, self, ref.session_id)
             from gateway.session_queue_batch import claim_ready, compile_claim, ready_batch
             batch = await ready_batch(self, ref, live, pending)
             prepared = compile_claim(first, batch)
@@ -1799,6 +1953,7 @@ class SessionAuthority:
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
         the FIFO and re-raises ManagedExecutionUnknown."""
+        from gateway.turn_recovery import NativeContinuationPending
         from gateway.session_finite import execute_finite_admission
         from gateway.session_managed_worker import ManagedExecutionUnknown
         review = getattr(live.review, '_background_review_run', None)
@@ -1819,7 +1974,10 @@ class SessionAuthority:
             finally:
                 with live.event_stream.lock:
                     self.executing.pop(ref.session_id, None)
-        except ManagedExecutionUnknown:
+        except (NativeContinuationPending, ManagedExecutionUnknown) as exc:
+            if isinstance(exc, NativeContinuationPending):
+                await authority_persistence(self).aio.admissions.mark_unknown(
+                    epoch=self.epoch, admission_id=row['admission_id'], generation=row['generation'])
             with live.event_stream.lock:
                 live.event_stream.execution = {}
                 live.event_stream.turn_segments = None
@@ -1833,7 +1991,7 @@ class SessionAuthority:
             if await settle_unattended_unknown(self, ref):
                 return None, 'settled_unknown'
             self._pause(ref, 'unknown_execution')
-            raise
+            raise ManagedExecutionUnknown() from exc
         except Exception:
             import logging
             logging.getLogger(__name__).exception('Admitted turn %s failed', row['admission_id'])
@@ -1841,36 +1999,47 @@ class SessionAuthority:
 
     async def _drain(self, ref):
         live = self.sessions[ref.session_id]
-        while True:
-            claimed = await self._claim_with_retry(ref, live)
-            if claimed is None:
-                return
-            row, first = claimed
-            if row is False:
-                continue
-            if row is None and first is not None:
-                # A live worker (or a claim this drain does not own) blocks the head: the same
-                # pause episode, so its notice is not repeated for every message queued behind it.
-                self._pause(ref, 'session_busy')
-                return
-            # The FIFO is moving again (or empty): the next pause is a new episode.
-            live.pause_notified_at = None
-            if row is None:
-                from gateway.session_acp_lifecycle import end_idle_acp_session
-                # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
-                # ``rescan`` on this still-live drain, which must claim it rather than exit.
-                await tracked_write(self, partial(end_idle_acp_session, self, ref.session_id))
-                if live.rescan:
+        active_admission_id = None
+        try:
+            while True:
+                active_admission_id = None
+                claimed = await self._claim_with_retry(ref, live)
+                if claimed is None:
+                    return
+                row, first = claimed
+                if row is False:
                     continue
-                from gateway.session_viewer_close import settle_viewer_close
-                await settle_viewer_close(self, ref.session_id)  # a close that arrived mid-turn
-                if live.rescan:
-                    continue
-                from gateway.session_prompt_suggestion import retire_or_offer_at_idle
-                retire_or_offer_at_idle(self, ref, live)
-                return
-            if not await self._run_claimed(ref, live, row):
-                return
+                if row is None and first is not None:
+                    # A live worker (or a claim this drain does not own) blocks the head: the same
+                    # pause episode, so its notice is not repeated for every message queued behind it.
+                    self._pause(ref, 'session_busy')
+                    return
+                # The FIFO is moving again (or empty): the next pause is a new episode.
+                live.pause_notified_at = None
+                if row is None:
+                    from gateway.session_acp_lifecycle import end_idle_acp_session
+                    # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
+                    # ``rescan`` on this still-live drain, which must claim it rather than exit.
+                    await tracked_write(self, partial(end_idle_acp_session, self, ref.session_id))
+                    if live.rescan:
+                        continue
+                    from gateway.session_viewer_close import settle_viewer_close
+                    await settle_viewer_close(self, ref.session_id)  # a close that arrived mid-turn
+                    if live.rescan:
+                        continue
+                    from gateway.session_prompt_suggestion import retire_or_offer_at_idle
+                    retire_or_offer_at_idle(self, ref, live)
+                    return
+                active_admission_id = row['admission_id']
+                if not await self._run_claimed(ref, live, row):
+                    return
+                active_admission_id = None
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception(
+                'Session %s drain failed unexpectedly', ref.session_id)
+            self._fail_waiter_and_pause(ref, exc, admission_id=active_admission_id)
+            raise
 
     async def _run_claimed(self, ref, live, row, *, resume=None):
         """Execute and settle one claimed admission; False when the drain must stop after it."""
@@ -1897,6 +2066,7 @@ class SessionAuthority:
         released = None
         if adopter is not None and getattr(adopter, '_gateway_active_turn_token', None):
             released = adopter._gateway_marker_released = asyncio.Event()
+        self._admission_session_map().pop(admission_id, None)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is None or waiter.done():
             return

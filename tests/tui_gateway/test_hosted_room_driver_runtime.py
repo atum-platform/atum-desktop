@@ -1953,7 +1953,7 @@ def test_authority_loss_stops_terminal_commit(db: Path, store):
     # Generous lease TTL: this test is about AUTHORITY loss. A short TTL let
     # a loaded CI runner expire the lease before the authority change was
     # observed, so last_error flipped to "driver lease is stale or expired"
-    # (flaky main run 33455779041).
+    # Preserve the recovery and user-visible behavior covered by this path.
     runtime = _runtime(store, rpc, lease_ttl_seconds=30.0)
 
     runtime.start()

@@ -39,9 +39,9 @@ def _make_entry_with_origin(key: str, session_id: str) -> SessionEntry:
     entry = _make_entry(key, session_id)
     entry.origin = SessionSource(
         platform=Platform.TELEGRAM,
-        chat_id="5140768830",
+        chat_id="9462599867",
         chat_type="dm",
-        user_id="5140768830",
+        user_id="9462599867",
         user_name="João",
     )
     return entry
@@ -106,7 +106,7 @@ class TestPruneStaleSessionsLocked:
         sessions.json entry loses the routing key entirely; keeping it lets the
         runtime stale guard retry recovery on the next message.
         """
-        key = "agent:main:telegram:dm:5140768830"
+        key = "agent:main:telegram:dm:9462599867"
         db = _db_returning({"sid_parent": {"end_reason": "compression", "id": "sid_parent"}})
         db.routing.latest_session_for_peer.side_effect = RuntimeError("db busy")
         store = _make_store_with_db(tmp_path, db)
@@ -128,7 +128,7 @@ class TestPruneStaleSessionsLocked:
         whenever the recovered id did not differ, deleting a perfectly valid
         resumable mapping (#95957).
         """
-        key = "agent:main:telegram:dm:5140768830"
+        key = "agent:main:telegram:dm:9462599867"
         db = _db_returning(
             {"sid_parent": {"end_reason": "agent_close", "id": "sid_parent"}}
         )
@@ -185,13 +185,13 @@ class TestPruneStaleSessionsLocked:
         context that the user reset. Exercise the real store query here
         rather than mocking its result.
         """
-        key = "agent:main:telegram:dm:5140768830"
+        key = "agent:main:telegram:dm:9462599867"
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         db = storage_handle(tmp_path)
         peer = {
-            "user_id": "5140768830",
+            "user_id": "9462599867",
             "session_key": key,
-            "chat_id": "5140768830",
+            "chat_id": "9462599867",
             "chat_type": "dm",
         }
         seed_session(db, "sid_before_reset", "telegram", **peer)
@@ -227,7 +227,7 @@ class TestStartupRecovery:
 
     def test_startup_repoint_unchanged(self, tmp_path):
         """Startup repoints to the recovered row."""
-        key = "agent:main:telegram:dm:5140768830"
+        key = "agent:main:telegram:dm:9462599867"
         db = _db_returning(
             {"sid_parent": {"end_reason": "compression", "id": "sid_parent"}}
         )

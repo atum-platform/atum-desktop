@@ -14,12 +14,12 @@ import os
 import pytest
 
 from gateway.status import get_process_start_time
-from tools.process_registry import ProcessRegistry
+from terminal_backends.process_registry import ProcessRegistry
 
 
 @pytest.fixture
 def checkpoint(tmp_path, monkeypatch):
-    import tools.process_registry as registry_module
+    import terminal_backends.process_registry as registry_module
 
     path = tmp_path / "processes.json"
     monkeypatch.setattr(registry_module, "CHECKPOINT_PATH", path)

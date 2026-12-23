@@ -307,24 +307,30 @@ def pause_notice(authority, ref, reason):
                                 or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
         return None
     live.pause_notified_at = now
+    from agent.i18n import owner_text
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
-        return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'
+        return owner_text('⏳ I’m restarting. I’ll answer as soon as I’m back.',
+                          '⏳ Mình đang khởi động lại, xong là trả lời bạn ngay.')
     if reason == 'session_busy':
         # Transient: queued behind work already running on this conversation (a worker execution).
-        return '⏳ Your message is saved and will be answered when the work running in this conversation finishes.'
+        return owner_text('⏳ I’m finishing something in this chat first. I’ll answer right after.',
+                          '⏳ Mình đang làm nốt một việc trong cuộc trò chuyện này, xong sẽ trả lời bạn ngay.')
     if reason == 'unknown_execution':
         # GW-10: the way out is in this chat. /discard acknowledges the lost turn (never replayed)
         # through the same fenced resolve_unknown as Desktop/TUI, and the saved messages then run.
         # Slack registers no native /discard (its slash cap): the umbrella `/hermes discard` reaches it.
         slack = getattr(getattr(live.source, 'platform', None), 'value', None) == 'slack'
         discard = '/hermes discard' if slack else '/discard'
-        return ('⏸️ This conversation is paused: a previous turn did not finish when Hermes restarted, '
-                f'and only you know whether to send it again. Your message is saved. Send {discard} to drop '
-                'the lost turn and continue (it is not re-run), or /reset to start a fresh conversation.')
-    cause = f'a queued message could not be re-authorized ({reason})'
-    return (f'⏸️ This conversation is paused: {cause}. Your message is saved but will not be answered here. '
-            'Send /reset to start a fresh conversation, or ask the operator to resume this one.')
+        return owner_text(
+            f'⏸️ I paused this chat because my last task stopped partway. Send {discard} to skip it '
+            'and carry on, or /reset to start fresh.',
+            f'⏸️ Mình tạm dừng cuộc trò chuyện này vì việc lúc nãy bị ngắt giữa chừng. Gửi {discard} '
+            'để bỏ qua và làm tiếp, hoặc /reset để bắt đầu lại.')
+    # The refusal code is for the log, not the chat.
+    logger.info('Conversation %s paused: queued input could not be re-authorized (%s)', ref.session_id, reason)
+    return owner_text('⏸️ I can’t answer in this chat right now. Send /reset to start fresh.',
+                      '⏸️ Mình chưa trả lời được trong cuộc trò chuyện này. Gửi /reset để bắt đầu lại nhé.')
 
 
 def row_turn_author(policy, row):
@@ -372,6 +378,9 @@ async def _execute_claimed(authority, ref, row):
     authority.native_waiters.discard(row['admission_id'])
     if 'native_text_v1' in row['payload']:
         event = restore_native(row['payload'], authority.runner)
+        if event.timestamp.timestamp() == 0:
+            from datetime import UTC, datetime
+            event.timestamp = datetime.now(UTC)
     else:
         from gateway.session_ingress_media import restore_attachments
         event = MessageEvent(text=row['payload']['text'], source=live.source,
@@ -421,6 +430,8 @@ async def _execute_claimed(authority, ref, row):
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)
+    from gateway.turn_recovery import current_admission
+    recovery_token = current_admission.set(row)
     token = executing_admission.set(True)
     # This drain, not the handler's unwind, releases the turn's crash marker (see below).
     event._turn_marker_handoff = True
@@ -437,9 +448,15 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
+            # Presentation follows each native admission, including recovered rows.
+            adapter = authority.runner._adapter_for_source(event.source)
+            with _adapter_turn(adapter, event), \
                     _wait_evidence(authority, ref, row, live.source, event):
-                response = await authority.runner._handle_message(event)
+                present = getattr(adapter, 'run_admission_presentation', None)
+                if callable(present):
+                    response = await present(event, live.route, row['admission_id'], authority.runner._handle_message)
+                else:
+                    response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
                 # No TurnRunner result means the handler answered without executing the turn.
@@ -480,6 +497,7 @@ async def _execute_claimed(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        current_admission.reset(recovery_token)
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)

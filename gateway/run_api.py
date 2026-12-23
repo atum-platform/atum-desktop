@@ -543,13 +543,22 @@ class GatewayRuntimeAPI:
             self.runner._live_websockets -= 1
 
     async def _serve_session_socket(self, scope, receive, send):
-        started = accepted = False
+        started = accepted = closed = False
+        send_lock = asyncio.Lock()
 
         async def send_watched(message):
-            nonlocal started, accepted
-            started = True
-            accepted = accepted or message.get('type') == 'websocket.accept'
-            await send(message)
+            nonlocal started, accepted, closed
+            async with send_lock:
+                msg_type = message.get('type')
+                if closed and msg_type in {'websocket.send', 'websocket.close'}:
+                    logger.debug('Dropped %s after websocket.close on /api/ws', msg_type)
+                    return
+                started = True
+                if msg_type == 'websocket.accept':
+                    accepted = True
+                elif msg_type == 'websocket.close':
+                    closed = True
+                await send(message)
 
         try:
             return await self._serve(scope, receive, send_watched)

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 from plugins.platforms.matrix.intake import MatrixIntakeStore
 from gateway.migration_import import import_history, reverse_handover
 
@@ -30,11 +30,12 @@ def export():
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
-    db = SessionDB(tmp_path / 'state.db')
+    pstore = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = pstore._bound_store().holder()
     intake = MatrixIntakeStore(tmp_path / 'intake.db')
     yield db, intake
     intake.close()
-    db.close()
+    pstore.close()
 
 
 def authorize(agent, generation, runtime):
@@ -141,8 +142,9 @@ def test_reverse_keeps_window_and_fences_old_side(stores, export):
 async def test_native_matrix_handler_runs_only_new_events(stores, export, tmp_path):
     from types import SimpleNamespace
     from tests.gateway.test_matrix_durable_intake import adapter
-    from hermes_state_runtime import (begin_runtime_epoch, admit_session_input,
+    from persistence.sqlite.authority._admission_store import (admit_session_input,
                                      claim_session_input, settle_session_input)
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     db, journal = stores
     run(stores, export)
     epoch = begin_runtime_epoch(db, instance_id='fixture-runtime')
@@ -153,9 +155,9 @@ async def test_native_matrix_handler_runs_only_new_events(stores, export, tmp_pa
     answered = []
 
     async def native_turn(room, sender, eid, timestamp, content, relates):
-        row = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
-                                  session_id='fixture-history', request_id=eid,
-                                  payload={'text':content['body']})
+        row, _ = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
+                                     session_id='fixture-history', request_id=eid,
+                                     payload={'text':content['body']})
         journal.mark(eid, 'native', row['admission_id'], room_id=room)
         turn = claim_session_input(db, epoch=epoch, session_id='fixture-history')
         if turn:
@@ -174,13 +176,14 @@ async def test_native_matrix_handler_runs_only_new_events(stores, export, tmp_pa
 
 def test_reverse_retains_native_frozen_delivery_and_terminal_receipts(stores, export, monkeypatch):
     from gateway import delivery_ledger as ledger
-    from hermes_state_runtime import (begin_runtime_epoch, admit_session_input,
+    from persistence.sqlite.authority._admission_store import (admit_session_input,
                                      claim_session_input, settle_session_input)
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     db, journal = stores
     monkeypatch.setattr(ledger, '_db_path', lambda: db.db_path)
     run(stores, export)
     epoch = begin_runtime_epoch(db, instance_id='outgoing')
-    admitted = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
+    admitted, _ = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
         session_id='fixture-history', request_id='$during', payload={'text':'window'})
     turn = claim_session_input(db, epoch=epoch, session_id='fixture-history')
     settle_session_input(db, epoch=epoch, admission_id=turn['admission_id'],
@@ -202,5 +205,5 @@ def test_reverse_retains_native_frozen_delivery_and_terminal_receipts(stores, ex
     next_epoch = begin_runtime_epoch(db, instance_id='returning-controller')
     assert next_epoch > epoch
     assert admit_session_input(db, epoch=next_epoch, principal_id='fixture-owner',
-        session_id='fixture-history', request_id='$during', payload={'text':'window'})['status'] == 'terminal'
+        session_id='fixture-history', request_id='$during', payload={'text':'window'})[0]['status'] == 'terminal'
     assert claim_session_input(db, epoch=next_epoch, session_id='fixture-history') is None

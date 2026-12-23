@@ -1676,6 +1676,21 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         store.ready()
         return store
 
+    def _readiness_session_db(self) -> Optional[Any]:
+        """Return an already-open SessionDB handle for the active home without opening a new one."""
+        from hermes_constants import get_hermes_home
+        home = get_hermes_home()
+        if self.gateway_runner is not None:
+            from gateway.platforms.api_server_store import selected_session_db
+            return selected_session_db(self, home)
+        if self._session_db is not None:
+            return self._session_db
+        key = str(home)
+        with self._session_db_cache_lock:
+            if self._session_db_cache_closed:
+                return None
+            return self._cached_session_db_locked(key)
+
     def _close_cached_session_dbs(self) -> None:
         """Close the storage interface handles this adapter's profile cache holds and those beside its override."""
         from gateway.platforms.api_server_store import close_cached_stores
@@ -2239,10 +2254,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # drainable share /api/status's contract; its probe waits on _live_lock, run off-loop.
         active_api_runs, process_depth, active_delegations = self._readiness_work_counts()
         from gateway.run import _resolve_gateway_model
+        # The readiness collector queries our control socket. Let this loop
+        # serve that request while the synchronous probe waits off-loop.
+        session_db = self._readiness_session_db()
         readiness = await asyncio.to_thread(collect_runtime_readiness,
             configured_model=_resolve_gateway_model(), runtime_status=runtime,
             active_api_runs=active_api_runs, process_completion_queue_depth=process_depth,
-            active_delegations=active_delegations)
+            active_delegations=active_delegations, session_db=session_db)
         return web.json_response({
 "status": readiness["status"], "readiness": readiness, "platform": "hermes-agent",
             "version": _hermes_version(), "gateway_state": gw_state,

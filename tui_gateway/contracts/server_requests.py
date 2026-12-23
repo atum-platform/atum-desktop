@@ -409,6 +409,187 @@ server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResu
                doc="Show an accent or layout picker card in the chat and wait for the pick.")
 
 
+# ── Atum host adapters ───────────────────────────────────────────────────────
+# Runtime authority stamps ``turn_id`` (and expiry where applicable). Model
+# tool arguments can select only the closed operation fields below.
+
+
+class AtumTurnRequestParams(ServerRequestParams):
+    turn_id: str
+
+
+class AtumAppsListRequestParams(AtumTurnRequestParams):
+    pass
+
+
+class AtumAppsOpenRequestParams(AtumTurnRequestParams):
+    app_id: str
+
+
+server_request("atum.apps.list", params=AtumAppsListRequestParams, result=ValueResult,
+               doc="Read the account-authorized Atum app catalog (JSON text answer).")
+server_request("atum.apps.open", params=AtumAppsOpenRequestParams, result=ValueResult,
+               doc="Open one account-authorized Atum app (JSON text answer).")
+
+
+class AtumStoreRequestParams(AtumTurnRequestParams):
+    operation: str
+    query: str = ""
+    limit: int = 10
+    kind: str | None = None
+    itemId: str | None = None
+
+
+server_request("atum.store", params=AtumStoreRequestParams, result=ValueResult,
+               doc="Read-only Store discovery and item inspection (JSON text answer).")
+
+
+class AtumAgentsRequestParams(AtumTurnRequestParams):
+    operation: str
+    target: str | None = None
+    expectedDefinitionRevision: int | None = None
+    expectedIdentityRevision: int | None = None
+    displayName: str | None = None
+    soul: str | None = None
+    avatar: dict[str, str] | None = None
+
+
+server_request("atum.agents", params=AtumAgentsRequestParams, result=ValueResult,
+               doc="Identity-bound Atum agent profile management (JSON text answer).")
+
+
+class AtumAgentTasksRequestParams(AtumTurnRequestParams):
+    operation: str
+    target: str | None = None
+    taskId: str | None = None
+    prompt: str | None = None
+    text: str | None = None
+    timeoutMinutes: int | None = None
+
+
+server_request("atum.agent_tasks", params=AtumAgentTasksRequestParams, result=ValueResult,
+               doc="Persistent agent task hand-offs and control (JSON text answer).")
+
+
+class AtumRoutinesRequestParams(AtumTurnRequestParams):
+    profile: str
+    operation: str
+    routineId: str | None = None
+    expectedRevision: int | None = None
+    title: str | None = None
+    instruction: str | None = None
+    schedule: dict[str, JsonValue] | None = None
+    timezone: str | None = None
+    enabled: bool | None = None
+    notifications: bool | None = None
+
+
+server_request("atum.routines", params=AtumRoutinesRequestParams, result=ValueResult,
+               doc="The managed account's routine projection (JSON text answer).")
+
+
+class AtumChatsRequestParams(AtumTurnRequestParams):
+    op: str
+    unreadOnly: bool | None = None
+    sinceMs: int | None = None
+    limit: int | None = None
+    id: str | None = None
+    before: str | None = None
+    query: str | None = None
+
+
+server_request("atum.chats", params=AtumChatsRequestParams, result=ValueResult,
+               doc="Bounded read-only Atum chat access (JSON text answer).")
+
+
+class AtumMacRequestParams(AtumTurnRequestParams):
+    op: str
+    days: int | None = None
+    limit: int | None = None
+    id: str | None = None
+    browser: str | None = None
+    mode: str | None = None
+    precision: str | None = None
+
+
+server_request("atum.mac", params=AtumMacRequestParams, result=ValueResult,
+               doc="Read one consented source on the owner's live Mac (JSON text answer).")
+
+
+class AtumWorkspaceFetchRequestParams(AtumTurnRequestParams):
+    path: str
+    destination: str | None = None
+
+
+server_request("atum.workspace.fetch", params=AtumWorkspaceFetchRequestParams, result=ValueResult,
+               doc="Fetch one validated workspace-relative file through the owning host.")
+
+
+class AtumAdvisorySearchRequestParams(AtumTurnRequestParams):
+    query: str = ""
+    reference: str | None = None
+    limit: int = 3
+
+
+server_request("atum.advisory.search", params=AtumAdvisorySearchRequestParams, result=ValueResult,
+               doc="One bounded read of the active advisor's admitted discussion history.")
+
+
+class AtumAwarenessRetrieveRequestParams(AtumTurnRequestParams):
+    request: dict[str, JsonValue]
+
+
+server_request("atum.awareness.retrieve", params=AtumAwarenessRetrieveRequestParams, result=ValueResult,
+               doc="Retrieve one authority-bound, cited awareness result for the active run.")
+
+
+class AtumDeviceRequestParams(AtumTurnRequestParams):
+    tool: str
+    device: str | None = None
+    args: dict[str, JsonValue] = Field(default_factory=dict)
+    tool_call_id: str = ""
+    needs: list[str] | None = None
+    expires_at: int
+
+
+server_request("atum.device", params=AtumDeviceRequestParams, result=ValueResult,
+               doc="Route one admitted tool call to the controller's device host.")
+
+
+class WordDocumentRequestParams(AtumTurnRequestParams):
+    action: str
+    revision: str = ""
+    find: str = ""
+    replacement: str = ""
+    expires_at: float
+
+
+server_request("word.document", params=WordDocumentRequestParams, result=ValueResult,
+               doc="Read or replace text in the live turn's paired Word document.")
+
+
+class CronDeliveryRequestParams(ServerRequestParams):
+    platform: str
+    room_id: str
+    text: str
+    job_id: str
+    execution_id: str
+
+
+server_request("cron.delivery.request", params=CronDeliveryRequestParams, result=ValueResult,
+               doc="Ask the connected host app to post one cron occurrence.")
+
+
+class HeartbeatHostRequestParams(ServerRequestParams):
+    job_id: str
+
+
+server_request("heartbeat.gate.request", params=HeartbeatHostRequestParams, result=ValueResult,
+               doc="Ask the connected owner app whether one local check-in occurrence is due.")
+server_request("heartbeat.off.request", params=HeartbeatHostRequestParams, result=ValueResult,
+               doc="Ask the connected owner app to turn check-ins off for the account.")
+
+
 class PluginRequestParams(ServerRequestParams):
     """``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own
     desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask
@@ -514,8 +695,6 @@ server_request("device.cancel", params=DeviceCancelRequestParams, result=DeviceC
                doc="Kill a running device.exec (its whole process tree).")
 server_request("device.release", params=DeviceReleaseRequestParams, result=DeviceReleaseResult,
                doc="Drop a once-grant when its tool call ends.")
-
-
 # ── withdrawal ────────────────────────────────────────────────────────────────────────────────
 
 

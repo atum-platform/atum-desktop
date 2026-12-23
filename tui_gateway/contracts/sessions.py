@@ -96,6 +96,7 @@ class LiveSessionSnapshot(Result):
     pending_connection: ConnectionRequestPayload | None = None
     todo_state: TodoState | None = None
     auto_continue: AutoContinue | None = None
+    async_delivery: bool | None = None  # Atum: the record's capability (session.resume echoes it)
 
 
 # ── session.create ────────────────────────────────────────────────────────────────────────────
@@ -116,6 +117,10 @@ class SeedMessage(Params):
 
 
 class SessionCreateParams(ProfileParams):
+    shared_room: bool = False
+    reply_only: bool = False
+    pet_surface: bool = False
+    first_learning: bool = False
     cols: int | None = None
     source: str | None = None
     cwd: str | None = None
@@ -137,14 +142,23 @@ class SessionCreateParams(ProfileParams):
     # #65410: stable caller-chosen key so a retried create (response lost in
     # transit) returns the SAME session instead of a duplicate child.
     idempotency_key: str | None = None
+    # Trusted-host-only, constructor-bound awareness authority. The model never
+    # sees or selects these fields; absent keeps the upstream memory stack.
+    awareness_binding: JsonValue | None = None
+    managed_memory: JsonValue | None = None
+    # Atum: a request/response client (the Matrix runner, the cloud controller) that drives every turn
+    # itself sends false: no detached background work, no notification / goal / recovery turn.
+    async_delivery: bool | None = None
 
 
 class SessionCreateResult(Result):
+    managed_memory: JsonValue | None = None
     session_id: str
     stored_session_id: str
     message_count: int
     messages: list[TranscriptMessage]
     info: SessionLiveInfo
+    async_delivery: bool | None = None  # Atum: the record's capability (absent on an idempotent hit)
 
 
 method("session.create", params=SessionCreateParams, result=SessionCreateResult,
@@ -168,6 +182,7 @@ class SessionBranchStoredResult(Result):
     message_count: int
     messages_omitted: bool
     info: SessionLiveInfo
+    async_delivery: bool | None = None
 
 
 method("session.branch_stored", params=SessionBranchStoredParams, result=SessionBranchStoredResult,
@@ -182,6 +197,10 @@ method("session.branch_stored", params=SessionBranchStoredParams, result=Session
 class SessionResumeParams(SessionParams):
     """``session_id`` is the STORED id (or an exact title); the reply's ``session_id`` is the runtime id."""
 
+    shared_room: bool = False
+    reply_only: bool = False
+    pet_surface: bool = False
+    first_learning: bool = False
     cols: int | None = None
     source: str | None = None
     lazy: bool = False
@@ -192,6 +211,9 @@ class SessionResumeParams(SessionParams):
     # False: render image parts as "[image]" instead of their data URIs — a remote client reads a
     # transcript in kilobytes instead of re-transmitting every stored attachment (#116511).
     inline_images: bool = True
+    # Atum: a request/response client (the Matrix runner, the cloud controller) that drives every turn
+    # itself sends false: no detached background work, no notification / goal / recovery turn.
+    async_delivery: bool | None = None
 
 
 class SessionResumeResult(LiveSessionSnapshot):
@@ -421,6 +443,7 @@ class SessionBranchResult(Result):
     message_count: int
     messages: list[TranscriptMessage]
     info: SessionLiveInfo
+    async_delivery: bool | None = None
 
 
 method("session.branch", params=SessionBranchParams, result=SessionBranchResult,
@@ -441,6 +464,7 @@ class SessionBranchWholeResult(Result):
     message_count: int
     messages_omitted: bool
     info: SessionLiveInfo
+    async_delivery: bool | None = None
 
 
 method("session.branch_whole", params=SessionBranchWholeParams, result=SessionBranchWholeResult,
@@ -665,6 +689,7 @@ class CorrectionStatus(WireEnum):
 
 class SessionCorrectionParams(SessionParams):
     text: str
+    steer_id: str | None = None
     voice_aside: VoiceAside | None = None
     # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
     attachments: list[dict[str, str]] | None = None
@@ -673,6 +698,7 @@ class SessionCorrectionParams(SessionParams):
 class SessionCorrectionResult(Result):
     status: CorrectionStatus
     text: str
+    steer_id: str | None = None
 
 
 method("session.steer", params=SessionCorrectionParams, result=SessionCorrectionResult,
