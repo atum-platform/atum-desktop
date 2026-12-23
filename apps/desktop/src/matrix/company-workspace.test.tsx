@@ -2523,3 +2523,48 @@ it('keeps Company Work default OFF (no Work tab, zero teammate or designationTar
   expect(teammate.threads).not.toHaveBeenCalled()
   expect(designationTarget).not.toHaveBeenCalled()
 })
+
+it('draws the company base computer beside the AI settings, and nothing where the server does not offer it', async () => {
+  const company = { id: 'c1111111-1111-4111-8111-1111111111ac', displayName: 'Base Co', role: 'admin' as const, authorityGeneration: 1 }
+  const holder = window as unknown as { atumMatrix?: Record<string, unknown> }
+  const previous = holder.atumMatrix
+  let offered = false
+
+  const get = vi.fn(async () => offered
+    ? {
+        ok: true as const,
+        view: {
+          actorRole: 'admin', canManage: true, isThisMac: false, localDeviceServiceId: null, localMacReady: true, activeDeviceDisplayName: null,
+          status: { companyId: company.id, state: 'unset', epoch: 0, ready: false, expired: false, heartbeatFresh: false }
+        }
+      }
+    : { ok: false as const, error: 'rollout_held' as const })
+
+  holder.atumMatrix = { ...(previous ?? {}), companyBaseMac: { get, set: vi.fn(), clear: vi.fn() } }
+  onTestFinished(() => { holder.atumMatrix = previous })
+
+  const bridge: MatrixCompanyBridge = {
+    pending: noPending,
+    request: vi.fn(async input => {
+      if (input.action === 'list') { return { ok: true as const, value: directory([company]) } }
+      if (input.action === 'read') { return { ok: true as const, value: snapshot(company.id, company.displayName, 'admin') } }
+      if (input.action === 'list-channels') { return { ok: true as const, value: channelDirectory(company.id) } }
+      return { ok: false as const, error: 'missing' as const }
+    })
+  }
+
+  const accountKey = '@owner:example.invalid:DEVICEA'
+  const held = renderWorkspace({ accountKey, bridge })
+  await openCompany('Base Co')
+  await waitFor(() => expect(get).toHaveBeenCalledWith(company.id, { userId: '@owner:example.invalid', deviceId: 'DEVICEA' }))
+  expect(document.querySelector('[data-company-ai-setting]')).toBeTruthy()
+  expect(document.querySelector('[data-company-base-mac]')).toBeNull()
+  held.unmount()
+
+  offered = true
+  renderWorkspace({ accountKey, bridge })
+  await openCompany('Base Co')
+  const section = await screen.findByRole('region', { name: 'Company base computer' })
+  expect(document.querySelector('[data-company-ai-setting]')?.nextElementSibling).toBe(section)
+  expect(within(section).getByText('Use this computer as the base for Base Co')).toBeTruthy()
+})
