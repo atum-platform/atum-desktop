@@ -483,10 +483,12 @@ async def test_session_chat_stream_disconnect_keeps_control_refs_until_executor_
 
 @pytest.mark.asyncio
 async def test_session_fork_uses_current_sessiondb_branch_primitives(adapter, session_db):
-    source_id = session_db.create_session("source-session", "api_server", model="test-model")
-    session_db.set_session_title(source_id, "Original")
-    session_db.append_message(source_id, "user", "first path")
-    session_db.append_message(source_id, "assistant", "answer")
+    source_id = seed_session(session_db, "source-session", "api_server", model="test-model")
+    session_db.sessions.set_title(source_id, "Original")
+    seed_messages(session_db, source_id,
+        {"role": "user", "content": "first path"},
+        {"role": "assistant", "content": "answer"},
+    )
 
     app = _create_session_app(adapter)
     async with TestClient(TestServer(app)) as cli:
@@ -499,16 +501,18 @@ async def test_session_fork_uses_current_sessiondb_branch_primitives(adapter, se
     assert fork["id"] != source_id
     assert fork["parent_session_id"] == source_id
     assert fork["title"] == "Alternative"
-    assert [m["content"] for m in session_db.get_messages(fork["id"])] == ["first path", "answer"]
-    assert session_db.get_session(source_id)["end_reason"] == "branched"
+    assert [m.content for m in session_db.messages.read_conversation(fork["id"])] == ["first path", "answer"]
+    assert session_row(session_db, source_id)["end_reason"] == "branched"
 
 
 @pytest.mark.asyncio
 async def test_session_chat_loads_history_and_preserves_session_headers(auth_adapter, session_db):
-    session_id = session_db.create_session("chat-session", "api_server")
-    session_db.set_session_title(session_id, "Chat")
-    session_db.append_message(session_id, "user", "earlier")
-    session_db.append_message(session_id, "assistant", "prior answer")
+    session_id = seed_session(session_db, "chat-session", "api_server")
+    session_db.sessions.set_title(session_id, "Chat")
+    seed_messages(session_db, session_id,
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "prior answer"},
+    )
 
     mock_run = AsyncMock(return_value=({"final_response": "fresh answer", "session_id": session_id}, {"total_tokens": 3}))
     app = _create_session_app(auth_adapter)
@@ -549,7 +553,7 @@ async def test_session_chat_loads_history_and_preserves_session_headers(auth_ada
 
 @pytest.mark.asyncio
 async def test_session_chat_accepts_multimodal_message(auth_adapter, session_db):
-    session_id = session_db.create_session("image-session", "api_server")
+    session_id = seed_session(session_db, "image-session", "api_server")
     image_payload = [
         {"type": "input_text", "text": "What's in this image?"},
         {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
@@ -576,7 +580,7 @@ async def test_session_chat_accepts_multimodal_message(auth_adapter, session_db)
 
 @pytest.mark.asyncio
 async def test_session_chat_stream_accepts_multimodal_message(adapter, session_db):
-    session_id = session_db.create_session("image-stream-session", "api_server")
+    session_id = seed_session(session_db, "image-stream-session", "api_server")
     image_payload = [
         {"type": "input_text", "text": "What's in this image?"},
         {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},

@@ -14,7 +14,8 @@ from agent import prompt_builder
 from agent.conversation_loop import _restore_or_build_system_prompt
 from hermes_cli.atum_agent_content import install_skills
 from hermes_cli.atum_skill_bundles import export_skill_bundle
-from hermes_state import SessionDB
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, profile_scope
 from tools import skills_tool
 
 
@@ -33,6 +34,7 @@ def _agent(db, session_id):
         provider="test-provider",
         platform="cli",
         _cached_system_prompt=None,
+        persistence=db,
         _session_db=db,
         _build_system_prompt=lambda _: prompt_builder.build_skills_system_prompt(),
     )
@@ -65,9 +67,9 @@ def test_real_install_is_discoverable_now_and_indexed_in_new_chats_in_two_warm_h
             (home / "cron").mkdir()
             (home / "cron" / "jobs.json").write_text('{"jobs":[{"enabled":false}]}')
             untouched.append({name: (home / name).read_bytes() for name in ("config.yaml", "cron/jobs.json")})
-            db = SessionDB(home / "state.db")
+            db = open_persistence(profile_scope(home=home), eager=True)
             databases.append(db)
-            db.create_session("retained", "cli")
+            db.sessions.create(NewSession(session_id="retained", source="cli"))
             agent = _agent(db, "retained")
             _restore_or_build_system_prompt(agent, None, [])
             retained.append(agent._cached_system_prompt)
@@ -88,16 +90,16 @@ def test_real_install_is_discoverable_now_and_indexed_in_new_chats_in_two_warm_h
             continuation = _agent(db, "retained")
             _restore_or_build_system_prompt(continuation, None, [{"role": "user", "content": "continue"}])
             assert continuation._cached_system_prompt.encode() == prefix.encode()
-            assert db.get_session("retained")["system_prompt"] == prefix
+            assert db.sessions.get("retained").system_prompt == prefix
 
-            db.create_session("fresh", "cli")
+            db.sessions.create(NewSession(session_id="fresh", source="cli"))
             fresh = _agent(db, "fresh")
             _restore_or_build_system_prompt(fresh, None, [])
             assert "Portable installed capability" in fresh._cached_system_prompt
             assert f"Home {index} capability" in fresh._cached_system_prompt
             assert f"Home {1 - index} capability" not in fresh._cached_system_prompt
-            assert db.get_session("fresh")["system_prompt"] == fresh._cached_system_prompt
-            assert db.get_session("retained")["system_prompt"] == prefix
+            assert db.sessions.get("fresh").system_prompt == fresh._cached_system_prompt
+            assert db.sessions.get("retained").system_prompt == prefix
             assert {name: (home / name).read_bytes() for name in untouched[index]} == untouched[index]
 
             # No replayed install or invented backend restart is needed.

@@ -61,6 +61,15 @@ def home(_isolate_hermes_home, tmp_path, monkeypatch):
         "hermes_cli.plugins.get_bundled_plugins_dir",
         lambda: hermes_home / "no-bundled-plugins",
     )
+
+    from hermes_cli.config import load_config, save_config
+
+    def admit(enabled, disabled, **_kwargs):
+        cfg = load_config()
+        cfg["plugins"] = {"enabled": sorted(enabled), "disabled": sorted(disabled)}
+        save_config(cfg)
+
+    monkeypatch.setattr("hermes_cli.plugins_admission.admit_plugin_set_change", admit)
     return hermes_home
 
 

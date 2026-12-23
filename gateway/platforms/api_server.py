@@ -1689,7 +1689,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         with self._session_db_cache_lock:
             if self._session_db_cache_closed:
                 return None
-            return self._cached_session_db_locked(key)
+            return self._home_stores.get(key)
 
     def _close_cached_session_dbs(self) -> None:
         """Close the storage interface handles this adapter's profile cache holds and those beside its override."""

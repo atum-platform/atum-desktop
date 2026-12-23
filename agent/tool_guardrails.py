@@ -390,7 +390,10 @@ class ToolCallGuardrailController:
                 [signature.tool_name, signature.args_hash, count]
                 for signature, count in self._exact_failure_counts.items()
             ],
-            "same_tool": dict(self._same_tool_failure_counts),
+            "same_tool": {
+                tool_name: sorted(sig.args_hash for sig in sigs)
+                for tool_name, sigs in self._same_tool_failure_sigs.items()
+            },
             "no_progress": [
                 [signature.tool_name, signature.args_hash, result, count]
                 for signature, (result, count) in self._no_progress.items()
@@ -407,21 +410,35 @@ class ToolCallGuardrailController:
             ToolCallSignature(name, digest): count
             for name, digest, count in state["exact"]
         }
-        same_tool = dict(state["same_tool"])
+        raw_same_tool = state["same_tool"]
+        if not isinstance(raw_same_tool, dict):
+            raise ValueError("invalid same_tool observations")
+        same_tool: dict[str, set[ToolCallSignature]] = {}
+        for tool_name, value in raw_same_tool.items():
+            if not isinstance(tool_name, str):
+                raise ValueError("invalid tool observation name")
+            if isinstance(value, list) and all(isinstance(digest, str) for digest in value):
+                same_tool[tool_name] = {ToolCallSignature(tool_name, digest) for digest in value}
+            elif type(value) is int and value >= 0:
+                # Backward-compat for v0.22.5 checkpoints storing distinct-failure counts.
+                same_tool[tool_name] = {
+                    ToolCallSignature(tool_name, f"restored:{idx}") for idx in range(value)
+                }
+            else:
+                raise ValueError("invalid tool observation count")
         no_progress = {
             ToolCallSignature(name, digest): (result, count)
             for name, digest, result, count in state["no_progress"]
         }
         counts = [
             *exact.values(),
-            *same_tool.values(),
             *(value[1] for value in no_progress.values()),
         ]
         if any(type(count) is not int or count < 0 for count in counts):
             raise ValueError("invalid tool observation count")
         self.reset_for_turn()
         self._exact_failure_counts = exact
-        self._same_tool_failure_counts = same_tool
+        self._same_tool_failure_sigs = same_tool
         self._no_progress = no_progress
 
     def _decide(

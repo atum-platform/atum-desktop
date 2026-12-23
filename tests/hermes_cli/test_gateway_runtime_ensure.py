@@ -39,6 +39,7 @@ def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypat
     def spawn(command, **kwargs):
         captured.update(kwargs)
         return child
+    monkeypatch.setattr(start, 'start_gateway_job', lambda *a, **k: None)
     monkeypatch.setattr(start.subprocess, 'Popen', spawn)
     assert start.spawn_unmanaged_gateway(tmp_path, deadline=time.monotonic() + 5) is child
     assert all(key not in captured['env'] for key in flags)
@@ -526,10 +527,12 @@ _REASON = "duplicate Telegram token; run hermes gateway migrate --multiplex"
 def test_ensure_reports_a_standalone_host_reason_for_an_unserved_named_profile(tmp_path, monkeypatch):
     """A live standalone host cannot later add this profile, so do not wait on its root lock: its
     reason is read from the root's real gateway_state.json (path and key included)."""
+    from gateway.status import get_process_epoch, get_process_start_time
     from hermes_cli import gateway_runtime as runtime
 
     home, spawned = _standalone_host(tmp_path, monkeypatch, {
-        "gateway_state": "running", "pid": os.getpid(), "served_profiles": [],
+        "gateway_state": "running", "pid": os.getpid(), "start_time": get_process_start_time(os.getpid()),
+        "boot_epoch": get_process_epoch(), "served_profiles": [],
         "multiplex_standalone_reason": _REASON})
 
     result = runtime.ensure_gateway_runtime(home, timeout=1)

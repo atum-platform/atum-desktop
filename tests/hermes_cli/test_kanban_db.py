@@ -1212,7 +1212,7 @@ def test_connect_falls_back_to_delete_on_locking_protocol(tmp_path, monkeypatch,
     from unittest.mock import patch as _patch
 
     monkeypatch.setattr(
-            "hermes_state_wal.is_sqlite_wal_reset_vulnerable",
+            "sqlite_support.is_sqlite_wal_reset_vulnerable",
         lambda version_info=None: False,
     )
 

@@ -779,8 +779,9 @@ def activate_dependencies(project_root: Path) -> None:
         remember_inherited_path()
         os.environ["PATH"] = os.pathsep.join([*prefix, os.environ.get("PATH", "")])
 
-    from pm.desktop_runtime import cleanup_desktop_installs
-    cleanup_desktop_installs(project_root)
+    if (project_root.parent / "runtime-manifest.json").is_file():
+        from pm.desktop_runtime import cleanup_desktop_installs
+        cleanup_desktop_installs(project_root)
 
 
 # PATH as this process inherited it, kept before the first startup step that writes PATH: this

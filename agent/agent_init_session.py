@@ -45,4 +45,5 @@ def stand_in_interface(session_db):
 
 def agent_interface(agent):
     """The agent's storage interface handle for its own store (:func:`writer_interface`), or None."""
-    return writer_interface(getattr(agent, "persistence", None), getattr(agent, "_session_db", None))
+    session_db = getattr(agent, "_session_db", None)
+    return writer_interface(getattr(agent, "persistence", None), session_db) or stand_in_interface(session_db)

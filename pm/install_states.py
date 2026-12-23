@@ -73,8 +73,11 @@ def _retention_seconds(data_root: Path) -> float | None:
     Every profile of that root shares the store, so the active profile's config must not decide
     for the others: a named profile without the key would apply the default to a state the root
     opted out of reclaiming."""
-    from hermes_cli.config import cfg_get, load_config_readonly
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    except ImportError:
+        return 14 * 86400
 
     token = set_hermes_home_override(data_root)
     try:
@@ -138,6 +141,29 @@ def _leased(state: Path) -> bool:
                 if generation.is_dir() and leases_held(generation):
                     return True
     return False
+
+
+@contextlib.contextmanager
+def unheld_install_state(state: Path):
+    """Hold the install and PM-runtime locks without waiting and yield True when no lease is held."""
+    from pm.filesystem import lock_fd
+
+    with contextlib.ExitStack() as locks:
+        locked = locks.enter_context(_install_lock(state))
+        if not locked:
+            yield False
+            return
+        runtime = state / "pm-runtime"
+        if runtime.is_dir():
+            try:
+                prepare = locks.enter_context((runtime / ".prepare.lock").open("a+b"))
+            except OSError:
+                yield False
+                return
+            if not lock_fd(prepare.fileno(), wait=False):
+                yield False
+                return
+        yield not _leased(state)
 
 
 _KEPT_UNTIL_LAST = frozenset({"inputs", ".install.lock", "locks"})

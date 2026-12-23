@@ -8,8 +8,8 @@ restores that state after every test; these tests pin the behaviour down.
 """
 
 import gateway.session_context as sc
-import tools.approval as approval
-from tools import approval_context
+import approval.gate as approval
+from approval import context as approval_context
 from gateway.session_context import clear_session_vars, get_session_env, set_session_vars
 from tests.conftest import _restore_session_state, _snapshot_session_state
 

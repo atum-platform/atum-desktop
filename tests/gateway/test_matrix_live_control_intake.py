@@ -82,4 +82,4 @@ async def test_adapter_consumed_control_keeps_other_rooms_and_stop_readable(tmp_
         if control == 'clarify':
             clarify_gateway.wait_for_response('fixture-clarify', 0.01)
         a._intake.close()
-        authority.db.close()
+        authority.persistence.close()

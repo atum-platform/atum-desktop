@@ -445,7 +445,7 @@ def test_restart_notice_replaces_the_core_failed_turn_boundary_of_the_same_turn(
     with db:
         if atum:
             assert _notices(db) == ["I couldn't finish that. Send it again and I'll try once more."]
-            assert db.get_messages('s')[-1]['api_content'] == FAILED_TURN_NOTICE
+            assert transcript_rows(db, 's')[-1]['api_content'] == FAILED_TURN_NOTICE
         else:
             assert _notices(db) == [FAILED_TURN_NOTICE]
         commit_and_publish(authority, live, ref, row, '', 'interrupted', {'result': result}, {})

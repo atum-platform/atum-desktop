@@ -94,9 +94,9 @@ def test_unprovable_missing_checkout_is_reclaimed_once_unused_past_retention(tmp
     installs = tmp_path / "home" / "installs"
     present_root = tmp_path / "review" / "present"
     present_root.mkdir(parents=True)
-    fresh = _state(installs, "aaaa", tmp_path / "review" / "fresh")
-    idle = _state(installs, "bbbb", tmp_path / "review" / "idle")
-    leased = _state(installs, "cccc", tmp_path / "review" / "leased")
+    fresh = _state(installs, "aaaa", tmp_path / "unmounted" / "fresh")
+    idle = _state(installs, "bbbb", tmp_path / "unmounted" / "idle")
+    leased = _state(installs, "cccc", tmp_path / "unmounted" / "leased")
     present = _state(installs, "dddd", present_root)
     lease_dir = leased / "environments" / "gen" / ".leases"
     lease_dir.mkdir()

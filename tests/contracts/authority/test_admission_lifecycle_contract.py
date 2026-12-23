@@ -283,3 +283,37 @@ def test_resolve_unknown_of_another_owner_writes_the_notice(backend, scope_a):
     assert store.admissions.settled_result(admission_id=record.admission_id) is None
     tail = store.messages.read_transcript(SESSION)[-1]
     assert (tail.content, tail.display_kind) == ("An automated delivery was interrupted.", "failed_turn")
+
+
+def test_claim_propagates_reclaimed_flag_across_fresh_return_and_requeue(backend, scope_a):
+    import json
+    from agent.request_checkpoint import checkpoint_key
+
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    record = _admit(store, epoch, "r1")
+    fresh = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert fresh.reclaimed is False
+    # Returning a claim clears its generation, so the next claim is still a fresh execution.
+    store.admissions.return_claim(epoch=epoch, admission_id=record.admission_id, generation=fresh.generation, queued_owner_epoch=epoch)
+    after_return = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert after_return.reclaimed is False
+    if not hasattr(store.admissions, "requeue_checkpointed"):
+        return
+    # Requeueing an unknown checkpoint keeps the prior generation, so the next claim reports reclaimed=True.
+    store.admissions.fence(epoch=epoch, row={"admission_id": record.admission_id, "generation": after_return.generation})
+    execution = "native.admission:" + record.admission_id
+    key = checkpoint_key(execution)
+    raw = json.dumps({"execution_id": execution, "phase": "pending"})
+    store.holder()._execute_write(
+        lambda conn: conn.execute("INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, raw))
+    )
+    assert store.admissions.requeue_checkpointed(
+        epoch=epoch,
+        row={"admission_id": record.admission_id, "generation": after_return.generation, "owner_epoch": epoch},
+        checkpoint_key=key,
+        checkpoint_raw=raw,
+    ) is True
+    reclaimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert reclaimed.reclaimed is True
+    assert reclaimed.generation == after_return.generation + 1

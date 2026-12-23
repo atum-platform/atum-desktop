@@ -20,6 +20,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, Literal, Optional, Sequence
 
+from agent.approval_input import normalize_approval_input
 from agent.i18n import DEFAULT_LANGUAGE, t
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,7 @@ def approval_input_words(input_key: str) -> tuple[str, ...]:
         if raw == key:  # catalog miss: t() echoes the key
             continue
         for word in raw.split(","):
-            word = word.strip().lower()
+            word = normalize_approval_input(word)
             if word:
                 seen.setdefault(word, None)
     return tuple(seen)
@@ -134,7 +135,7 @@ _CHOICES: tuple[Choice, ...] = ("once", "always", "cancel")
 
 
 def _answer(raw: Any) -> str:
-    return raw.strip().lower() if isinstance(raw, str) else ""
+    return normalize_approval_input(raw) if isinstance(raw, str) else ""
 
 
 def _word_choice(answer: str) -> Optional[Choice]:

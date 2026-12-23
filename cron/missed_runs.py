@@ -65,8 +65,11 @@ def _book_missed(
 ) -> None:
     """``capped``: counting hit ``_MAX_COUNTED_SLOTS``, so ``count`` is a floor, not exact. Passed
     separately because the collapse branch books one fewer than it counted."""
+    from cron.check_ins import is_check_in_job
     from cron.executions import record_missed_occurrences
 
+    if is_check_in_job(job):
+        return
     if capped:
         detail = f"{detail}; counting stopped at {_MAX_COUNTED_SLOTS}"
     try:

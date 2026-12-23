@@ -38,6 +38,7 @@ EMPTY_META = {
     "managed_by": "",
     "identity_id": "",
     "lifecycle_revision": 0,
+    "ui_meta": {},
 }
 
 

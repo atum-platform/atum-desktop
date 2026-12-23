@@ -20,6 +20,7 @@ test runner at ``scripts/run_tests.sh``.
 
 import asyncio
 import atexit
+import contextvars
 import importlib
 import ipaddress
 import os
@@ -30,7 +31,9 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -78,6 +81,21 @@ _version_info._cached_version_info = _SEEDED_VERSION_INFO
 # would silently stop protecting the operator's actual ~/.hermes (#69385).
 _PRE_SANDBOX_KANBAN_OVERRIDE = os.environ.get("HERMES_KANBAN_HOME", "").strip()
 _PRE_SANDBOX_HERMES_HOME = os.environ.get("HERMES_HOME", "")
+
+
+def _pre_sandbox_home_is_test_owned(value: str) -> bool:
+    """The per-file runner may enter pytest with a PM payload under its private
+    ``PYTEST_DEBUG_TEMPROOT``. That home is disposable test state, not a custom
+    production root to add to any deny-list."""
+    if not value:
+        return False
+    temproot = os.environ.get("PYTEST_DEBUG_TEMPROOT", "")
+    if not temproot:
+        return False
+    try:
+        return Path(value).expanduser().resolve().is_relative_to(Path(temproot).expanduser().resolve())
+    except Exception:
+        return False
 
 # Capture before any test fixture can override Path.home()/LOCALAPPDATA.
 from hermes_constants import _get_platform_default_hermes_home
@@ -306,6 +324,19 @@ install_importorskip_stub_guard()
 def pytest_runtest_teardown(item, nextitem):
     yield
     reset_test_state_after_teardown(item, nextitem)
+    pinned = _pop_pinned_dynamic_path_globals()
+    if pinned:
+        detail = "\n".join(f"  {name} = {value}" for name, value in pinned.items())
+        pytest.fail(
+            f"{item.nodeid} pinned dynamically-resolved path constants into "
+            f"module state:\n{detail}\n"
+            "These are served by a module-level __getattr__ and must be "
+            "restored by deleting the module global. Use the "
+            "`dynamic_path_override` fixture (or unittest.mock.patch.object), "
+            "not monkeypatch.setattr — monkeypatch writes the resolved value "
+            "back on undo and pins it for the rest of the process.",
+            pytrace=False,
+        )
 
 
 def pytest_runtest_logreport(report):
@@ -664,6 +695,84 @@ def _neutralize_webbrowser(monkeypatch):
     return opened
 
 
+_KEYCHAIN_SECRET_SUBCOMMANDS = frozenset({
+    "find-generic-password",
+    "find-internet-password",
+    "dump-keychain",
+    "export",
+})
+_KEYCHAIN_NOT_FOUND_STATUS = 44
+_KEYCHAIN_NOT_FOUND_MESSAGE = (
+    "security: SecKeychainSearchCopyNext: "
+    "The specified item could not be found in the keychain.\n"
+)
+
+
+def _is_keychain_secret_read(args) -> bool:
+    import shlex
+
+    def split(text: str) -> list[str]:
+        try:
+            return shlex.split(text)
+        except ValueError:
+            return text.split()
+
+    try:
+        if isinstance(args, (str, bytes)):
+            tokens = split(os.fsdecode(args))
+        else:
+            tokens = [os.fsdecode(arg) for arg in args]
+    except TypeError:
+        return False
+    words = [word for token in tokens for word in split(token)]
+    return any(
+        os.path.basename(word) == "security" and nxt in _KEYCHAIN_SECRET_SUBCOMMANDS
+        for word, nxt in zip(words, words[1:])
+    )
+
+
+def _keychain_isolated_run(real_run):
+    import subprocess
+
+    def run(args, *popenargs, **kwargs):
+        if not _is_keychain_secret_read(args):
+            return real_run(args, *popenargs, **kwargs)
+        as_text = any(
+            kwargs.get(key) for key in ("text", "universal_newlines", "encoding", "errors")
+        )
+        capture = kwargs.get("capture_output")
+        stdout = kwargs.get("stdout")
+        stderr = kwargs.get("stderr")
+        empty = "" if as_text else b""
+        message = _KEYCHAIN_NOT_FOUND_MESSAGE if as_text else _KEYCHAIN_NOT_FOUND_MESSAGE.encode()
+        result = subprocess.CompletedProcess(
+            args,
+            _KEYCHAIN_NOT_FOUND_STATUS,
+            stdout=empty if capture or stdout == subprocess.PIPE else None,
+            stderr=message if capture or stderr == subprocess.PIPE else None,
+        )
+        result.hermes_keychain_isolated = True
+        if kwargs.get("check"):
+            error = subprocess.CalledProcessError(
+                result.returncode, args, output=result.stdout, stderr=result.stderr,
+            )
+            error.hermes_keychain_isolated = True
+            raise error
+        return result
+
+    return run
+
+
+@pytest.fixture(autouse=True)
+def _isolate_macos_keychain(request, monkeypatch):
+    """Answer real macOS Keychain secret lookups as "item not found"."""
+    if request.node.get_closest_marker(_ALLOW_MACOS_KEYCHAIN_MARK):
+        return
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", _keychain_isolated_run(subprocess.run))
+
+
 @pytest.fixture(autouse=True)
 def _neutralize_macos_keychain_creds(request, monkeypatch):
     """Default Anthropic credential resolution away from the real macOS Keychain."""
@@ -716,9 +825,10 @@ def _capture_real_kanban_root() -> Path:
     """
     if _PRE_SANDBOX_KANBAN_OVERRIDE:
         return Path(_PRE_SANDBOX_KANBAN_OVERRIDE).expanduser().resolve()
-    if _PRE_SANDBOX_HERMES_HOME and not _hermes_home_points_at_production(
+    if (_PRE_SANDBOX_HERMES_HOME and not _pre_sandbox_home_is_test_owned(_PRE_SANDBOX_HERMES_HOME)
+            and not _hermes_home_points_at_production(
         _PRE_SANDBOX_HERMES_HOME
-    ):
+    )):
         # HERMES_HOME was genuinely set to a CUSTOM root before the sandbox
         # (production-pointing values are sandboxed away above, in which case
         # the env still holds the tempdir and the resolver would be wrong) —
@@ -837,15 +947,102 @@ def _state_db_write_guard(request, monkeypatch):
         yield
         return
     extra_roots = []
-    if _PRE_SANDBOX_HERMES_HOME and not _hermes_home_points_at_production(
+    if (_PRE_SANDBOX_HERMES_HOME and not _pre_sandbox_home_is_test_owned(_PRE_SANDBOX_HERMES_HOME)
+            and not _hermes_home_points_at_production(
         _PRE_SANDBOX_HERMES_HOME
-    ):
+    )):
         extra_roots.append(
             Path(_PRE_SANDBOX_HERMES_HOME).expanduser().resolve()
         )
     for module in guarded:
         monkeypatch.setattr(module, "_STATE_DB_GUARD_EXTRA_DENY_ROOTS", tuple(extra_roots))
     yield
+
+
+_DYNAMIC_PATH_MODULES = ("tools.skills_hub",)
+
+
+def _pop_pinned_dynamic_path_globals() -> dict:
+    pinned = {}
+    for module_name in _DYNAMIC_PATH_MODULES:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        resolvers = getattr(module, "_DYNAMIC_PATH_RESOLVERS", None) or {}
+        for name in resolvers:
+            if name in module.__dict__:
+                pinned[f"{module_name}.{name}"] = module.__dict__.pop(name)
+    return pinned
+
+
+@pytest.fixture()
+def dynamic_path_override():
+    """Override PEP 562 path constants on a module, restoring by deletion."""
+    with ExitStack() as stack:
+        def _apply(module, **overrides):
+            for name, value in overrides.items():
+                stack.enter_context(patch.object(module, name, value))
+        yield _apply
+
+
+_SESSION_STATE_MODULES = {
+    "gateway.session_context": {"_session_context_engaged": False},
+    "approval.gate": {},
+    "approval.context": {},
+    "tools.atum_source_transport": {"_host_transport_enabled": False},
+    "agent.atum_google_fence": {"_holding": False},
+}
+_NOT_CAPTURED = object()
+
+
+def _contextvars_of(module):
+    return [
+        (attr, value)
+        for attr, value in list(vars(module).items())
+        if isinstance(value, contextvars.ContextVar)
+    ]
+
+
+def _snapshot_session_state() -> dict:
+    snapshot = {}
+    for module_name, plain_globals in _SESSION_STATE_MODULES.items():
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        for attr, var in _contextvars_of(module):
+            try:
+                snapshot[(module_name, attr)] = var.get()
+            except LookupError:
+                pass
+        for attr in plain_globals:
+            snapshot[(module_name, attr)] = getattr(module, attr)
+    return snapshot
+
+
+def _restore_session_state(snapshot: dict) -> None:
+    empty = contextvars.Context()
+    for module_name, plain_globals in _SESSION_STATE_MODULES.items():
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        for attr, var in _contextvars_of(module):
+            value = snapshot.get((module_name, attr), _NOT_CAPTURED)
+            if value is _NOT_CAPTURED:
+                try:
+                    value = empty.run(var.get)
+                except LookupError:
+                    continue
+            var.set(value)
+        for attr, import_value in plain_globals.items():
+            setattr(module, attr, snapshot.get((module_name, attr), import_value))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_session_identity():
+    """Restore session-identity ContextVars and latches after every test."""
+    snapshot = _snapshot_session_state()
+    yield
+    _restore_session_state(snapshot)
 
 
 # ── Module-level state reset — replaced by per-file process isolation ───────
@@ -1793,9 +1990,10 @@ def _capture_real_hermes_root() -> list[Path]:
                 roots.append(win_root)
         except Exception:
             pass
-    if _PRE_SANDBOX_HERMES_HOME and not _hermes_home_points_at_production(
+    if (_PRE_SANDBOX_HERMES_HOME and not _pre_sandbox_home_is_test_owned(_PRE_SANDBOX_HERMES_HOME)
+            and not _hermes_home_points_at_production(
         _PRE_SANDBOX_HERMES_HOME
-    ):
+    )):
         try:
             custom = Path(_PRE_SANDBOX_HERMES_HOME).expanduser().resolve()
             # The live session sandbox is test-owned, never a guarded root
@@ -1898,7 +2096,15 @@ def _forbid_real_hermes_home_io(monkeypatch, request):
         return
     from tests.home_io_guard import HomeIOGuard
 
-    HomeIOGuard(lambda: _REAL_HERMES_ROOT_CANDIDATES, lambda: _REAL_INSTALLED_GUI_APPS).install(monkeypatch)
+    HomeIOGuard(
+        lambda: _REAL_HERMES_ROOT_CANDIDATES,
+        lambda: _REAL_INSTALLED_GUI_APPS,
+        lambda: tuple(
+            root / runtime_dir
+            for root in _REAL_HERMES_ROOT_CANDIDATES
+            for runtime_dir in ("tools", "installs")
+        ),
+    ).install(monkeypatch)
 
 
 @pytest.fixture

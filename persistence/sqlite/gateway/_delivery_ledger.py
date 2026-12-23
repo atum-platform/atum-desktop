@@ -213,13 +213,13 @@ class DeliveryObligationVerbs:
             ).fetchall()
             for (oid, session_key, platform, chat_id, thread_id, content, state, attempts, created_at,
                  owner_pid, owner_started_at, adapter_profile, last_error, updated_at, routing_metadata) in rows:
-                if RecordedOwner(pid=owner_pid, started_at=owner_started_at) not in dead_owners:
-                    continue  # a live gateway still owns this row
                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
                         """UPDATE delivery_obligations
                            SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
                     continue
+                if RecordedOwner(pid=owner_pid, started_at=owner_started_at) not in dead_owners:
+                    continue  # a live gateway still owns this row
                 if ((deliverable_platforms is not None and platform not in deliverable_platforms)
                         or (deliverable_targets is not None
                             and (platform, adapter_profile) not in deliverable_targets)):

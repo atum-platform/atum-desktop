@@ -541,7 +541,10 @@ class GatewayInboundMixin(
         # Accept bang-prefixed replies (`!always`, `!cancel`) verbatim: Slack/Matrix show the `!`
         # prefix (typed `/` is blocked in Slack threads) and adapters only rewrite
         # `!<known-command>` — confirm keywords aren't commands, so the `!` survives to here.
-        _norm_reply = normalize_approval_input(event.text or "").lstrip("!/")
+        _norm_reply = normalize_approval_input(event.text or "")
+        if _norm_reply and _norm_reply[0] in ("!", "/"):
+            _after_prefix = _norm_reply[1:]
+            _norm_reply = "" if not _after_prefix or _after_prefix[0].isspace() else _after_prefix
         # The command spelling (``/approve``) wins over the bang/slash-stripped free-text spelling.
         _confirm_choice = (_slash_confirm_mod.typed_choice(event.get_command())
                            or _slash_confirm_mod.typed_choice(_norm_reply))

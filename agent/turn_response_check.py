@@ -296,7 +296,7 @@ def retry_invalid_response(
     if _soft is not None and _soft.reason == FailoverReason.allowance_exhausted:
         # Re-enter the shared exception recovery lane, preserving the structured
         # refusal so no invalid-response fallback or credential rotation can run.
-        from agent.turn_recovery import _CodexSoftFailure, _codex_soft_failure_error
+        from agent.turn_recovery_codex import _CodexSoftFailure, _codex_soft_failure_error
         raise _CodexSoftFailure(_codex_soft_failure_error(response))
     if _soft is not None and (_soft.reason in (FailoverReason.rate_limit, FailoverReason.billing) or _soft.is_auth):
         _recovered, _retry.has_retried_429 = agent._recover_with_credential_pool(

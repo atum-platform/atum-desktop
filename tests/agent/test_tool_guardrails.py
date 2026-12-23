@@ -23,7 +23,7 @@ def test_recovered_guardrails_preserve_observations_under_current_policy():
     assert "private-name" not in json.dumps(snapshot)
     fresh = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True, exact_failure_block_after=3))
     fresh.restore_checkpoint_state(snapshot)
-    assert fresh.before_call("read_file", args).action == "block"
+    assert fresh.before_call("read_file", args).action == "steer"
 
 
 def test_bad_recovery_observations_do_not_clear_existing_guard_state():

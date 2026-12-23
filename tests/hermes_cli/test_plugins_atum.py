@@ -991,7 +991,7 @@ class TestResolvePreToolBlock:
             lambda hook_name, **kwargs: [{"action": "approve", "message": "why"}],
         )
         monkeypatch.setattr(
-            "tools.approval.request_tool_approval",
+            "approval.gate.request_tool_approval",
             lambda *a, **k: {"approved": False, "message": "user denied it"},
         )
         assert resolve_pre_tool_block("write_file", {}) == "user denied it"
@@ -1003,7 +1003,7 @@ class TestResolvePreToolBlock:
             lambda hook_name, **kwargs: [{"action": "approve", "message": "why"}],
         )
         monkeypatch.setattr(
-            "tools.approval.request_tool_approval",
+            "approval.gate.request_tool_approval",
             lambda *a, **k: {"approved": True, "message": None},
         )
         assert resolve_pre_tool_block("write_file", {}) is None
@@ -1030,7 +1030,7 @@ class TestResolvePreToolBlock:
             seen["rule_key"] = kwargs.get("rule_key")
             return {"approved": True, "message": None}
 
-        monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
+        monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
 
         assert resolve_pre_tool_block("write_file", {}) is None
         assert seen == {
@@ -1059,7 +1059,7 @@ class TestResolvePreToolBlock:
             seen["rule_key"] = kwargs.get("rule_key")
             return {"approved": True, "message": None}
 
-        monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
+        monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
 
         assert resolve_pre_tool_block("write_file", {}) is None
         assert seen["rule_key"] == "write_file"
@@ -1072,7 +1072,7 @@ class TestResolvePreToolBlock:
         )
         def _boom(*a, **k):
             raise RuntimeError("gate crashed")
-        monkeypatch.setattr("tools.approval.request_tool_approval", _boom)
+        monkeypatch.setattr("approval.gate.request_tool_approval", _boom)
         msg = resolve_pre_tool_block("terminal", {})
         assert msg is not None and "gate failed" in msg  # fail-closed
 

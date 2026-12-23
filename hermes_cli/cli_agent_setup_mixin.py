@@ -864,7 +864,13 @@ class CLIAgentSetupMixin:
             self._resume_history_error = resume_limit_error
             self._console_print(f"[bold red]{_escape(t('cli.resume.cannot_resume_prefix'))}[/] {resume_limit_error}")
             return False
-        restored, display_history = self._session_db.get_resume_conversations(self._resume_read_id)
+        _store = getattr(self._session_db, "_store", self._session_db)
+        if hasattr(_store, "messages") and hasattr(_store.messages, "read_resume_conversations"):
+            _res = _store.messages.read_resume_conversations(self._resume_read_id)
+            restored = [m.as_openai_message() for m in _res.model]
+            display_history = [m.as_openai_message() for m in _res.display]
+        else:
+            restored, display_history = self._session_db.get_resume_conversations(self._resume_read_id)
         accent_color = _accent_hex()
         if not restored:
             self._console_print(

@@ -166,7 +166,7 @@ def test_readiness_surfaces_deleted_wal_generation_from_shared_registry_scoped_t
     db_a = acquire(home_a / "state.db")
     db_b = acquire(home_b / "state.db")
     try:
-        db_a._db_wal_generation_lost = True
+        db_a._store._bound_store().holder()._db_wal_generation_lost = True
 
         # Profile A omits session_db yet readiness automatically detects its halted live handle.
         monkeypatch.setenv("HERMES_HOME", str(home_a))

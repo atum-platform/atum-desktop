@@ -50,7 +50,10 @@ def _bootstrap_served_profile_store(profile_home: Path) -> None:
 def _launch_persistence():
     """The launch store ``_get_db()`` holds, its own handle; None while no launch store is held or while it is not a
     handle."""
-    return _db if _is_handle(_db) else None
+    if _is_handle(_db):
+        return _db
+    inner = getattr(_db, "_store", None)
+    return inner if inner is not None and _is_handle(inner) else None
 
 
 def _persistence_beside(db):
@@ -63,12 +66,16 @@ def _persistence_beside(db):
     if _is_handle(db):
         from persistence_assembly import open_persistence
         return open_persistence(db.scope)
+    inner = getattr(db, "_store", None)
+    if inner is not None and _is_handle(inner):
+        from persistence_assembly import open_persistence
+        return open_persistence(inner.scope)
     return None
 
 
 def _release_persistence(handle) -> None:
     """Release a handle from :func:`_persistence_beside`; the launch store stays open."""
-    if handle is not None and handle is not _db:
+    if handle is not None and handle is not _db and handle is not _launch_persistence():
         with contextlib.suppress(Exception):
             handle.close()
 
@@ -76,7 +83,11 @@ def _release_persistence(handle) -> None:
 @contextlib.contextmanager
 def _persistence_for(db):
     """``db`` for one call when it is a handle (a store is its own, in its own access mode); None otherwise."""
-    yield db if _is_handle(db) else None
+    if _is_handle(db):
+        yield db
+        return
+    inner = getattr(db, "_store", None)
+    yield inner if inner is not None and _is_handle(inner) else None
 
 
 def register(server) -> None:

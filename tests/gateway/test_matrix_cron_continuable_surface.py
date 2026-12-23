@@ -37,7 +37,8 @@ def delivery(tmp_path, monkeypatch):
     loop.call_soon_threadsafe(loop.stop)
     thread.join()
     loop.close()
-    hermes_state_registry.close_all_under(tmp_path)
+    from persistence_assembly import close_stores_under
+    close_stores_under(tmp_path)
 
 
 def _setup(monkeypatch, *, surface, is_dm, extra=None):

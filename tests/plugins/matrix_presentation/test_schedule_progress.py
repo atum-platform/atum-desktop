@@ -23,7 +23,7 @@ async def test_running_occurrences_publish_independent_stop_targets(tmp_path, mo
     from gateway.session import SessionStore
     from gateway.session_authority import SessionAuthority
     from hermes_cli.plugins import PluginManager
-    from persistence.sqlite._registry import acquire, release_or_close
+    from persistence_assembly import open_persistence, profile_scope
     from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     from mautrix.types import EventType
     from mautrix.types.event.state import JoinRule, JoinRulesStateEventContent
@@ -70,8 +70,9 @@ async def test_running_occurrences_publish_independent_stop_targets(tmp_path, mo
     runner = SimpleNamespace(_draining=False, config=config, adapters={Platform.MATRIX: adapter},
                              session_store=SessionStore(tmp_path / 'sessions', config))
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
-    db = acquire(tmp_path / 'state.db')
-    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='test', db=db,
+    pstore = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = pstore._bound_store().holder()
+    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='test', persistence=pstore,
                                  epoch=begin_runtime_epoch(db, instance_id='test'))
     runner.session_authority = authority
     job = jobs.create_job(prompt='private prompt', schedule='every 1h', deliver='matrix', model='fixture')
@@ -166,7 +167,7 @@ async def test_running_occurrences_publish_independent_stop_targets(tmp_path, mo
         finally:
             session_cron.unbind_owner(authority)
             adapter._presentation_box.db.close()
-            release_or_close(db)
+            db.close()
 
 
 @pytest.mark.asyncio

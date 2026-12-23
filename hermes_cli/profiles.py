@@ -1004,6 +1004,8 @@ def write_profile_meta(
             if cleaned_managed_by and not _MANAGED_BY_RE.fullmatch(cleaned_managed_by):
                 raise ValueError(f"invalid managed_by: {managed_by!r}")
             existing["managed_by"] = cleaned_managed_by
+        if display_name is not None or avatar is not None or managed_by is not None:
+            existing["lifecycle_revision"] = max(0, int(existing.get("lifecycle_revision") or 0)) + 1
         if previous_names is not None:
             # Rename history for group-chat member sync (#110200): consumers match
             # stale persisted handles against the live roster via these names.
@@ -1019,7 +1021,7 @@ def write_profile_meta(
         atomic_yaml_write(path, existing, sort_keys=False)
 
 
-from hermes_cli.atum_profile_identity import (  # noqa: E402, F401
+from hermes_cli.atum_profile_identity import (
     adopt_profile_identity, approve_shared_persona, assign_profile_identity,
     read_shared_persona, revoke_shared_persona_approval,
 )

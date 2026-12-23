@@ -369,7 +369,7 @@ def test_hermes_exported_pythonpath_is_not_the_test_search_path(tmp_path):
             assert {str(developer)!r} in os.environ.get("PYTHONPATH", "").split(os.pathsep)
             assert {str(install)!r} not in sys.path
         """), encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTEST_DEBUG_TEMPROOT"}}
     # Append, don't replace: the runner may export ``~/.hermes`` for the PYTEST_PLUGINS env keeps.
     inherited = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
     env.update(HERMES_HOME=str(home), PYTHONPATH=os.pathsep.join([str(install), str(developer), *inherited]))

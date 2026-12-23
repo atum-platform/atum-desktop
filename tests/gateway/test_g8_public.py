@@ -173,11 +173,14 @@ def test_real_native_intake_and_delivery_probe(tmp_path, monkeypatch):
         intake.mark('$unaccepted', 'done', room_id='!room')
         assert collect_sleep_readiness(runner, open_operations=0)['idle']
         # Probe the real canonical delivery schema without dispatching a transport.
-        from gateway.delivery_ledger import _initialize_schema
-        _initialize_schema(db._conn)
-        db._conn.execute("INSERT INTO delivery_obligations (obligation_id,session_key,platform,chat_id,content,state,created_at,updated_at) VALUES ('owed','session','matrix','!room','answer','pending',1,1)")
+        from persistence.sqlite.gateway._delivery_ledger import _ensure_obligations_table
+        holder = db._store._bound_store().holder()
+        holder._execute_write(lambda conn: (
+            _ensure_obligations_table(conn),
+            conn.execute("INSERT INTO delivery_obligations (obligation_id,session_key,platform,chat_id,content,state,created_at,updated_at) VALUES ('owed','session','matrix','!room','answer','pending',1,1)"),
+        ))
         assert not collect_sleep_readiness(runner, open_operations=0)['idle']
-        db._conn.execute("UPDATE delivery_obligations SET state='delivered'")
+        holder._execute_write(lambda conn: conn.execute("UPDATE delivery_obligations SET state='delivered'"))
         assert collect_sleep_readiness(runner, open_operations=0)['idle']
     finally:
         intake.close()

@@ -9,6 +9,13 @@ supported-markers = [
     "python_full_version >= '3.14'",
 ]
 
+[options]
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer-span = "P3D"
+
+[options.exclude-newer-package]
+certifi = false
+
 [manifest]
 constraints = [
     { name = "anyio", specifier = ">=4.14.2,<5" },

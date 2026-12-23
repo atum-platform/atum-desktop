@@ -691,7 +691,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _sync_process_session_id(target_id)
         # One lineage SELECT, two projections: model_history is alternation-repaired for live
         # replay (heals a durable user;user once); display_history is verbatim (as startup --resume).
-        model_history, display_history = self._session_db.get_resume_conversations(read_id)
+        _store = getattr(self._session_db, "_store", self._session_db)
+        if hasattr(_store, "messages") and hasattr(_store.messages, "read_resume_conversations"):
+            _res = _store.messages.read_resume_conversations(read_id)
+            model_history = [m.as_openai_message() for m in _res.model]
+            display_history = [m.as_openai_message() for m in _res.display]
+        else:
+            model_history, display_history = self._session_db.get_resume_conversations(read_id)
         self.conversation_history = _without_session_meta(model_history)
         self._resume_display_history = _without_session_meta(display_history)
         with suppress(Exception):  # re-open the target session so it's not marked as ended

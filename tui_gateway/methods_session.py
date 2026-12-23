@@ -651,6 +651,8 @@ def _resume_live_unpersisted(ctx: _Resume, live_sid: str, live: dict) -> dict:
     with _session_resume_lock:
         if (refusal := _reattach_refusal(ctx.rid, live_sid, live)) is not None:
             return refusal
+        if live_profile(live) != tuple(_flag(ctx.params, flag) for flag in PROFILE_FLAGS):
+            return _err(ctx.rid, 4009, "session profile mismatch; create a new session")
         live["last_active"] = time.time()
         if (transport := current_transport()) is not None:
             with live.setdefault("history_lock", threading.Lock()):
@@ -731,10 +733,16 @@ def _resume_materialize_minted(ctx: _Resume) -> None:
 
 def _resume_locate(ctx: _Resume) -> dict | None:
     """Resolve ``ctx.target`` to a stored row (``ctx.found``); a dict is an early response."""
-    ctx.found = _row_of(ctx.persistence.sessions.get(ctx.target))
+    if ctx.persistence is not None:
+        ctx.found = _row_of(ctx.persistence.sessions.get(ctx.target))
+    elif hasattr(ctx.db, "get_session"):
+        ctx.found = ctx.db.get_session(ctx.target)
     if ctx.found:
         return None
-    ctx.found = _row_of(ctx.persistence.sessions.get_by_title(ctx.target))
+    if ctx.persistence is not None:
+        ctx.found = _row_of(ctx.persistence.sessions.get_by_title(ctx.target))
+    elif hasattr(ctx.db, "get_session_by_title"):
+        ctx.found = ctx.db.get_session_by_title(ctx.target)
     if ctx.found:
         ctx.target = ctx.found["id"]
         return None
@@ -762,14 +770,20 @@ def _resume_follow_tip(ctx: _Resume) -> None:
         return
     tip = ctx.target
     with contextlib.suppress(Exception):
-        from bots.roster_probe import BOT_CHAT_TITLE
-        if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
-            tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
-        else:
-            tip = ctx.persistence.lineage.resolve_resume_target(ctx.target)
+        if ctx.persistence is not None:
+            from bots.roster_probe import BOT_CHAT_TITLE
+            if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
+                tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
+            else:
+                tip = ctx.persistence.lineage.resolve_resume_target(ctx.target)
+        elif hasattr(ctx.db, "resolve_resume_session_id"):
+            tip = ctx.db.resolve_resume_session_id(ctx.target) or ctx.target
     if tip and tip != ctx.target:
         ctx.target = tip
-        ctx.found = _row_of(ctx.persistence.sessions.get(tip)) or ctx.found
+        if ctx.persistence is not None:
+            ctx.found = _row_of(ctx.persistence.sessions.get(tip)) or ctx.found
+        elif hasattr(ctx.db, "get_session"):
+            ctx.found = ctx.db.get_session(tip) or ctx.found
 
 
 def _resume_guard(ctx: _Resume) -> dict | None:
@@ -788,13 +802,14 @@ def _resume_guard(ctx: _Resume) -> dict | None:
     from persistence.conversation.messages import ResumeTooLarge
     from storage_limits import resolved_max_resume_messages
     tip_only = ctx.lazy or ctx.omit_messages or (ctx.defer_history and not ctx.eager_build)
-    try:
-        ctx.persistence.messages.assert_resume_safe(
-            ctx.target, max_messages=resolved_max_resume_messages(), tip_only=tip_only)
-    except ResumeTooLarge as exc:
-        return _err(ctx.rid, 4130, str(exc))
-    except Exception as exc:
-        logger.warning("resume safety check failed for %s (proceeding without guard): %s", ctx.target, exc)
+    if ctx.persistence is not None:
+        try:
+            ctx.persistence.messages.assert_resume_safe(
+                ctx.target, max_messages=resolved_max_resume_messages(), tip_only=tip_only)
+        except ResumeTooLarge as exc:
+            return _err(ctx.rid, 4130, str(exc))
+        except Exception as exc:
+            logger.warning("resume safety check failed for %s (proceeding without guard): %s", ctx.target, exc)
     return None
 
 

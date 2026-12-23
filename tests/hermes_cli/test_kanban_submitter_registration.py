@@ -67,5 +67,5 @@ def test_reclaimed_submitter_never_contacts_owner(claim, monkeypatch):
         pytest.fail('stale submitter contacted the owner')
 
     monkeypatch.setattr(client, 'run', owner)
-    assert client._submit() == 1
+    assert client._submit() is None
     assert kb.get_task(conn, task.id).current_run_id == replacement.current_run_id

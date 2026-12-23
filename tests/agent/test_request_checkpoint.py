@@ -61,8 +61,10 @@ def test_independent_connections_allow_only_one_recovery_consumer(db):
     worker = RequestCheckpoint(db, "racing", {})
     worker.pending({"request_id": "same"})
 
+    db_path = db._store._bound_store().holder().db_path
+
     def compete(_index):
-        connection = SessionDB(db_path=db.db_path)
+        connection = SessionDB(db_path=db_path)
         try:
             winner = RequestCheckpoint(connection, "racing", {}, recover=True)
             winner.consume()

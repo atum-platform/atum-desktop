@@ -238,7 +238,6 @@ def test_build_api_messages_marker_only_when_provider_registered_and_never_in_st
         current_turn_user_idx=2,
         ext_prefetch_cache=None,
         plugin_user_context=None,
-        moa_config=None,
         active_system_prompt="SYS",
     )
     assert not pf.contains_people_facts_marker(api_no_pf)
@@ -253,7 +252,6 @@ def test_build_api_messages_marker_only_when_provider_registered_and_never_in_st
             current_turn_user_idx=2,
             ext_prefetch_cache=None,
             plugin_user_context=None,
-            moa_config=None,
             active_system_prompt="SYS",
         )
         assert m1 is not None
@@ -286,7 +284,6 @@ def test_build_api_messages_multimodal_list_marker_and_empty_strip_preserves_cac
             current_turn_user_idx=0,
             ext_prefetch_cache=None,
             plugin_user_context=None,
-            moa_config=None,
             active_system_prompt="",
         )
         assert messages[0]["content"] == orig_parts
@@ -1028,7 +1025,7 @@ def test_bedrock_streaming_and_nonstreaming_isolation(monkeypatch: pytest.Monkey
                 ]
             }
 
-    monkeypatch.setattr("agent.bedrock_adapter._get_bedrock_runtime_client", lambda _r: _FakeBedrockClient())
+    monkeypatch.setattr("agent.bedrock_adapter._get_bedrock_runtime_client", lambda *_args, **_kwargs: _FakeBedrockClient())
 
     with pf.bind_people_facts_provider(agent, lambda: FACTS_BLOCK):
         marker = pf.begin_people_facts_turn(agent)
@@ -1212,7 +1209,7 @@ def test_auxiliary_summary_moa_and_non_isolated_paths_strip_markers_and_omit_fac
         bedrock_aux_seen: list[dict] = []
         monkeypatch.setattr(
             "agent.bedrock_adapter._get_bedrock_runtime_client",
-            lambda _r: SimpleNamespace(
+            lambda *_args, **_kwargs: SimpleNamespace(
                 converse=lambda **kw: (
                     bedrock_aux_seen.append(copy.deepcopy(kw)),
                     {
@@ -2120,7 +2117,6 @@ def test_build_api_messages_rebuild_does_not_reopen_timed_out_lookup_in_same_tur
             current_turn_user_idx=0,
             ext_prefetch_cache=None,
             plugin_user_context=None,
-            moa_config=None,
             active_system_prompt="",
         )
         assert pf.contains_people_facts_marker(api_msgs_1, m1)
@@ -2138,7 +2134,6 @@ def test_build_api_messages_rebuild_does_not_reopen_timed_out_lookup_in_same_tur
             current_turn_user_idx=0,
             ext_prefetch_cache=None,
             plugin_user_context=None,
-            moa_config=None,
             active_system_prompt="",
         )
         assert not pf.contains_people_facts_marker(api_msgs_2)
@@ -2158,7 +2153,6 @@ def test_build_api_messages_rebuild_does_not_reopen_timed_out_lookup_in_same_tur
             current_turn_user_idx=0,
             ext_prefetch_cache=None,
             plugin_user_context=None,
-            moa_config=None,
             active_system_prompt="",
         )
         assert pf.contains_people_facts_marker(api_msgs_3, m2)

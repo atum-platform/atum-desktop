@@ -4144,3 +4144,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
   reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+
+turn_admission:
+  configuration_error: "I can't start this right now because part of my setup isn't ready. Please try again in a few minutes."
+  refused: "This request isn't allowed here, so I didn't start it."

@@ -143,7 +143,7 @@ def test_read_file_tool_blocks_relative_path_under_terminal_cwd(
     """
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
     import tools.terminal_tool as terminal_tool
 
     _create(fake_home, "auth.json")
@@ -166,7 +166,7 @@ def test_read_file_tool_blocks_nested_google_oauth_path(
     """The real read_file tool must not return Gemini OAuth token material."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
     import tools.terminal_tool as terminal_tool
 
     oauth = _create(fake_home, Path("auth") / "google_oauth.json")
@@ -196,7 +196,7 @@ def test_search_tool_blocks_direct_auth_json_path(fake_home, monkeypatch):
     """Searching a credential file directly must not invoke the search backend."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
     import tools.terminal_tool as terminal_tool
 
     auth = _create(fake_home, "auth.json")
@@ -224,8 +224,8 @@ def test_search_tool_filters_credential_results(fake_home, tmp_path, monkeypatch
     """Directory searches omit credential and MCP-token result entries."""
     import json
 
-    from tools.file_operations_common import SearchMatch, SearchResult
-    import tools.file_tools as ft
+    from tools.builtin.files.models import SearchMatch, SearchResult
+    import tools.builtin.files.tool as ft
     import tools.terminal_tool as terminal_tool
 
     auth = _create(fake_home, "auth.json")
@@ -340,7 +340,7 @@ def test_read_file_tool_blocks_google_token(fake_home, tmp_path, monkeypatch):
     """End to end: read_file refuses the cloud turn's Google token file."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
     import tools.terminal_tool as terminal_tool
 
     token = _create(fake_home, "google_token.json")

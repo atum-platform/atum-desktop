@@ -138,6 +138,8 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
         return found.stdout.strip() or '<no upstream>'
 
     def fault(command, *args, **kwargs):
+        if Path(command[0]).name in {'xcode-select', 'launchctl'}:
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {'git', 'git.exe'} or command[0] == sys.executable, command
         assert Path(kwargs['cwd']).resolve() in {t.clone, t.origin}, command
         # The upstream sync's tree move (`pull upstream main` on older updaters, a local merge of
@@ -165,6 +167,12 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
         return result
 
     monkeypatch.setattr(subprocess, 'run', fault)
+    from hermes_cli import update_custody
+    monkeypatch.setattr(
+        update_custody,
+        'run_git',
+        lambda git_cmd, args, **kw: fault(update_custody.git_argv(git_cmd, args), **kw),
+    )
     fails = case in {'missing', 'check-missing', 'no-move', 'wrong-branch',
                      'fork-upstream-wrong-branch', 'fork-upstream-reverted',
                      'fork-late-wrong-branch', 'fork-late-reverted'}
@@ -232,6 +240,8 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
 
     def guarded_run(command, *args, **kwargs):
         command = list(map(str, command))
+        if Path(command[0]).name == 'xcode-select':
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {'git', 'git.exe'}, command
         cwd = Path(kwargs.get('cwd', os.getcwd())).resolve()
         assert cwd in {t.clone, t.origin}, (command, cwd)
@@ -332,6 +342,8 @@ def test_stable_zip_consumes_the_same_commit_through_the_real_swap(update_tree, 
     def guard(command, args, kwargs, call):
         nonlocal fetched, failed
         command = list(map(str, command))
+        if Path(command[0]).name == 'xcode-select':
+            return call(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {'git', 'git.exe'}, command
         cwd = Path(kwargs.get('cwd', os.getcwd())).resolve()
         assert cwd in {t.clone, t.origin}, (command, cwd)

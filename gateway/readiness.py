@@ -36,15 +36,16 @@ def _is_wal_generation_lost(home: Path, session_db: Any = None) -> bool:
         except OSError:
             pass
     try:
-        from hermes_state_registry import live_shared_session_dbs
-        for db in live_shared_session_dbs():
-            if not bool(getattr(db, "_db_wal_generation_lost", False)):
-                continue
-            db_path = getattr(db, "db_path", None)
-            if db_path is None:
-                continue
-            if Path(db_path).expanduser().resolve(strict=False) == target:
-                return True
+        from persistence.sqlite import _registry
+        with _registry.borrow_live_shared_session_dbs() as holders:
+            for holder in holders:
+                if not bool(getattr(holder, "_db_wal_generation_lost", False)):
+                    continue
+                db_path = getattr(holder, "db_path", None)
+                if db_path is None:
+                    continue
+                if Path(db_path).expanduser().resolve(strict=False) == target:
+                    return True
     except Exception:
         pass
     return False

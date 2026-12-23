@@ -17,9 +17,10 @@ RELAY_WROTE_NOTHING = "_relay_wrote_nothing"  # set on a claimed row by send_rel
 def relay_obligation_adapter(runner, platform, profile=None):
     # The ledger names the receiving adapter's profile, which can differ from
     # the session's runtime profile. Relay is shared by the primary gateway.
-    if profile not in (None, "", "default") or platform in runner.adapters:
+    adapters = getattr(runner, "adapters", None) or {}
+    if profile not in (None, "", "default") or platform in adapters:
         return None
-    relay = runner.adapters.get(Platform.RELAY)
+    relay = adapters.get(Platform.RELAY)
     if relay is None:
         return None
     native = getattr(getattr(runner, "config", None), "platforms", {}).get(platform)

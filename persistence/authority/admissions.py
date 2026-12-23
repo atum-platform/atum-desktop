@@ -120,7 +120,7 @@ class AdmissionRecord:
 
 @dataclass(frozen=True, slots=True)
 class ClaimedAdmission(AdmissionRecord):
-    """The row ``claim`` started: ``transcript_mark`` is the highest ``messages.id`` at the claim, ``queued_owner_epoch`` the ``owner_epoch`` the row held while queued, which ``return_claim`` restores. ``batch`` is the claimed siblings (``claim(batch=...)``) in FIFO order, each a ``ClaimedAdmission`` with its own ``queued_owner_epoch`` and an empty ``batch``.
+    """The row ``claim`` started: ``transcript_mark`` is the highest ``messages.id`` at the claim, ``queued_owner_epoch`` the ``owner_epoch`` the row held while queued, which ``return_claim`` restores, and ``reclaimed`` is True when the row still carried a prior ``generation`` (a requeued execution rather than a fresh admission). ``batch`` is the claimed siblings (``claim(batch=...)``) in FIFO order, each a ``ClaimedAdmission`` with its own ``queued_owner_epoch`` and an empty ``batch``.
 
     A grouped claim is one execution: every member is started under the same ``(owner_epoch, generation)`` on the same target, and that shared generation is the durable group key. ``return_claim``, ``settle``, ``mark_unknown``, ``recover`` and ``resolve_unknown`` addressed to ANY member move every member of its execution (the started or unknown rows on its target at its generation) together in one transaction.
     """
@@ -128,6 +128,7 @@ class ClaimedAdmission(AdmissionRecord):
     transcript_mark: int
     queued_owner_epoch: int | None
     batch: tuple[ClaimedAdmission, ...] = ()
+    reclaimed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

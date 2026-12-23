@@ -125,14 +125,23 @@ def collect_sleep_readiness(runner, *, open_operations=None, now=None):
         pending = False
         deadlines = []
         last_activity = runner._last_inbound_at
+        from contextlib import nullcontext
         for authority in authorities:
-            conn = authority.db._conn
-            pending |= bool(conn.execute(
-                "SELECT 1 FROM session_admissions WHERE status IN ('queued','started','unknown') LIMIT 1").fetchone())
-            pending |= bool(authority.pending_deliveries or authority.pending_results)
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_obligations'").fetchone():
+            store = getattr(authority, 'persistence', None) or getattr(authority, 'db', None)
+            raw = getattr(store, '_store', store)
+            holder = (
+                raw._bound_store().holder() if hasattr(raw, '_bound_store')
+                else raw.holder() if hasattr(raw, 'holder')
+                else raw
+            )
+            ctx = holder._read_ctx() if hasattr(holder, '_read_ctx') else nullcontext(holder._conn)
+            with ctx as conn:
                 pending |= bool(conn.execute(
-                    "SELECT 1 FROM delivery_obligations WHERE state NOT IN ('delivered','abandoned') LIMIT 1").fetchone())
+                    "SELECT 1 FROM session_admissions WHERE status IN ('queued','started','unknown') LIMIT 1").fetchone())
+                pending |= bool(authority.pending_deliveries or authority.pending_results)
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_obligations'").fetchone():
+                    pending |= bool(conn.execute(
+                        "SELECT 1 FROM delivery_obligations WHERE state NOT IN ('delivered','abandoned') LIMIT 1").fetchone())
             home = Path(authority.profile_id)
             deadline = next_native_schedule(home)
             # Native cron writes also capture short runs completed between host polls.

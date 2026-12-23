@@ -154,7 +154,7 @@ def test_shipped_skill_verification_ignores_bytecode_but_detects_edits(tmp_path)
 def test_probe_uses_terminal_shell_initialization(tmp_path, monkeypatch, interpreter):
     """Packages exposed by the terminal wrapper must be probed there, not in API Python."""
     import shlex
-    from tools.environments import local
+    from terminal_backends import local
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
     modules = tmp_path / 'modules'
@@ -175,7 +175,7 @@ def test_probe_uses_terminal_shell_initialization(tmp_path, monkeypatch, interpr
 ])
 def test_probe_does_not_import_or_discover_python_modules_from_workspace(tmp_path, monkeypatch, interpreter):
     import shlex
-    from tools.environments import local
+    from terminal_backends import local
     workspace = tmp_path / 'untrusted-project'
     workspace.mkdir()
     marker = tmp_path / 'executed'

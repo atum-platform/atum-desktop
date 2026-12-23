@@ -349,7 +349,7 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
             scan_source, scan_trust = _scan_source_for_install(bundle, meta, ident, matched_source)
 
             tier1 = None
-            q_path = quarantine_bundle(bundle)
+            q_path = quarantine_bundle(bundle, unique=True)
             try:
                 result = scan_skill(q_path, source=scan_source, trust_level=scan_trust)
                 # Advisory SkillEvaluator Tier 1 second opinion: optional binary,

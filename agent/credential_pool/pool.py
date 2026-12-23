@@ -623,6 +623,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         try:
             persisted = persisted_row(read_credential_pool(self.provider), entry.id)
             if not persisted:
+                if entry.id in self._borrowed_root_ids:
+                    # Root owns this row's lifecycle. Removal fences loaded borrowers;
+                    # do not persist a replacement (or create a profile-local grant).
+                    return self._adopt(entry, persist=False, last_status=STATUS_DEAD)
                 return entry
             disk_pair = auth_mod._credential_token_pair(persisted)
             live = self._find(lambda e: e.id == entry.id) or entry  # ``entry`` may predate a sibling thread's save
@@ -634,6 +638,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # before the no-token-material bail-out below.
             self._persisted_token_pairs[entry.id] = disk_pair
             stored = PooledCredential.from_dict(self.provider, persisted)
+            if stored.last_status == STATUS_DEAD and stored.refresh_token == entry.refresh_token:
+                self._replace_entry(entry, stored)
+                return stored
             # No token material at all is never a "rotation" (anthropic borrowed rows, a plugin row a
             # peer blanked mid-write): adopting it would replace a usable credential with nothing.
             if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
@@ -882,12 +889,19 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Serialize through the shared cross-process auth-store flock, then re-sync: a changed stored row is adopted
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+            synced = self._sync_entry_from_pool_store(entry)
+            if synced.last_status == STATUS_DEAD:
+                return None
             if self.provider == "openai-codex":
-                synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
-                if synced is not entry and not force and not self._entry_needs_refresh(synced):
+                # Re-read BOTH authorities under the locks: the pool row (an independent
+                # account a peer may have rotated in root) and the singleton it may track.
+                synced = self._sync_entry_from_auth_store(synced)
+                # A peer rotated this generation while we waited: adopt it, even on a forced
+                # refresh. POSTing our pair now would replay a consumed single-use token.
+                rotated_by_peer = (synced.refresh_token or "") != (entry.refresh_token or "")
+                if synced is not entry and (rotated_by_peer or not force) and not self._entry_needs_refresh(synced):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
-            synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
             claude_code = self.provider == "anthropic" and synced.source == "claude_code"
@@ -914,6 +928,24 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return (synced.runtime_api_key not in ("", failed_key) and synced.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)
                 and not self._entry_needs_refresh(synced) and not plugin_row_is_expiring(synced, unreadable=True)
                 and not (self.provider == "anthropic" and entry_rotation_is_spent(synced)))
+
+    def _root_refresh_lock(self, timeout_seconds: float):
+        """The global root's auth lock, taken INSIDE the profile lock (auth -> shared order).
+
+        Profiles borrowing root's grant hold different profile locks, so the profile lock alone
+        lets two of them POST the same single-use refresh token: the second POST replays a consumed
+        token and the provider revokes the whole family. Holding root's lock across the in-lock
+        re-read, the POST and the write-back serializes every borrower and the singleton refresh
+        path (``_provider_state_transaction`` takes the same two locks in the same order). A no-op
+        in classic mode (profile == root) or when root has no store yet.
+        """
+        try:
+            root = _guarded_global_root(_global_auth_file_path())
+        except Exception:
+            root = None
+        if root is None or not root.exists():
+            return contextlib.nullcontext()
+        return _auth_store_lock(timeout_seconds=timeout_seconds, target_path=root)
 
     def _claude_code_credentials_lock(self):
         """Cross-process lock keyed to the shared claude_code credentials file.
@@ -1233,36 +1265,103 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             )
 
     def _clear_terminal_tokens_state(self, entry: PooledCredential, exc: Exception) -> bool:
-        """Clear a proven-dead Codex/xAI singleton and report whether it matched the failed grant."""
+        """Mark the dead Codex/xAI generation dead in the store it came FROM, in one locked write.
+
+        A profile borrowing root's grant must mark ROOT dead, never save a token-less copy of its own:
+        that copy would shadow root for good, so a fresh sign-in at root would never reach this profile
+        again (#74339). Root's pool rows of the same generation go DEAD in the same write: the borrowed
+        pool persist is update-only and never deletes a root row, so a live-looking row would keep a
+        rejected pair in rotation for every borrower and every fresh ``load_pool``. Generations are
+        compared by refresh token under the lock, so a late failure never touches a peer's rotation, a
+        fresh sign-in, or an independent account's row. Returns True when the singleton matched the
+        failed grant.
+        """
         display = _TOKENS_SINGLETON_PROVIDERS[self.provider][1]
+        rejected = str(entry.refresh_token or "").strip()
+        rejected_access = str(entry.access_token or "").strip()
+        marker = {
+            "provider": self.provider,
+            "code": getattr(exc, "code", "unknown"),
+            "message": str(exc),
+            "reason": "credential_pool_refresh_failure",
+            "relogin_required": True,
+            "at": datetime.now(UTC).isoformat(),
+        }
         try:
-            with _auth_store_lock():
-                auth_store = _load_auth_store()
-                state = _load_provider_state(auth_store, self.provider) or {}
-                tokens = (state.get("tokens") or {}) if isinstance(state, dict) else None
-                if isinstance(tokens, dict):
-                    store_refresh = str(tokens.get("refresh_token") or "").strip()
-                    store_access = str(tokens.get("access_token") or "").strip()
-                    # An access-only singleton is cleared only by the exact bearer that supplied it.
-                    if (store_refresh == str(entry.refresh_token or "").strip() if store_refresh
-                            else bool(store_access) and store_access == str(entry.access_token or "").strip()):
-                        tokens.pop("access_token", None)
-                        tokens.pop("refresh_token", None)
-                        state["tokens"] = tokens
-                        state["last_auth_error"] = {
-                            "provider": self.provider,
-                            "code": getattr(exc, "code", "unknown"),
-                            "message": str(exc),
-                            "reason": "credential_pool_refresh_failure",
-                            "relogin_required": True,
-                            "at": datetime.now(UTC).isoformat(),
-                        }
-                        _save_provider_state(auth_store, self.provider, state)
-                        _save_auth_store(auth_store)
-                        return True
+            with auth_mod._provider_state_transaction(self.provider) as (auth_store, _state, source_path):
+                borrowed = source_path is not None and not _same_path(source_path, auth_mod._auth_file_path())
+                if not borrowed and source_path is None:
+                    # No singleton anywhere: the pool row may still be root's (borrowed pool).
+                    root = _guarded_global_root(_global_auth_file_path())
+                    owns = _store_owns_pool_provider(auth_store, self.provider)
+                    if root is not None and root.exists() and not owns:
+                        source_path, borrowed = root, True
+                if borrowed:
+                    # The transaction holds root's lock only when root held the singleton; take it
+                    # here either way (reentrant) before the read-modify-write of root's store.
+                    with _auth_store_lock(target_path=source_path):
+                        store = _load_auth_store(source_path)
+                        changed, cleared_singleton = self._mark_terminal_generation(
+                            store, rejected, rejected_access, marker, set_active=False,
+                        )
+                        if changed:
+                            _save_auth_store(store, target_path=source_path)
+                        return cleared_singleton
+                changed, cleared_singleton = self._mark_terminal_generation(
+                    auth_store, rejected, rejected_access, marker, set_active=True,
+                )
+                if changed:
+                    _save_auth_store(auth_store)
+                return cleared_singleton
         except Exception as clear_exc:
             logger.debug("Failed to clear terminal %s OAuth state: %s", display, clear_exc)
         return False
+
+    def _mark_terminal_generation(
+        self,
+        store: dict[str, Any],
+        rejected: str,
+        rejected_access: str,
+        marker: dict[str, Any],
+        *,
+        set_active: bool,
+    ) -> tuple[bool, bool]:
+        """Clear the singleton pair and mark pool rows DEAD when they hold the rejected refresh token.
+
+        Returns ``(changed, cleared_singleton)``.
+        """
+        changed = False
+        cleared_singleton = False
+        providers = store.get("providers")
+        state = providers.get(self.provider) if isinstance(providers, dict) else None
+        tokens = state.get("tokens") if isinstance(state, dict) else None
+        if isinstance(tokens, dict):
+            store_refresh = str(tokens.get("refresh_token") or "").strip()
+            store_access = str(tokens.get("access_token") or "").strip()
+            # An access-only singleton is cleared only by the exact bearer that supplied it.
+            if (store_refresh == rejected if store_refresh
+                    else bool(store_access) and store_access == rejected_access):
+                state = dict(state)
+                state["tokens"] = {k: v for k, v in tokens.items() if k not in ("access_token", "refresh_token")}
+                state["last_auth_error"] = dict(marker)
+                # Profile-local keeps its historical save; root's active provider is never a borrower's.
+                _store_provider_state(store, self.provider, state, set_active=set_active)
+                changed = True
+                cleared_singleton = True
+        pool = store.get("credential_pool")
+        rows = pool.get(self.provider) if isinstance(pool, dict) else None
+        if rejected and isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and str(row.get("refresh_token") or "").strip() == rejected:
+                    row.update(
+                        last_status=STATUS_DEAD,
+                        last_status_at=time.time(),
+                        last_error_code=None,
+                        last_error_reason=str(marker.get("code") or "invalid_grant"),
+                        last_error_message=marker["message"],
+                    )
+                    changed = True
+        return changed, cleared_singleton
 
     def _clear_terminal_nous_state(self, entry: PooledCredential, exc: Exception) -> None:
         try:

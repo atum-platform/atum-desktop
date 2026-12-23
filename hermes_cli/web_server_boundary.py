@@ -398,6 +398,20 @@ def ws_host_origin_reason(ws, state) -> Optional[str]:
     if parsed is None or not parsed.netloc or not _is_accepted_host(parsed.netloc, bound_host, trusted_public_hosts,
                                                                              companion):
         return f"origin_mismatch origin={origin} bound={bound_host}"
+    # A hosted gateway may receive the proxy's loopback Host while the browser
+    # sends dashboard.public_url as its Origin. Only that exact declared origin
+    # (scheme + host + port) gets an exception, and only with the auth gate
+    # engaged: a wrong scheme (http vs https) or wrong port is rejected.
+    if parsed.hostname in trusted_public_hosts and parsed.hostname not in _LOOPBACK_HOST_VALUES:
+        if not getattr(state, "auth_required", False):
+            return f"origin_mismatch origin={origin} bound={bound_host}"
+        from hermes_cli.dashboard_auth.prefix import resolve_public_url
+        public_raw = resolve_public_url(state) or ""
+        public = urllib.parse.urlsplit(public_raw)
+        declared_origin = urllib.parse.urlunsplit((public.scheme, public.netloc, "", "", "")) if public.scheme and public.netloc else ""
+        if not declared_origin or origin != declared_origin:
+            return f"origin_mismatch origin={origin} bound={bound_host}"
+        return None
     # _is_accepted_host drops the port: a page on ANOTHER loopback port is a different origin, the
     # same one CORS refuses — without this it opens /api/pty with a token it read off index.html.
     # An Origin naming the very authority the upgrade targets is this server's own page reached

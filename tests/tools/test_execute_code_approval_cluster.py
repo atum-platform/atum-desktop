@@ -375,7 +375,7 @@ def test_smart_deny_override_refuses_an_answer_outside_the_gate(gw_session, monk
     result = A.check_execute_code_guard("print('first')", "local")
 
     assert result["approved"] is False
-    assert result["outcome"] == "invalid_choice"
+    assert result["outcome"] == "unrecognized_answer"
     assert A.is_approved(gw_session, "execute_code") is False
 
 

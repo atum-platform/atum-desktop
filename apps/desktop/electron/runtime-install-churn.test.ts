@@ -128,6 +128,7 @@ python.chmod(0o700)
 env = dict(os.environ)
 for name in ['__HERMES_ACTIVATED', '__HERMES_TESTS_REEXEC', 'HERMES_PYTHON']:
     env.pop(name, None)
+env['HERMES_RUNTIME_DIR'] = str(root / 'tools')
 command = ['bash', str(scripts / 'run_tests.sh'), 'tests/fixture.py']
 assert subprocess.run(command, env=env, capture_output=True).returncode == 87
 env['HERMES_PYTHON'] = str(python)

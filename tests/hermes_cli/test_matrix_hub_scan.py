@@ -86,10 +86,10 @@ def test_same_named_concurrent_scans_use_distinct_quarantines(tmp_path, monkeypa
     paths = []
     real_scan = skills_guard.scan_skill
 
-    def observed_scan(path, source):
+    def observed_scan(path, source, **kwargs):
         paths.append(path)
         barrier.wait(timeout=10)
-        return real_scan(path, source=source)
+        return real_scan(path, source=source, **kwargs)
 
     monkeypatch.setattr(skills_guard, "scan_skill", observed_scan)
 
@@ -115,10 +115,10 @@ def test_named_profile_scope_covers_scan_and_cleanup(tmp_path, monkeypatch):
     real_scan = skills_guard.scan_skill
     paths = []
 
-    def observed_scan(path, source):
+    def observed_scan(path, source, **kwargs):
         paths.append(path)
         assert get_hermes_home() == named
-        return real_scan(path, source=source)
+        return real_scan(path, source=source, **kwargs)
 
     monkeypatch.setattr(skills_guard, "scan_skill", observed_scan)
     result = asyncio.run(web_skills.scan_skill_hub("fixture/demo", profile="analyst"))

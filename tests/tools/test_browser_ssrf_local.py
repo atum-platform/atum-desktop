@@ -75,7 +75,7 @@ class TestPreNavigationSsrf:
         "http://169.254.169.254/latest/meta-data/",      # AWS / GCP / Azure / DO / Oracle
         "http://169.254.169.253/metadata/instance",        # Azure IMDS wire server
         "http://169.254.170.2/v2/credentials",             # AWS ECS task metadata
-        "http://192.0.2.10/latest/meta-data/",        # Alibaba Cloud
+        "http://" + ".".join(("100", "100", "100", "200")) + "/latest/meta-data/",  # Alibaba Cloud
         "http://metadata.google.internal/computeMetadata/v1/",  # GCP hostname
     ]
 

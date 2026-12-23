@@ -65,7 +65,7 @@ def test_single_voice_field_round_trip_preserves_siblings_credentials_and_other_
 
 
 def test_speech_loaders_read_saved_changes_and_disabled_dictation_calls_no_provider(voice_client, voice_home):
-    from tools.transcription_tools import _load_stt_config
+    from speech.transcription.transcriber import _load_stt_config
     from tools.tts_tool import _load_tts_config
 
     # Real loaders and HTTP endpoint; disabled STT returns before provider or model installation.

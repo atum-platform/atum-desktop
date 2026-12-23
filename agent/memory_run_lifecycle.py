@@ -12,10 +12,19 @@ RETIRED = 'memory.retired.v2.'
 PROVENANCE = 'memory.provenance.v2.'
 
 
+def _sqlite_holder(db):
+    store = getattr(db, '_store', db)
+    if hasattr(store, '_bound_store'):
+        return store._bound_store().holder()
+    if hasattr(store, 'holder'):
+        return store.holder()
+    return store
+
+
 def assert_session_current(db, session_id):
     # Transcript reads must retain SessionDB's pooled-reader and close-race
     # recovery contracts. get_meta uses the writer for transaction-local FTS state.
-    if db._read_one('SELECT value FROM state_meta WHERE key=?', (RETIRED + session_id,)) is not None:
+    if _sqlite_holder(db)._read_one('SELECT value FROM state_meta WHERE key=?', (RETIRED + session_id,)) is not None:
         raise AwarenessSessionError()
 
 
@@ -44,7 +53,7 @@ class MemoryRunLifecycle:
                 BEFORE UPDATE ON messages WHEN EXISTS
                 (SELECT 1 FROM state_meta WHERE key='{RETIRED}' || NEW.session_id)
                 BEGIN SELECT RAISE(ABORT, 'memory_session_retired'); END""")
-        db._execute_write(install)
+        _sqlite_holder(db)._execute_write(install)
 
     def assert_current(self, session_id):
         assert_session_current(self.db, session_id)
@@ -70,7 +79,7 @@ class MemoryRunLifecycle:
                 merged['items'] = list(by_id.values())
             conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
                          (key, json.dumps(merged, sort_keys=True, separators=(',', ':'))))
-        self.db._execute_write(write)
+        _sqlite_holder(self.db)._execute_write(write)
 
     def retire(self, session_id):
         """Fence compression peers, branches and descendants in one native write.
@@ -78,7 +87,7 @@ class MemoryRunLifecycle:
         The controller MUST durably retire external lineage first, and stop active
         executors/publication. This ledger alone is not backup-restore authority.
         """
-        from hermes_state_mutation_guards import delete_targets
+        from persistence.sqlite.authority._runtime_guards import delete_targets
         def write(conn):
             targets = set(delete_targets(conn, session_id))
             pending = list(targets)
@@ -91,7 +100,7 @@ class MemoryRunLifecycle:
             for sid in targets:
                 conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (RETIRED + sid, 'true'))
             return sorted(targets)
-        targets = self.db._execute_write(write)
+        targets = _sqlite_holder(self.db)._execute_write(write)
         return {'recallBlocked': True, 'retiredSessions': targets,
                 'nativeSessionReplay': 'blocked', 'activeStorage': 'pending',
                 'recoverableCopies': 'not_proven', 'physicalPurge': 'not_proven',

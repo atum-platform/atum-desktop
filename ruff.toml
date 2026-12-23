@@ -520,9 +520,6 @@ select = [
 # The CodeQL canaries are deliberately insecure (each EXPECT ALERT case must keep the flaw CodeQL should
 # report) and are never imported or run.
 ".github/codeql/canaries/**" = ["S"]
-
-[lint.mccabe]
-max-complexity = 20
 # Atum catch-up baseline: upstream v0.22.5's strict config is clean, while
 # these pre-existing Atum-only or Atum-modified files carry the listed rules.
 # Keep this file/rule-specific so every other upstream rule remains enforced;

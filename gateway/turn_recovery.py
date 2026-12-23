@@ -31,7 +31,7 @@ def bind_turn(agent):
     if adapter is None:
         from agent.request_checkpoint import checkpoint_key
         db = getattr(agent, '_session_db', None)
-        if db is not None and db.get_meta(checkpoint_key('native.admission:' + row['admission_id'])) is not None:
+        if db is not None and _get_meta(db, checkpoint_key('native.admission:' + row['admission_id'])) is not None:
             raise NativeContinuationPending()
         yield
         return
@@ -48,6 +48,13 @@ def _sqlite_holder(db_or_store):
     if hasattr(db_or_store, 'holder'):
         return db_or_store.holder()
     return db_or_store
+
+
+def _get_meta(db_or_store, key: str):
+    if hasattr(db_or_store, 'state_meta'):
+        return db_or_store.state_meta.get(key)
+    holder = _sqlite_holder(db_or_store)
+    return holder.get_meta(key)
 
 
 def _requeue_checkpointed_input(db_or_store, *, epoch, row, checkpoint_key, checkpoint_raw):

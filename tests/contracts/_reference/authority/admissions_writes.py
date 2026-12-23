@@ -58,14 +58,18 @@ class AdmissionWritesMixin:
                 raise AuthorityRefusal("queue_held")
             entry = session_runtime(authority, rows._bound_id(session_id))
             queued_epochs = [row["owner_epoch"] for row in (first, *siblings)]
+            reclaimed_flags = [row.get("generation") is not None for row in (first, *siblings)]
             entry["generation"] += 1
             state.failpoints.hit(CLAIM_FAILPOINT)
             mark = rows.max_message_id(staged.scope)
             for row in (first, *siblings):
                 row.update(status="started", owner_epoch=epoch, generation=entry["generation"], transcript_mark=mark)
             rows.drop_wait(authority, *(row["admission_id"] for row in (first, *siblings)))
-            claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
-            return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
+            claimed_siblings = tuple(
+                rows.claimed(row, mark, queued_epoch, reclaimed=reclaimed)
+                for row, queued_epoch, reclaimed in zip(siblings, queued_epochs[1:], reclaimed_flags[1:])
+            )
+            return rows.claimed(first, mark, queued_epochs[0], claimed_siblings, reclaimed=reclaimed_flags[0])
 
     def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None,
                      batch: Mapping[str, int | None] | None = None) -> AdmissionRecord:

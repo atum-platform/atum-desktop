@@ -82,6 +82,7 @@ def restore_generation(manifest_path, generation, target):
     import os
     from types import SimpleNamespace
     from hermes_cli.backup import run_import, _validate_backup_zip, _import_members
+    from hermes_cli.backup_restore import external_restore_roots
     from hermes_cli.archive_safe import normalize_archive_parts
     import zipfile
     manifest_path = Path(manifest_path).resolve(strict=True)
@@ -132,16 +133,17 @@ def restore_generation(manifest_path, generation, target):
                 home.mkdir(parents=True)
                 with zipfile.ZipFile(path) as archive:
                     members = [n for n in archive.namelist() if not n.endswith('/')]
-                    result = _import_members(archive, members, '', home, len(members))
+                    external = external_restore_roots(home).plan(members, '')
+                    result = _import_members(archive, members, '', home, len(members), external=external)
                     if result[2]:
                         raise RuntimeError('Native persona import incomplete')
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
         from plugins.platforms.matrix.intake import MatrixIntakeStore
         home = target / 'private'
         journals = list((home / 'identity').glob('**/intake-*.sqlite3'))
         if not (home / 'state.db').is_file() or not journals:
             raise ValueError('Restore set lacks session database or intake journal')
-        db = SessionDB(db_path=home / 'state.db')
+        db = open_persistence(profile_scope(home=home), eager=True)
         try:
             for path in journals:
                 store = MatrixIntakeStore(path)

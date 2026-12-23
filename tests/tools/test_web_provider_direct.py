@@ -53,14 +53,14 @@ def reader(monkeypatch):
     async def allow(_url: str) -> bool:
         return True
 
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", allow)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", allow)
     monkeypatch.setattr("tools.website_policy.check_website_access", lambda _url, config_path=None: None)
-    monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+    monkeypatch.setattr("tools.context.is_interrupted", lambda: False, raising=False)
     return DirectWebExtractProvider()
 
 
 def _extract(reader, handler, monkeypatch, urls=("https://news.example/story",)):
-    monkeypatch.setattr("tools.url_safety.create_ssrf_safe_async_client", _page(handler))
+    monkeypatch.setattr("utils.url_safety.create_ssrf_safe_async_client", _page(handler))
     return asyncio.run(reader.extract(list(urls)))
 
 
@@ -161,7 +161,7 @@ class TestRefusals:
             seen.append(url)
             return "169.254.169.254" not in url
 
-        monkeypatch.setattr("tools.url_safety.async_is_safe_url", only_public)
+        monkeypatch.setattr("utils.url_safety.async_is_safe_url", only_public)
 
         def handler(request):
             if request.url.host == "news.example":
@@ -258,9 +258,9 @@ class TestWebExtractUsesItWhenTheBackendOnlySearches:
             return True
 
         monkeypatch.setattr(web_tools, "async_is_safe_url", allow)
-        monkeypatch.setattr("tools.url_safety.async_is_safe_url", allow)
+        monkeypatch.setattr("utils.url_safety.async_is_safe_url", allow)
         monkeypatch.setattr("tools.website_policy.check_website_access", lambda _url, config_path=None: None)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False, raising=False)
         return web_tools
 
     def test_ddgs_default_still_reads_pages(self, monkeypatch):
@@ -269,7 +269,7 @@ class TestWebExtractUsesItWhenTheBackendOnlySearches:
         def handler(request):
             return httpx.Response(200, headers={"content-type": "text/html"}, text=ARTICLE)
 
-        monkeypatch.setattr("tools.url_safety.create_ssrf_safe_async_client", _page(handler))
+        monkeypatch.setattr("utils.url_safety.create_ssrf_safe_async_client", _page(handler))
         result = json.loads(asyncio.run(web_tools.web_extract_tool(["https://news.example/story"])))
         [page] = result["results"]
         assert page["error"] is None

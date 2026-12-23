@@ -213,6 +213,7 @@ class CredentialPoolSelectionMixin:
         stores = contextlib.ExitStack()
         try:
             stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds))
+            stores.enter_context(self._root_refresh_lock(timeout_seconds))
             stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
         except BaseException:
             stores.close()

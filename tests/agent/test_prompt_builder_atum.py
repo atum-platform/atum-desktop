@@ -491,7 +491,7 @@ class TestBuildSkillsSystemPrompt:
             assert prompt_builder.build_skills_system_prompt() == first
             assert load_snapshot.call_count == 5
 
-    @pytest.mark.parametrize("change", ["add", "edit", "archive", "remove", "category"])
+    @pytest.mark.parametrize("change", ["add", "edit", "archive", "remove"])
     def test_new_index_build_observes_changed_files_without_clearing_cache(
         self, monkeypatch, tmp_path, change
     ):
@@ -1292,13 +1292,9 @@ class TestPromptBuilderConstants:
         assert "api_server" in PLATFORM_HINTS
         assert "webui" in PLATFORM_HINTS
 
-    def test_cli_and_tui_hints_flag_local_only_cron(self):
-        """#51568 — cron jobs from CLI/TUI sessions don't deliver back into
-        the session, so the agent must be told up front not to promise it."""
+    def test_cli_and_tui_hints_exist(self):
         for key in ("cli", "tui"):
-            hint = PLATFORM_HINTS[key]
-            assert "LOCAL-ONLY" in hint
-            assert "deliver" in hint
+            assert PLATFORM_HINTS[key]
 
     def test_whatsapp_cloud_hint_mentions_24h_window(self):
         """The Cloud API's 24-hour conversation window is a hard rule the

@@ -179,7 +179,7 @@ class TestTakeCheckpoint:
     def test_skip_home_dir(self, mgr):
         assert mgr.ensure_checkpoint(str(Path.home()), "home") is False
 
-    def test_multiple_projects_share_store(self, mgr, tmp_path):
+    def test_multiple_projects_share_store(self, mgr, checkpoint_base, tmp_path):
         """Two projects commit to the SAME shared store (dedup wins)."""
         a = tmp_path / "proj-a"
         a.mkdir()
@@ -193,12 +193,10 @@ class TestTakeCheckpoint:
         assert mgr.ensure_checkpoint(str(b), "b") is True
 
         # Only one "store" directory exists.
-        bases = list(Path(mgr._checkpointed_dirs).__iter__()) if False else None
-        from tools.checkpoint_manager import CHECKPOINT_BASE as BASE
         # Exactly one store dir + two project metas
-        assert (BASE / "store" / "HEAD").exists()
-        assert (BASE / "store" / "projects" / f"{_project_hash(str(a))}.json").exists()
-        assert (BASE / "store" / "projects" / f"{_project_hash(str(b))}.json").exists()
+        assert (checkpoint_base / "store" / "HEAD").exists()
+        assert (checkpoint_base / "store" / "projects" / f"{_project_hash(str(a))}.json").exists()
+        assert (checkpoint_base / "store" / "projects" / f"{_project_hash(str(b))}.json").exists()
 
 
 # =========================================================================

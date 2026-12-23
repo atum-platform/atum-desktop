@@ -46,7 +46,7 @@ class _FakeStreamer:
 
 def _patch_provider(monkeypatch, streamer):
     monkeypatch.setattr(
-        "tools.tts_streaming.resolve_streaming_provider", lambda cfg: streamer
+        "speech.synthesis.streaming.resolve_streaming_provider", lambda cfg: streamer
     )
     monkeypatch.setattr("tools.tts_tool._load_tts_config", dict)
     monkeypatch.setattr("tools.tts_tool._get_provider", lambda cfg: "fake")

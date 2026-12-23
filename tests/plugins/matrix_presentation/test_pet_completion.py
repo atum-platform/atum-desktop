@@ -58,7 +58,7 @@ async def test_native_hooks_last_final_part_only(tmp_path, monkeypatch, hooks, k
                     with delegated_child_context('child'):
                         assert json.loads(pet_tool('jump'))['ok'] is False
                         hooks.invoke_hook('post_llm_call', session_id='child', completed=True)
-                _apply_output_hooks(SimpleNamespace(session_id='rotated' if kind == 'compressed' else 'session', model='fixture'), 'One answer. ' * 8,
+                _apply_output_hooks(SimpleNamespace(session_id='rotated' if kind == 'compressed' else 'session', model='fixture', _iters_since_skill=0, _turns_since_memory=0, _skill_nudge_interval=10, _memory_nudge_interval=10, valid_tool_names=set()), 'One answer. ' * 8,
                     logging.getLogger(__name__), platform='matrix', effective_task_id='task', turn_id='native-turn',
                     original_user_message='wave', messages=[], completed=kind != 'incomplete', failed=kind == 'failed')
             await asyncio.to_thread(execute)

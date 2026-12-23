@@ -977,9 +977,15 @@ def _invoke_agent(
         current_key = getattr(agent, "session_id", None) or session.get("session_key")
         run_message = st.run_kwargs.get("persist_user_message") if isinstance(st.run_kwargs, dict) else None
         if db is not None:
-            db.set_latest_matching_message_display_kind(
-                current_key, role="user", content=run_message,
-                display_kind="surface_context", display_metadata=presentation)
+            store = getattr(db, "_store", db)
+            if hasattr(store, "messages") and hasattr(store.messages, "set_latest_matching_message_display_kind"):
+                store.messages.set_latest_matching_message_display_kind(
+                    current_key, role="user", content=run_message,
+                    display_kind="surface_context", display_metadata=presentation)
+            elif hasattr(db, "set_latest_matching_message_display_kind"):
+                db.set_latest_matching_message_display_kind(
+                    current_key, role="user", content=run_message,
+                    display_kind="surface_context", display_metadata=presentation)
         if isinstance(st.result.get("messages"), list):
             for message in reversed(st.result["messages"]):
                 if message.get("role") == "user" and message.get("content") == run_message:

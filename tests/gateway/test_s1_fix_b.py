@@ -138,6 +138,8 @@ async def test_clean_restart_adopts_held_reply_and_delivers(tmp_path, monkeypatc
     rows = sweep_recoverable()
     assert len(rows) == 1
     a = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(success=True)))
+    runner.adapters = {Platform.MATRIX: a}
+    runner._authorization_adapter = lambda platform, profile=None: a
     runner._obligation_adapter = AsyncMock(return_value=a)
     runner._arm_flood_timers_for_waiting_rows = AsyncMock()
     assert await runner._redeliver_claimed_obligations(rows) == 1
@@ -145,7 +147,7 @@ async def test_clean_restart_adopts_held_reply_and_delivers(tmp_path, monkeypatc
     from gateway.delivery_ledger import matrix_send_plan
     plan = matrix_send_plan(rows[0]['obligation_id'], '!room:example.org', [{'body':'answer'}], sender_id='test')
     assert plan[0]['content']['org.hermes.source_event_id'] == '$source'
-    store._db.close()
+    store.close_all_db_handles()
 
 
 
@@ -163,4 +165,4 @@ def test_h3a_hook_precedes_intake_mark():
     import inspect
     from plugins.platforms.matrix.adapter import MatrixAdapter
     source = inspect.getsource(MatrixAdapter.handle_message)
-    assert source.index('hit("H3a")') < source.index('store.mark(event.message_id, "native"')
+    assert source.index('hit("H3a")') < source.rindex('store.mark(event.message_id, "native"')

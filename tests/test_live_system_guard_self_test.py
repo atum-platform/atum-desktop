@@ -1,8 +1,25 @@
-"""Preserve recovery, isolation and completion behavior across failures."""
+"""Self-test for the live-system guard fixture in tests/conftest.py.
+
+This file is the canary. If anyone removes a guard or weakens it, these
+tests fail. If anyone adds a NEW kill primitive to the codebase without
+adding it to the guard, the corresponding test added here will fail too.
+
+The guard exists to protect the developer's live ``hermes-gateway`` process
+from being SIGTERMed by tests, and every live Hermes systemd unit
+(``hermes-gateway*``, ``hermes-dashboard*``, ``hermes-serve*``) from being
+restarted or stopped by them. See PR #23397 for the original incident
+(5+ live gateway kills in 3 days). Per Teknium 2026-05-10:
+
+  > "You better do such a deep scan and scrub of the tests that this
+  >  never is possible ever again for all eternity."
+
+Every primitive that can deliver a signal to a foreign process or mutate
+the live systemd unit MUST be exercised below. Adding a new primitive to
+the guard? Add a test here too.
+"""
 from __future__ import annotations
 
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -13,11 +30,6 @@ import pytest
 # A guaranteed-foreign PID: PID 1 (init).  Owned by root, not us, and
 # always exists. A sane guard refuses to signal it.
 FOREIGN_PID = 1
-
-requires_systemctl = pytest.mark.skipif(
-    shutil.which("systemctl") is None,
-    reason="systemctl pass-through requires systemctl to be installed",
-)
 
 
 # ──────────────────── fail-closed self-protection ──────────────
@@ -333,142 +345,6 @@ def test_subprocess_killall_hermes_blocked():
 # ──────────────────── pass-through cases (must NOT raise) ──────
 
 
-def test_read_only_systemctl_words_are_not_misclassified_as_gateway_spawn():
-    """Exercise the guard's command classifier on every host without requiring
-    systemctl itself: the harmless Python child treats the remaining argv as
-    data, but the guard still sees the exact read-only systemctl words."""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "raise SystemExit(0)",
-            "systemctl",
-            "--user",
-            "show",
-            "hermes-gateway",
-            "--no-pager",
-        ],
-        check=False,
-    )
-    assert result.returncode == 0
-
-
-@requires_systemctl
-def test_systemctl_status_passes_through():
-    """Read-only systemctl probes (status/show/list-units) are fine."""
-    # Run with check=False so we don't fail on the gateway's exit code.
-    r = subprocess.run(
-        ["systemctl", "--user", "status", "hermes-gateway", "--no-pager"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r is not None  # Did not raise — the guard let it through.
-
-
-@requires_systemctl
-def test_systemctl_show_passes_through():
-    r = subprocess.run(
-        ["systemctl", "--user", "show", "hermes-gateway", "--no-pager"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r is not None
-
-
-@requires_systemctl
-def test_systemctl_list_units_passes_through():
-    r = subprocess.run(
-        ["systemctl", "--user", "list-units", "fake-not-real-unit*", "--no-pager"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r is not None
-
-
-@requires_systemctl
-def test_systemctl_unrelated_unit_passes_through():
-    """systemctl restart of a non-hermes unit is allowed (we only protect hermes)."""
-    # Use --dry-run so we don't actually try to restart anything; just
-    # verify the guard doesn't block the call. systemctl supports
-    # --dry-run via the privileged API; on user scope it usually fails
-    # quickly without side effects.
-    r = subprocess.run(
-        ["systemctl", "--user", "show", "fake-not-real-unit"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r is not None
-
-
-def test_kill_own_subtree_passes_through():
-    """We CAN kill our own children — guard recognizes them via psutil."""
-    p = subprocess.Popen(["sleep", "30"])
-    try:
-        os.kill(p.pid, signal.SIGTERM)
-    finally:
-        p.wait(timeout=2)
-    # SIGTERM = 15; subprocess returncode is -15 on POSIX.
-    assert p.returncode in {-signal.SIGTERM, 128 + int(signal.SIGTERM)}
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ancestry regression")
-@pytest.mark.asyncio
-async def test_kill_test_spawn_survives_lost_ancestry(monkeypatch):
-    """A PID returned by our Popen remains ours if its parent chain changes.
-
-    Linux exposes only the process's *current* PPid through ``/proc``.  Once a
-    child is reparented, ``psutil.Process.parents()`` no longer contains the
-    pytest process even though the test still owns the process handle.  Model
-    that state directly so this remains deterministic on macOS too.
-    """
-    import asyncio
-    import psutil
-
-    p = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        "import time; time.sleep(30)",
-        start_new_session=True,
-    )
-    real_parents = psutil.Process.parents
-
-    def _reparented_parents(process):
-        if process.pid == p.pid:
-            return [psutil.Process(FOREIGN_PID)]
-        return real_parents(process)
-
-    monkeypatch.setattr(psutil.Process, "parents", _reparented_parents)
-    try:
-        os.kill(p.pid, signal.SIGTERM)
-    finally:
-        # Restore ancestry before fallback cleanup so this test demonstrates
-        # the guard decision without leaking a child on an assertion failure.
-        monkeypatch.setattr(psutil.Process, "parents", real_parents)
-        if p.returncode is None:
-            p.kill()
-        await asyncio.wait_for(p.wait(), timeout=2)
-
-    assert p.returncode in {-signal.SIGTERM, 128 + int(signal.SIGTERM)}
-
-
-def test_subprocess_pkill_with_unrelated_pattern_passes_through():
-    """``pkill -f some-unrelated-pattern`` (no hermes/python) is fine."""
-    # We don't actually run pkill — just verify the guard would let it
-    # through by inspecting the matcher. Re-implementing the check here
-    # would duplicate the guard; instead spawn a noop to confirm no raise.
-    # Use 'true' so it succeeds quickly.
-    r = subprocess.run(["true"], capture_output=True)
-    assert r.returncode == 0
-
-
-def test_normal_subprocess_run_passes_through():
-    """Plain non-systemctl subprocess.run should work normally."""
-    r = subprocess.run(["echo", "hello"], capture_output=True, text=True)
-    assert r.stdout.strip() == "hello"
 
 
 

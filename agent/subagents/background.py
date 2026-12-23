@@ -253,15 +253,20 @@ def _recovered_results(task: dict[str, Any], stored: Any, error: str) -> Optiona
     return [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
 
 
-def _owner_liveness() -> Optional[Callable[[Any, Any], bool]]:
-    """``alive(owner_pid, owner_started_at)`` over the shared drift-tolerant start-time comparator,
-    or None when the liveness probes cannot be imported."""
+_EPOCH_UNSET = object()
+
+
+def _owner_liveness() -> Optional[Callable[..., bool]]:
+    """``alive(owner_pid, owner_started_at, boot_epoch=...)`` over the shared drift-tolerant
+    start-time comparator, or None when the liveness probes cannot be imported."""
     try:
-        from gateway.status import _pid_exists, get_process_start_time, start_time_fingerprints_match
+        from gateway.status import _pid_exists, get_process_start_time, process_epoch_matches, start_time_fingerprints_match
     except Exception:
         return None
 
-    def alive(pid, started) -> bool:
+    def alive(pid, started, boot_epoch=_EPOCH_UNSET) -> bool:
+        if boot_epoch is not _EPOCH_UNSET and not process_epoch_matches({"boot_epoch": boot_epoch}):
+            return False
         return bool(pid) and _pid_exists(int(pid)) and (
             started is None or start_time_fingerprints_match(started, get_process_start_time(int(pid)) or 0))
     return alive

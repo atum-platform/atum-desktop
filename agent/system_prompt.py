@@ -106,6 +106,9 @@ _ATUM_PLACE_TOOLS = frozenset({
 def atum_place_part(agent: Any) -> str:
     """Stable ``Where you run`` section for an Atum agent, otherwise empty."""
     tools = set(getattr(agent, "valid_tool_names", None) or ())
+    if "tool_call" in tools:
+        from agent.tool_executor import _tool_search_scoped_names
+        tools |= _tool_search_scoped_names(agent)
     if not tools & _ATUM_PLACE_TOOLS:
         return ""
     mac = atum_mac_name()

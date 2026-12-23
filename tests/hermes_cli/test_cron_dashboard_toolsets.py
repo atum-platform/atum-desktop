@@ -5,8 +5,11 @@
 zero-tool job with the full default toolset.
 """
 
-from hermes_cli.web_routers.cron import _normalize_dashboard_cron_updates
-from hermes_cli.web_server_cron import _cron_toolset_list
+from hermes_cli.web_routers.cron import _cron_list_form_field, _normalize_dashboard_cron_updates
+
+
+def _cron_toolset_list(value):
+    return _cron_list_form_field(value, keep_empty=True, field="enabled_toolsets")
 
 
 def test_explicit_empty_list_is_kept():

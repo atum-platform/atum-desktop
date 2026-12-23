@@ -161,11 +161,16 @@ def stamp_training_result(agent, session_id, run_message, result):
             continue
         metadata = {**(message.get("display_metadata") or {}), "atum_training": task}
         kind = message.get("display_kind") or "atum_training"
-        db = getattr(agent, "_session_db", None)
+        db = getattr(agent, "persistence", None) or getattr(agent, "_session_db", None)
         if db is not None:
-            db.set_latest_matching_message_display_kind(
-                getattr(agent, "session_id", None) or session_id, role="user", content=run_message,
-                display_kind=kind, display_metadata=metadata)
+            sid = getattr(agent, "session_id", None) or session_id
+            store = getattr(db, "_store", db)
+            if hasattr(store, "messages") and hasattr(store.messages, "set_latest_matching_message_display_kind"):
+                store.messages.set_latest_matching_message_display_kind(
+                    sid, role="user", content=run_message, display_kind=kind, display_metadata=metadata)
+            elif hasattr(db, "set_latest_matching_message_display_kind"):
+                db.set_latest_matching_message_display_kind(
+                    sid, role="user", content=run_message, display_kind=kind, display_metadata=metadata)
         message["display_kind"], message["display_metadata"] = kind, metadata
         break
 

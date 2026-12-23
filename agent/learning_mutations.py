@@ -207,10 +207,17 @@ def _local_skill_only_refusal(node_id: str) -> dict[str, Any] | None:
 
     if _validate_name(node_id):
         return {"ok": False, "message": "only local skills may be managed here"}
+    from agent.skill_utils import skill_hold
     found = _find_skill(node_id)
     if not found:
+        candidate = get_skills_dir() / node_id
+        if (candidate / "SKILL.md").is_file() and (held_reason := skill_hold(candidate)) is not None:
+            return {
+                "ok": False,
+                "message": f"Skill '{node_id}' is a Store item this account has not acquired.",
+                "error_code": held_reason,
+            }
         return {"ok": False, "message": "only local skills may be managed here"}
-    from agent.skill_utils import skill_hold
     held_reason = skill_hold(Path(found["path"]))
     if held_reason is not None:
         return {

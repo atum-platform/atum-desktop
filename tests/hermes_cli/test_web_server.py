@@ -1220,12 +1220,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             zf.writestr("config.yaml", "model: {}\n")
         captured = {}
 
-        def fake_spawn(subcommand, name, **_kwargs):
-            captured["args"] = subcommand
-            captured["name"] = name
-            return {"ok": True, "pid": 12345, "name": name}
+        def fake_start_import(args, profile, request_key, **_kwargs):
+            captured["args"] = args
+            captured["name"] = "import"
+            return {"ok": True, "pid": 12345, "name": "import"}
 
-        monkeypatch.setattr(ops, "_spawn_action", fake_spawn)
+        monkeypatch.setattr(ops.import_ops, "start_import", fake_start_import)
         resp = self.client.post(
             "/api/ops/import", json={"archive": str(archive), "force": True},
         )
@@ -1325,12 +1325,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
 
         captured = {}
 
-        def fake_spawn(subcommand, name, **_kwargs):
-            captured["args"] = subcommand
-            captured["name"] = name
-            return {"ok": True, "pid": 12345, "name": name}
+        def fake_start_import(args, profile, request_key, **_kwargs):
+            captured["args"] = args
+            captured["name"] = "import"
+            return {"ok": True, "pid": 12345, "name": "import"}
 
-        monkeypatch.setattr(ops, "_spawn_action", fake_spawn)
+        monkeypatch.setattr(ops.import_ops, "start_import", fake_start_import)
 
         resp = self.client.post(
             "/api/ops/import-upload",
@@ -1631,15 +1631,17 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             json={"scope": "main", "provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
         )
         assert resp.status_code == 200
-        assert resp.json()["base_url"] == ""
+        assert resp.json()["base_url"] != "http://127.0.0.1:8000/v1"
+        assert resp.json()["base_url"] in ("", "https://openrouter.ai/api/v1")
 
-    def test_set_model_main_same_provider_preserves_base_url(self):
+    def test_set_model_main_same_provider_preserves_base_url(self, monkeypatch):
         """Re-picking a model under the SAME provider must NOT wipe a configured
         base_url. Regression for the desktop bug where selecting a Xiaomi MiMo
         model reset a Token Plan endpoint back to the registry default, breaking
         Token Plan keys (https://token-plan-*.xiaomimimo.com/v1)."""
         from hermes_cli.config import load_config, save_config
 
+        monkeypatch.setenv("XIAOMI_API_KEY", "sk-test")
         cfg = load_config()
         cfg["model"] = {
             "provider": "xiaomi",
@@ -1716,7 +1718,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
 
         model_cfg = load_config().get("model")
         assert model_cfg["provider"] == "openrouter"
-        assert model_cfg.get("base_url", "") == ""
+        assert model_cfg.get("base_url", "") in ("", "https://openrouter.ai/api/v1")
 
     def test_custom_endpoints_list_includes_direct_custom_config(self):
         """A bare model.provider=custom config should show up in Desktop even

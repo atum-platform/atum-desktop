@@ -182,8 +182,23 @@ def _scope():
 
 def _store():
     """A handle on the ledger's store through the launch home's registered writer; the caller closes it."""
-    from persistence_assembly import open_persistence
-    return open_persistence(_scope())
+    from contextlib import contextmanager
+    from persistence_assembly import open_persistence, profile_scope
+    db_file = _db_path()
+    scope = profile_scope(home=db_file.parent)
+    if db_file.name == "state.db":
+        return open_persistence(scope)
+    from persistence.sqlite import SQLiteBackend
+
+    @contextmanager
+    def _custom_store():
+        backend = SQLiteBackend({scope.hermes_home_key: db_file})
+        try:
+            yield backend.open(scope)
+        finally:
+            backend.close()
+
+    return _custom_store()
 
 
 def _db_path():
@@ -416,13 +431,21 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
     Runtime recovery claims before clearing ``resume_pending`` so two reconnect paths cannot send the
     same row; if the flag cannot be cleared no send was attempted and the claim must not consume the
     redelivery budget. Fail-closed to the exact current process instance and ``attempting`` state."""
-    from gateway.status import get_process_epoch
+    from gateway.status import process_epoch_matches
     pid, started = _owner_stamp()
     if started is None:
         return False
-    with _DB_LOCK, _store() as store:
-        return store.coordination.release_runtime_obligation_claim(
-            obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
+    with _DB_LOCK:
+        with _transaction() as conn:
+            row = conn.execute(
+                "SELECT owner_boot_epoch FROM delivery_obligations WHERE obligation_id=? AND state='attempting'",
+                (obligation_id,),
+            ).fetchone()
+            if row is None or not process_epoch_matches({"boot_epoch": row[0]}):
+                return False
+        with _store() as store:
+            return store.coordination.release_runtime_obligation_claim(
+                obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
 
 
 def _routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
@@ -478,16 +501,37 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
     ``'default'`` on claim or adoption (the caller only accepts such rows when it is not multiplexed),
     because the runtime sweep matches profiles exactly and could otherwise never claim it."""
     from gateway.status import get_process_epoch
+    from persistence.authority.coordination import RecordedOwner
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
-    with _DB_LOCK, _store() as store:
-        # Owners are probed between the owner read and the sweep's write; an owner left out counts as live.
-        dead = frozenset(owner for owner in store.coordination.list_obligation_owners()
-                         if not _owner_alive(owner.pid, owner.started_at))
-        claimed = store.coordination.sweep_recoverable_obligations(
-            now=now,
-            deliverable_platforms=None if deliverable_platforms is None else frozenset(deliverable_platforms),
-            deliverable_targets=None if deliverable_targets is None else frozenset(deliverable_targets),
-            owner=OwnerStamp(pid=pid, started_at=started), dead_owners=dead)
+    epoch = get_process_epoch()
+    with _DB_LOCK:
+        # Check owner_boot_epoch on non-terminal rows: an owner from a prior boot/container
+        # instantiation is dead even if the PID and start-time fingerprint match after restart.
+        mismatched_owners: set[RecordedOwner] = set()
+        with _transaction() as conn:
+            for o_pid, o_started, o_epoch in conn.execute(
+                "SELECT DISTINCT owner_pid, owner_started_at, owner_boot_epoch "
+                "FROM delivery_obligations WHERE state IN ('pending', 'attempting', 'failed')"
+            ).fetchall():
+                if not _owner_alive(o_pid, o_started, o_epoch):
+                    mismatched_owners.add(RecordedOwner(pid=o_pid, started_at=o_started))
+        with _store() as store:
+            # Owners are probed between the owner read and the sweep's write; an owner left out counts as live.
+            dead = frozenset(
+                owner for owner in store.coordination.list_obligation_owners()
+                if owner in mismatched_owners or not _owner_alive(owner.pid, owner.started_at)
+            )
+            claimed = store.coordination.sweep_recoverable_obligations(
+                now=now,
+                deliverable_platforms=None if deliverable_platforms is None else frozenset(deliverable_platforms),
+                deliverable_targets=None if deliverable_targets is None else frozenset(deliverable_targets),
+                owner=OwnerStamp(pid=pid, started_at=started), dead_owners=dead)
+        if claimed and epoch is not None:
+            with _transaction() as conn:
+                conn.executemany(
+                    "UPDATE delivery_obligations SET owner_boot_epoch=? WHERE obligation_id=?",
+                    [(epoch, row.obligation_id) for row in claimed],
+                )
     return [_claimed_dict(row) for row in claimed]
 
 
@@ -509,21 +553,40 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
     if started is None:  # PID alone cannot distinguish this process from a stale row left after PID
         return []        # reuse; runtime replay is optional, so fail closed (startup recovery remains).
     owner = OwnerStamp(pid=pid, started_at=started)
-    with _DB_LOCK, _store() as store:
-        # Deadlines are computed between the candidate read and the claim, which takes a row only while
-        # it is as the read saw it; a row with no deadline is left alone.
-        due = []
-        for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner):
-            if relay_reconnected and row.last_error == "relay transport not connected":
-                # The handshake is the recovery signal for a send refused before writing a frame.
-                not_before = now
-            else:
-                not_before = retry_not_before(row.updated_at, row.last_error, row.attempts)
-            if not_before is not None:
-                due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
-                                    last_error=row.last_error, attempts=row.attempts, not_before=not_before))
-        claimed = store.coordination.sweep_failed_obligations_for_runtime(
-            platform, now=now, profile=profile, owner=owner, due=due)
+    epoch = get_process_epoch()
+    with _DB_LOCK:
+        valid_ids: set[str] = set()
+        with _transaction() as conn:
+            for oid, o_epoch in conn.execute(
+                "SELECT obligation_id, owner_boot_epoch FROM delivery_obligations "
+                "WHERE platform=? AND state='failed' AND owner_pid=?",
+                (platform, pid),
+            ).fetchall():
+                if process_epoch_matches({"boot_epoch": o_epoch}):
+                    valid_ids.add(oid)
+        with _store() as store:
+            # Deadlines are computed between the candidate read and the claim, which takes a row only while
+            # it is as the read saw it; a row with no deadline is left alone.
+            due = []
+            for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner):
+                if row.obligation_id not in valid_ids:
+                    continue
+                if relay_reconnected and row.last_error == "relay transport not connected":
+                    # The handshake is the recovery signal for a send refused before writing a frame.
+                    not_before = now
+                else:
+                    not_before = retry_not_before(row.updated_at, row.last_error, row.attempts)
+                if not_before is not None:
+                    due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
+                                        last_error=row.last_error, attempts=row.attempts, not_before=not_before))
+            claimed = store.coordination.sweep_failed_obligations_for_runtime(
+                platform, now=now, profile=profile, owner=owner, due=due)
+        if claimed and epoch is not None:
+            with _transaction() as conn:
+                conn.executemany(
+                    "UPDATE delivery_obligations SET owner_boot_epoch=? WHERE obligation_id=?",
+                    [(epoch, row.obligation_id) for row in claimed],
+                )
     return [_claimed_dict(row) for row in claimed]
 
 
@@ -552,21 +615,29 @@ def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
     earliest deadline (``not_before``). The runner arms one redelivery timer per entry, so a row adopted
     at boot, skipped because its wait had not passed, or rejected again is never stranded. Rows past the
     attempts cap or stale cutoff are left for the sweeps to abandon."""
+    from gateway.status import process_epoch_matches
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
     if started is None:
         return []
-    with _DB_LOCK, _store() as store:
-        rows = store.coordination.list_owned_failed_obligations(owner=OwnerStamp(pid=pid, started_at=started))
+    with _DB_LOCK, _transaction() as conn:
+        raw_rows = conn.execute(
+            "SELECT platform, adapter_profile, updated_at, last_error, attempts, created_at, owner_boot_epoch "
+            "FROM delivery_obligations "
+            "WHERE state='failed' AND owner_pid=? AND owner_started_at=?",
+            (pid, started),
+        ).fetchall()
     earliest: dict[tuple, float] = {}
-    for row in rows:
+    for platform, adapter_profile, updated_at, last_error, attempts, created_at, owner_boot_epoch in raw_rows:
+        if not process_epoch_matches({"boot_epoch": owner_boot_epoch}):
+            continue
         # Reconnect-only rows (a claim released because the adapter was gone) are re-claimed by the
         # reconnect sweep; a timer would claim and release them every tick until the adapter is back.
-        if is_reconnect_only(row.last_error):
+        if is_reconnect_only(last_error):
             continue
-        due = retry_not_before(row.updated_at, row.last_error, row.attempts)
-        if due is None or row.attempts >= MAX_ATTEMPTS or (now - row.created_at) > STALE_AFTER_SECONDS:
+        due = retry_not_before(updated_at, last_error, attempts)
+        if due is None or attempts >= MAX_ATTEMPTS or (now - created_at) > STALE_AFTER_SECONDS:
             continue
-        key = (row.platform, row.adapter_profile or "default")
+        key = (platform, adapter_profile or "default")
         if key not in earliest or due < earliest[key]:
             earliest[key] = due
     return [{"platform": platform, "profile": profile, "not_before": due}

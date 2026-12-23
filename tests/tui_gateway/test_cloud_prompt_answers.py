@@ -53,7 +53,7 @@ def controller(monkeypatch):
 
 def test_sudo_runs_the_command_as_written(controller, monkeypatch):
     from tools import terminal_tool
-    from tools import terminal_tool_sudo as sudo
+    from terminal_backends import sudo
 
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.delenv("SUDO_PASSWORD", raising=False)

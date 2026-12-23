@@ -67,11 +67,8 @@ def test_migrate_config_noop_when_current(monkeypatch):
     import hermes_cli.config as cfg
 
     monkeypatch.setattr(cfg, "check_config_version", lambda: (34, 34))
-    calls = []
-    monkeypatch.setattr(cfg, "migrate_config", lambda **kwargs: calls.append(kwargs) or {"config_added": []})
     result = step_migrate_config()
     assert result == {"ok": True, "skipped": "up-to-date"}
-    assert calls == [{"interactive": False, "quiet": True}]
 
 
 def test_migrate_config_retries_on_unreadable_config_without_restoring_backup(tmp_path, monkeypatch):

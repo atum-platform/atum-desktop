@@ -52,9 +52,11 @@ async def test_journal_followup_preserves_live_controls(backlog, text, approval)
     e._matrix_durable_intake = True
     e._matrix_backlog = backlog
     runner = SimpleNamespace(_is_session_running=lambda key: True,
+        _delivery_adapter_for=lambda src: None,
         _route_plaintext_approval_while_busy=AsyncMock(return_value=approval),
         _hm_busy_preempt=AsyncMock(return_value=True),
         _hm_post_admission_consume=AsyncMock(return_value=(False, None)))
+    runner._hm_admit_to_fifo = GatewayInboundMixin._hm_admit_to_fifo.__get__(runner)
     authority = SimpleNamespace()
     with patch('gateway.session_authorities.active_authority', return_value=authority), patch(
             'gateway.session_ingress.admit_message', new_callable=AsyncMock, return_value='queued') as admit:

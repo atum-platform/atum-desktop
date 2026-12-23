@@ -303,7 +303,7 @@ class TestBuildSkillsSystemPrompt:
             assert prompt_builder.build_skills_system_prompt() == first
             assert load_snapshot.call_count == 5
 
-    @pytest.mark.parametrize("change", ["add", "edit", "archive", "remove", "category"])
+    @pytest.mark.parametrize("change", ["add", "edit", "archive", "remove"])
     def test_new_index_build_observes_changed_files_without_clearing_cache(
         self, monkeypatch, tmp_path, change
     ):

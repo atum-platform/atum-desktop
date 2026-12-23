@@ -9,7 +9,7 @@ def test_terminal_read_callback_targets_the_current_ui_session(monkeypatch):
     monkeypatch.setattr(
         server_requests,
         "send",
-        lambda method, sid, params, *, timeout: calls.append((method, sid, params, timeout)) or {},
+        lambda method, sid, params, *, timeout, transport=None: calls.append((method, sid, params, timeout)) or {},
     )
     monkeypatch.setattr(server, "_load_interim_assistant_messages", lambda: False)
     callback = server._agent_cbs("own")["read_terminal_callback"]

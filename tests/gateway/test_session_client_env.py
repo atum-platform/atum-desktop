@@ -420,9 +420,32 @@ def test_auto_started_gateway_does_not_inherit_client_behaviour_env(tmp_path, mo
     home.mkdir()
     captured = {}
 
+    class _FakeProc:
+        def __init__(self, command):
+            self.pid = 1
+            self.args = command
+            self.returncode = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def communicate(self, *args, **kwargs):
+            return ("", "")
+
+        def poll(self):
+            return 0
+
+        def wait(self, *args, **kwargs):
+            return 0
+
     def popen(command, **kwargs):
-        captured.update(kwargs['env'])
-        return SimpleNamespace(pid=1, wait=lambda: 0)
+        if kwargs.get('env'):
+            captured.update(kwargs['env'])
+        return _FakeProc(command)
+    monkeypatch.setattr(gateway_runtime_start, 'start_gateway_job', lambda *a, **k: None)
     monkeypatch.setattr(gateway_runtime_start.subprocess, 'Popen', popen)
     for name in ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE', 'HERMES_INFERENCE_PROVIDER',
                  'HERMES_ENABLE_PROJECT_PLUGINS', 'HERMES_TUI_CLIENT_ENV'):

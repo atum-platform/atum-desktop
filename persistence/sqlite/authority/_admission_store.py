@@ -246,6 +246,7 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
                 raise AuthorityRefusal('stale_generation')
             claimed = _row(_admission(conn, member['admission_id']))
             claimed['queued_owner_epoch'] = member['owner_epoch']
+            claimed['reclaimed'] = member['generation'] is not None
             claimed['batch'] = ()
             started.append(claimed)
         # A fresh claim starts with no wait: a returned claim's generation is reused, so its record must not read on.

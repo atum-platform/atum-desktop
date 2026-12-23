@@ -207,7 +207,9 @@ def test_doctor_spawn_sanitizes_env_and_hides_console_on_windows(monkeypatch):
 def test_macos_driver_uses_os_home_without_changing_terminal_isolation(monkeypatch, tmp_path, surface):
     import hermes_constants
     from tools.computer_use import cua_backend, doctor, permissions
-    from tools.environments.local import _sanitize_subprocess_env
+    from terminal_backends import local as _local_backend
+
+    _sanitize_subprocess_env = _local_backend._sanitize_subprocess_env
 
     profile = tmp_path / ("isolated-profile-" * 8)
     profile_home = profile / "home"

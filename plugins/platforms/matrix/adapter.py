@@ -2106,9 +2106,14 @@ class MatrixAdapter(BasePlatformAdapter):
             if tasks:
                 # return_exceptions=True: one failing handler must not drop its SIBLING events.
                 results = await asyncio.gather(*tasks, return_exceptions=True)
+                first_error = None
                 for result in results:
                     if isinstance(result, Exception):
                         logger.warning("Matrix: event handler failed during sync dispatch: %s", result)
+                        if first_error is None:
+                            first_error = result
+                if first_error is not None:
+                    raise first_error
             return
 
         # mautrix DecryptionDispatcher dispatches nested handlers without

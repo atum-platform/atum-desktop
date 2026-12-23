@@ -414,9 +414,10 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
         and len(signature[0]) == len(roots)
         else None
     )
+    store_sig = signature[3] if isinstance(signature, tuple) and len(signature) >= 4 else None
     scanned = []
     for idx, (tier, scan_dir) in enumerate(roots):  # project dirs go through the quarantine chokepoint
-        root_sig = root_sigs[idx] if (root_sigs is not None and tier != TIER_PROJECT) else None
+        root_sig = (root_sigs[idx], store_sig) if (root_sigs is not None and tier != TIER_PROJECT) else None
         root_key = ("_root", tier, str(scan_dir)) if root_sig is not None else None
         cached_root = _SKILLS_CACHE.get(root_key) if root_key is not None else None
         if cached_root is not None and cached_root[0] == root_sig and (now - cached_root[1]) < _SKILLS_CACHE_TTL_SECONDS:

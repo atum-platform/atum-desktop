@@ -26,9 +26,6 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         help="Delivery target name: log, telegram, discord, slack, etc. Pass the chat ID with --deliver-chat-id.")
     wh_sub.add_argument(
         "--deliver-chat-id", default="", help="Target chat ID for cross-platform delivery")
-    from hermes_cli.webhook_signature import SIGNATURE_SCHEMES
-    wh_sub.add_argument("--signature", choices=SIGNATURE_SCHEMES, default=None,
-                        help="Signature scheme pin (default: auto; V1 requires explicit opt-in)")
     wh_sub.add_argument("--secret", default="", help="HMAC secret (auto-generated if omitted)")
     wh_sub.add_argument(
         "--signature", choices=("generic", "github", "gitlab", "linear"), default=None,

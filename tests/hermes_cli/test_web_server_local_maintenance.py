@@ -114,7 +114,7 @@ def test_spawn_pins_child_home_and_closes_parent_log_handle(local_client, monkey
     def popen(cmd, **kwargs):
         captured.update(kwargs)
         captured['cmd'] = cmd
-        return SimpleNamespace(pid=42)
+        return SimpleNamespace(pid=42, wait=lambda: 0)
     monkeypatch.setattr(web_server_gateway.subprocess, 'Popen', popen)
     web_server_gateway._spawn_hermes_action(['doctor'], 'doctor', home=other)
     assert captured['env']['HERMES_HOME'] == str(other)

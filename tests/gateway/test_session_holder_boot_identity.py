@@ -8,9 +8,9 @@ import time
 import pytest
 
 from gateway import status
-from hermes_state import SessionDB, _compression_lock_holder_process_is_dead
-from hermes_state_pidns import holder_namespace_token
-import hermes_state_common as common
+from hermes_state import SessionDB
+from process_identity import holder_namespace_token, holder_process_is_dead as _compression_lock_holder_process_is_dead
+from persistence.sqlite._state import common
 
 
 @pytest.fixture
@@ -29,21 +29,24 @@ def test_restart_reclaims_without_wait_even_when_pid_is_our_own(tmp_path, boot, 
     db = SessionDB(path)
     db.create_session('s', source='test')
     old = holder('crashed')
-    acquire = db.try_acquire_session_turn_lease if kind == 'turn' else db.try_acquire_compression_lock
+    acquire = (
+        (lambda sid, h: db._store.coordination.try_acquire_turn_lease(session_id=sid, holder=h))
+        if kind == 'turn'
+        else (lambda sid, h: db._store.coordination.try_acquire_compression_lock(session_id=sid, holder=h))
+    )
     assert acquire('s', old)
     db.close()  # durable row survives the crashed runtime
     boot.setattr(status, 'get_process_epoch', lambda: 'boot-B:1')
     db = SessionDB(path)
     try:
         if kind == 'turn':
-            notices = []
-            assert db.acquire_session_turn_lease('s', holder('next'), wait_seconds=0, on_wait=notices.append)
-            assert notices == []
+            assert db._store.coordination.try_acquire_turn_lease(
+                session_id='s', holder=holder('next'))
             # Late cleanup from the crashed turn cannot delete the successor.
-            db.release_session_turn_lease('s', old)
-            assert not db.try_acquire_session_turn_lease('s', holder('third'))
+            db._store.coordination.release_turn_lease(session_id='s', holder=old)
+            assert not db._store.coordination.try_acquire_turn_lease(session_id='s', holder=holder('third'))
         else:
-            assert db.try_acquire_compression_lock('s', holder('next'))
+            assert db._store.coordination.try_acquire_compression_lock(session_id='s', holder=holder('next'))
     finally:
         db.close()
 
@@ -52,8 +55,8 @@ def test_same_boot_live_process_blocks(tmp_path, boot):
     db = SessionDB(tmp_path / 'state.db')
     try:
         db.create_session('s', source='test')
-        assert db.try_acquire_session_turn_lease('s', holder('live'))
-        assert not db.try_acquire_session_turn_lease('s', holder('contender'))
+        assert db._store.coordination.try_acquire_turn_lease(session_id='s', holder=holder('live'))
+        assert not db._store.coordination.try_acquire_turn_lease(session_id='s', holder=holder('contender'))
         assert not _compression_lock_holder_process_is_dead(holder('live'))
     finally:
         db.close()
@@ -64,10 +67,11 @@ def test_legacy_row_defers_only_until_expiry(tmp_path, boot):
     try:
         db.create_session('s', source='test')
         legacy = f'pid={os.getpid()}:turn=legacy'
-        assert db.try_acquire_session_turn_lease('s', legacy)
-        assert not db.try_acquire_session_turn_lease('s', holder('new'))
-        db._execute_write(lambda conn: conn.execute('UPDATE session_turn_leases SET expires_at=?', (time.time() - 1,)))
-        assert db.try_acquire_session_turn_lease('s', holder('new'))
+        assert db._store.coordination.try_acquire_turn_lease(session_id='s', holder=legacy)
+        assert not db._store.coordination.try_acquire_turn_lease(session_id='s', holder=holder('new'))
+        db._store._bound_store().holder()._execute_write(
+            lambda conn: conn.execute('UPDATE session_turn_leases SET expires_at=?', (time.time() - 1,)))
+        assert db._store.coordination.try_acquire_turn_lease(session_id='s', holder=holder('new'))
     finally:
         db.close()
 
@@ -89,7 +93,11 @@ def test_two_real_processes_never_own_same_turn(tmp_path, boot, kind):
     path = tmp_path / 'state.db'
     db = SessionDB(path)
     db.create_session('s', source='test')
-    acquire = db.try_acquire_session_turn_lease if kind == 'turn' else db.try_acquire_compression_lock
+    acquire = (
+        (lambda sid, h: db._store.coordination.try_acquire_turn_lease(session_id=sid, holder=h))
+        if kind == 'turn'
+        else (lambda sid, h: db._store.coordination.try_acquire_compression_lock(session_id=sid, holder=h))
+    )
     assert acquire('s', holder('crashed'))
     db.close()
     code = '''
@@ -97,12 +105,21 @@ import json, os, sys
 from pathlib import Path
 from gateway import status
 from hermes_state import SessionDB
-from hermes_state_pidns import holder_namespace_token
+from process_identity import holder_namespace_token
 status.get_process_epoch = lambda: 'boot-B:1'
 db = SessionDB(Path(sys.argv[1]))
 owner = f'pid={os.getpid()}{holder_namespace_token()}:turn=child'
-acquire = db.try_acquire_session_turn_lease if sys.argv[2] == 'turn' else db.try_acquire_compression_lock
-release = db.release_session_turn_lease if sys.argv[2] == 'turn' else db.release_compression_lock
+coord = db._store.coordination
+acquire = (
+    (lambda sid, h: coord.try_acquire_turn_lease(session_id=sid, holder=h))
+    if sys.argv[2] == 'turn'
+    else (lambda sid, h: coord.try_acquire_compression_lock(session_id=sid, holder=h))
+)
+release = (
+    (lambda sid, h: coord.release_turn_lease(session_id=sid, holder=h))
+    if sys.argv[2] == 'turn'
+    else (lambda sid, h: coord.release_compression_lock(session_id=sid, holder=h))
+)
 won = acquire('s', owner)
 print(json.dumps(won), flush=True)
 sys.stdin.readline()  # keep winner alive until both contenders have reported
@@ -126,7 +143,7 @@ db.close()
 
 
 def test_same_boot_namespace_rules_and_unreadable_witness_stay_conservative(boot):
-    import hermes_state_pidns as identity
+    import process_identity as identity
 
     boot.setattr(identity, '_LOCAL_PID_NS', identity.LocalPidNamespace('42', True))
     stamped = holder('live')

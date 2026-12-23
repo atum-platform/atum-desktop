@@ -201,7 +201,7 @@ def app_readiness(cwd: str = "", refresh: bool = False) -> dict:
     # Auxiliary vision resolution may refresh OAuth/network state, so it is not
     # invoked by opening a drawer. Its session-specific readiness stays unknown.
     from hermes_cli.tools_config import _get_platform_tools
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
     try:
         selected = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
         pinned = os.environ.get("HERMES_TUI_TOOLSETS", "") if home.resolve() == LAUNCH_HOME else ""

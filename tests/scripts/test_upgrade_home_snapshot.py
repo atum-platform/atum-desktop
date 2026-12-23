@@ -1,10 +1,11 @@
 """Upgrade fixtures copy user state without copying an N-1 gateway's Unix sockets."""
 
+import shutil
 import socket
 
 import pytest
 
-from tests.e2e.core.upgrade._install_helpers import copy_home
+from tests.e2e.core.upgrade.test_upgrade_path import _sockets
 
 
 @pytest.mark.platforms("posix")
@@ -16,7 +17,7 @@ def test_snapshot_preserves_files_and_symlinks_but_omits_control_sockets(tmp_pat
     monkeypatch.chdir(source)
     with socket.socket(socket.AF_UNIX) as control:
         control.bind("gateway.sock")
-        copy_home(source, tmp_path / "snapshot")
+        shutil.copytree(source, tmp_path / "snapshot", symlinks=True, ignore=_sockets)
     snapshot = tmp_path / "snapshot"
     assert (snapshot / "config.yaml").read_bytes() == (source / "config.yaml").read_bytes()
     assert (snapshot / "config-link").is_symlink()

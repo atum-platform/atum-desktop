@@ -297,6 +297,7 @@ class TestPrologueStamping:
         assert agent.api_content_at_persist is None
 
     def test_transient_override_does_not_persist_outbound_bytes(self, tmp_path):
+        from hermes_state import SessionDB
         db = SessionDB(db_path=tmp_path / "state.db")
         sid = "transient-advisory"
         db.create_session(session_id=sid, source="cli")

@@ -463,7 +463,7 @@ def toggle_tool_filter(server: dict, tool: str, enabled: bool) -> dict:
 
 @router.put("/api/mcp/servers/{name}/tools")
 async def set_mcp_server_tools(
-    name: str, body: Union[MCPToolToggle, MCPServerToolsUpdate], profile: Optional[str] = None,
+    name: str, body: MCPToolToggle | MCPServerToolsUpdate, profile: Optional[str] = None,
 ):
     """Persist per-server include/exclude tool filters or toggle one tool on/off."""
     if isinstance(body, MCPToolToggle):

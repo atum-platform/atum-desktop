@@ -56,9 +56,9 @@ def test_busy_sentence_does_not_act(monkeypatch):
     ("tôi không đồng ý", None), ("/ đồng ý", None),
 ])
 def test_slash_confirm_nfd_reply(monkeypatch, reply, choice):
-    from tools import slash_confirm
+    from approval import slash_confirm
 
-    monkeypatch.setattr(slash_confirm, "get_pending", lambda _: {"confirm_id": "id"})
+    monkeypatch.setattr(slash_confirm, "get_pending", lambda _: {"confirm_id": "id", "command": "reset", "created_at": 0.0})
     monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: False)
     resolve = AsyncMock(return_value="resolved")
     monkeypatch.setattr(slash_confirm, "resolve", resolve)
@@ -76,5 +76,5 @@ def test_slash_confirm_nfd_reply(monkeypatch, reply, choice):
 def test_catalog_words_are_normalized_and_deduplicated(monkeypatch):
     reply = "đồng ý"
     decomposed = unicodedata.normalize("NFD", reply.upper())
-    monkeypatch.setattr("gateway.run_busy.t", lambda *a, **kw: f" {decomposed} ,{reply}")
+    monkeypatch.setattr("approval.slash_confirm.t", lambda *a, **kw: f" {decomposed} ,{reply}")
     assert approval_input_words("approve") == (reply,)

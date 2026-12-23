@@ -826,9 +826,10 @@ class TestSkillsHubScanEndpoint:
             assert value is bundle
             assert unique is True
             root = quarantine_root or (tmp_path / "scan-root")
-            root.mkdir(parents=True, exist_ok=True)
-            scan_roots.append(root)
-            return root / "x"
+            q_path = root / "x"
+            q_path.mkdir(parents=True, exist_ok=True)
+            scan_roots.append(q_path)
+            return q_path
 
         monkeypatch.setattr("tools.skills_hub_install.quarantine_bundle", quarantine_for_scan)
 
@@ -852,7 +853,7 @@ class TestSkillsHubScanEndpoint:
         )
         monkeypatch.setattr(
             "tools.skills_guard.scan_skill",
-            lambda path, source="community", trust_level=None: fake_result,
+            lambda path, source="community", trust_level=None, **kwargs: fake_result,
         )
         r = self.client.get(
             "/api/skills/hub/scan?identifier=github/owner/repo/x"

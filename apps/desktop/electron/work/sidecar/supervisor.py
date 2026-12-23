@@ -397,7 +397,7 @@ def main():
     if spec.get("trial") and not channel:
         raise RuntimeError("work_trial_channel_missing")
     children = Children()
-    with Path(spec["lock"]).open("a") as lock:
+    with Path(spec["lock"]).open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             # Settings writes occur after the kernel lock and before any

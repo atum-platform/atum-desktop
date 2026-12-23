@@ -278,14 +278,6 @@ def _cmd_subscribe(args):
         **_route_signature(args, existing, is_update),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
-    from hermes_cli.webhook_signature import validate_signature_pin
-    route["signature"] = getattr(args, "signature", None) or existing.get("signature", "auto")
-    try:
-        validate_signature_pin(name, route)
-    except ValueError as exc:
-        print(f"Error: {exc}")
-        return 1
-
     if getattr(args, "deliver_only", False):
         if getattr(args, "cron_job", ""):
             print(

@@ -256,12 +256,11 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
     lives only in memory. Retrying is exact: a write that committed before reporting failure is
     read back by ``finish_result``, and a failure after the commit (``settled`` set) never retries.
     A fence refusal (``AuthorityRefusal``) is not transient and is raised at once."""
-    from persistence.core.errors import CorruptStoreError, StoreReplaced
-    from hermes_state import StateDbCorruptError, StateDbReplacedError
+    from persistence.core.errors import CorruptStoreError, StoreQuarantined, StoreReplaced
     for delay in (*_SETTLE_RETRY_DELAYS_S, None):
         try:
             return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
-        except (CorruptStoreError, StoreReplaced, StateDbCorruptError, StateDbReplacedError):
+        except (CorruptStoreError, StoreQuarantined, StoreReplaced):
             raise
         except (OSError, *STORE_FAILURES) as exc:
             if 'settled' in settlement or (delay is None and not is_disk_full_error(exc)):

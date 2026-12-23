@@ -35,9 +35,13 @@ def on_ended(listener: Callable[[dict], None]) -> None:
 def _reader(db, persistence):
     """The handle a read goes through: the writer's handle beside ``db``, or ``db`` itself when it is a
     storage handle (a reader on another profile's store); None when ``db`` is a client store."""
-    from agent.agent_init_session import writer_interface
+    from agent.agent_init_session import stand_in_interface, writer_interface
     from persistence_assembly import Persistence
-    return writer_interface(persistence, db) or (db if isinstance(db, Persistence) else None)
+    return (
+        writer_interface(persistence, db)
+        or stand_in_interface(db)
+        or (db if isinstance(db, Persistence) else None)
+    )
 
 
 def load(db, session_id: str, *, persistence=None) -> dict | None:

@@ -22,7 +22,7 @@ def checkpoint(tmp_path, monkeypatch):
     import terminal_backends.process_registry as registry_module
 
     path = tmp_path / "processes.json"
-    monkeypatch.setattr(registry_module, "CHECKPOINT_PATH", path)
+    monkeypatch.setattr(registry_module, "_checkpoint_path", lambda: path)
     return path
 
 

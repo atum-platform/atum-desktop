@@ -29,6 +29,7 @@ async def test_warm_agent_refreshes_only_changed_managed_owner_identity(tmp_path
     refreshes = scenario in ('owner', 'owner-missing-prompt')
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setattr('model_tools.get_tool_definitions', lambda *args, **kwargs: [])
+    monkeypatch.setattr('tools.schemas.get_tool_definitions', lambda *args, **kwargs: [])
     monkeypatch.setattr('model_tools.check_toolset_requirements', lambda *args, **kwargs: {})
     monkeypatch.setattr(AIAgent, '_create_openai_client', lambda *args, **kwargs: None)
     (tmp_path / 'config.yaml').write_text(
@@ -52,8 +53,11 @@ async def test_warm_agent_refreshes_only_changed_managed_owner_identity(tmp_path
     db = SessionDB(tmp_path / 'state.db')
     session = 'managed-soul'
     db.create_session(session, platform.value)
+    from types import SimpleNamespace
     runner = GatewayRunner.__new__(GatewayRunner)
-    runner._session_db = AsyncSessionDB(db)
+    runner._session_db_handles = {}
+    runner._session_db_handles_lock = Lock()
+    runner.session_store = SimpleNamespace(persistence=db._store, _scoped_persistence=lambda: db._store)
     runner._agent_cache = {}
     runner._agent_cache_lock = Lock()
     runner._service_tier = None
@@ -119,7 +123,7 @@ async def test_warm_agent_refreshes_only_changed_managed_owner_identity(tmp_path
         assert await turn() == original
         ctx.persist_user_display_kind = None
         if scenario == 'owner-missing-prompt':
-            db.update_system_prompt(session, None)
+            db._store.sessions.update_system_prompt(session, None)
             assert db.get_session(session)['system_prompt'] is None
         caplog.set_level('INFO', logger='agent.conversation_loop')
         updated = await turn()

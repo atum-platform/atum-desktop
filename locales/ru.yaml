@@ -4032,3 +4032,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` действует на адаптер запущенного шлюза: отправьте команду из чата мессенджера."
   backup_usage: "Использование: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — снимки состояния и конфигурации Hermes\n/backup export [profile] [-o output.tar.gz] — экспорт профиля в архив для обмена\n/backup import <archive.tar.gz> [--name <name>] — импорт общего архива профиля как нового профиля"
   reload_usage: "Использование: /reload <mcp|skills>\n/reload mcp — Перезагрузить MCP-серверы из конфигурации\n/reload skills — Пересканировать ~/.hermes/skills/ на предмет установленных или удалённых навыков"
+
+turn_admission:
+  configuration_error: "Сейчас не могу начать: часть моих настроек ещё не готова. Попробуй ещё раз через несколько минут."
+  refused: "Этот запрос здесь не разрешён, поэтому я его не начал."

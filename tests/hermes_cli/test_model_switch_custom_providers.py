@@ -36,14 +36,6 @@ _MOCK_VALIDATION = {
 def _disable_live_custom_provider_model_probe(monkeypatch):
     """Keep custom-provider picker fixtures independent of local model servers."""
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
-    # HOME intentionally remains real in the suite. Built-in discovery must not
-    # read this machine's gh login, exchange its Copilot token or fetch GitHub's
-    # catalogue while these tests exercise synthetic custom-provider fixtures.
-    monkeypatch.setattr("hermes_cli.copilot_auth._try_gh_cli_token", lambda: None)
-    # Built-in catalogues use their static fallback; endpoint probing under
-    # test (custom providers and LM Studio) retains its explicit test doubles.
-    monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: [])
-    monkeypatch.setattr("hermes_cli.model_catalog.get_curated_nous_models", lambda: None)
     monkeypatch.setattr(
         "hermes_cli.models.cached_provider_model_ids", lambda *_a, **_kw: []
     )
