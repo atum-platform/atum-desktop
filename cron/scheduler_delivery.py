@@ -1073,37 +1073,30 @@ def _confirm_adapter_delivery(
     return True
 
 
-def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: str) -> bool:
-    """Is an ambiguous ``telegram:<positive_chat_id>:<numeric_thread_id>`` target a channel
-    Direct-Messages topic (``direct_messages_topic_id``) rather than a private-chat forum topic
-    (``message_thread_id``)? Shape cannot decide; signal is ``get_chat_info`` type == ``channel``.
-    Fails SAFE to False (thread routing) without a probe or on any probe error/timeout.
-
-    Callers gate this on the ambiguous shape first (``telegram:<positive_chat_id>:<numeric_thread_id>``) —
-    that shape is identical for both cases, so shape alone cannot decide (this was the #52060 regression).
-    Probe the live adapter's ``get_chat_info`` once and only return True when the chat is a channel.
-    See #22773.
-    """
+def _live_chat_type(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: str) -> Optional[str]:
+    """Resolve a destination whose address does not identify the chat type."""
     # Resolve on the CLASS, not the instance: a MagicMock instance auto-creates a truthy
     # ``get_chat_info``, so an instance-level probe would misclassify test doubles.
     get_chat_info = getattr(type(runtime_adapter), "get_chat_info", None)
     if not callable(get_chat_info):
-        return False
+        return None
     try:
         from agent.async_utils import safe_schedule_threadsafe
         coro = get_chat_info(runtime_adapter, str(chat_id))
         future = safe_schedule_threadsafe(coro, loop)  # type: ignore[arg-type]
         if future is None:
-            return False
+            return None
         # Metadata-only call, so a shorter bound than the send waits is intentional.
         info = future.result(timeout=10)
     except Exception:
-        logger.debug(
-            "Job '%s': get_chat_info probe failed for chat=%s — "
-            "defaulting to message_thread_id routing",
-            job_id, chat_id, exc_info=True)
-        return False
-    is_channel = isinstance(info, dict) and str(info.get("type") or "").lower() == "channel"
+        logger.debug("Job '%s': get_chat_info probe failed for chat=%s", job_id, chat_id, exc_info=True)
+        return None
+    return (str(info.get("type") or "").lower() or None) if isinstance(info, dict) else None
+
+
+def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: str) -> bool:
+    """Distinguish Telegram channel DM topics from private forum topics (#52060, #22773)."""
+    is_channel = _live_chat_type(runtime_adapter, chat_id, loop, job_id) == "channel"
     if is_channel:
         logger.info(
             "Job '%s': chat=%s is a channel — routing via direct_messages_topic_id",
@@ -1111,9 +1104,15 @@ def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: 
     return is_channel
 
 
-def _cron_delivery_notify_enabled(cfg: Optional[dict]) -> bool:
-    """Resolve ``cron.delivery.notify`` (default True). Only an explicit ``False`` disables; a
-    missing/malformed section keeps the default so a typo cannot silently mute briefs."""
+def _cron_delivery_notify_enabled(cfg: Optional[dict], job: Optional[dict] = None) -> bool:
+    """Use a job's boolean ``notifications`` intent, else ``cron.delivery.notify``.
+
+    Only actual booleans override the home setting. Missing/malformed job values
+    keep the existing home-wide behavior: only explicit False disables notifications,
+    with True as the default when config is missing or malformed.
+    """
+    if isinstance(job, dict) and type(job.get("notifications")) is bool:
+        return job["notifications"]
     try:
         cron_cfg = (cfg or {}).get("cron")
         delivery_cfg = cron_cfg.get("delivery") if isinstance(cron_cfg, dict) else None
@@ -1232,6 +1231,28 @@ def _resolve_target_transport(
             transport = DeliveryTransport(
                 shared, replace(own, enabled=True) if own is not None else PlatformConfig(enabled=True),
                 platform)
+    candidate = (target_adapters or {}).get(platform)
+    host_delivery = getattr(candidate, "host_delivery", False) is True
+    if host_delivery:
+        from dataclasses import replace
+        from gateway.config import PlatformConfig
+        own = config.platforms.get(platform)
+        transport = DeliveryTransport(
+            candidate,
+            replace(own, enabled=True) if own is not None else PlatformConfig(enabled=True),
+            platform,
+        )
+    else:
+        # A native adapter supplied by the owning gateway is already an
+        # authenticated live transport.  A missing profile-local platform
+        # block means there are no connector settings to overlay; it must not
+        # turn the live adapter into a standalone, unconfigured sender.  An
+        # explicit disabled block remains authoritative and is rejected by
+        # the normal resolution gate below.
+        own = config.platforms.get(platform)
+        if transport is None and candidate is not None and own is None:
+            from gateway.config import PlatformConfig
+            transport = DeliveryTransport(candidate, PlatformConfig(enabled=True), platform)
     if transport is None:
         transport = resolve_delivery_transport(platform, config, target_adapters)
     if transport is not None:
@@ -1251,6 +1272,10 @@ def _resolve_target_transport(
         pconfig = config.platforms.get(platform)
         runtime_adapter = None
 
+    if (not host_delivery and not isinstance(adapters, _preflight.SharedRouteAdapters)
+            and not (transport is not None and transport.is_relay)
+            and (not pconfig or not pconfig.enabled)):
+        return None, f"platform '{platform_name}' not configured/enabled{_unloaded.moved_platform_hint(platform_name)}"
     if transport is not None and (transport.is_relay or pconfig is None):
         # Relay transport carries the RELAY adapter's config (enablement already checked): the
         # logical platform is deliberately NOT natively enabled. A live NATIVE adapter with no
@@ -1331,6 +1356,9 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         route_metadata["profile"] = media_metadata["profile"] = get_active_profile_name()
     # Name the run's session: a channel keeping a transcript per delivery (mobile push) links it, not a copy.
     route_metadata.update({"session_id": t.run_session_id} if t.run_session_id else {})
+    if job.get("execution_id"):
+        route_metadata["execution_id"] = job["execution_id"]
+        media_metadata["execution_id"] = job["execution_id"]
     return route_thread_id, route_metadata, media_metadata
 
 
@@ -1526,9 +1554,9 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
                 "Job '%s': in_channel seed did NOT land on %s:%s "
                 "— a plain reply will not see this brief",
                 job["id"], t.platform_name, t.chat_id)
-        # Companion THREAD seed: a reply in the brief's own thread keys to (chat, thread=<ts>),
-        # which the flat seed never touches. Seed it too so BOTH reply surfaces continue the job.
-        if delivered_message_id:
+        # Some surfaces also continue the brief in a separate thread keyed by the
+        # delivered message ID. In-channel Matrix DMs keep one copy in the flat transcript.
+        if delivered_message_id and not (t.platform_name == "matrix" and t.is_dm_target):
             _seed_cron_thread_session(
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
                 t.mirror_text,
@@ -1741,6 +1769,17 @@ def _prepare_target_delivery(
             "Job '%s': cron_continuable_surface=in_channel not supported on %s, using thread",
             job.get("id", "?"), platform_name)
         in_channel_surface = False
+    if (in_channel_surface and live_adapter_ready and platform_name == "matrix"
+            and origin_target and not origin_chat_type):
+        # Provisioned and older jobs can store just the room ID. Matrix uses
+        # the same ID shape for groups and DMs, and the inbound adapter's
+        # classification determines which session key the owner's reply uses.
+        chat_type = _live_chat_type(runtime_adapter, chat_id, loop, job["id"])
+        is_dm_target = chat_type == "dm"
+        inchannel_continuable = is_dm_target or (chat_type == "group" and bool(origin_user_id))
+        if not inchannel_continuable:
+            # The loose mirror lookup must not guess a participant's session.
+            mirror_this_target = False
     if in_channel_surface and inchannel_continuable and live_adapter_ready:
         # Force flat (D2): an inherited thread_id would never match the flat seed (None). Gated
         # on `inchannel_continuable` (SAME gate as the seed) AND `live_adapter_ready` (fallback
@@ -1841,9 +1880,12 @@ def _deliver_result(
             and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM) for target in targets)):
         from cron.delivery_queue import enqueue_worker_delivery, get_status
         _record_delivery_verification(job, [])
+        delivery_key = external_execution
+        if job.get("seed_key") == "first-learning" and job.get("_delivery_part") in {"progress-1", "progress-2", "progress-3"}:
+            delivery_key += "-" + job["_delivery_part"]
         error = enqueue_worker_delivery(
-            external_execution, job, content, for_failure=for_failure, target_count=len(targets))
-        delivery_status = get_status(external_execution)
+            delivery_key, job, content, for_failure=for_failure, target_count=len(targets))
+        delivery_status = get_status(delivery_key)
         if delivery_status and delivery_status["status"] == "suppressed":
             job["_notification_all_targets_suppressed"] = True
         from cron.jobs import get_job
@@ -1859,7 +1901,7 @@ def _deliver_result(
         user_cfg = _sched.load_config()
     wrap_response = _should_wrap_cron_response(job, user_cfg)
     # Mark live sends FINAL so the platform pushes them (Telegram "important" mode mutes otherwise).
-    notify_delivery = _cron_delivery_notify_enabled(user_cfg)
+    notify_delivery = _cron_delivery_notify_enabled(user_cfg, job)
     # Targets acked with NO evidence (bare SendResult(success=True) — Slack/Matrix/Mattermost);
     # persisted as ``last_delivery_unverified`` so `hermes cron list` shows it.
     unverified_targets: list = []
@@ -1933,6 +1975,10 @@ def _deliver_result(
             continue
         # Bot Chat owns admission; never concurrently resume a live owner's transcript.
         if target["platform"] == BOT_CHAT_PLATFORM:
+            from agent.atum_google_fence import holding_google
+            if holding_google():
+                _note_target_error(job, "bot-chat not used: this assistant holds Google data", delivery_errors)
+                continue
             bot_chat_error = _deliver_to_bot_chat(job, content, target["chat_id"], for_failure=for_failure)
             suppressed_targets += job.pop("_notification_all_targets_suppressed", False)
             receipt = None
@@ -1973,7 +2019,17 @@ def _deliver_result(
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
             t, cleaned_delivery_content, media_files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+        if delivered:
+            reached += 1
+        elif getattr(t.runtime_adapter, "host_delivery", False) is True:
+            if not target_errors:
+                target_errors.append(
+                    f"host delivery to {t.where} is unavailable"
+                    + ("" if t.live_adapter_ready else " (no running event loop)")
+                )
+            delivery_errors.extend(target_errors)
+        else:
+            reached += bool(_deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.

@@ -14,6 +14,7 @@ _LOGGER = "plugins.platforms.matrix.adapter"
 
 def _adapter():
     adapter = _make_adapter()
+    adapter.config.extra["durable_intake"] = False
     adapter._encryption = False
     adapter._handle_text_message = AsyncMock()
     adapter._is_allowed_matrix_room_event = AsyncMock(return_value=True)

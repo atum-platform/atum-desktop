@@ -350,7 +350,7 @@ class DirectWebExtractProvider(WebSearchProvider):
     # -- extract -----------------------------------------------------------
 
     async def extract(self, urls: List[str], **kwargs: Any) -> List[Dict[str, Any]]:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
 
         if is_interrupted():
             return [{"url": u, "error": "Interrupted", "title": "", "content": ""} for u in urls]
@@ -379,7 +379,7 @@ class DirectWebExtractProvider(WebSearchProvider):
             return {**failed, "error": f"Could not read the page: {type(exc).__name__}"}
 
     async def _fetch_and_clean(self, url: str) -> Dict[str, Any]:
-        from tools.url_safety import create_ssrf_safe_async_client
+        from utils.url_safety import create_ssrf_safe_async_client
 
         import httpx
 
@@ -428,7 +428,7 @@ class DirectWebExtractProvider(WebSearchProvider):
 
     async def _get(self, client: Any, url: str) -> Tuple[str, int, str, Optional[str], bytes, bool]:
         """GET with every hop checked: the website policy and the SSRF policy, redirects included."""
-        from tools.url_safety import async_is_safe_url
+        from utils.url_safety import async_is_safe_url
         from tools.website_policy import check_website_access
 
         current = url

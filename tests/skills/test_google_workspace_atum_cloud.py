@@ -20,7 +20,7 @@ from unittest.mock import patch
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPTS = REPO / "skills/productivity/google-workspace/scripts"
+SCRIPTS = REPO / "optional-skills/productivity/google-workspace/scripts"
 
 pytest.importorskip("google.oauth2.credentials", reason="the google extra is not installed")
 
@@ -220,12 +220,12 @@ def test_without_pysocks_the_same_client_ignores_the_proxy(home, monkeypatch):
 
 
 def _view(home: Path, name: str) -> dict:
-    from tools.credential_files import clear_credential_files
+    from terminal_backends.credential_files import clear_credential_files
     from tools.skills_tool import skill_view
 
     clear_credential_files()
     try:
-        with patch("tools.skills_tool.SKILLS_DIR", REPO / "skills"):
+        with patch("tools.skills_tool.SKILLS_DIR", REPO / "optional-skills"):
             return json.loads(skill_view(name))
     finally:
         clear_credential_files()
@@ -255,11 +255,15 @@ def test_google_workspace_reports_the_token_missing_when_google_is_not_connected
 
 
 def test_the_skill_index_offers_google_workspace_on_the_cloud_and_keeps_the_tool_skill_for_atum_google(home, monkeypatch):
+    import shutil
     from agent.prompt_builder import build_skills_system_prompt, clear_skills_system_prompt_cache
     from tools.skills_sync import add_bundled_skill
 
-    for name in ("google-workspace", "atum-email-calendar"):
-        assert add_bundled_skill(name, home=home)["action"] == "added"
+    shutil.copytree(
+        REPO / "optional-skills/productivity/google-workspace",
+        home / "skills/productivity/google-workspace",
+    )
+    assert add_bundled_skill("atum-email-calendar", home=home)["action"] == "added"
     clear_skills_system_prompt_cache(clear_snapshot=True)
     try:
         cloud = build_skills_system_prompt(available_tools={"terminal", "read_file"}, available_toolsets={"terminal", "file"})

@@ -3,6 +3,7 @@ tools/cronjob_tools.py)."""
 
 import contextlib
 import logging
+import re
 import urllib.parse
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
@@ -65,12 +66,19 @@ def _origin_from_env(
     from gateway.session_context import async_delivery_supported, get_session_env
     origin_platform = get_session_env("HERMES_SESSION_PLATFORM")
     origin_chat_id = get_session_env("HERMES_SESSION_CHAT_ID")
+    hosted_matrix = (
+        get_session_env("HERMES_SESSION_SOURCE").strip().lower() == "matrix"
+        and re.fullmatch(r"![^:\s]+:[^\s]+", str(origin_chat_id or "")) is not None
+        and origin_platform in (None, "", "matrix")
+    )
+    if hosted_matrix and not origin_platform:
+        origin_platform = "matrix"
     if not (origin_platform and origin_chat_id):
         return None
     # A non-push surface (api_server: request/response, ``send()`` is a stub) cannot receive a
     # fire-time report, so an origin stamp would make ``deliver=origin`` fail silently on every
     # fire (#69304). No origin => the home-channel fallback + creation-time notice apply.
-    if not async_delivery_supported():
+    if not hosted_matrix and not async_delivery_supported():
         return None
     thread_id = get_session_env("HERMES_SESSION_THREAD_ID") or None
     # Slack stamps every TOP-LEVEL message's own id as the session thread (a per-message
@@ -547,7 +555,9 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
         "paused_reason": job.get("paused_reason"),
     }
     for key in _FORMAT_JOB_OPTIONAL_KEYS:
-        if job.get(key):
+        if job.get(key) or (
+            key == "enabled_toolsets" and job.get(key) is not None
+        ):
             result[key] = True if key == "no_agent" else job[key]
     stored_refs = job.get("context_from") or []
     if isinstance(stored_refs, str):

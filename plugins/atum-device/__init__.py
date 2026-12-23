@@ -106,7 +106,7 @@ def device_schema(name: str, schema: dict[str, Any]) -> dict[str, Any]:
 
 def _tool_call_id() -> str:
     try:
-        from tools.approval_context import _approval_tool_call_id
+        from approval.context import _approval_tool_call_id
 
         return str(_approval_tool_call_id.get("") or "")[:128]
     except Exception:

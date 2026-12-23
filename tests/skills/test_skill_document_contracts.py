@@ -26,6 +26,8 @@ CLAUDE_CODE = "skills/autonomous-ai-agents/claude-code"
 
 
 def _document(skill):
+    if skill in {DARWINIAN} and not (REPO / skill / "SKILL.md").is_file():
+        pytest.skip("optional document intentionally excluded from the public client projection")
     return parse_frontmatter((REPO / skill / "SKILL.md").read_text(encoding="utf-8"))
 
 
@@ -125,6 +127,10 @@ def test_oss_forensics_raw_secrets_stay_out_of_working_files():
     assert "never the raw secret" in ioc_value
 
 
+@pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[2] / "optional-skills/research/darwinian-evolver/SKILL.md").exists(),
+    reason="input intentionally excluded from public client projection: optional-skills/research/darwinian-evolver/SKILL.md",
+)
 def test_optional_platform_declarations():
     darwinian, _ = _document(DARWINIAN)
     assert "windows" not in darwinian["platforms"]  # func_timeout relies on POSIX signals.

@@ -176,25 +176,50 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             delay = min(delay * 2, 2.0)
 
     async def remote():
-        async with connect_gateway() as client:
-            async def call(op, data):
-                return await client.rpc('cron.' + op, **data)
-            if pregate is not None and not attempted and booked is None:
-                # Negotiated on the connection that will receive the submission: an owner that does
-                # not affirm it reads forwarded output would run the gates again, so it gets none.
-                # A fresh nonce in a marker beside this journal; an owner that echoes it reads this journal.
-                marker, nonce = journal.with_suffix('.pregate'), uuid.uuid4().hex
-                marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text(nonce, encoding='utf-8')
+        # Attachment is not admission. A cold owner's control socket can time out
+        # after discovery, or our losing launch can exit while another caller boots
+        # the winner. Spending the occurrence here loses an hourly/daily fire even
+        # though no submit was sent. Retry only attachment, within the ordinary
+        # startup budget; never replay observe() after an ambiguous admission.
+        from contextlib import AsyncExitStack
+        from hermes_cli.gateway_client import GatewayUnavailableError
+        from hermes_cli.gateway_runtime import DEFAULT_ENSURE_TIMEOUT
+
+        clock = asyncio.get_running_loop()
+        deadline = clock.time() + DEFAULT_ENSURE_TIMEOUT
+        while True:
+            async with AsyncExitStack() as stack:
                 try:
-                    probe = await call('recover', params)
-                finally:
-                    marker.unlink(missing_ok=True)
-                if probe.get('status') == 'missing' and probe.get('consumes_prepared') == nonce:
-                    early = gate(await asyncio.to_thread(pregate))
-                    if early is not None:
-                        return tuple(early)
-            return await observe(call)
+                    async with asyncio.timeout_at(deadline):
+                        client = await stack.enter_async_context(connect_gateway())
+                except (TimeoutError, GatewayUnavailableError) as exc:
+                    if isinstance(exc, GatewayUnavailableError) and not (
+                            exc.state == 'starting' or exc.reason_code == 'runtime_exited'):
+                        raise
+                    if clock.time() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                        raise
+                    await asyncio.sleep(.1)
+                    continue
+
+                async def call(op, data):
+                    return await client.rpc('cron.' + op, **data)
+
+                if pregate is not None and not attempted and booked is None:
+                    # Negotiated on the connection that will receive the submission: an owner that does
+                    # not affirm it reads forwarded output would run the gates again, so it gets none.
+                    # A fresh nonce in a marker beside this journal; an owner that echoes it reads this journal.
+                    marker, nonce = journal.with_suffix('.pregate'), uuid.uuid4().hex
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    marker.write_text(nonce, encoding='utf-8')
+                    try:
+                        probe = await call('recover', params)
+                    finally:
+                        marker.unlink(missing_ok=True)
+                    if probe.get('status') == 'missing' and probe.get('consumes_prepared') == nonce:
+                        early = gate(await asyncio.to_thread(pregate))
+                        if early is not None:
+                            return tuple(early)
+                return await observe(call)
 
     try:
         if owner is not None:

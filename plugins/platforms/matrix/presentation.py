@@ -506,7 +506,7 @@ def adapter_class(base):
         async def scheduled_presentation_scope(self, job, cancel_event):
             from cron.execution_identity import current_cron_execution
             from cron.scheduler_delivery import _resolve_delivery_targets, _resolve_origin
-            from hermes_state_keys import cron_request_id
+            from persistence.authority.bindings import cron_request_id
 
             occurrence = current_cron_execution()
             box = getattr(self, '_presentation_box', None)

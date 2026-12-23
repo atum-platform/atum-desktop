@@ -96,7 +96,7 @@ def parse_blueprint(skill_md_text: str) -> Optional[BlueprintSpec]:
         no_agent=bool(blueprint.get("no_agent", False)),
         model=str(model).strip() if model else None,
         provider=str(provider).strip() if provider else None,
-        enabled_toolsets=[str(t) for t in toolsets] if toolsets else None,
+        enabled_toolsets=[str(t) for t in toolsets] if toolsets is not None else None,
         raw=blueprint,
     )
 

@@ -1848,6 +1848,10 @@ def _open_cron_session_db(job: dict):
     return None
 
 
+class _CronRunCancelled(RuntimeError):
+    """The watchdog observed this run's trusted cancellation signal."""
+
+
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
     worker_state: Optional[dict] = None,
@@ -1874,9 +1878,12 @@ def _run_agent_with_watchdog(
         if cancel_event is None or not cancel_event.is_set():
             return
         reason = cancel_reason(cancel_event)
-        if agent is not None and hasattr(agent, "interrupt"):
-            agent.interrupt(f"Cron run stopped: {reason}")
-        raise RuntimeError(f"Cron job '{job_name}' was stopped: {reason}")
+        if agent is not None:
+            from agent.interrupt_compat import request_hard_interrupt
+            request_hard_interrupt(
+                agent, f"Cron run stopped: {reason}", tool_reason="cron cancellation",
+            )
+        raise _CronRunCancelled(f"Cron job '{job_name}' was stopped: {reason}")
 
     def _heartbeat_run_claim_if_due():
         nonlocal _last_claim_heartbeat
@@ -2099,27 +2106,125 @@ def _run_doc_header(job: dict, title: str, job_id: str, prompt: str, *, prompt_s
 _RunResult = tuple[bool, str, str, Optional[str]]
 
 
+def _prepare_managed_script_gate(
+    job: dict, *, require_script_gate: bool, native_sweep_gate: Optional[str],
+) -> tuple[Optional[_RunResult], Optional[tuple[bool, str]], Optional[str]]:
+    """Validate a host-owned evidence gate before agent construction.
+
+    Returns ``(early_result, script_result, exact_prompt)``. The gate is never read from a
+    persisted job flag: callers opt into it for an already-claimed occurrence. A native sweep
+    supplies its trusted collector output directly and receives an exact, tool-free prompt.
+    """
+    if native_sweep_gate is not None:
+        require_script_gate = True
+    if not require_script_gate:
+        return None, None, None
+
+    reason = None
+    prerun_script: Optional[tuple[bool, str]] = None
+    managed_sweep_prompt = None
+    if native_sweep_gate is None and (job.get("no_agent") or not job.get("script")):
+        reason = "managed_script_gate_missing"
+    else:
+        try:
+            prerun_script = (
+                (True, native_sweep_gate)
+                if native_sweep_gate is not None
+                else _run_job_script_with_claim_heartbeat(job, job["script"])
+            )
+        except Exception:
+            reason = "managed_script_collection_exception"
+        if reason is None and prerun_script is not None:
+            ran_ok, script_output = prerun_script
+            if not ran_ok:
+                reason = "managed_script_collection_failed"
+            else:
+                try:
+                    lines = [line for line in script_output.splitlines() if line.strip()]
+                    gate = json.loads(lines[-1]) if lines else None
+                except (ValueError, TypeError, AttributeError):
+                    gate = None
+                if not isinstance(gate, dict) or type(gate.get("wakeAgent")) is not bool or (
+                    native_sweep_gate is not None
+                    and gate.get("profile") != "atum.sweep-pre-run/1"
+                ):
+                    reason = "managed_script_gate_invalid"
+                elif gate.get("profile") == "atum.sweep-pre-run/1" and "reason" in gate:
+                    detail = gate["reason"]
+                    if isinstance(detail, str) and re.fullmatch(
+                        r"[a-zA-Z0-9_.:/-]{1,200}", detail
+                    ):
+                        reason = f"managed_sweep_collection_failed:{detail}"
+                    else:
+                        reason = "managed_script_gate_invalid"
+                elif gate.get("profile") == "atum.sweep-pre-run/1" and gate["wakeAgent"] and (
+                    not isinstance(gate.get("prompt"), str) or not gate["prompt"].strip()
+                ):
+                    reason = "managed_script_gate_invalid"
+                elif gate["wakeAgent"] is False:
+                    logger.info("Job '%s': managed_script_gate_skip", job.get("id"))
+                    return (True, "", SILENT_MARKER, None), prerun_script, None
+                elif gate.get("profile") == "atum.sweep-pre-run/1":
+                    managed_sweep_prompt = gate["prompt"]
+
+    if reason is not None:
+        logger.error("Job '%s': %s", job.get("id"), reason)
+        return (False, "", "", reason), prerun_script, None
+    return None, prerun_script, managed_sweep_prompt
+
+
 def _prepare_job_prompt(
     job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
-    prepared: Optional[dict] = None,
+    prepared: Optional[dict] = None, *, require_script_gate: bool = False,
+    native_sweep_gate: Optional[str] = None,
 ) -> tuple[Optional[_RunResult], Optional[str]]:
     """Run every pre-agent gate and build the prompt. Returns ``(early_result, prompt)``: an early
     result short-circuits ``run_job`` (no_agent job, config refusal, empty payload, monitor gate,
     wake gate, injection block, empty prompt); otherwise ``prompt`` is set. ``prepared``: the gate
     output the firer forwarded (cron/scheduler_pregate.py), so the script and monitor source run once."""
+    from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config
+    try:
+        require_parseable_user_config()
+    except InvalidUserConfigError as exc:
+        logger.error("Job '%s': refusing to run — %s", job_id, exc)
+        return (False, f"# Cron Job: {job_name}\n\nError: {exc}\n", "", str(exc)), None
+
+    from hermes_cli.turn_admission import check_turn_admission
+
+    refusal = check_turn_admission(
+        platform="cron", job_id=job_id, user_message=job.get("prompt"), stage="cron_prepare",
+    )
+    if isinstance(refusal, dict):
+        return (False, "", refusal["final_response"], refusal["error"]), None
+
+    managed_early, managed_prerun_script, managed_sweep_prompt = _prepare_managed_script_gate(
+        job,
+        require_script_gate=require_script_gate,
+        native_sweep_gate=native_sweep_gate,
+    )
+    if managed_early is not None:
+        return managed_early, None
+
     # no_agent short-circuits BEFORE importing run_agent / opening the store.
     if job.get("no_agent"):
         return _run_no_agent_job(job, job_id, job_name, cancel_event), None
     from cron.scheduler_pregate import run_pre_agent_gates
     early, monitor_context, prerun_script = run_pre_agent_gates(
-        job, job_id, job_name, extra_prompt, cancel_event, prepared)
+        job, job_id, job_name, extra_prompt, cancel_event, prepared,
+        prerun_script=managed_prerun_script,
+        allow_empty_payload=managed_sweep_prompt is not None,
+    )
     if early is not None:
         return early, None
 
     try:
-        prompt = _build_job_prompt(
-            job, prerun_script=prerun_script, extra_prompt=extra_prompt,
-            runtime_data_prompt=monitor_context,
+        prompt = (
+            managed_sweep_prompt
+            if managed_sweep_prompt is not None
+            else _build_job_prompt(
+                job, prerun_script=prerun_script, extra_prompt=extra_prompt,
+                runtime_data_prompt=monitor_context,
+            )
         )
     except CronPromptInjectionBlocked as block_exc:
         # Injection scanner tripped: refuse this tick and tell the operator WHY.
@@ -2167,6 +2272,8 @@ class _CronRunScope:
         from gateway.session_context import set_session_vars, _VAR_MAP
         from tools.terminal_tool import record_session_cwd
 
+        self._learning = job.get("seed_key") == "first-learning"
+        self._memory_target_token = None
         self._var_map = _VAR_MAP
         # Resolve workdir BEFORE set_session_vars so it owns the _SESSION_CWD set/clear.
         self.workdir = _resolve_job_workdir(job, job_id)
@@ -2204,6 +2311,9 @@ class _CronRunScope:
         # Scope cron approval policy; exit() RESETS via token (pinning "" would suppress the legacy
         # os.environ fallback used by standalone entrypoints/tests).
         self._cron_session_token = self._cron_session_var.set("1")
+        if self._learning:
+            from tools.memory_tool import _user_target_only
+            self._memory_target_token = _user_target_only.set(True)
         # Mark NOT the kanban worker: a worker's cronjob(action="run") lands here with
         # HERMES_KANBAN_TASK in env, and an unrelated job could close the worker's task. Must be a
         # ContextVar, NOT an os.environ clear (env is shared with the worker heartbeat and
@@ -2217,6 +2327,9 @@ class _CronRunScope:
         from gateway.session_context import clear_session_vars
         from tools.terminal_tool import clear_session_cwd
 
+        if self._memory_target_token is not None:
+            from tools.memory_tool import _user_target_only
+            _user_target_only.reset(self._memory_target_token)
         clear_session_cwd(self.task_id)
         clear_session_vars(self._ctx_tokens)  # also clears _SESSION_CWD
         if self._cron_session_token is not None:
@@ -2263,7 +2376,10 @@ class _CronAgentSetup:
     fallback_notice: Optional[str] = None
 
 
-def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _CronAgentSetup:
+def _resolve_cron_agent_setup(
+    job: dict, job_id: str, job_name: str, jc, *, native_sweep: bool = False,
+    check_in: bool = False,
+) -> _CronAgentSetup:
     """Resolve model/runtime/reasoning/pool for the run, in the original gate order: exfil guard ->
     preflight (may block) -> runtime (+ fallback chain) -> credential pool -> MCP."""
     _cfg = jc.cfg
@@ -2294,6 +2410,13 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     # onto the global chain by a 5xx/429 either.
     setup.fallback_model = _job_fallback_chain(job, _cfg)
     setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
+    if native_sweep or check_in:
+        # A platform classifier or check-in is one exact, tool-free call. It cannot inherit
+        # prompt prefix material, a provider fallback, or MCP discovery from an ordinary job.
+        setup.prefill_messages = None
+        setup.max_iterations = 1
+        setup.fallback_model = None
+        return setup
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live
@@ -2305,7 +2428,26 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     return setup
 
 
-def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
+def _construct_cron_agent(
+    AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db,
+    persistence=None, native_sweep: bool = False, check_in: bool = False,
+):
+    from cron.check_ins import ANSWER_MAX_TOKENS
+
+    learning = job.get("seed_key") == "first-learning"
+    progress_count = 0
+
+    def progress(text, **kwargs):
+        nonlocal progress_count
+        if progress_count >= 3 or not isinstance(text, str) or not text.strip():
+            return
+        progress_count += 1
+        line = " ".join(text.split())[:180]
+        # Same execution and route; queue key is distinct from the final result.
+        error = _deliver_result(dict(job, _delivery_part=f"progress-{progress_count}"), line)
+        if error:
+            logger.warning("First-learning progress delivery failed: %s", error)
+
     runtime = setup.runtime
     pr = _cfg.get("provider_routing") or {}
     return AIAgent(
@@ -2318,27 +2460,29 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         request_overrides=runtime.get("request_overrides"),
         acp_command=runtime.get("command"),
         acp_args=runtime.get("args"),
-        max_iterations=setup.max_iterations,
+        max_iterations=1 if check_in else setup.max_iterations,
         reasoning_config=setup.reasoning_config,
-        prefill_messages=setup.prefill_messages,
-        fallback_model=setup.fallback_model,
+        prefill_messages=None if check_in else setup.prefill_messages,
+        fallback_model=None if check_in else setup.fallback_model,
         credential_pool=setup.credential_pool,
         providers_allowed=pr.get("only"),
         providers_ignored=pr.get("ignore"),
         providers_order=pr.get("order"),
         provider_sort=pr.get("sort"),
         openrouter_min_coding_score=(_cfg.get("openrouter") or {}).get("min_coding_score"),
-        enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
+        enabled_toolsets=[] if native_sweep or check_in else _resolve_cron_enabled_toolsets(job, _cfg),
         disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg),
         quiet_mode=True,
+        interim_assistant_callback=progress if learning else None,
         # Project context files only with a configured workdir; SOUL.md always.
-        skip_context_files=not bool(workdir),
+        skip_context_files=True if check_in else not bool(workdir),
         load_soul_identity=True,
-        skip_memory=False,
+        skip_memory=check_in,
         skip_background_review=True,  # Cron has no human-in-the-loop need for skill/memory review forks (~30K tok/event)
         platform="cron",
         session_id=session_id,
         session_db=session_db, persistence=persistence,
+        **({"max_tokens": ANSWER_MAX_TOKENS} if check_in else {}),
     )
 
 
@@ -2369,6 +2513,8 @@ class _FireAudit:
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
+    require_script_gate: bool = False, native_sweep_gate: Optional[str] = None,
+    native_claimed: bool = False,
 ) -> tuple[bool, str, str, Optional[str]]:
     """Execute a single cron job. Returns (success, full_output_doc, final_response, error).
     ``defer_agent_teardown``: if a list, the live agent is appended instead of torn down; the caller
@@ -2391,10 +2537,34 @@ def run_job(
         owner_execution = None
     from cron.scheduler_authority import job_executes_in_gateway
     from cron.scheduler_pregate import owner_prepared, pregate_and_submit
-    if job_executes_in_gateway(job) and owner_execution is None:  # gates first: a suppressed tick admits nothing
+    if job_executes_in_gateway(job) and owner_execution is None and not native_claimed:  # gates first: a suppressed tick admits nothing
         return pregate_and_submit(job, extra_prompt=extra_prompt, cancel_event=cancel_event, execution_id=execution_id)
     job_id = job["id"]
     job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
+
+    check_in = None
+    from cron import check_ins as _check_ins
+    if _check_ins.is_check_in_job(job):
+        check_in = _check_ins.prepare(job)
+        if check_in.skip:
+            return True, check_in.doc(job_name, job_id), SILENT_MARKER, None
+        assert check_in.gate is not None
+        job = {
+            **job,
+            "prompt": check_in.prompt,
+            "model": check_in.gate.model,
+            "provider": None,
+            "base_url": None,
+            "provider_snapshot": None,
+            "model_snapshot": None,
+            "script": None,
+            "skills": [],
+            "skill": None,
+            "context_from": None,
+            "enabled_toolsets": None,
+            "workdir": None,
+            "deliver": "matrix",
+        }
 
     _cron_session_id = (owner_execution[1] if owner_execution is not None else
                         f"cron_{job_id}_{_hermes_now().strftime('%Y%m%d_%H%M%S')}")
@@ -2405,10 +2575,16 @@ def run_job(
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
     try:
-        early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event,
-                                            owner_prepared(owner_execution, job, extra_prompt))
+        early, prompt = _prepare_job_prompt(
+            job, job_id, job_name, extra_prompt, cancel_event,
+            owner_prepared(owner_execution, job, extra_prompt),
+            require_script_gate=require_script_gate,
+            native_sweep_gate=native_sweep_gate,
+        )
         if early is not None:
             return early
+        if check_in is not None:
+            prompt = check_in.prompt
         prompt_text = prompt or ""
         from run_agent import AIAgent
 
@@ -2423,21 +2599,61 @@ def run_job(
         jc = _load_cron_job_config(job, job_id, job_name)
         _cfg = jc.cfg
         model = jc.model
-        setup = _resolve_cron_agent_setup(job, job_id, job_name, jc)
+        setup = _resolve_cron_agent_setup(
+            job,
+            job_id,
+            job_name,
+            jc,
+            **({"native_sweep": True} if native_sweep_gate is not None else {}),
+            **({"check_in": True} if check_in is not None else {}),
+        )
         if setup.blocked is not None:
             return setup.blocked
+        if check_in is not None:
+            setup.prefill_messages = None
+            setup.max_iterations = 1
+            setup.fallback_model = None
+            setup.fallback_notice = None
         model = setup.model
 
         # Open state.db only after every early-return gate has passed.
         _session_db = _open_cron_session_db(job)
-        agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
-                                      session_db=_session_db, persistence=_session_db)
+        agent = _construct_cron_agent(
+            AIAgent,
+            job,
+            _cfg,
+            setup,
+            workdir=scope.workdir,
+            session_id=_cron_session_id,
+            session_db=_session_db,
+            persistence=_session_db,
+            **({"native_sweep": True} if native_sweep_gate is not None else {}),
+            **({"check_in": True} if check_in is not None else {}),
+        )
+        if native_sweep_gate is not None and agent.tools:
+            logger.error("Job %s: native_sweep_tools_present", job_id)
+            return False, "", "", "native_sweep_tools_present"
+        if check_in is not None:
+            _check_ins.seal_agent(agent)
         _audit = _FireAudit(job, job_id, model)
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
+        if native_sweep_gate is not None and (
+            result.get("failed") is True
+            or (
+                result.get("completed") is False
+                and not is_max_iteration_handoff(result)
+            )
+        ):
+            logger.error("Job %s: native_sweep_model_failed", job_id)
+            return False, "", "", "native_sweep_model_failed"
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
+        if job.get("seed_key") == "first-learning":
+            final_response = " ".join(final_response.split())[:180]
+        if check_in is not None:
+            final_response = _check_ins.finish(check_in, final_response)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
@@ -2463,9 +2679,18 @@ def run_job(
             # Preparation exceptions historically propagate to the owner, rather than becoming
             # a scheduler result. The finally still owns the admission row's end attempt.
             raise
+        if owner_execution is not None and isinstance(e, _CronRunCancelled):
+            # In the canonical owner this signal is scoped to the exact admission.
+            job["_owner_interrupted"] = True
+            return False, "", "", "Scheduled execution interrupted"
+        if native_sweep_gate is not None:
+            logger.error("Job %s: native_sweep_execution_failed", job_id)
+            return False, "", "", "native_sweep_execution_failed"
         from storage_user_copy import error_type_name
         error_msg = f"{error_type_name(e)}: {e!s}"
         logger.exception("Job '%s' failed: %s", job_name, error_msg)
+        if check_in is not None:
+            _check_ins.settle(check_in.gate, "failed")
         # Bounded automatic re-runs (cron/unreachable_retry.py): flag failures proven
         # side-effect-free (model never reached, or session storage locked before any
         # tool ran) so bookkeeping can re-run instead of waiting a full period.
@@ -2611,6 +2836,8 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
 def run_one_job(
     job: dict, *, adapters=None, loop=None, verbose: bool = False,
     extra_prompt: Optional[str] = None, cancel_event: Optional[_CancelEventLike] = None,
+    deliver_failures: bool = True, require_script_gate: bool = False,
+    native_sweep_gate: Optional[str] = None, native_claimed: bool = False,
 ) -> bool:
     """Run ONE due job end-to-end: execute → save output → deliver → mark. Shared by the built-in
     ticker and external providers' ``fire_due``; does NOT decide due-ness or acquire the initial
@@ -2625,12 +2852,34 @@ def run_one_job(
             job["id"], source="direct", scheduled_instant=job.get("_scheduled_instant"))
         job["execution_id"] = execution["id"]
 
+    from cron.check_ins import is_check_in_job
+
+    check_in_job = is_check_in_job(job)
+    if check_in_job:
+        # The app gate is live only in this gateway process. Keep the sealed
+        # one-call path local and force its only allowed delivery destination.
+        job = dict(job, deliver="matrix")
+        deliver_failures = False
+        native_claimed = True
+
     execution_id = str(job["execution_id"])
     note_cron_execution(job)
     external_owner = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER") == execution_id
-    if not external_owner:
+    if not external_owner and not check_in_job:
         try:
-            handed_off = _launch_external_cron_worker(job)
+            managed_run_options = {}
+            if not deliver_failures:
+                managed_run_options["deliver_failures"] = False
+            if require_script_gate:
+                managed_run_options["require_script_gate"] = True
+            if native_sweep_gate is not None:
+                managed_run_options["native_sweep_gate"] = native_sweep_gate
+            if native_claimed:
+                managed_run_options["native_claimed"] = True
+            handed_off = _launch_external_cron_worker(
+                job,
+                **({"run_options": managed_run_options} if managed_run_options else {}),
+            )
         except Exception as handoff_error:
             # Arbitrary waiter errors must not claim dispatch failure or resend
             # a worker's notice. A recovered unknown execution is different:
@@ -2703,6 +2952,10 @@ def run_one_job(
                     extra_prompt=extra_prompt,
                     claim_lost=lost_ownership,
                     transport_cancel=cancel_event,
+                    deliver_failures=deliver_failures,
+                    require_script_gate=require_script_gate,
+                    native_sweep_gate=native_sweep_gate,
+                    native_claimed=native_claimed,
                     execution_token=execution_token))
     finally:
         with _running_lock:
@@ -2857,6 +3110,8 @@ class _RunDelivery:
     job: dict
     success: bool
     error: Optional[str]
+    deliver_failures: bool = True
+    native_claimed: bool = False
     delivery_attempted: bool = False
     delivery_error: Optional[str] = None
     should_deliver: bool = False
@@ -2896,11 +3151,15 @@ def _save_compose_deliver(
             "(tool subprocess was killed mid-flight)."
         )
 
-    (
-        deliver_content, d.blocked_config, _silent_alert, d.incident_acked, d.failure_incident_id,
-    ) = _compose_run_delivery(
-        job, success=d.success, error=d.error, final_response=final_response,
-        output_file=output_file, agent_declared=d.agent_declared)
+    if not d.success and (not d.deliver_failures or job.get("_owner_interrupted")):
+        deliver_content = ""
+        _silent_alert = False
+    else:
+        (
+            deliver_content, d.blocked_config, _silent_alert, d.incident_acked, d.failure_incident_id,
+        ) = _compose_run_delivery(
+            job, success=d.success, error=d.error, final_response=final_response,
+            output_file=output_file, agent_declared=d.agent_declared)
     # Whitespace-only == empty: skip delivery; the guard below marks it a soft failure.
     d.should_deliver = bool(deliver_content.strip()) and not _silent_alert
     if d.should_deliver and not d.success and (job.get("_model_unreachable") or job.get("_session_storage_busy")):
@@ -2930,7 +3189,7 @@ def _save_compose_deliver(
         return
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
     execution_id = job.get('execution_id')
-    if execution_id and not job.get('no_agent'):
+    if execution_id and not job.get('no_agent') and not d.native_claimed:
         from cron.delivery_queue import enqueue
         # Nothing to send: an origin-less job is ``not_configured``, never a queued "delivery".
         if d.unresolved_origin or _normalize_deliver_value(
@@ -3080,8 +3339,22 @@ def _run_one_job_body(
     job: dict, *, adapters=None, loop=None, verbose: bool = False,
     extra_prompt: Optional[str] = None, claim_lost: Optional[_CancelEventLike] = None,
     transport_cancel: Optional[_CancelEventLike] = None,
+    deliver_failures: bool = True, require_script_gate: bool = False,
+    native_sweep_gate: Optional[str] = None, native_claimed: bool = False,
     execution_token: Optional[object] = None,
 ) -> bool:
+    from agent.atum_wallet import held as wallet_held, set_funded
+    if job.get('deliver') != 'local' and wallet_held():
+        set_funded(False)  # Also pause visible jobs created since the first refusal.
+        if job.get('execution_id'):
+            finish_execution(job['execution_id'], success=False, error='wallet_hold')
+        from cron.jobs import release_held_fire
+        claim = job.get('fire_claim') or {}
+        if claim.get('by'):
+            release_held_fire(job['id'], expected_owner=claim['by'])
+        else:
+            clear_run_claim(job['id'])
+        return True  # Intentional skip; no delivery or run count.
     execution_id = job.get("execution_id")
     if not execution_id:
         execution_id = create_execution(
@@ -3154,6 +3427,12 @@ def _run_one_job_body(
             "defer_agent_teardown": _deferred_agents,
             "extra_prompt": extra_prompt,
             "execution_id": execution_id}
+        if require_script_gate:
+            _run_kwargs["require_script_gate"] = True
+        if native_sweep_gate is not None:
+            _run_kwargs["native_sweep_gate"] = native_sweep_gate
+        if native_claimed:
+            _run_kwargs["native_claimed"] = True
         if fence.cancel_event is not None:
             _run_kwargs["cancel_event"] = fence.cancel_event
         outcome = _run_job_unless_cancelled(
@@ -3171,7 +3450,14 @@ def _run_one_job_body(
 
         # Agent is still live through delivery; wrap ALL of save/compose/deliver in try/finally so a
         # raise anywhere still tears the deferred agent down.
-        d = _RunDelivery(job=job, success=success, error=error, agent_declared=agent_declared)
+        d = _RunDelivery(
+            job=job,
+            success=success,
+            error=error,
+            deliver_failures=deliver_failures,
+            native_claimed=native_claimed,
+            agent_declared=agent_declared,
+        )
         try:
             _save_compose_deliver(
                 d, fence, final_response, output, adapters=adapters, loop=loop, verbose=verbose,
@@ -3406,7 +3692,7 @@ def _wait_for_external_cron_worker(
                 pass
 
 
-def _launch_external_cron_worker(job: dict) -> bool:
+def _launch_external_cron_worker(job: dict, *, run_options: Optional[dict] = None) -> bool:
     """Launch *job* outside the managed gateway process when required.
 
     Returns ``False`` outside a managed systemd gateway (in-process path).  In
@@ -3486,6 +3772,7 @@ def _launch_external_cron_worker(job: dict) -> bool:
                     "job": job,
                     "profile_home": str(_get_hermes_home().resolve()),
                     "multiplex_active": multiplex_active,
+                    "run_options": run_options or {},
                 },
                 payload_file,
             )
@@ -3663,6 +3950,11 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
         job = payload["job"]
         profile_home = Path(payload["profile_home"]).resolve()
         execution_id = str(job["execution_id"])
+        run_options = payload.get("run_options") or {}
+        if not isinstance(run_options, dict) or not set(run_options).issubset({
+            "deliver_failures", "require_script_gate", "native_sweep_gate", "native_claimed",
+        }):
+            raise ValueError("invalid cron worker run options")
     except Exception:
         logger.exception("Cron external worker could not load payload %s", payload_path)
         return False
@@ -3745,7 +4037,9 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
             old_external_execution = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER")
             os.environ["_HERMES_CRON_EXTERNAL_WORKER"] = execution_id
             try:
-                completed = run_one_job(job, adapters=None, loop=None, verbose=False)
+                completed = run_one_job(
+                    job, adapters=None, loop=None, verbose=False, **run_options
+                )
                 # Successful return: the worker recorded its outcome. If it raises,
                 # retain fd 2's pathname until the waiter consumes the traceback.
                 with contextlib.suppress(OSError):
@@ -4097,6 +4391,18 @@ def _submit_with_guard(job: dict, pool: concurrent.futures.ThreadPoolExecutor, p
         _not_dispatched_shutdown()
         _clear_run_claim_best_effort()
         return None
+    check_in_gate = None
+    from cron.check_ins import ask_gate, is_check_in_job
+    if is_check_in_job(job):
+        with _running_lock:
+            if _inflight_key(job_id) in _running_registration_owners:
+                return None
+        check_in_gate = ask_gate(job)
+        if check_in_gate is None:
+            from cron.jobs import discard_unclaimed_slot
+            if discard_unclaimed_slot(job_id, job.get("_scheduled_instant")):
+                logger.info("Job '%s': check-in gate declined occurrence; keeping next poll", job_label)
+            return None
     registration_owner = object()
     if not try_register_running_job(job_id, owner=registration_owner):
         logger.info("Job '%s' already running — skipping", job_label)
@@ -4111,6 +4417,8 @@ def _submit_with_guard(job: dict, pool: concurrent.futures.ThreadPoolExecutor, p
         execution = create_execution(
             job_id, source="builtin", scheduled_instant=job.get("_scheduled_instant"))
         dispatched_job = dict(job, execution_id=execution["id"])
+        if check_in_gate is not None:
+            dispatched_job["_check_in_gate"] = check_in_gate
         note_cron_execution(dispatched_job)
         _ctx = contextvars.copy_context()
     except Exception as execution_err:

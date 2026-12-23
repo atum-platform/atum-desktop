@@ -79,6 +79,24 @@ class TestParseBlueprint:
         assert spec is not None
         assert spec.deliver == "origin"
 
+    def test_explicit_empty_toolsets_preserved(self):
+        # [] means "no tools"; collapsing it to None would fail open to platform defaults.
+        empty_skill = (
+            "---\nname: quiet\ndescription: d\nmetadata:\n  hermes:\n"
+            '    blueprint:\n      schedule: "every 30m"\n      enabled_toolsets: []\n---\n\nbody'
+        )
+        spec = parse_blueprint(empty_skill)
+        assert spec is not None
+        assert spec.enabled_toolsets == []
+
+        default_skill = (
+            "---\nname: default\ndescription: d\nmetadata:\n  hermes:\n"
+            '    blueprint:\n      schedule: "every 30m"\n---\n\nbody'
+        )
+        spec = parse_blueprint(default_skill)
+        assert spec is not None
+        assert spec.enabled_toolsets is None
+
 
 class TestBlueprintSpecForInstalled:
     def test_finds_and_parses_installed_blueprint(self, tmp_path):

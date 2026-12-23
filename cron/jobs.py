@@ -1564,11 +1564,16 @@ def _unlink_quiet(path: Optional[str]) -> None:
 
 def _stage_jobs_payload(jobs_file: Path, jobs: list[dict[str, Any]]) -> str:
     """Serialize the store payload to a fsynced temp file beside the resolved *jobs_file*; return its path."""
+    from gateway.sleep_wake import native_schedule_deadline
+    try:
+        publication = {"known": True, "next_cron_due": native_schedule_deadline(jobs)}
+    except (ValueError, KeyError, TypeError, OverflowError):
+        publication = {"known": False, "next_cron_due": None}
     fd, tmp_path = mkstemp_beside(jobs_file, suffix=".tmp", prefix=".jobs_")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(
-                {"jobs": jobs, "updated_at": _hermes_now().isoformat()},
+                {"jobs": jobs, "updated_at": _hermes_now().isoformat(), "sleep_wake": publication},
                 f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
@@ -2179,7 +2184,7 @@ def pause_job(job_id: str, reason: Optional[str] = None, *,
     })
 
 
-def resume_job(job_id: str) -> Optional[dict[str, Any]]:
+def resume_job(job_id: str, *, skip_missed: bool = False) -> Optional[dict[str, Any]]:
     """Resume a paused job. Accepts a job ID or name.
 
     A recurring job paused across one of its slots must not lose that slot silently: the stored
@@ -2187,16 +2192,22 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
     catch-up / ``cron.catch_up_missed`` policy in the due scan decides what happens to it — one
     fire or a logged skip, never a silent re-anchor past it (#113603). One-shots and future
     instants recompute from now as before.
+
+    With ``skip_missed=True`` (or when paused via ``pause_job(skip_missed=True)``), discard
+    elapsed recurring occurrences and compute the next slot from now using the native
+    schedule/profile timezone. Intervals start a fresh full interval; cron expressions keep
+    their local wall-clock schedule. Expired one-shots still require explicit rearming.
     """
     job = resolve_job_ref(job_id)
     if not job:
         return None
     stored_next = job.get("next_run_at")
     stored_dt = _parse_aware(stored_next) if stored_next else None
-    skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
+    transfer_skip = bool(job.get(SKIP_MISSED_ON_RESUME))
+    effective_skip_missed = bool(skip_missed or transfer_skip)
     if (
         job["schedule"].get("kind") in {"cron", "interval"}
-        and not skip_missed
+        and not effective_skip_missed
         and stored_dt is not None
         and _instant_at_or_before(stored_dt, _hermes_now())
     ):
@@ -2209,11 +2220,11 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
     next_dt = _parse_aware(next_run_at) if next_run_at else None
     if job["schedule"].get("kind") == "once" and (next_run_at is None or (
-            skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
+            effective_skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
         run_at = job["schedule"].get("run_at", "unknown")
         raise ValueError(
             f"Cannot resume: one-shot time {run_at} is in the past "
-            f"(grace window: {0 if skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
+            f"(grace window: {0 if effective_skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
     return update_job(job["id"], {
         "enabled": True,
         "state": "scheduled",
@@ -2221,7 +2232,7 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         "paused_reason": None,
         "next_run_at": next_run_at,
         **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
-           if skip_missed else {}),
+           if transfer_skip else {}),
     })
 
 
@@ -2577,6 +2588,28 @@ def mark_job_run(
     return _under_fire_fence(job_id, locked)
 
 
+def discard_unclaimed_slot(job_id: str, instant: str) -> bool:
+    """Consume a declined dispatch without recording an execution or touching another slot.
+
+    The tick already advanced the schedule. A polling gate's no-run answer settles that
+    occurrence; retaining pending_slot would restore it as a crashed dispatch forever.
+    """
+    from cron.occurrences import scheduled_instant
+
+    def apply(jobs, _i, job):
+        pending = job.get("pending_slot")
+        expected = scheduled_instant(instant)
+        if (expected is None or not isinstance(pending, dict)
+                or scheduled_instant(pending.get("scheduled_at")) != expected
+                or job.get("fire_claim")):
+            return False
+        job.pop("pending_slot", None)
+        save_jobs(jobs)
+        return True
+
+    return _with_job(job_id, apply, False)
+
+
 def claim_dispatch(job_id: str) -> bool:
     """Atomically claim a finite one-shot dispatch BEFORE execution: ``repeat.completed`` is bumped
     and persisted under the jobs lock so a tick dying mid-execution cannot lose the dispatch
@@ -2797,6 +2830,19 @@ def claim_job_for_fire(
             claimed["_unstarted_undo"] = undo
         return claimed
 
+    return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
+
+
+def release_held_fire(job_id: str, *, expected_owner: str) -> bool:
+    """Release a skipped wallet fire without counting a run or clearing a successor."""
+    def apply(jobs, _i, job):
+        claim = job.get('fire_claim')
+        if not isinstance(claim, dict) or claim.get('by') != expected_owner:
+            return False
+        job.pop('fire_claim', None)
+        job.pop('run_claim', None)
+        save_jobs(jobs)
+        return True
     return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
 
 

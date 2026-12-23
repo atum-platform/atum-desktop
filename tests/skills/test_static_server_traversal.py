@@ -82,7 +82,10 @@ def _shipped_proxy(tmp_path: Path) -> Path:
 
 def _skill_md_proxy(tmp_path: Path) -> Path:
     """Write out the proxy exactly as SKILL.md step 4 tells the agent to."""
-    text = (GITNEXUS / "SKILL.md").read_text(encoding="utf-8")
+    skill_md = GITNEXUS / "SKILL.md"
+    if not skill_md.is_file():
+        pytest.skip("optional skill intentionally excluded from public client projection: gitnexus-explorer/SKILL.md")
+    text = skill_md.read_text(encoding="utf-8")
     section = text.split("### 4. Create the Proxy Script", 1)[1]
     block = re.search(r"```javascript\n(.*?)```", section, re.DOTALL)
     assert block, "SKILL.md step 4 no longer has a javascript block"

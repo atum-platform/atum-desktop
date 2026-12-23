@@ -52,7 +52,7 @@ def _host(receipt):
 
 def test_host_delivery_needs_no_gateway_config(running_loop):
     adapter, calls = _host(json.dumps({"status": "delivered", "event_id": "$posted"}))
-    with patch("tools.send_message_tool._send_to_platform") as standalone:
+    with patch("gateway.outbound.send._send_to_platform") as standalone:
         error = _deliver_result(JOB, "Good morning", adapters={Platform.MATRIX: adapter}, loop=running_loop)
     assert error is None
     standalone.assert_not_called()
@@ -67,7 +67,7 @@ def test_host_delivery_needs_no_gateway_config(running_loop):
 
 def test_a_host_failure_is_the_delivery_error_with_no_standalone_send(running_loop):
     adapter, _ = _host(json.dumps({"status": "failed", "error": "the agent is not in this room"}))
-    with patch("tools.send_message_tool._send_to_platform") as standalone:
+    with patch("gateway.outbound.send._send_to_platform") as standalone:
         error = _deliver_result(JOB, "Good morning", adapters={Platform.MATRIX: adapter}, loop=running_loop)
     standalone.assert_not_called()
     assert "the agent is not in this room" in error
@@ -75,7 +75,7 @@ def test_a_host_failure_is_the_delivery_error_with_no_standalone_send(running_lo
 
 def test_an_absent_host_is_a_delivery_error(running_loop):
     adapter, _ = _host("")
-    with patch("tools.send_message_tool._send_to_platform") as standalone:
+    with patch("gateway.outbound.send._send_to_platform") as standalone:
         error = _deliver_result(JOB, "Good morning", adapters={Platform.MATRIX: adapter}, loop=running_loop)
     standalone.assert_not_called()
     assert "did not answer" in error
@@ -83,7 +83,7 @@ def test_an_absent_host_is_a_delivery_error(running_loop):
 
 def test_host_delivery_without_a_running_loop_never_falls_back():
     adapter, calls = _host(json.dumps({"status": "delivered"}))
-    with patch("tools.send_message_tool._send_to_platform") as standalone:
+    with patch("gateway.outbound.send._send_to_platform") as standalone:
         error = _deliver_result(JOB, "Good morning", adapters={Platform.MATRIX: adapter}, loop=None)
     standalone.assert_not_called()
     assert calls == []
@@ -246,12 +246,12 @@ def test_a_chat_without_a_deliverable_platform_is_not_an_origin():
 def test_a_matrix_room_is_never_a_yuanbao_target():
     """A hosted Matrix turn binds its room as the session chat without a platform;
     Yuanbao's tools take the session chat only in a Yuanbao session."""
+    yb = pytest.importorskip("tools.yuanbao_tools", reason="yuanbao_tools removed in Hermes v1.0.8")
     from gateway.session_context import clear_session_vars, set_session_vars
-    from tools.yuanbao_tools import send_sticker
 
     tokens = set_session_vars(source="matrix", chat_id="!alfred:atum.example")
     try:
-        result = json.loads(asyncio.run(send_sticker({"sticker": "278"})))
+        result = json.loads(asyncio.run(yb.send_sticker({"sticker": "278"})))
     finally:
         clear_session_vars(tokens)
     assert result["success"] is False
@@ -261,7 +261,7 @@ def test_a_matrix_room_is_never_a_yuanbao_target():
 def test_a_group_dm_never_takes_a_hosted_matrix_chat(monkeypatch):
     """Yuanbao's DM tool reads a group from the session chat only in a Yuanbao
     session, even when a host binds a chat that looks like one."""
-    import tools.yuanbao_tools as yb
+    yb = pytest.importorskip("tools.yuanbao_tools", reason="yuanbao_tools removed in Hermes v1.0.8")
     from gateway.session_context import clear_session_vars, set_session_vars
 
     sent = []
@@ -291,7 +291,7 @@ def test_an_assistant_holding_google_data_still_delivers_its_results(running_loo
 
     # Another platform is attempted instead of refused.
     telegram = dict(JOB, deliver="telegram:12345")
-    with patch("tools.send_message_tool._send_to_platform"):
+    with patch("gateway.outbound.send._send_to_platform"):
         error = _deliver_result(telegram, "Lan is waiting on the quote", adapters={}, loop=running_loop)
     assert "holds Google data" not in (error or "")
 

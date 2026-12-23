@@ -157,7 +157,7 @@ def _request_hermes_approval(tool_name: str, intended_effect: str, rule_key: str
     any other. Hermes owns the card, the timeout, and interrupt handling; the
     agent thread blocks here until the user answers.
     """
-    from tools.approval import request_tool_approval
+    from approval.gate import request_tool_approval
 
     return request_tool_approval(tool_name, intended_effect, rule_key=rule_key)
 

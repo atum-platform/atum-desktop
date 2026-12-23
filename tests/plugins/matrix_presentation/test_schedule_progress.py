@@ -23,8 +23,8 @@ async def test_running_occurrences_publish_independent_stop_targets(tmp_path, mo
     from gateway.session import SessionStore
     from gateway.session_authority import SessionAuthority
     from hermes_cli.plugins import PluginManager
-    from hermes_state_registry import acquire, release_or_close
-    from hermes_state_runtime import begin_runtime_epoch
+    from persistence.sqlite._registry import acquire, release_or_close
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     from mautrix.types import EventType
     from mautrix.types.event.state import JoinRule, JoinRulesStateEventContent
     from plugins.platforms.matrix.adapter import MatrixAdapter
@@ -175,7 +175,8 @@ async def test_only_matching_running_occurrences_open_presentation(tmp_path, mon
     from cron.executions import create_execution, finish_execution, mark_execution_running
     from gateway.config import Platform
     from gateway.session_cron import _run_identified
-    from hermes_state_keys import CRON_PRINCIPAL_ID, cron_request_id
+    from persistence.authority.bindings import cron_request_id
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     job = {'id': 'job', 'execution_id': 'fire'}

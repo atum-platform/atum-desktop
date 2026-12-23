@@ -698,18 +698,24 @@ def prepare_no_agent_delivery(job: dict, job_id: str) -> None:
         logger.debug("Job '%s': no_agent delivery dry run failed", job_id, exc_info=True)
 
 
-def _preflight_job_config(job: dict, cfg: dict) -> Optional[str]:
+def _preflight_job_config(job: dict, cfg: dict, check_model: bool = True) -> Optional[str]:
     """Pre-dispatch validation: return a reason (missing key, unconfigured delivery, unready skill)
     so the caller refuses BEFORE building agent machinery or burning an LLM call. Every check fails
     open — preflight blocks only on an affirmative misconfiguration verdict.
 
+    When ``check_model=False``, skip the provider-credential probe while still checking skills
+    and delivery targets.
+
     Same fail-before-spend spirit as the fail-loud-on-hidden-tools direction in #27948; alert dedup
     follows the alert-once pattern from the dead-pin auto-pause (#73506).
     """
-    for name, check in (
-        ("provider_key", lambda: _preflight_check_provider_key(job, cfg)),
+    checks = [
         ("skills", lambda: _preflight_check_skills(job)),
-        ("delivery", lambda: _preflight_check_delivery(job))):
+        ("delivery", lambda: _preflight_check_delivery(job)),
+    ]
+    if check_model:
+        checks.insert(0, ("provider_key", lambda: _preflight_check_provider_key(job, cfg)))
+    for name, check in checks:
         try:
             reason = check()
         except Exception:

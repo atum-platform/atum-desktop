@@ -192,7 +192,7 @@ def test_hermes_gate_uses_request_tool_approval_defaults(monkeypatch):
         seen.update({"tool": tool_name, "reason": reason, **kwargs})
         return {"approved": True, "message": None}
 
-    monkeypatch.setattr("tools.approval.request_tool_approval", request_tool_approval)
+    monkeypatch.setattr("approval.gate.request_tool_approval", request_tool_approval)
 
     assert MODULE._request_hermes_approval("computer_use", "Observe Safari", "atum:acct:computer.observe") == {
         "approved": True,
@@ -595,7 +595,7 @@ def test_end_to_end_through_the_real_hermes_gate_always_is_durable_and_revocable
     """No gate mock: the plugin's first call raises Hermes's own gateway
     approval card; answering "always" persists the stable key so the second
     call never asks, and revoking makes the third call ask again."""
-    from tools import approval
+    from approval import gate as approval
 
     home = tmp_path / "hermes"
     home.mkdir()

@@ -12,7 +12,10 @@ REFS = Path(__file__).resolve().parents[2] / "optional-skills/mlops/research/dsp
 
 
 def _calculate(doc):
-    text = (REFS / doc).read_text(encoding="utf-8")
+    path = REFS / doc
+    if not path.is_file():
+        pytest.skip(f"optional skill reference intentionally excluded from public client projection: {doc}")
+    text = path.read_text(encoding="utf-8")
     block = next(chunk for chunk in text.split("```python\n")[1:]
                  if "def calculate(" in chunk.split("\n```")[0]).split("\n```")[0]
     # Keep only the tool definitions: stdlib imports, module-level ``_CONSTANT``

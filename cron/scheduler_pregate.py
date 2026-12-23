@@ -30,6 +30,7 @@ from hermes_constants import get_hermes_home
 
 def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
                         prepared: Optional[dict] = None, staged: Optional[list] = None,
+                        *, prerun_script: Optional[tuple] = None, allow_empty_payload: bool = False,
                         ) -> tuple[Optional[tuple], Optional[str], Optional[tuple]]:
     """Every gate before the prompt is built, for an agent job: ``(early_result, monitor_context,
     prerun_script)``. With *prepared* (the firer's forwarded output, read by the owner that accepted
@@ -46,7 +47,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
         s.logger.error("Job '%s': refusing to run — %s", job_id, exc)
         return (False, f"# Cron Job: {job_name}\n\nError: {exc}\n", "", str(exc)), None, None
     # Legacy / hand-edited job with nothing to run: pause it instead of waking the LLM every fire.
-    if job_payload_is_empty(job):
+    if job_payload_is_empty(job) and not allow_empty_payload:
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
     script_path = job.get("script")
     to_commit = None
@@ -67,8 +68,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
             s.note_cron_skipped(job)
             return (True, "", s.SILENT_MARKER, None), None, None
-    prerun_script = None
-    if prepared is not None and prepared["prerun_script"] is not None:
+    if prerun_script is None and prepared is not None and prepared["prerun_script"] is not None:
         prerun_script = tuple(prepared["prerun_script"])
     # The script runs once; its result feeds _build_job_prompt. The session store opens only after
     # every early return here (#96290).

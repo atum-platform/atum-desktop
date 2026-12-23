@@ -27,7 +27,7 @@ def test_seeded_brief_reads_sources_history_and_delivers_once(tmp_path, monkeypa
     monkeypatch.setattr('hermes_cli.runtime_provider.resolve_runtime_provider', lambda **kw: {
         'api_key': 'fixture', 'provider': 'test-provider', 'base_url': None,
         'api_mode': None, 'command': None, 'args': None})
-    monkeypatch.setattr('tools.mcp_tool_discovery.discover_mcp_tools', list)
+    monkeypatch.setattr('tools.mcp.manager.discover_mcp_tools', list)
     db = SessionDB(tmp_path / 'history.db')
     db.create_session('previous', source='cli')
     db.append_message('previous', 'user', 'Remember the budget review')

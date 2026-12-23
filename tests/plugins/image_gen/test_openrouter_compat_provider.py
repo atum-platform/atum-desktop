@@ -847,6 +847,11 @@ class TestImageApiSurface:
         from plugins.image_gen.openrouter import _IMAGE_API_MODELS, _build_providers
 
         by_name = {p.name: p for p in _build_providers()}
+        # Exercise the offline curated fallback, not whichever live-catalog
+        # cache an earlier test populated.
+        for provider in by_name.values():
+            provider._image_api_models_cache = ([], float("inf"))
+            provider._live_models_cache = ([], float("inf"))
         # The tables' contract, not OpenRouter's live catalog: offline, list_models serves them.
         with patch("requests.get", side_effect=OSError("offline")):
             openrouter_ids = {m["id"] for m in by_name["openrouter"].list_models()}

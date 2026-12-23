@@ -249,13 +249,28 @@ class CronScheduler(ABC):
 
     def fire_claimed(
         self, claimed_job: dict, *, adapters: Any = None, loop: Any = None,
-        cancel_event: Any = None,
+        cancel_event: Any = None, deliver_failures: bool = True,
+        require_script_gate: bool = False, native_sweep_gate: str | None = None,
+        native_claimed: bool = False,
     ) -> bool:
         """Run an exact ``claim_fire`` snapshot; ``cancel_event`` lets the transport stop it
-        cooperatively (e.g. dashboard lifespan drain)."""
+        cooperatively (e.g. dashboard lifespan drain). The managed-execution options are
+        host-owned policy for an already-claimed occurrence; ordinary providers retain the
+        defaults."""
         from cron.scheduler import run_one_job
 
-        run_one_job(claimed_job, adapters=adapters, loop=loop, cancel_event=cancel_event)
+        options = {}
+        if not deliver_failures:
+            options["deliver_failures"] = False
+        if require_script_gate:
+            options["require_script_gate"] = True
+        if native_sweep_gate is not None:
+            options["native_sweep_gate"] = native_sweep_gate
+        if native_claimed:
+            options["native_claimed"] = True
+        run_one_job(
+            claimed_job, adapters=adapters, loop=loop, cancel_event=cancel_event, **options
+        )
         return True
 
     def reconcile(self) -> None:
@@ -549,8 +564,8 @@ class InProcessCronScheduler(CronScheduler):
 
     def start(
         self, stop_event, *, adapters=None, loop=None, interval=60, can_dispatch=None,
-        profile_homes=None, profile_adapters=None, default_profile=None, profile_gate=None,
-        profile_bot_platforms=None,
+        can_dispatch_job=None, profile_homes=None, profile_adapters=None, default_profile=None,
+        profile_gate=None, profile_bot_platforms=None,
     ):
         from cron.scheduler import CronTickYielded
         from cron.scheduler import tick as cron_tick
@@ -570,9 +585,9 @@ class InProcessCronScheduler(CronScheduler):
         if profile_homes is not None and (callable(profile_homes) or profile_homes):
             self._start_multiplex(
                 stop_event, profile_homes=profile_homes, adapters=adapters, loop=loop,
-                interval=interval, can_dispatch=can_dispatch, profile_adapters=profile_adapters,
-                default_profile=default_profile, profile_gate=profile_gate,
-                profile_bot_platforms=profile_bot_platforms,
+                interval=interval, can_dispatch=can_dispatch, can_dispatch_job=can_dispatch_job,
+                profile_adapters=profile_adapters, default_profile=default_profile,
+                profile_gate=profile_gate, profile_bot_platforms=profile_bot_platforms,
             )
             return
 
@@ -609,7 +624,7 @@ class InProcessCronScheduler(CronScheduler):
                     note_dispatching()
                     cron_tick(
                         verbose=False, adapters=adapters, loop=loop, sync=False,
-                        can_dispatch=can_dispatch,
+                        can_dispatch=can_dispatch, can_dispatch_job=can_dispatch_job,
                     )
                 ok = True
             except BaseException as e:
@@ -650,8 +665,8 @@ class InProcessCronScheduler(CronScheduler):
 
     def _start_multiplex(
         self, stop_event, *, profile_homes, adapters=None, loop=None, interval=60,
-        can_dispatch=None, profile_adapters=None, default_profile=None, profile_gate=None,
-        profile_bot_platforms=None,
+        can_dispatch=None, can_dispatch_job=None, profile_adapters=None, default_profile=None,
+        profile_gate=None, profile_bot_platforms=None,
     ):
         """Tick every profile's store, each scoped via ``_profile_cron_scope``. ``profile_gate(name,
         home)``, when given, is consulted every cycle; a rejected profile is neither ticked nor
@@ -688,6 +703,7 @@ class InProcessCronScheduler(CronScheduler):
                             cron_tick(
                                 verbose=False, adapters=tick_adapters_for(_pname), loop=loop,
                                 sync=False, can_dispatch=can_dispatch,
+                                can_dispatch_job=can_dispatch_job,
                             )
                     except CronTickYielded as e:
                         # Yield for THIS profile only; one fresh gateway must not stop others.
