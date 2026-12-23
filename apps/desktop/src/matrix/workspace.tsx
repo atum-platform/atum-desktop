@@ -127,6 +127,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     await acceptCompanyRoomInvitation(roomId, isCurrent)
     const stale = () => accountKeyRef.current !== accountKey || isCurrent?.() === false
 
+    if (stale()) {throw new Error('MATRIX_COMPANY_SELECTION_CHANGED')}
     await runMatrixCommand({ kind: 'select', roomId })
 
     if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
@@ -476,6 +477,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
         citationSenderName={citationSenderName}
         drafts={props.snapshot.drafts}
         fundingEnabled={Boolean(props.snapshot.companyFundingEnabled)}
+        identity={identity ?? undefined}
         notesSelf={props.snapshot.notesSelf}
         notesSelfAvatar={(
           <OwnAvatar

@@ -59,6 +59,7 @@ const EXECUTOR_ID = '77000000-0000-4000-8000-00000000a022'
 const MEMBER_PRINCIPAL = '77000000-0000-4000-8000-00000000a023'
 const INCARNATION = '77000000-0000-4000-8000-00000000a024'
 const SELF_USER = '@owner:s4.test'
+const IDENTITY = { userId: SELF_USER, deviceId: 'S4DEVICE' }
 const AGENT_USER = '@cos_acme:s4.test'
 const SELF_REF = 'RiUVmyo5zEPwmNwDTzUkOZ9pssoNpuFAbofjwAsJyS8'
 const INVITE_ID = '77000000-0000-4000-8000-00000000a031'
@@ -300,6 +301,7 @@ function renderWorkspace(
         convergenceAttempts={6}
         convergenceDelayMs={5}
         ensureDefaultChannels={false}
+        identity={IDENTITY}
         onOpenChannel={vi.fn(async () => {})}
         overviewFallback
         {...props}
@@ -308,7 +310,104 @@ function renderWorkspace(
   )
 }
 
+function singleCreateBridge(): MatrixCompanyBridge {
+  let created = false
+  return {
+    pending: noPending,
+    request: async input => {
+      if (input.action === 'list') { return { ok: true, value: directory11(created ? [companyA] : []) } }
+      if (input.action === 'create') { created = true; return { ok: true, value: snapshot11() } }
+      if (input.action === 'list-channels') { return { ok: true, value: channels11() } }
+      return { ok: false, error: 'invalid' }
+    }
+  }
+}
+
 describe('REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S4 · Create -> CoS DM Convergence', () => {
+  it.each([
+    onboardingView(),
+    onboardingView({ convergenceState: 'preparing', roomId: COS_ROOM_A }),
+    onboardingView({ convergenceState: 'room_ready_greeting_pending', roomId: '!other:s4.test' })
+  ])('requires S4 to confirm the locally verified room and stops after bounded polling ($convergenceState, $roomId)', async view => {
+    const get = vi.fn(async () => ({ ok: true as const, view }))
+    installAtumMatrixMocks({ companyOnboarding: { get, retry: vi.fn() } })
+    const onOpenChannel = vi.fn(async () => {})
+    renderWorkspace({
+      bridge: singleCreateBridge(), rooms: [verifiedCosRoom()], onOpenChannel,
+      convergenceAttempts: 2, convergenceDelayMs: 10
+    })
+    await submitCreateDialog()
+    await screen.findByRole('button', { name: 'Retry setup' })
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(onOpenChannel).not.toHaveBeenCalled()
+  })
+
+  it('revokes an in-flight open if the room ceases to satisfy the private binding', async () => {
+    const view = onboardingView({ convergenceState: 'room_ready_greeting_pending', roomId: COS_ROOM_A })
+    installAtumMatrixMocks({ companyOnboarding: { get: async () => ({ ok: true, view }), retry: vi.fn() } })
+    let finishOpen!: () => void
+    const opening = new Promise<void>(resolve => { finishOpen = resolve })
+    const onOpenChannel = vi.fn((_id: string, _current?: () => boolean) => opening)
+    const props = { bridge: singleCreateBridge(), onOpenChannel, convergenceAttempts: 1, convergenceDelayMs: 5 }
+    const rendered = renderWorkspace({ ...props, rooms: [verifiedCosRoom()] })
+    await submitCreateDialog()
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledTimes(1))
+    const current = onOpenChannel.mock.calls[0]![1]!
+    expect(current()).toBe(true)
+    rendered.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixCompanyWorkspace {...props} accountKey="account-a" rooms={[verifiedCosRoom({ encrypted: true })]} />
+      </I18nProvider>
+    )
+    expect(current()).toBe(false)
+    await act(async () => { finishOpen() })
+    await screen.findByRole('button', { name: 'Retry setup' })
+  })
+
+  it('clears the pending poll timer on unmount', async () => {
+    const get = vi.fn(async () => ({ ok: true as const, view: onboardingView() }))
+    installAtumMatrixMocks({ companyOnboarding: { get, retry: vi.fn() } })
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    onTestFinished(() => { timeout.mockRestore(); clear.mockRestore() })
+    const rendered = renderWorkspace({ bridge: singleCreateBridge(), convergenceDelayMs: 12_345 })
+    await submitCreateDialog()
+    await waitFor(() => expect(timeout).toHaveBeenCalledWith(expect.any(Function), 12_345))
+    const index = timeout.mock.calls.findIndex(call => call[1] === 12_345)
+    const timer = timeout.mock.results[index]!.value
+    rendered.unmount()
+    expect(clear).toHaveBeenCalledWith(timer)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['account', 'channel'] as const)('ignores a late onboarding reply after an external %s change', async change => {
+    let respond!: (result: CompanyOnboardingResult) => void
+    const get = vi.fn(() => new Promise<CompanyOnboardingResult>(resolve => { respond = resolve }))
+    installAtumMatrixMocks({ companyOnboarding: { get, retry: vi.fn() } })
+    const onOpenChannel = vi.fn(async () => {})
+    const props = {
+      bridge: singleCreateBridge(), onOpenChannel, convergenceAttempts: 6, convergenceDelayMs: 5,
+      rooms: [verifiedCosRoom(), {
+        id: DEFAULT_ROOM_A, membership: 'join', name: 'general',
+        companyChannel: { companyId: COMPANY_A_ID, channelId: CHANNEL_A_ID }
+      } as MatrixRoom]
+    }
+    const rendered = renderWorkspace(props)
+    await submitCreateDialog()
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+    rendered.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixCompanyWorkspace {...props} accountKey={change === 'account' ? 'account-b' : 'account-a'}
+          activeRoomId={change === 'channel' ? DEFAULT_ROOM_A : undefined} />
+      </I18nProvider>
+    )
+    await act(async () => {
+      respond({ ok: true, view: onboardingView({ convergenceState: 'ready', roomId: COS_ROOM_A }) })
+    })
+    expect(document.querySelector('[data-matrix-company-create-cos-pane]')).toBeNull()
+    expect(onOpenChannel).not.toHaveBeenCalledWith(COS_ROOM_A, expect.any(Function))
+  })
+
   it('converges create into the verified CoS DM, gating channelContent/send until verified ready', async () => {
     const requests: MatrixCompanyRequest[] = []
     let pollCount = 0
@@ -496,7 +595,7 @@ describe('REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S4 · Create -> CoS DM Convergence'
     fireEvent.click(retryButton)
 
     await waitFor(() => expect(onboardingBridge.retry).toHaveBeenCalledTimes(1))
-    expect(onboardingBridge.retry).toHaveBeenCalledWith(COMPANY_A_ID, { requestId: expect.any(String) })
+    expect(onboardingBridge.retry).toHaveBeenCalledWith(COMPANY_A_ID, { requestId: expect.any(String) }, IDENTITY)
     await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith(COS_ROOM_A, expect.any(Function)))
 
     // CRITICAL: create must NEVER be called a second time!
@@ -552,7 +651,7 @@ describe('REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S4 · Create -> CoS DM Convergence'
     fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Skip' }))
 
-    await waitFor(() => expect(onboardingBridge.get).toHaveBeenCalledWith(COMPANY_A_ID))
+    await waitFor(() => expect(onboardingBridge.get).toHaveBeenCalledWith(COMPANY_A_ID, IDENTITY))
     expect(document.querySelector('[data-matrix-company-create-cos-pane]')).toBeTruthy()
 
     // Switch back to Company B before Company A's onboarding resolves!
@@ -618,7 +717,7 @@ describe('REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S4 · Create -> CoS DM Convergence'
     renderWorkspace({ bridge, onOpenChannel, rooms: [verifiedCosRoom()] }, 'en')
 
     await submitCreateDialog('en')
-    await waitFor(() => expect(onboardingBridge.get).toHaveBeenCalledWith(COMPANY_A_ID))
+    await waitFor(() => expect(onboardingBridge.get).toHaveBeenCalledWith(COMPANY_A_ID, IDENTITY))
     expect(document.querySelector('[data-matrix-company-create-cos-pane]')).toBeTruthy()
 
     // User explicitly clicks #general in the sidebar before onboarding completes!
@@ -639,6 +738,7 @@ describe('REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S4 · Create -> CoS DM Convergence'
     { label: '403 rollout_held', response: { ok: false, error: 'rollout_held', status: 403 } },
     { label: '403 capability_off', response: { ok: false, error: 'capability_off', status: 403 } },
     { label: '426 update_required', response: { ok: false, error: 'update_required', status: 426 } },
+    { label: '200 suppressed', response: { ok: true, view: onboardingView({ convergenceState: 'suppressed' }) } },
     {
       label: '200 held_legacy App Review view',
       response: {
