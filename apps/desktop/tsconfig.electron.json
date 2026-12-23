@@ -127,6 +127,7 @@
     "shared/matrix-company-private-cos-room.ts",
     "shared/matrix-company-people-roles.ts",
     "shared/matrix-company-base-mac.ts",
+    "shared/matrix-company-onboarding.ts",
     "shared/matrix-company-bot-profile.ts",
     "shared/matrix-company-bot-presets.ts",
     "shared/matrix-company-bot-copy.ts",

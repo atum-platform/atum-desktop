@@ -443,6 +443,10 @@ import {
   sendCompanyFile
 } from './company-file-controller'
 import { readCompanyFileV2, sendCompanyFileV2 } from './company-file-controller-v2'
+import {
+  handleCompanyOnboardingGet,
+  handleCompanyOnboardingRetry
+} from './company-onboarding'
 import { MatrixCompanyPrivateCosNotificationAuthority } from './company-private-cos-notification-authority'
 import {
   admitSavedMessageRows,
@@ -16883,6 +16887,22 @@ async function start() {
               expectedIdentity,
               companyBaseMacLocalProvider()
             )
+        })
+      }
+
+      if (request?.kind === 'companyOnboardingGet') {
+        return handleCompanyOnboardingGet(request, {
+          ...companyContext(),
+          get: (companyId, expectedIdentity) =>
+            account.companyOnboardingGet(companyId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'companyOnboardingRetry') {
+        return handleCompanyOnboardingRetry(request, {
+          ...companyContext(),
+          retry: (input, expectedIdentity) =>
+            account.companyOnboardingRetry(input, AbortSignal.timeout(15_000), expectedIdentity)
         })
       }
 

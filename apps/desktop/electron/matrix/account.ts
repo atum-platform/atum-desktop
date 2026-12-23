@@ -94,6 +94,12 @@ import {
 } from '../../shared/matrix-company-bot-profile'
 import { parseMatrixCompanyFundingRequest } from '../../shared/matrix-company-funding'
 import {
+  type CompanyOnboardingResult,
+  type CompanyOnboardingRetryInput,
+  isValidCompanyOnboardingUuid,
+  parseCompanyOnboardingRetryInput
+} from '../../shared/matrix-company-onboarding'
+import {
   isValidCompanyPeopleRolesCompanyId,
   type MatrixCompanyMemberDescriptionPatchResult,
   type MatrixCompanyMemberDescriptionUpdateInput,
@@ -214,6 +220,7 @@ import {
   requestMatrixCompanyFileV2
 } from './company-files-v2'
 import { requestMatrixCompanyFunding } from './company-funding'
+import { getCompanyOnboardingStatus, retryCompanyOnboarding } from './company-onboarding'
 import {
   requestCompanyMemberDescriptionPatch,
   requestCompanyPeopleRoles
@@ -5132,6 +5139,35 @@ export class MatrixAccount {
 
     return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
       clearCompanyBaseMac(resource, grant, parsed, { signal, localProvider }))
+  }
+
+  /** Reuse account/device/session fences for `atum.company-s4-onboarding/1`. Only GET retries on 401. */
+  async companyOnboardingGet(
+    companyId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<CompanyOnboardingResult> {
+    if (!isValidCompanyOnboardingUuid(companyId)) {
+      return { ok: false, error: 'invalid' }
+    }
+
+    return this.companyBaseMacRequest(signal, expectedIdentity, true, (resource, grant) =>
+      getCompanyOnboardingStatus(resource, grant, companyId, { signal }))
+  }
+
+  async companyOnboardingRetry(
+    input: CompanyOnboardingRetryInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<CompanyOnboardingResult> {
+    const parsed = parseCompanyOnboardingRetryInput(input)
+
+    if (!parsed) {
+      return { ok: false, error: 'invalid' }
+    }
+
+    return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
+      retryCompanyOnboarding(resource, grant, parsed, { signal }))
   }
 
   private companyFileJournalKey(): string {

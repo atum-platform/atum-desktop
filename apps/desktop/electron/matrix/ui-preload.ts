@@ -711,6 +711,21 @@ const bridge: MatrixUiBridge = {
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
   },
+  companyOnboarding: {
+    get: (companyId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'companyOnboardingGet',
+        companyId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    retry: (companyId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'companyOnboardingRetry',
+        companyId,
+        requestId: input && typeof input === 'object' ? input.requestId : undefined,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   googleConnections: {
     status: context => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'status', ...(context ? { context } : {}) }),
     connect: (grant, context) =>
