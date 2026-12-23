@@ -430,6 +430,7 @@ import {
   handleCompanyBaseMacGet,
   handleCompanyBaseMacSet
 } from './company-base-mac'
+import { createCompanyBaseMacWorkClient } from './company-base-mac-work-client'
 import { openMatrixCompanyBoardAttachment } from './company-board-attachment'
 import { handleTeamSpaceBoardWaveA } from './company-board-wave-a'
 import { readCompanyBotPresetPhoto } from './company-bot-presets'
@@ -16823,6 +16824,10 @@ async function start() {
         })
       }
 
+      const companyBaseMacWorkClient = createCompanyBaseMacWorkClient({
+        target: () => work?.localControlTarget() ?? null
+      })
+
       const companyBaseMacLocalProvider = (): CompanyBaseMacLocalProvider => ({
         deviceIdentity: () => {
           const enrollment = deviceIdentity?.enrollment()
@@ -16838,8 +16843,10 @@ async function start() {
           }
         },
         deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
-        // Isolated Company Base Mac Work runtime attaches here in the Work slice (strictly separate from 0592/0646).
-        resolveEnvironment: async () => null,
+        resolveEnvironment: (companyId, signal) =>
+          companyBaseMacWorkClient.resolveEnvironment(companyId, signal),
+        notifyRevoked: (input, signal) =>
+          companyBaseMacWorkClient.revokeEnvironment(input, signal),
         ownerMacDisplayName: async deviceServiceId => {
           try {
             const macs = await executionDeviceNames.read()

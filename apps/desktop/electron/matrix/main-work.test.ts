@@ -2909,5 +2909,86 @@ describe('createMatrixWork', () => {
         await work.quit().catch(() => undefined)
       }
     })
+
+    it('exposes localControlTarget only while the active account Work sidecar and connector token are live', async () => {
+      let currentGeneration = 1
+      let closing = false
+      const { work, deps } = build({
+        scope: () => ({ accountKey: 'a'.repeat(64), generation: currentGeneration }),
+        closing: () => closing
+      }, true)
+
+      const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+      const paths = workSessionPaths({ root: accountRoot })
+      let liveIncarnation: WorkIncarnation | undefined
+      let capturedConnectorToken: string | undefined
+
+      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const options = (this as {
+          options: {
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            ready?(): void
+          }
+        }).options
+
+        await options.prepare?.(new AbortController().signal)
+        capturedConnectorToken = options.gatewayEnvironment().ATUM_WORK_CONNECTOR_TOKEN
+        liveIncarnation = {
+          id: 'local-control-target-test',
+          accountKey: 'a'.repeat(64),
+          generation: 1,
+          origin: 'http://127.0.0.1:34321',
+          home: paths.home,
+          pid: 521,
+          exited: new Promise(() => {}),
+          takePairingUrl: () => undefined
+        }
+        options.ready?.()
+
+        return liveIncarnation
+      })
+      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+      vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+      vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
+
+      try {
+        expect(work.localControlTarget()).toBeNull()
+
+        await work.activate()
+        await vi.waitFor(() => {
+          expect(work.localControlTarget()).not.toBeNull()
+        })
+
+        expect(capturedConnectorToken).toMatch(/^[A-Za-z0-9_-]{43}$/u)
+        expect(work.localControlTarget()).toEqual({
+          origin: 'http://127.0.0.1:34321',
+          token: capturedConnectorToken
+        })
+
+        // Generation fence rejects stale incarnation
+        currentGeneration = 2
+        expect(work.localControlTarget()).toBeNull()
+        currentGeneration = 1
+        expect(work.localControlTarget()).toEqual({
+          origin: 'http://127.0.0.1:34321',
+          token: capturedConnectorToken
+        })
+
+        // Closing fence drops target immediately
+        closing = true
+        expect(work.localControlTarget()).toBeNull()
+        closing = false
+
+        // Sign-out / retire clears target permanently
+        work.beginSignOut()
+        expect(work.localControlTarget()).toBeNull()
+        await work.retire()
+        expect(work.localControlTarget()).toBeNull()
+      } finally {
+        await work.quit().catch(() => undefined)
+      }
+    })
   })
 })

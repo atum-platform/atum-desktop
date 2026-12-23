@@ -71,7 +71,13 @@ export interface CompanyBaseMacLocalEnvironment {
   readonly environmentKeyPem: string
   readonly endpoint: string
   /** Ed25519 signature (unpadded 64-byte base64url) over the raw 32-byte SHA-256 digest of proof bytes. */
-  countersign(digestSha256: Uint8Array): Promise<string>
+  countersign(digestSha256: Uint8Array, signal?: AbortSignal): Promise<string>
+}
+
+export interface CompanyBaseMacLocalRevokeInput {
+  readonly companyId: string
+  readonly newEpoch: number
+  readonly reason?: string
 }
 
 /**
@@ -83,6 +89,8 @@ export interface CompanyBaseMacLocalProvider {
   deviceSigner(): DeviceSigner | null
   /** Read-only lookup of the attached company runtime. Status and clear must never provision or sign. */
   resolveEnvironment(companyId: string, signal: AbortSignal): Promise<CompanyBaseMacLocalEnvironment | null>
+  /** Best-effort local epoch revocation triggered after server clear. Never blocks authorized clear. */
+  notifyRevoked?(input: CompanyBaseMacLocalRevokeInput, signal: AbortSignal): Promise<boolean>
   ownerMacDisplayName?(deviceServiceId: string): Promise<string | null>
 }
 
@@ -816,6 +824,23 @@ export async function clearCompanyBaseMac(
 
     if (!decoded) {
       return { ok: false, error: 'unavailable' }
+    }
+
+    const revokeEpoch = Math.max(decoded.revocation?.newEpoch ?? 0, decoded.status.epoch)
+
+    if (revokeEpoch >= 1 && options.localProvider?.notifyRevoked && !options.signal.aborted) {
+      try {
+        await options.localProvider.notifyRevoked(
+          {
+            companyId: parsedInput.companyId,
+            newEpoch: revokeEpoch,
+            ...(decoded.status.clearReason ? { reason: decoded.status.clearReason } : {})
+          },
+          options.signal
+        )
+      } catch {
+        // Best-effort: authorized clear must always succeed even when local Work is offline.
+      }
     }
 
     const actorRole: CompanyBaseMacActorRole =

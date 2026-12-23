@@ -509,6 +509,32 @@ describe('company-base-mac/1 HTTP controller (GET, POST, DELETE, refusal mapping
     )
     expect(fetcher.mock.calls[1]![1]?.body).toBe(JSON.stringify({ expectedEpoch: 1 }))
     expect((fetcher.mock.calls[1]![1]?.headers as Record<string, string>)['Content-Type']).toBe('application/json')
+
+    // Best-effort notifyRevoked failure never blocks an authorized clear
+    const notifyRevoked = vi.fn(async () => {
+      throw new Error('work_offline')
+    })
+    const resWithOfflineRevoke = await clearCompanyBaseMac(
+      RESOURCE,
+      GRANT,
+      { companyId: COMPANY_ID, expectedEpoch: 1 },
+      {
+        signal: AbortSignal.timeout(5_000),
+        fetcher,
+        localProvider: {
+          deviceIdentity: () => null,
+          deviceSigner: () => null,
+          resolveEnvironment: async () => null,
+          notifyRevoked
+        }
+      }
+    )
+
+    expect(resWithOfflineRevoke).toMatchObject({ ok: true, alreadyCleared: false })
+    expect(notifyRevoked).toHaveBeenCalledWith(
+      { companyId: COMPANY_ID, newEpoch: 2, reason: 'manual_clear' },
+      expect.any(AbortSignal)
+    )
   })
 
   it('maps every refusal status code (400/401/403/404/409/426/429/503) gracefully without throwing', async () => {

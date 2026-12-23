@@ -284,12 +284,19 @@ export interface MatrixWorkDeps {
   log(line: string): void
 }
 
+export interface WorkLocalControlTarget {
+  readonly origin: string
+  readonly token: string
+}
+
 export interface MatrixWork {
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
   hasRuntime(): boolean
   attached(): boolean
   /** Whether Work is currently enabled on this Mac for the signed-in account. */
   enabled(): boolean
+  /** Loopback origin + connector bearer token for the active account's running Work sidecar, or null. */
+  localControlTarget(): WorkLocalControlTarget | null
   /** The live Work view's last reported attention counts, or null while Work is not running. */
   attention(): WorkAttentionSnapshot | null
   /** Notify an already-mounted Work guest to reread the owner-level Work pet. */
@@ -2774,6 +2781,27 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     allowGuestAttach: guestHost.allowAttach,
     hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
     enabled: () => host.enabled(),
+    localControlTarget: () => {
+      if (deps.closing() || workStopping || retiringSignOut || signOutFence || !host.enabled()) {
+        return null
+      }
+
+      const active = account()
+      const running = host.current()
+      const token = activeConnectorToken
+
+      if (
+        !active ||
+        !running ||
+        !token ||
+        running.accountKey !== active.key ||
+        running.generation !== active.generation
+      ) {
+        return null
+      }
+
+      return { origin: running.origin, token }
+    },
     attention: () => host.attention(),
     notifyPetChanged: () => host.notifyPetChanged(),
     attached: () => {
