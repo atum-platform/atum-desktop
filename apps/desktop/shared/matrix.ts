@@ -70,6 +70,7 @@ import type { MatrixCompanyBaseMacBridge } from './matrix-company-base-mac'
 import type { MatrixCompanyBotProfileBridge } from './matrix-company-bot-profile'
 import type { MatrixCompanyChannelRoomCommand } from './matrix-company-channel-room'
 import type { MatrixCompanyFileSdkCommand } from './matrix-company-files'
+import type { MatrixCompanyOnboardingBridge } from './matrix-company-onboarding'
 import type { MatrixCompanyPeopleRolesBridge } from './matrix-company-people-roles'
 import type { MatrixCompanyPresentation, MatrixCompanyProgressMarker } from './matrix-company-presentation'
 import type { MatrixCompanyPrivateCosRoomCommand } from './matrix-company-private-cos-room'
@@ -2464,6 +2465,8 @@ export interface MatrixUiBridge {
   companyBotProfile?: MatrixCompanyBotProfileBridge
   /** REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S3: Company Base Mac (`atum.company-base-mac/1`). */
   companyBaseMac?: MatrixCompanyBaseMacBridge
+  /** REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S4: Post-create Owner CoS DM onboarding (`atum.company-s4-onboarding/1`). */
+  companyOnboarding?: MatrixCompanyOnboardingBridge
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
   /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): per-chat memory pause control and §9.2 send authority. */

@@ -25,7 +25,7 @@ import {
 } from '@/lib/icons'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
-import type { MatrixCompanyThread, MatrixRoom } from '../../shared/matrix'
+import type { MatrixCompanyThread, MatrixIdentity, MatrixRoom } from '../../shared/matrix'
 import type {
   MatrixCompanyBridge,
   MatrixCompanyChannelItem,
@@ -45,6 +45,12 @@ import type {
 import type { MatrixCompanyActivityItem, MatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
+import {
+  type CompanyOnboardingErrorCode,
+  type CompanyOnboardingStatusView,
+  isCompanyOnboardingFallbackError,
+  isCompanyOnboardingFallbackView
+} from '../../shared/matrix-company-onboarding'
 import {
   isCompanyPrivateCosClaim,
   MATRIX_COMPANY_PRIVATE_COS_ROOM_TYPE,
@@ -125,6 +131,7 @@ import { CompanyBaseMacSection } from './team-space/company-base-mac-section'
 import { openCompanyBotProfile } from './team-space/company-bot-profile-sheet'
 import { CompanyBotSettings } from './team-space/company-bot-settings'
 import { useCompanyBotName } from './team-space/company-bot-store'
+import { CompanyCreateCosPane, type CompanyCreateCosPhase } from './team-space/company-create-cos-pane'
 import { CompanyCreateDialog, type CompanyCreationSetup } from './team-space/company-create-dialog'
 import { CompanyMenu } from './team-space/company-menu'
 import { CompanySearch } from './team-space/company-search'
@@ -231,6 +238,7 @@ import { runMatrixCommand } from './text-document-actions'
 export interface MatrixCompanyWorkspaceProps {
   bridge: MatrixCompanyBridge
   accountKey: string
+  identity?: MatrixIdentity
   fundingEnabled?: boolean
   projectSourcesEnabled?: boolean
   projectReaderEnabled?: boolean
@@ -286,9 +294,29 @@ type ProjectSourcesCache = { accountKey: string; companyId: string; projectId: s
 type ProjectReaderCache = { accountKey: string; companyId: string; projectId: string; value: MatrixCompanyProjectReaderStatus }
 type Mutation = MatrixCompanyMutation
 
+interface CreateCosConvergenceState {
+  readonly accountKey: string
+  readonly companyId: string
+  readonly defaultChannelId: string | null
+  readonly phase: CompanyCreateCosPhase
+  readonly agentDisplayName?: string
+  readonly retrying: boolean
+  readonly errorCode?: CompanyOnboardingErrorCode | 'room_not_ready'
+  readonly retryRequestId?: string
+}
+
 const CHANNEL_OPEN_ATTEMPTS = 4
 const requestId = () => globalThis.crypto.randomUUID()
-const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+const wait = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  if (signal?.aborted) { resolve(); return }
+  const finish = () => {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', finish)
+    resolve()
+  }
+  const timer = setTimeout(finish, ms)
+  signal?.addEventListener('abort', finish, { once: true })
+})
 
 const isProjectSourceMutation = (m: Mutation): m is Extract<Mutation, { action: 'include-project-channel-source' | 'include-project-file-source' | 'withdraw-project-source' }> =>
   ['include-project-channel-source', 'include-project-file-source', 'withdraw-project-source'].includes(m.action)
@@ -305,11 +333,11 @@ const isLeave = (v: MatrixCompanyValue): v is MatrixCompanyLeave11 => v.schemaVe
 const isProjectSources = (v: MatrixCompanyValue): v is MatrixCompanyProjectSources => v.schemaVersion === 1 && 'eligibleChannels' in v && 'sources' in v && 'projectId' in v
 const isProjectReader = (v: MatrixCompanyValue): v is MatrixCompanyProjectReaderStatus => v.schemaVersion === 2 && 'coverage' in v && 'sources' in v && 'projectId' in v
 
-async function retryBounded(attempts: number, delayMs: number, active: () => boolean, step: (attempt: number) => Promise<boolean>): Promise<boolean> {
+async function retryBounded(attempts: number, delayMs: number, active: () => boolean, step: (attempt: number) => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
   for (let i = 0; i < attempts; i += 1) {
     if (!active()) { return false }
     if (await step(i)) { return true }
-    if (i + 1 < attempts && active()) { await wait(delayMs) }
+    if (i + 1 < attempts && active()) { await wait(delayMs, signal) }
   }
   return false
 }
@@ -362,7 +390,7 @@ function CompanyRetryAlert({
 interface PendingMessage { memberRef: string; body: string }
 
 export function MatrixCompanyWorkspace({
-  accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge,
+  accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge, identity,
   fundingEnabled = false, projectSourcesEnabled = false, projectReaderEnabled = false,
   projectsEnabled = false, rooms = [], searchEnabled = false, overviewFallback = false,
   channelContent, channelFacts, notices, drafts = { records: [], writable: false },
@@ -428,6 +456,7 @@ export function MatrixCompanyWorkspace({
   const [confirmMember, setConfirmMember] = useState<{ kind: 'remove' | 'leave'; memberRef: string; name: string }>()
   const [leavePending, setLeavePending] = useState(false)
   const [convergeNotice, setConvergeNotice] = useState(false)
+  const [createCosConvergence, setCreateCosConvergence] = useState<CreateCosConvergenceState>()
   const [createCompanyOpen, setCreateCompanyOpen] = useState(false)
   const [botCollision, setBotCollision] = useState<{ accountKey: string; companyId: string; handle: string }>()
   const [walletOpen, setWalletOpen] = useState(false)
@@ -470,7 +499,7 @@ export function MatrixCompanyWorkspace({
   const openSequenceRef = useRef(0)
   const openChannelRef = useRef(onOpenChannel)
   const leaveRetryRef = useRef(0)
-  const convergeCompanyRef = useRef<string | undefined>(undefined)
+  const convergenceRef = useRef<{ companyId: string; controller: AbortController } | undefined>(undefined)
   const autoSelectedCompanyRef = useRef<string | undefined>(undefined)
   const followedPreferredCompanyRef = useRef<string | undefined>(undefined)
   const setupBusyRef = useRef(false)
@@ -499,16 +528,23 @@ export function MatrixCompanyWorkspace({
   accountKeyRef.current = accountKey
   selectedProjectIdRef.current = selectedProjectId
 
+  const cancelConvergence = useCallback(() => {
+    convergenceRef.current?.controller.abort()
+    convergenceRef.current = undefined
+    if (mounted.current) { setCreateCosConvergence(undefined) }
+  }, [])
+
   const markCompanyLeft = useCallback((companyId: string) => {
+    if (selectedCompanyIdRef.current === companyId) { cancelConvergence() }
     leftCompanyIdsRef.current.add(companyId)
     clearCompanyPrivateCos(accountKey, companyId)
     setLeftVersion(v => v + 1)
-  }, [accountKey])
+  }, [accountKey, cancelConvergence])
 
   const companyFence = () => {
     const cid = selectedCompanyIdRef.current
     const ep = selectionEpochRef.current
-    return () => cid !== undefined && selectedCompanyIdRef.current === cid && selectionEpochRef.current === ep
+    return () => mounted.current && cid !== undefined && selectedCompanyIdRef.current === cid && selectionEpochRef.current === ep
   }
 
   const companyInboxFence = (item: Pick<MatrixCompanyActivityItem, 'companyId' | 'roomId'>, threadKey?: string) => {
@@ -600,7 +636,12 @@ export function MatrixCompanyWorkspace({
     if (lastActiveRoomRef.current === activeRoomId) { return }
     lastActiveRoomRef.current = activeRoomId
     closeChannelInfoUnlessFor(activeRoomId)
-  }, [activeRoomId, closeChannelInfoUnlessFor])
+    // Message links and keyboard navigation can select a channel outside this workspace.
+    const room = roomsRef.current.find(candidate => candidate.id === activeRoomId)
+    if (createCosConvergence && (room?.companyChannel || room?.companyConversation)) {
+      cancelConvergence()
+    }
+  }, [activeRoomId, cancelConvergence, closeChannelInfoUnlessFor, createCosConvergence])
 
   const inScope = useCallback((scope: number) => mounted.current && scopeRef.current === scope && accountKeyRef.current === accountKey, [accountKey])
   const clearProjectSources = useCallback(() => { projectSourcesAttemptRef.current += 1; setProjectSources(undefined); setProjectSourcesLoading(false); setProjectSourcesError(undefined) }, [])
@@ -709,7 +750,8 @@ export function MatrixCompanyWorkspace({
       const value = applyDirectoryResult(result, inboxTicket)
       if (!value) { return }
       const selected = selectedCompanyIdRef.current
-      if (selected && convergeCompanyRef.current !== selected && !value.companies.some(c => c.id === selected)) {
+      if (selected && convergenceRef.current?.companyId !== selected && !value.companies.some(c => c.id === selected)) {
+        cancelConvergence()
         selectedCompanyIdRef.current = undefined
         selectionEpochRef.current += 1
         setSelectedCompanyId(undefined); setSnapshot(undefined); setSnapshotError('missing'); setSnapshotLoading(false)
@@ -724,18 +766,20 @@ export function MatrixCompanyWorkspace({
     } finally {
       if (inScope(scope) && directoryAttemptRef.current === attempt) { setDirectoryLoading(false) }
     }
-  }, [accountKey, applyDirectoryResult, bridge, clearProjectSelection, inScope])
+  }, [accountKey, applyDirectoryResult, bridge, cancelConvergence, clearProjectSelection, inScope])
 
-  // S4: keep create -> channel convergence untouched until Platform S4 owner-DM worker is live.
   const convergeToDefaultChannel = useCallback(async (
     companyId: string,
     preferredChannelId: string | null,
     scope: number,
     options: { waitForPreferred?: boolean } = {}
   ) => {
-    convergeCompanyRef.current = companyId
+    if (!inScope(scope) || selectedCompanyIdRef.current !== companyId) { return }
+    cancelConvergence()
+    const controller = new AbortController()
+    convergenceRef.current = { companyId, controller }
     setConvergeNotice(false)
-    const active = () => inScope(scope) && selectedCompanyIdRef.current === companyId
+    const active = () => !controller.signal.aborted && inScope(scope) && selectedCompanyIdRef.current === companyId
     const ok = await retryBounded(convergenceAttempts, convergenceDelayMs, active, async () => {
       let roomId: string | undefined
       try {
@@ -750,13 +794,203 @@ export function MatrixCompanyWorkspace({
       } catch { /* retry */ }
       if (!roomId) { return false }
       try {
-        await openChannelRef.current(roomId, () => selectedCompanyIdRef.current === companyId)
+        await openChannelRef.current(roomId, active)
         return true
       } catch { return false }
-    })
-    convergeCompanyRef.current = undefined
-    if (!ok && inScope(scope) && selectedCompanyIdRef.current === companyId) { setConvergeNotice(true) }
-  }, [accountKey, bridge, convergenceAttempts, convergenceDelayMs, inScope])
+    }, controller.signal)
+    if (convergenceRef.current?.controller === controller) { convergenceRef.current = undefined }
+    if (!ok && active()) { setConvergeNotice(true) }
+  }, [accountKey, bridge, cancelConvergence, convergenceAttempts, convergenceDelayMs, inScope])
+
+  // S4: post-create owner CoS DM convergence. Replaces ONLY `create` convergence;
+  // invite `accept`, normal channel access, handle-conflict feedback, and held/pre-S4 fallbacks stay intact.
+  const convergeAfterCreate = useCallback(async (
+    companyId: string,
+    defaultChannelId: string | null,
+    scope: number,
+    options: { isRetry?: boolean; retryRequestId?: string } = {}
+  ) => {
+    if (!inScope(scope) || selectedCompanyIdRef.current !== companyId) { return }
+    const onboardingBridge = typeof window !== 'undefined' ? window.atumMatrix?.companyOnboarding : undefined
+    if (!onboardingBridge) {
+      if (defaultChannelId) { void convergeToDefaultChannel(companyId, defaultChannelId, scope) }
+      return
+    }
+
+    convergenceRef.current?.controller.abort()
+    const controller = new AbortController()
+    convergenceRef.current = { companyId, controller }
+    setConvergeNotice(false)
+    setOverviewCompanyId(undefined)
+    setInboxPane(undefined)
+    patchCompanySpacePreferences(companySpaceScope(accountKey, companyId), { tab: 'chat' })
+    if (compact) { setCompactPane('content') }
+
+    setCreateCosConvergence(prev => ({
+      accountKey,
+      companyId,
+      defaultChannelId,
+      phase: 'preparing',
+      ...(prev?.companyId === companyId && prev.agentDisplayName ? { agentDisplayName: prev.agentDisplayName } : {}),
+      retrying: Boolean(options.isRetry),
+      ...(options.retryRequestId ? { retryRequestId: options.retryRequestId } : {})
+    }))
+
+    const still = () =>
+      inScope(scope) &&
+      selectedCompanyIdRef.current === companyId &&
+      !controller.signal.aborted
+
+    const fallbackToDefault = () => {
+      if (!still()) { return }
+      void convergeToDefaultChannel(companyId, defaultChannelId, scope)
+    }
+
+    const failConvergence = (errorCode: CompanyOnboardingErrorCode | 'room_not_ready', agentDisplayName?: string) => {
+      if (!still()) { return }
+      convergenceRef.current = undefined
+      setCreateCosConvergence(prev => {
+        if (prev && prev.companyId !== companyId) { return prev }
+        return {
+          accountKey,
+          companyId,
+          defaultChannelId,
+          phase: 'failed',
+          ...(agentDisplayName ? { agentDisplayName } : prev?.agentDisplayName ? { agentDisplayName: prev.agentDisplayName } : {}),
+          retrying: false,
+          errorCode,
+          retryRequestId: prev?.retryRequestId ?? options.retryRequestId ?? requestId()
+        }
+      })
+    }
+
+    let initialView: CompanyOnboardingStatusView | undefined
+    if (options.isRetry) {
+      const retryReqId = options.retryRequestId ?? requestId()
+      const retryRes = await onboardingBridge
+        .retry(companyId, { requestId: retryReqId }, identity)
+        .catch(() => ({ ok: false as const, error: 'unavailable' as const }))
+      if (!still()) { return }
+      if (!retryRes.ok) {
+        if (isCompanyOnboardingFallbackError(retryRes.error)) {
+          fallbackToDefault()
+          return
+        }
+        failConvergence(retryRes.error)
+        return
+      }
+      if (isCompanyOnboardingFallbackView(retryRes.view)) {
+        fallbackToDefault()
+        return
+      }
+      if (retryRes.view.convergenceState === 'retry_required') {
+        failConvergence('unavailable', retryRes.view.agentDisplayName)
+        return
+      }
+      initialView = retryRes.view
+    }
+
+    let lastErrorCode: CompanyOnboardingErrorCode | 'room_not_ready' | undefined
+    let lastAgentName: string | undefined
+    let stopReason: 'fallback' | 'retry_required' | 'terminal_error' | undefined
+
+    const ok = await retryBounded(convergenceAttempts, convergenceDelayMs, () => still() && !stopReason, async attempt => {
+      let view: CompanyOnboardingStatusView
+      if (attempt === 0 && initialView) {
+        view = initialView
+      } else {
+        const res = await onboardingBridge
+          .get(companyId, identity)
+          .catch(() => ({ ok: false as const, error: 'unavailable' as const }))
+        if (!still()) { return false }
+        if (!res.ok) {
+          if (isCompanyOnboardingFallbackError(res.error)) {
+            stopReason = 'fallback'
+            fallbackToDefault()
+            return true
+          }
+          lastErrorCode = res.error
+          if (res.error === 'unauthenticated' || res.error === 'denied' || res.error === 'invalid') {
+            stopReason = 'terminal_error'
+            return false
+          }
+          return false
+        }
+        view = res.view
+      }
+
+      if (!still()) { return false }
+      lastAgentName = view.agentDisplayName || lastAgentName
+      if (isCompanyOnboardingFallbackView(view)) {
+        stopReason = 'fallback'
+        fallbackToDefault()
+        return true
+      }
+      if (view.convergenceState === 'retry_required') {
+        lastErrorCode = 'unavailable'
+        stopReason = 'retry_required'
+        return false
+      }
+
+      const nextPhase: CompanyCreateCosPhase =
+        view.convergenceState === 'ready'
+          ? 'verifying_room'
+          : view.convergenceState === 'room_ready_greeting_pending'
+            ? 'greeting_pending'
+            : 'preparing'
+
+      setCreateCosConvergence(prev => {
+        if (prev && prev.companyId !== companyId) { return prev }
+        return {
+          accountKey,
+          companyId,
+          defaultChannelId,
+          phase: nextPhase,
+          ...(view.agentDisplayName ? { agentDisplayName: view.agentDisplayName } : {}),
+          retrying: false,
+          ...(prev?.retryRequestId ? { retryRequestId: prev.retryRequestId } : {})
+        }
+      })
+
+      const pcosAdapter = companyPrivateCosDesktopAdapter()
+      if (pcosAdapter) {
+        await recheckCompanyPrivateCos(pcosAdapter, accountKey, companyId, locale, { force: true }).catch(() => undefined)
+        if (!still()) { return false }
+      }
+
+      // A local binding can be ready before S4 has confirmed the owner's destination.
+      // Keep one opener in the polling loop and recheck both authorities across selection.
+      lastErrorCode = 'room_not_ready'
+      const roomId = view.roomId
+      if (!roomId || nextPhase === 'preparing') { return false }
+      const verified = () => still() && companyPrivateCosRoom(
+        $companyPrivateCos.get()[teamSpaceKey(accountKey, companyId)], roomsRef.current
+      )?.id === roomId
+      if (!verified()) { return false }
+      try {
+        await openChannelRef.current(roomId, verified)
+      } catch { return false }
+      if (!verified()) { return false }
+      convergenceRef.current = undefined
+      setCreateCosConvergence(undefined)
+      setOpenedChannel({ companyId, roomId })
+      if (compact) { setCompactPane('content') }
+      return true
+    }, controller.signal)
+
+    if (!ok && still() && stopReason !== 'fallback') {
+      failConvergence(lastErrorCode ?? 'room_not_ready', lastAgentName)
+    }
+  }, [
+    accountKey,
+    compact,
+    convergenceAttempts,
+    convergenceDelayMs,
+    convergeToDefaultChannel,
+    identity,
+    inScope,
+    locale
+  ])
 
   const replayLeave = useCallback(async (mutation: Extract<MatrixCompanyMutation, { action: 'leave' }>, scope: number, startAttempt = 0) => {
     const attemptId = ++leaveRetryRef.current
@@ -822,6 +1056,7 @@ export function MatrixCompanyWorkspace({
     setConversationDialog(undefined); setConversationNotice(false); setFundingRefresh(0)
     setOpeningRoomId(undefined); setChannelOpenFailure(undefined); setOpenedChannel(undefined)
     setInviteOpen(false); setConfirmMember(undefined); setLeavePending(false); setConvergeNotice(false)
+    cancelConvergence()
     leaveRetryRef.current += 1
     setTransferTarget(undefined); setDialog(undefined); setMutationReason(undefined)
     setCreateCompanyOpen(false); setBotCollision(undefined); setWalletOpen(false)
@@ -834,10 +1069,11 @@ export function MatrixCompanyWorkspace({
     void loadPending(scope)
     return () => {
       mounted.current = false
+      cancelConvergence()
       clearCompanyAdmin(accountKey); clearCompanyChannels(accountKey); clearCompanyConversations(accountKey)
       clearCompanyPrivateCos(accountKey); clearCompanySelfRefs(accountKey); clearCompanyStanding(accountKey)
     }
-  }, [accountKey, bridge, clearProjectSelection, loadDirectory, loadPending])
+  }, [accountKey, bridge, cancelConvergence, clearProjectSelection, loadDirectory, loadPending])
 
   const heldWire = channelsState?.wire
   useEffect(() => {
@@ -881,6 +1117,7 @@ export function MatrixCompanyWorkspace({
 
   const selectCompany = useCallback((companyId: string, openLastChannel = true) => {
     const scope = scopeRef.current
+    cancelConvergence()
     closeCompanyDialogs(); setNotAllowed(false)
     selectedCompanyIdRef.current = companyId
     selectionEpochRef.current += 1
@@ -902,7 +1139,7 @@ export function MatrixCompanyWorkspace({
         void convergeToDefaultChannel(companyId, readLastChannelId(accountKey, companyId) ?? null, scope)
       }
     }
-  }, [accountKey, clearProjectSelection, closeCompanyDialogs, convergeToDefaultChannel, inScope, loadChannels, readCompany])
+  }, [accountKey, cancelConvergence, clearProjectSelection, closeCompanyDialogs, convergeToDefaultChannel, inScope, loadChannels, readCompany])
 
   const openJoinedCompany = async (companyId: string) => {
     selectCompany(companyId, false)
@@ -1010,7 +1247,10 @@ export function MatrixCompanyWorkspace({
     const projectSourceMutation = isProjectSourceMutation(mutation)
     const teamSpaceMutation = isTeamSpaceAction(mutation.action)
     setActiveMutation(mutation); setMutationError(undefined); setMutationReason(undefined); setNotAllowed(false)
-    if (mutation.action === 'leave') { setLeaveWalletRefusal(false) }
+    if (mutation.action === 'leave') {
+      if (selectedAtStart === mutation.companyId) { cancelConvergence() }
+      setLeaveWalletRefusal(false)
+    }
 
     try {
       const result = await bridge.request(mutation)
@@ -1102,7 +1342,11 @@ export function MatrixCompanyWorkspace({
           selectedCompanyIdRef.current = companyId; selectionEpochRef.current += 1
           if (leftCompanyIdsRef.current.delete(companyId)) { setLeftVersion(v => v + 1) }
           setSelectedCompanyId(companyId); setSnapshot({ accountKey, companyId, value: result.value }); setSnapshotError(undefined)
-          if ((mutation.action === 'create' || mutation.action === 'accept') && isSnapshot11(result.value) && result.value.defaultChannelId) {
+          if (mutation.action === 'create') {
+            const defaultChannelId = isSnapshot11(result.value) ? result.value.defaultChannelId ?? null : null
+            void loadChannels(companyId, scope)
+            void convergeAfterCreate(companyId, defaultChannelId, scope)
+          } else if (mutation.action === 'accept' && isSnapshot11(result.value) && result.value.defaultChannelId) {
             void convergeToDefaultChannel(companyId, result.value.defaultChannelId, scope)
           }
         }
@@ -1132,6 +1376,7 @@ export function MatrixCompanyWorkspace({
   }
 
   const openRoom = async (roomId: string, fence: () => boolean = companyFence()): Promise<boolean> => {
+    cancelConvergence()
     const scope = scopeRef.current
     const seq = (openSequenceRef.current += 1)
     const still = () => fence() && openSequenceRef.current === seq
@@ -1307,12 +1552,14 @@ export function MatrixCompanyWorkspace({
     void loadTeamSpaceInviteReadiness(bridge, accountKey, { force: true })
   }
   const openOverview = (section?: 'members' | 'settings') => {
+    cancelConvergence()
     setInboxPane(undefined); setOverviewCompanyId(selectedCompanyId); setOverviewSection(section)
     setSettingsSection(section === 'settings' ? 'workspace' : 'people')
     patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
     if (compact) { setCompactPane('content') }
   }
   const openInbox = (pane: InboxPane) => {
+    cancelConvergence()
     setOverviewCompanyId(undefined); setInboxPane(pane)
     patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
     if (compact) { setCompactPane('content') }
@@ -1392,6 +1639,7 @@ export function MatrixCompanyWorkspace({
 
   const openConversation = async (view: CompanyConversationView): Promise<boolean> => {
     if (view.room.state !== 'ready') { return false }
+    cancelConvergence()
     const still = companyFence()
     setInboxPane(undefined); setOverviewCompanyId(undefined)
     if (view.hidden && !blocked && conversationsUsable) { await showConversationAgain(view.companyId, view.id) }
@@ -1399,6 +1647,8 @@ export function MatrixCompanyWorkspace({
   }
 
   const openPrivateCos = async () => {
+    if (activeCreateCosConvergence) { return }
+    cancelConvergence()
     const cid = selectedCompanyIdRef.current
     const adapter = companyPrivateCosDesktopAdapter()
     if (!cid || !adapter || !privateCosState) { throw new Error('matrix_company_private_cos_unavailable') }
@@ -1463,6 +1713,7 @@ export function MatrixCompanyWorkspace({
   }, [accountKey, activePrivateMember, convergenceAttempts, convergenceDelayMs, onAcceptPrivateCosInvite, onRejectPrivateCosRoom, privateCosState, rooms, selectedCompanyId])
 
   const convergeToConversation = async (created: CompanyConversationView, scope: number, still: () => boolean) => {
+    cancelConvergence()
     setConversationNotice(false)
     const ok = await retryBounded(convergenceAttempts, convergenceDelayMs, () => inScope(scope) && still(), async () => {
       try {
@@ -1532,7 +1783,7 @@ export function MatrixCompanyWorkspace({
   }
 
   const channelLabel = (item: CompanyChannelView) => isDefaultChannel(item) ? copy.defaultChannelName : item.displayName
-  const openSearchPane = (query: string) => { searchSerialRef.current += 1; setSearchPane({ query, serial: searchSerialRef.current }) }
+  const openSearchPane = (query: string) => { cancelConvergence(); searchSerialRef.current += 1; setSearchPane({ query, serial: searchSerialRef.current }) }
 
   const runIntent = (intent: TeamSpaceIntent, settle?: TeamSpaceIntentRequest['settle']) => {
     if (intent.kind === 'switch-company') { switchCompany(intent.to); return }
@@ -1612,6 +1863,18 @@ export function MatrixCompanyWorkspace({
   const showingDrafts = inboxPane === 'drafts' && !showingOverview
   const activePrivateCosRoom = companyPrivateCosRoom(privateCosState, rooms)
   const activeChannelRoom = activeRoomId ? roomsById.get(activeRoomId) : undefined
+  const activeCreateCosConvergence =
+    createCosConvergence &&
+    createCosConvergence.accountKey === accountKey &&
+    createCosConvergence.companyId === selectedCompanyId
+      ? createCosConvergence
+      : undefined
+
+  useEffect(() => {
+    if (activeCompanyTab !== 'chat' && activeCreateCosConvergence) {
+      cancelConvergence()
+    }
+  }, [activeCompanyTab, activeCreateCosConvergence, cancelConvergence])
 
   const activityRooms: CompanyActivityRoomLabel[] = [
     ...(channelViews ?? []).flatMap(i => i.room.state === 'ready' && roomsById.get(i.room.roomId)?.membership === 'join'
@@ -1646,7 +1909,7 @@ export function MatrixCompanyWorkspace({
   }, [activeRoomId, activeRoomWithdrawn, closeChannelInfoUnlessFor, convergeToDefaultChannel, selectedCompanyId])
 
   const channelContentVerified = (!isCompanyPrivateCosClaim(activeChannelRoom) || activePrivateCosRoom?.id === activeRoomId) && activeRoomAdmitted
-  const boundChannelSelected = Boolean(channelContent) && channelContentVerified && !showingOverview && (!preferredCompanyId || preferredCompanyId === selectedCompanyId)
+  const boundChannelSelected = Boolean(channelContent) && channelContentVerified && !showingOverview && !activeCreateCosConvergence && (!preferredCompanyId || preferredCompanyId === selectedCompanyId)
   const boundChannelVisible = boundChannelSelected && !inboxPane && activeCompanyTab === 'chat'
   const channelOpenError = channelOpenFailure?.companyId === selectedCompanyId ? channelOpenFailure : undefined
   const visibleChannelContent = boundChannelSelected && !channelOpenError ? channelContent : undefined
@@ -1766,7 +2029,7 @@ export function MatrixCompanyWorkspace({
   ) : null
 
   const overviewBackground = showingOverview && (!preferredCompanyId || preferredCompanyId === selectedCompanyId) && channelContentVerified ? channelContent : undefined
-  const compactRoomId = inboxPane ?? (visibleMainContent ? activeRoomId ?? null : null)
+  const compactRoomId = inboxPane ?? (activeCreateCosConvergence ? `create-cos:${activeCreateCosConvergence.companyId}` : visibleMainContent ? activeRoomId ?? null : null)
 
   useEffect(() => { setOverviewCompanyId(undefined) }, [activeRoomId])
   useEffect(() => {
@@ -1777,8 +2040,12 @@ export function MatrixCompanyWorkspace({
   useEffect(() => {
     if (overviewRequestSeenRef.current === overviewRequest) { return }
     overviewRequestSeenRef.current = overviewRequest
-    if (selectedCompanyId) { setOverviewCompanyId(selectedCompanyId); if (compact) { setCompactPane('content') } }
-  }, [compact, overviewRequest, selectedCompanyId])
+    if (selectedCompanyId) {
+      cancelConvergence()
+      setOverviewCompanyId(selectedCompanyId)
+      if (compact) { setCompactPane('content') }
+    }
+  }, [cancelConvergence, compact, overviewRequest, selectedCompanyId])
 
   const companyRoomKey = rooms
     .filter(r => (r.companyChannel?.companyId === selectedCompanyId || r.companyConversation?.companyId === selectedCompanyId || r.companyPrivateCos?.companyId === selectedCompanyId) && r.membership !== 'leave')
@@ -1910,6 +2177,31 @@ export function MatrixCompanyWorkspace({
   const companyTitle = !companyUnavailable && selectedCompany ? selectedCompany.displayName : copy.title
   const companyAvatarUrl = selectedCompanyId ? companyAvatarUrls[selectedCompanyId] : undefined
   const companyBotName = useCompanyBotName(accountKey, selectedCompanyId ?? undefined)
+  const createCosPane = activeCreateCosConvergence && !showingOverview && !inboxPane ? (
+    <CompanyCreateCosPane
+      botName={activeCreateCosConvergence.agentDisplayName?.trim() || companyBotName}
+      companyName={visibleSnapshot?.company.displayName ?? companyTitle}
+      defaultChannelLabel={activeCreateCosConvergence.defaultChannelId ? copy.defaultChannelName : undefined}
+      errorCode={activeCreateCosConvergence.errorCode}
+      onOpenDefaultChannel={activeCreateCosConvergence.defaultChannelId ? () => {
+        void convergeToDefaultChannel(
+          activeCreateCosConvergence.companyId,
+          activeCreateCosConvergence.defaultChannelId,
+          scopeRef.current
+        )
+      } : undefined}
+      onRetry={() => {
+        void convergeAfterCreate(
+          activeCreateCosConvergence.companyId,
+          activeCreateCosConvergence.defaultChannelId,
+          scopeRef.current,
+          { isRetry: true, retryRequestId: activeCreateCosConvergence.retryRequestId }
+        )
+      }}
+      phase={activeCreateCosConvergence.phase}
+      retrying={activeCreateCosConvergence.retrying}
+    />
+  ) : null
   const billingAvailable = menuAllowed.wallet || Boolean(projectsEnabled && canCreateProject && fundingEnabled)
   const workspaceSettingsAvailable = Boolean(abilities.editPolicy || projectsEnabled)
   const settingsSections = ([
@@ -1981,11 +2273,12 @@ export function MatrixCompanyWorkspace({
         onOpen={v => void openConversation(v)}
         onOpenNotesSelf={onOpenNotesSelf ? async () => {
           if (!selectedCompanyId) { return }
+          cancelConvergence()
           patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
           await onOpenNotesSelf(selectedCompanyId)
           setOverviewCompanyId(undefined); setInboxPane(undefined); setCompactPane('content')
         } : undefined}
-        onOpenPrivateCos={privateCosState ? openPrivateCos : undefined}
+        onOpenPrivateCos={privateCosState && !activeCreateCosConvergence ? openPrivateCos : undefined}
         onRetryPrivateCos={retryPrivateCos}
         openingRoomId={openingRoomId}
         privateCos={privateCosState}
@@ -2147,7 +2440,7 @@ export function MatrixCompanyWorkspace({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-matrix-company-content hidden={compact && compactPane === 'sidebar'}>
         {compact && compactPane === 'content' && (
           <div className="flex h-10 shrink-0 items-center border-b border-(--atum-line) px-3">
-            <Button onClick={() => setCompactPane('sidebar')} ref={backToChannelsRef} size="inline" variant="text">
+            <Button onClick={() => { cancelConvergence(); setCompactPane('sidebar') }} ref={backToChannelsRef} size="inline" variant="text">
               <ArrowLeft aria-hidden />{copy.backToChannels}
             </Button>
           </div>
@@ -2160,7 +2453,7 @@ export function MatrixCompanyWorkspace({
             {overviewBackground}
             {visibleMainContent ?? <CompanyOverviewFrame overlay={showingOverview}>
               <h1 className="sr-only">{copy.title}</h1>
-              {channelPaneStatus}
+              {createCosPane ?? channelPaneStatus}
               {leavePending && <p className="text-sm text-(--atum-ink-muted)" role="status">{copy.leavePendingCopy}</p>}
               {visibleInvitations.map(invitation => (
                 <div className="grid gap-2 rounded-(--atum-r-card) bg-(--atum-card) p-4 shadow-(--atum-glass-edge)" data-matrix-company-invitation-banner key={invitation.id} role="status">
@@ -2222,7 +2515,7 @@ export function MatrixCompanyWorkspace({
               {snapshotLoading && selectedCompanyId && <Loader className="size-6" label={copy.loading} />}
               {snapshotError && selectedCompanyId && <p className="text-sm text-destructive" role="alert">{companyErrorText(snapshotError, copy)}</p>}
 
-              {(showingOverview || overviewFallback) && visibleSnapshot && selectedCompany && (
+              {(showingOverview || (overviewFallback && !activeCreateCosConvergence)) && visibleSnapshot && selectedCompany && (
                 <div aria-label={showingOverview ? copy.companyOverview : undefined} aria-modal={showingOverview || undefined}
                   className={showingOverview
                     ? 'atum-sheet grid max-h-[min(44rem,calc(100dvh-2rem))] w-full max-w-3xl content-start gap-5 overflow-y-auto p-6 [&>[data-matrix-company-settings-nav]+*]:border-t-0 [&>[data-matrix-company-settings-nav]+*]:pt-0'
@@ -2389,7 +2682,7 @@ export function MatrixCompanyWorkspace({
               chief={sharedChief?.enabled ? { name: companyBotName } : undefined}
               facts={channelFacts?.roomId === neutralChannel.room.roomId ? channelFacts : undefined}
               onAddPeople={neutralChannel.wire === '1.4' ? () => setDialog({ kind: 'members', channelId: neutralChannel.id }) : (menuAllowed.invite ? openInvite : undefined)}
-              onAskChief={privateCosState ? () => void openPrivateCos() : undefined}
+              onAskChief={privateCosState && !activeCreateCosConvergence ? () => void openPrivateCos() : undefined}
               onClose={() => setMatrixRightPanel('workplace', false)}
               onOpenBoard={() => patchCompanySpacePreferences(activeCompanyScope, { tab: 'board' })}
               onOpenChief={sharedChief?.enabled && selectedCompanyId ? () => openCompanyBotProfile({ accountKey, companyId: selectedCompanyId, roomId: neutralChannel.room.roomId ?? undefined }) : undefined}
@@ -2558,7 +2851,7 @@ export function MatrixCompanyWorkspace({
         <ChannelDialogs
           abilities={abilities} accountKey={accountKey} bridge={bridge} companyId={visibleSnapshot.company.id}
           dialog={dialog} mutate={mutate} onChanged={afterChannelChange} onCreated={channelCreated} onDialog={setDialog}
-          onLeft={channelLeft} onOpenChannel={openChannelById} onOpenPrivateCos={privateCosState ? openPrivateCos : undefined}
+          onLeft={channelLeft} onOpenChannel={openChannelById} onOpenPrivateCos={privateCosState && !activeCreateCosConvergence ? openPrivateCos : undefined}
           onRetryPrivateCos={retryPrivateCos} profile={profile} roster={roster} viewerRole={viewerRole} views={channelViews ?? []}
         />
       )}

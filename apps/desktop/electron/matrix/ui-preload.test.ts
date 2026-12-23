@@ -1270,3 +1270,26 @@ describe('Matrix UI preload companyBaseMac bridge', () => {
     ])
   })
 })
+
+describe('Matrix UI preload companyOnboarding bridge', () => {
+  it('forwards only closed companyOnboarding get/retry fields and strips renderer-supplied authority', async () => {
+    electron.invoke.mockClear()
+    const companyId = '06770000-0000-4000-8000-00000000c001'
+    const requestId = '06770000-0000-4000-8000-00000000c002'
+    const identity = { userId: '@owner:test', deviceId: 'DEV1' }
+
+    await bridge().companyOnboarding!.get(companyId, { ...identity, extra: 'drop' } as never)
+    await bridge().companyOnboarding!.retry(
+      companyId,
+      { requestId, action: 'create', actor: 'forged' } as never,
+      { ...identity, extra: 'drop' } as never
+    )
+    await bridge().companyOnboarding!.get(companyId)
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'companyOnboardingGet', companyId, identity }],
+      ['matrix:ui', { kind: 'companyOnboardingRetry', companyId, requestId, identity }],
+      ['matrix:ui', { kind: 'companyOnboardingGet', companyId }]
+    ])
+  })
+})
