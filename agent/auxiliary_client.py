@@ -1488,9 +1488,12 @@ class _CodexCompletionsAdapter:
         try:
             guard.start()
             from agent.codex_runtime import _consume_codex_event_stream
+            from agent.people_facts import strip_people_facts_markers
             from agent.sdk_transform_bypass import bypass_sdk_request_transform
             # Keep bulk wire payload out of the SDK's GIL-holding request transform.
-            stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
+            stream_kwargs = bypass_sdk_request_transform(
+                strip_people_facts_markers({**resp_kwargs, "stream": True})
+            )
             event_stream = self._client.responses.create(**stream_kwargs)
             guard.adopt_stream(event_stream)
             # The timer may fire while responses.create() is blocked; if the cancelled attempt
@@ -1512,8 +1515,9 @@ class _CodexCompletionsAdapter:
                 raise RuntimeError("Codex auxiliary Responses stream did not return a final response")
             from agent.auxiliary_codex_response import _parse_codex_final_response
 
+            message_items: list[dict[str, Any]] = []
             text_parts, tool_calls_raw, usage, finish_reason = _parse_codex_final_response(
-                final, issuer_kind=issuer_kind, issuer_model=issuer_model,
+                final, message_items=message_items, issuer_kind=issuer_kind, issuer_model=issuer_model,
             )
             # Undo only the aliases THIS request emitted, before the call reaches Hermes dispatch.
             for tc in tool_calls_raw or ():
@@ -1532,6 +1536,7 @@ class _CodexCompletionsAdapter:
         message = SimpleNamespace(
             role="assistant", content="".join(text_parts).strip() or None,
             tool_calls=tool_calls_raw or None,
+            codex_message_items=message_items or None,
         )
         choice = SimpleNamespace(index=0, message=message, finish_reason=finish_reason)
         return SimpleNamespace(choices=[choice], model=model, usage=usage)
@@ -1703,9 +1708,10 @@ class _AnthropicCompletionsAdapter:
                 anthropic_kwargs["extra_body"] = {**existing, **passthrough}
         if isinstance(kwargs.get("timeout"), (int, float)) and kwargs["timeout"] > 0:  # else the client's 900 s read
             anthropic_kwargs["timeout"] = kwargs["timeout"]
+        from agent.people_facts import strip_people_facts_markers
         response = create_anthropic_message(
             self._client,
-            anthropic_kwargs,
+            strip_people_facts_markers(anthropic_kwargs),
             # Record provider-response timing every event, but tick forward progress only for
             # substantive payloads so keepalives can't hold a stalled summary open. None keeps
             # the fast get_final_message path.
@@ -2226,6 +2232,17 @@ def _warn_paid_lane_once(model: str) -> None:
     )
 
 
+def _openrouter_profile_client(**kwargs):
+    from providers import get_provider_profile
+    if _aux_probe_active():
+        return _AuxProbeClientStub(api_key=kwargs["api_key"], base_url=kwargs["base_url"])
+    kwargs = {**_openai_http_client_kwargs(kwargs["base_url"]), **kwargs}
+    kwargs.setdefault("max_retries", 0)
+    profile = get_provider_profile("openrouter")
+    client = profile.create_client(**kwargs) if profile is not None else None
+    return client if client is not None else _create_openai_client(**kwargs)
+
+
 def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, model: str | None = None,
                     explicit_base_url: Optional[str] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     free_only, cfg_model = _aux_openrouter_settings()
@@ -2249,7 +2266,7 @@ def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, 
         if or_key:
             base_url = override_url or _pool_runtime_base_url(entry, OPENROUTER_BASE_URL) or OPENROUTER_BASE_URL
             logger.debug("Auxiliary client: OpenRouter via pool")
-            return _create_openai_client(
+            return _openrouter_profile_client(
                 api_key=or_key, base_url=base_url, default_headers=build_or_headers()
             ), or_model
         # Exhausted pool: fall through to OPENROUTER_API_KEY rather than fail.
@@ -2260,7 +2277,7 @@ def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, 
             "openrouter", ttl=60, reason=_describe_openrouter_unavailable(or_model), level=logging.DEBUG)
         return None, None
     logger.debug("Auxiliary client: OpenRouter")
-    return _create_openai_client(
+    return _openrouter_profile_client(
         api_key=or_key, base_url=override_url or OPENROUTER_BASE_URL, default_headers=build_or_headers()
     ), or_model
 
@@ -2572,6 +2589,8 @@ def _relay_sync_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
+    from agent.atum_google_fence import assert_route
+    assert_route(getattr(client, "base_url", None), api_mode, client=client)
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs, provider=provider)
@@ -2615,6 +2634,8 @@ async def _relay_async_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
+    from agent.atum_google_fence import assert_route
+    assert_route(getattr(client, "base_url", None), api_mode, client=client)
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs, provider=provider)
@@ -2648,12 +2669,17 @@ async def _relay_async_completion(
 def _relay_sync_stream(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None, api_mode: str | None = None
 ) -> Any:
+    from agent.atum_google_fence import assert_route
+    assert_route(getattr(client, "base_url", None), api_mode, client=client)
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs, provider=provider)
+    from agent.people_facts import strip_people_facts_markers
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
-    create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
+    create = lambda request: client.chat.completions.create(
+        **bypass_chat_sdk_request_transform(strip_people_facts_markers(request), client)
+    )
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
         return create(kwargs)
@@ -4497,7 +4523,19 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     # Hermes owns the auxiliary retry/timeout budget; disable SDK-internal retries.
     # See #54465.
     async_kwargs.setdefault("max_retries", 0)
-    return AsyncOpenAI(**async_kwargs), model
+    client = AsyncOpenAI(**async_kwargs)
+    guard_provider = getattr(sync_client, "_atum_native_guard_provider", None)
+    if guard_provider:
+        # The native profile admits every physical attempt, including async vision.
+        hooks = tuple(sync_client._client.event_hooks.get("request", ()))
+
+        async def admit(request):
+            for hook in hooks:
+                hook(request)
+
+        client._client.event_hooks["request"].append(admit)
+        client._atum_native_guard_provider = guard_provider
+    return client, model
 
 
 def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
@@ -5142,6 +5180,10 @@ _EXPLICIT_PROVIDER_BRANCHES: dict[str, Callable[[_ResolveRequest], _ResolveResul
 }
 
 
+from agent.workspace_route_guard import guard_auxiliary_resolution
+
+
+@guard_auxiliary_resolution
 def resolve_provider_client(
     provider: str, model: str | None = None, async_mode: bool = False, raw_codex: bool = False,
     explicit_base_url: str | None = None, explicit_api_key: Optional[str | Callable[[], str]] = None,
@@ -5156,6 +5198,20 @@ def resolve_provider_client(
     "anthropic_messages" instead of auto-detect. ``pool_choice`` (a ``PoolChoice``): a registry API-key
     provider takes its key from its credential pool the way a direct pick does, and the pick is left
     on it. Returns (client, resolved_model) or (None, None)."""
+    from agent.workspace_route_guard import protected_auxiliary_client
+    from agent.atum_google_fence import fence_active, route_allowed, native_protected, native_selection, relay_latched
+
+    if protected := protected_auxiliary_client(async_mode=async_mode):
+        return protected
+    if native_protected() and _normalize_aux_provider(provider) not in {"openrouter", "auto"}:
+        return None, None
+    if native_selection().get("google_latched") and not native_protected():
+        if not relay_latched() or _normalize_aux_provider(provider) not in {"atum-cloud", "openrouter", "auto"}:
+            return None, None
+    if (fence_active() or native_protected() or native_selection().get("google_latched")) and explicit_base_url and not route_allowed(
+        explicit_base_url, api_mode
+    ):
+        return None, None
     _validate_proxy_env_urls()
     # Keep the pre-alias name so a custom_providers entry named like a built-in alias
     # (e.g. "kimi" → "kimi-coding") is still reachable via the named-custom branch.
@@ -5407,6 +5463,7 @@ def _vision_auto_route(
 _ZAI_OPENAI_VISION_URLS = ("https://open.bigmodel.cn/api/paas/v4", "https://api.z.ai/api/paas/v4")
 
 
+@guard_auxiliary_resolution
 def resolve_vision_provider_client(
     provider: Optional[str] = None, model: Optional[str] = None, *, base_url: Optional[str] = None,
     api_key: Optional[str] = None, async_mode: bool = False,
@@ -5417,6 +5474,11 @@ def resolve_vision_provider_client(
     Direct endpoint overrides beat provider selection; explicit providers may force
     experimental backends; auto mode only tries backends known to work.
     """
+    from agent.workspace_route_guard import protected_auxiliary_client
+    protected = protected_auxiliary_client(async_mode=async_mode)
+    if protected:
+        return "atum-managed", protected[0], protected[1]
+
     runtime = _normalize_main_runtime(main_runtime)
     requested, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         "vision", provider, model, base_url, api_key
@@ -6385,6 +6447,8 @@ def _project_provider_profile(
                 or contains_profile_reasoning_fields(top_level)
             )
     except Exception as exc:
+        if provider_norm == "openrouter":
+            raise
         if data_use:
             logger.error("Auxiliary call refused: %s profile projection failed with data_use %s: %s",
                          provider, sorted(data_use), exc)
@@ -6828,7 +6892,8 @@ def _create_with_progress_once(
 
 
 def _dispatch_chat(client, kwargs, task, force_stream, provider, clock):
-    kwargs = bypass_chat_sdk_request_transform(kwargs, client)
+    from agent.people_facts import strip_people_facts_markers
+    kwargs = bypass_chat_sdk_request_transform(strip_people_facts_markers(kwargs), client)
     _notify_aux_dispatch()
     # Dispatch alone is not forward progress: a 401/retry/fallback dispatch must not
     # reset the compression inactivity fence, or a zero-output attempt runs to the
@@ -7063,7 +7128,8 @@ async def _acreate_with_progress(
 
 
 async def _adispatch_chat(client, kwargs, task, force_stream, provider, clock):
-    kwargs = bypass_chat_sdk_request_transform(kwargs, client)
+    from agent.people_facts import strip_people_facts_markers
+    kwargs = bypass_chat_sdk_request_transform(strip_people_facts_markers(kwargs), client)
     _notify_aux_dispatch()
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
     if (not _aux_progress_active() and not force_stream) or _async_client_streams_internally(client):
@@ -7116,6 +7182,9 @@ def _resolve_call_client(
 ) -> _ResolvedAuxRoute:
     """Resolve the client for one aux call: vision chain, or cached text client with the
     explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
+    from agent.workspace_route_guard import protected_auxiliary_client
+    if protected := protected_auxiliary_client(async_mode=async_mode):
+        return _ResolvedAuxRoute(protected[0], protected[1], "atum-managed", "atum-managed")
     effective_provider = resolved_provider
     if task == "vision":
         effective_provider, client, final_model = resolve_vision_provider_client(
@@ -7764,9 +7833,11 @@ def call_llm(
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
     latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (),
+    retry_policy: str = "default",
 ) -> Any:
     """Run an auxiliary LLM request, applying the configured task limit.
-    ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor."""
+    ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor.
+    ``retry_policy="none"`` makes the call exactly one request (see ``_call_llm_impl``)."""
     queue_started_at = time.monotonic()
     semaphore = _acquire_sync_aux_semaphore(task)
     if semaphore is not None:
@@ -7794,6 +7865,7 @@ def call_llm(
                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                 reasoning_config=reasoning_config, extra_headers=extra_headers, api_mode=api_mode,
                 stream=stream, stream_options=stream_options, route_info=route_info,
+                retry_policy=retry_policy,
             )
         if stream and semaphore is not None:
             stream_semaphore = semaphore
@@ -7905,6 +7977,7 @@ def _call_llm_impl(
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
+    retry_policy: str = "default",
 ) -> Any:
     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
@@ -7950,6 +8023,12 @@ def _call_llm_impl(
                 ),
             ),
             task, provider=request_provider, base_url=req.base_info, client=client)
+    if retry_policy == "none":
+        # One request, one answer (Atum's metered one-shot calls: the voxel pet hatch, the follow-up
+        # sweep, the ChatGPT relay): a transient blip, a 402 or an unsupported parameter is raised
+        # as-is — never retried, never fixed up, never routed to another provider — so the cost is
+        # one request's.
+        return _primary()
     resp, exc = _outcome(_primary)
     if exc is None:
         return resp

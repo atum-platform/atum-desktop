@@ -393,6 +393,10 @@ def _codex_item_completion_payload(item: dict) -> tuple[str, bool]:
         content_items, success = item.get("contentItems") or [], item.get("success", True)
         has_items = isinstance(content_items, list) and content_items
         return (json.dumps(content_items, ensure_ascii=False)[:4000] if has_items else f"success={success}"), not bool(success)
+    if item_type == "webSearch":
+        from agent.transports.codex_event_projector import web_search_result_payload
+        payload, is_error = web_search_result_payload(item)
+        return json.dumps(payload, ensure_ascii=False), is_error
     return "", False
 
 
@@ -818,8 +822,9 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        from agent.people_facts import strip_people_facts_markers
         turn = agent._codex_session.run_turn(
-            user_input=user_message,
+            user_input=strip_people_facts_markers(user_message),
             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
             service_tier=_codex_turn_service_tier(agent))
     except Exception as exc:
@@ -1360,9 +1365,17 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             raise ValueError(
                 "Actual requests require Chat Completions; refusing to call /responses."
             )
+        from agent.people_facts import call_with_guarded_wire_send
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        return api_timed_open(agent, active_client.responses.create, **bypass_sdk_request_transform(stream_kwargs))
+        return call_with_guarded_wire_send(
+            agent,
+            stream_kwargs,
+            lambda wire_kwargs: api_timed_open(
+                agent, active_client.responses.create, **bypass_sdk_request_transform(wire_kwargs)
+            ),
+            client=active_client,
+        )
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)

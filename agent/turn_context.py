@@ -712,12 +712,16 @@ def _bind_turn_identity(
     effective_task_id = task_id or str(uuid.uuid4())
     agent._current_task_id = effective_task_id
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
-    turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
+    turn_id = str(getattr(agent, "_admission_turn_id", "") or getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )
     agent._relay_pending_turn_id = None
     agent._current_turn_id = turn_id
     agent._current_api_request_id = ""
+    # A new turn starts clear of any Google-injection refusal the last one set.
+    from agent.atum_google_injection import clear_turn
+    clear_turn(effective_task_id)
+    clear_turn("")  # flows that name no task share one bucket: it must not outlive its turn
     # Tripwire: warn when this turn starts before the previous turn-end persist
     # (concurrent turns interleave transcript writes). Cleared in _persist_session.
     from agent.agent_runtime_helpers import note_turn_start
@@ -747,6 +751,29 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
 )
 
 
+def prepare_turn_resources(agent: Any) -> None:
+    """Idempotent housekeeping shared by fresh turns and checkpoint resume.
+
+    This deliberately excludes retry counters and iteration budgets: a resumed
+    checkpoint restores those observations, while both paths still need stale
+    connections, memory-consolidation latches and one-shot warnings prepared.
+    """
+    agent._tool_guardrail_halt_decision = None
+    _reset_consol = getattr(agent._memory_store, "reset_consolidation_failures", None)
+    if callable(_reset_consol):
+        _reset_consol()
+    if agent.api_mode != "anthropic_messages":
+        with suppress(Exception):
+            if agent._cleanup_dead_connections():
+                agent._emit_diagnostic_status(
+                    "🔌 Detected stale connections from a previous provider "
+                    "issue — cleaned up automatically. Proceeding with fresh connection."
+                )
+    if agent._compression_warning:
+        agent._replay_compression_warning()
+        agent._compression_warning = None
+
+
 def _reset_per_turn_agent_state(agent: Any) -> None:
     """Reset retry counters, guardrails, iteration and run budgets at turn start."""
     for name, value in _PER_TURN_RESET_STATE:
@@ -754,32 +781,17 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
     agent._turn_failed_file_mutations = {}
     agent._turn_file_mutation_paths = set()
     agent._tool_guardrails.reset_for_turn()
-    _reset_consol = getattr(agent._memory_store, "reset_consolidation_failures", None)
-    if callable(_reset_consol):
-        _reset_consol()
+    prepare_turn_resources(agent)
     # Expiry clock for build_api_messages: admission time (not the input's platform-event
     # stamp, which can predate admission by minutes), frozen so every request this turn
     # sends identical bytes. Distinct from note_turn_start's _inflight_turn_started, a
     # tripwire slot cleared at persist.
     agent._current_turn_timestamp = time.time()
 
-    # Pre-turn connection health check: clean up dead TCP connections.
-    if agent.api_mode != "anthropic_messages":
-        with suppress(Exception):
-            if agent._cleanup_dead_connections():
-                agent._emit_diagnostic_status(
-                    "🔌 Detected stale connections from a previous provider "
-                    "issue — cleaned up automatically. Proceeding with fresh "
-                    "connection."
-                )
     # A stale streak against a local server that has since recovered must not fail this turn on arrival.
     with suppress(Exception):
         from agent.chat_completion_local import retry_recovered_local_server
         retry_recovered_local_server(agent)
-    # Replay compression warning through status_callback for gateway platforms.
-    if agent._compression_warning:
-        agent._replay_compression_warning()
-        agent._compression_warning = None  # send once
     from agent.status_output import deliver_kept_startup_notices
     deliver_kept_startup_notices(agent)
     if getattr(agent, "_pending_startup_notices", None) or getattr(agent, "_pending_startup_prints", None):
@@ -1336,6 +1348,7 @@ def build_turn_context(
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
     set_current_write_origin, ra,
     title_user_message: Optional[str]=None,
+    persist_api_content: bool=True,
 ) -> TurnContext:
     """Run the once-per-turn setup and return the loop's input context.
 
@@ -1379,6 +1392,10 @@ def build_turn_context(
     from tools.skill_provenance import set_review_attended
     set_review_attended(getattr(agent, "_review_attended", False))
     agent._restore_primary_runtime()
+    if (getattr(agent, "provider", "") or "").strip().lower() == "atum-managed":
+        from hermes_cli.atum_training import apply_training_context_budget
+
+        apply_training_context_budget(agent, agent.session_id)
     from agent.fallback_notice import fallback_notice_hidden, surface_hidden_fallback
     surface_hidden_fallback(agent)
     if getattr(agent, "_pending_fallback_notice", None) and not fallback_notice_hidden(agent):
@@ -1398,6 +1415,7 @@ def build_turn_context(
         agent, task_id, stream_callback, persist_user_message,
         persist_user_timestamp, persist_user_platform_id,
     )
+    agent._persist_api_content = bool(persist_api_content)
     _reset_per_turn_agent_state(agent)
 
     _preview_text = summarize_user_message_for_log(user_message)
@@ -1463,7 +1481,17 @@ def build_turn_context(
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
-    if agent._cached_system_prompt is None:
+    # S2's Matrix DM receives the owner through the gateway's sender allowlist.
+    # Check at ordinary turn entry; checkpoint resumes bypass this setup.
+    managed_owner_turn = (
+        getattr(agent, "_atum_instructions", False) is True
+        and agent.platform == "matrix"
+        and getattr(agent, "_chat_type", None) == "dm"
+        and turn_author is not None
+        and not turn_author["is_bot"]
+        and persist_user_display_kind != "internal_notification"
+    )
+    if agent._cached_system_prompt is None or managed_owner_turn:
         restore_or_build_system_prompt(agent, system_message, conversation_history)
     active_system_prompt = agent._cached_system_prompt
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
@@ -1544,7 +1572,10 @@ def build_turn_context(
                 agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,
                 preflight_compressed=compaction.compressed,
             )
-        elif getattr(agent, "api_mode", None) != "codex_app_server":
+        elif (
+            persist_api_content
+            and getattr(agent, "api_mode", None) != "codex_app_server"
+        ):
             _stamp_api_content_sidecar(
                 agent, messages, current_turn_user_idx, ext_prefetch_cache,
                 plugin_user_context, preflight_compressed=compaction.compressed,
@@ -1639,10 +1670,17 @@ def build_api_messages(
     replayed verbatim."""
     from agent.agent_runtime_helpers import fill_empty_non_final_wire_payload
     from agent.conversation_loop import _clone_message_for_send
+    from agent.people_facts import append_turn_marker_to_message, get_turn_marker
     from agent.replay_cleanup import canonicalize_replay_history
 
     has_current = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
     current_turn_message = messages[current_turn_user_idx] if has_current else None
+    people_facts_marker = (
+        None
+        if (getattr(agent, "provider", None) == "moa"
+            or getattr(agent, "api_mode", None) == "codex_app_server")
+        else get_turn_marker(agent)
+    )
     overlay = None if has_current else _request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache)
 
     # Replay consumers canonicalize the persisted prefix on read; the request copy must
@@ -1692,6 +1730,11 @@ def build_api_messages(
                 )
                 if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
+            if people_facts_marker:
+                # Inert per-turn marker on this wire copy ONLY (never stamped into
+                # api_content, messages, or ephemeral_system_prompt). Replaced or
+                # stripped on an isolated copy inside the final provider callback.
+                append_turn_marker_to_message(api_msg, people_facts_marker)
         elif msg is overlay:
             # No row proves this turn (a context engine rebuilt the rows): nothing durable is overridden, but the
             # turn's ephemeral context still reaches the request (wire copy only), on every iteration.

@@ -6,7 +6,12 @@ import time
 
 import pytest
 
-from agent.redact import mask_secret, redact_sensitive_text, RedactingFormatter
+from agent.redact import (
+    mask_secret,
+    redact_sensitive_text,
+    redact_terminal_output,
+    RedactingFormatter,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -188,6 +193,44 @@ class TestKnownPrefixes:
         assert redact_sensitive_text(text) == text
 
 
+class TestGoogleAccessToken:
+    """Google OAuth access tokens (``ya29.``) are credentials, not prose.
+
+    Atum's cloud writes one-hour access tokens into the turn's HERMES_HOME.
+    The read-deny stops ``read_file``; this pattern covers the other egress
+    paths (terminal output, tool results, the final answer) where the token
+    could still be printed verbatim.
+    """
+
+    TOKEN = "ya29.a0AfH6SMBxLongAccessTokenBody0123456789"
+
+    def test_bare_token_masked(self):
+        result = redact_sensitive_text(f"google said: {self.TOKEN}", force=True)
+        assert self.TOKEN not in result
+        assert result.startswith("google said: ya29.a")
+
+    def test_terminal_output_masked(self):
+        result = redact_terminal_output(f"cat token\n{self.TOKEN}\n", command="cat")
+        assert self.TOKEN not in result
+
+    def test_dotted_token_masked(self):
+        token = "ya29.c." + "a" * 24
+        result = redact_sensitive_text(token, force=True)
+        assert token not in result
+
+    def test_file_read_uses_nonreusable_sentinel(self):
+        result = redact_sensitive_text(
+            f'{{"token": "{self.TOKEN}"}}', force=True, file_read=True
+        )
+        assert self.TOKEN not in result
+        assert "«redacted:ya29" in result
+
+    def test_short_ya29_prefix_unchanged(self):
+        assert redact_sensitive_text("ya29.short", force=True) == "ya29.short"
+
+    def test_other_text_unchanged(self):
+        text = "the ya29 prefix is Google's access-token marker"
+        assert redact_sensitive_text(text, force=True) == text
 
 
 class TestEnvAssignments:
@@ -854,7 +897,7 @@ class TestStrictUrlCredentialRedaction:
             (
                 "//user:NET_SECRET@x.test/path",
                 "NET_SECRET",
-                "//***:***@x.test/path",
+                "//user:***@x.test/path",
             ),
             (
                 "https://Zq8vT3kP9wLm2xR7nB4cY6fH1dJ5sA0e:@llm-proxy.example/v1",
@@ -872,6 +915,17 @@ class TestStrictUrlCredentialRedaction:
 
         assert secret not in result
         assert result == expected
+
+    @pytest.mark.parametrize("text", ["p" * 400_000, "https://x.test/" + "p" * 400_000,
+                                     "p" * 400_000 + "@example.test"])
+    def test_absent_userinfo_delimiters_skip_the_scan(self, text):
+        # Prove the no-match fast path, not a machine-dependent time limit.
+        # The real pattern used to backtrack across each plain-word suffix.
+        from unittest.mock import patch
+
+        with patch("agent.redact._STRICT_URL_USERINFO_RE") as pattern:
+            assert redact_sensitive_text(text, redact_url_credentials=True) == text
+            pattern.sub.assert_not_called()
 
     def test_similarly_named_public_params_remain_unchanged(self):
         text = "/metrics?token_count=17&session_id=public"

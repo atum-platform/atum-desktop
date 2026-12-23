@@ -69,12 +69,12 @@ def test_nested_workspace_checkpoint_and_restore_use_session_cwd(tmp_path, monke
     (nested / "package.json").write_text("{}\n")
     target = nested / "document.md"
     target.write_text("before\n")
-    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "checkpoints")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_home"))
     monkeypatch.setattr(
-        "tools.file_tools_paths._registered_task_cwd_override", lambda task_id: str(workspace)
+        "terminal_backends.workspace_paths._registered_task_cwd_override", lambda task_id: str(workspace)
     )
     monkeypatch.setattr(
-        "tools.file_tools_paths._resolve_path_for_task", lambda path, task_id: target
+        "terminal_backends.workspace_paths._resolve_path_for_task", lambda path, task_id: target
     )
 
     manager = CheckpointManager(enabled=True)

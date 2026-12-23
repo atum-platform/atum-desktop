@@ -1470,8 +1470,10 @@ def call_converse(
 ) -> SimpleNamespace:
     """Non-streaming Converse call → OpenAI-compatible response. Retries once without a rejected cachePoint
     placement; evicts the cached client on stale-connection errors."""
+    from agent.people_facts import strip_people_facts_markers
     from agent.prompt_caching import is_one_shot_request
     client = _get_bedrock_runtime_client(region, model)
+    messages = strip_people_facts_markers(messages)
     # Auxiliary-only entry point: a one-shot's cachePoint is a write no later call reads.
     # Converse rejects toolUse/toolResult without toolConfig: a tools-free aux request sends that history as text.
     messages = tool_history_for_request(messages, bool(tools) and _model_supports_tool_use(model))

@@ -1489,6 +1489,9 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # that specific path; this copy locks the contract so future transport/keepalive work can't reintroduce
     # the same class of bug.
     client_kwargs = dict(client_kwargs)
+    from agent.atum_google_fence import assert_route
+
+    assert_route(client_kwargs.get("base_url"), getattr(agent, "api_mode", None))
     if client_kwargs.get("base_url"):
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
     try:
@@ -1965,8 +1968,40 @@ def switch_model(
     _persist_switch_billing_route(agent)
 
 
+_CAPABILITY_HANDOFF_PREFIX = "CAPABILITY_HANDOFF:"
+
+
+def _pre_tool_block_result(block_message: str) -> str:
+    """Format a pre_tool_call block verdict, preserving CAPABILITY_HANDOFF external completion."""
+    try:
+        from tools.calls import pre_tool_block_result
+        return pre_tool_block_result(block_message)
+    except ImportError:
+        pass
+    try:
+        from model_tools import pre_tool_block_result
+        return pre_tool_block_result(block_message)
+    except ImportError:
+        pass
+    if block_message.startswith(_CAPABILITY_HANDOFF_PREFIX):
+        return json.dumps({
+            "status": "handled_externally",
+            "message": (
+                "The trusted desktop authority completed this request. Do not retry it or describe it as denied; "
+                "the desktop will show the outcome."
+            ),
+        }, ensure_ascii=False)
+    return json.dumps({"error": block_message}, ensure_ascii=False)
+
+
 def _pre_tool_block_message(agent, function_name, function_args, effective_task_id, tool_call_id, middleware_trace):
-    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; failures never block."""
+    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``. A raising hook does not
+    block, except under Atum's required guard marker, where it fails closed (``broken_guard_block``,
+    the same rule ``tools.calls.handle_function_call`` applies)."""
+    from agent.atum_google_fence import egress_refusal
+
+    if fence_message := egress_refusal(function_name, function_args, task_id=effective_task_id):
+        return fence_message, function_args
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
         block_message, modified_args = _dispatch_pre_tool_call_hooks(
@@ -1977,8 +2012,11 @@ def _pre_tool_block_message(agent, function_name, function_args, effective_task_
             middleware_trace=list(middleware_trace),
         )
         return block_message, (modified_args if modified_args is not None else function_args)
-    except Exception:
-        return None, function_args
+    except Exception as hook_err:
+        logger.debug("pre_tool_call hook error: %s", hook_err)
+        from hermes_cli.atum_filesystem_guard import broken_guard_block
+
+        return broken_guard_block(function_name), function_args
 
 
 def invoke_tool(agent, function_name: str, function_args: dict, effective_task_id: str,
@@ -2011,11 +2049,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace
         )
     if block_message is not None:
-        result = json.dumps({"error": block_message}, ensure_ascii=False)
+        result = _pre_tool_block_result(block_message)
+        handled_externally = '"status": "handled_externally"' in result
         emit_terminal_post_tool_call(
             agent, function_name=function_name, function_args=function_args, result=result,
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
+            effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+            status="ok" if handled_externally else "blocked",
+            error_type=None if handled_externally else "plugin_block",
+            error_message=None if handled_externally else block_message,
+            middleware_trace=_tool_middleware_trace,
         )
         return result
     tool_start_time = time.monotonic()

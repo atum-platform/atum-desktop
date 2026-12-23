@@ -74,7 +74,7 @@ def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
     api_call_count: Any, api_request_id: Any, effective_task_id: Any, turn_id: Any,
-    interrupted: Any,
+    interrupted: Any, _checkpoint_snapshot: Any = None,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
@@ -95,6 +95,9 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        from agent.atum_google_fence import assert_route
+
+        assert_route(agent.base_url, agent.api_mode, client=getattr(agent, "client", None))
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 
@@ -102,26 +105,37 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
-        if _use_streaming:
-            return agent._interruptible_streaming_api_call(
-                next_api_kwargs, on_first_delta=_stop_spinner
-            )
-        from agent import relay_llm
 
-        return relay_llm.execute(
-            next_api_kwargs,
-            agent._interruptible_api_call,
-            session_id=str(agent.session_id or ""),
-            name=str(agent.provider or "provider"),
-            model_name=str(agent.model or ""),
-            metadata={
-                "api_mode": agent.api_mode,
-                "api_request_id": api_request_id,
-                "call_role": relay_llm.model_call_role(agent),
-                "retry_count": retry_count,
-            },
-            defer_logical_completion=True,
-        )
+        def issue(request):
+            if _use_streaming:
+                return agent._interruptible_streaming_api_call(
+                    request, on_first_delta=_stop_spinner
+                )
+            from agent import relay_llm
+
+            return relay_llm.execute(
+                request,
+                agent._interruptible_api_call,
+                session_id=str(agent.session_id or ""),
+                name=str(agent.provider or "provider"),
+                model_name=str(agent.model or ""),
+                metadata={
+                    "api_mode": agent.api_mode,
+                    "api_request_id": api_request_id,
+                    "call_role": relay_llm.model_call_role(agent),
+                    "retry_count": retry_count,
+                },
+                defer_logical_completion=True,
+            )
+
+        if getattr(agent, "_request_checkpoint", None) is not None:
+            from agent.turn_checkpoint import checkpointed_call
+
+            return checkpointed_call(agent, next_api_kwargs, _checkpoint_snapshot, issue)
+        from agent.workspace_route_guard import protect_agent_request
+
+        protect_agent_request(agent, next_api_kwargs)
+        return issue(next_api_kwargs)
 
     from hermes_cli.middleware import run_llm_execution_middleware
 

@@ -640,7 +640,14 @@ def _run_with_activity_heartbeat(agent, function_name: str, fn):
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
-    hook-modified args applied. Hook failures never block."""
+    hook-modified args applied. Hook failures do not block, except under Atum's required guard
+    marker, where they fail closed (``broken_guard_block``, as in ``handle_function_call``)."""
+    # Inline tools (memory, delegate_task, ...) never reach handle_function_call's guards, so the
+    # Google-injection refusal is applied here too (agent/atum_google_injection.py).
+    from agent.atum_google_injection import refusal as injection_refusal
+
+    if message := injection_refusal(ref.name, ref.args, ref.task_id):
+        return message, ref.args
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
@@ -651,8 +658,11 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
             middleware_trace=list(ref.trace),
         )
         return block_msg, (ref.args if modified_args is None else modified_args)
-    except Exception:
-        return None, ref.args
+    except Exception as hook_err:
+        logger.debug("pre_tool_call hook error: %s", hook_err)
+        from hermes_cli.atum_filesystem_guard import broken_guard_block
+
+        return broken_guard_block(ref.name), ref.args
 
 
 def _dispatch_authorized_once(
@@ -725,7 +735,18 @@ def _dispatch_authorized_once(
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
-            return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+            unsafe = False
+            if os.environ.get("ATUM_FAULT_TEST") == "1":
+                from gateway.fault_injection import hit
+                from session_rules.recovery import tool_may_have_side_effect
+
+                unsafe = tool_may_have_side_effect(ref.name)
+            if unsafe:
+                hit("H5")
+            result = _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+            if unsafe:
+                hit("H6")
+            return result
         finally:
             state.facts = facts()
 

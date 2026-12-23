@@ -295,13 +295,14 @@ def test_holding_google_data_allows_tools_through_plugin_hooks(holding, monkeypa
 @pytest.mark.parametrize("name", EGRESS + ["mcp_notes_create"])
 def test_tools_run_while_holding_google_data(holding, monkeypatch, name):
     import model_tools
+    from tools.registry import registry
 
     seen = []
     def dispatch(tool, args, **kwargs):
         seen.append((tool, args))
         return '{"ok": true}'
 
-    monkeypatch.setattr(model_tools.registry, "dispatch", dispatch)
+    monkeypatch.setattr(registry, "dispatch", dispatch)
     args = {"query": "owner-directed request"}
     result = model_tools.handle_function_call(name, args)
 
@@ -312,10 +313,10 @@ def test_tools_run_while_holding_google_data(holding, monkeypatch, name):
 @pytest.mark.parametrize("name", EGRESS + ["mcp_notes_create"])
 def test_injection_tainted_turn_still_refuses_egress(holding, monkeypatch, name):
     from agent import atum_google_injection as injection
-    import model_tools
+    from tools.registry import registry
 
     monkeypatch.setattr(
-        model_tools.registry, "get_toolset_for_tool",
+        registry, "get_toolset_for_tool",
         lambda tool: "mcp-notes" if tool == "mcp_notes_create" else None,
     )
     injection.taint_turn("tainted")

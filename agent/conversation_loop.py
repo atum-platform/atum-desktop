@@ -44,9 +44,9 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
-from agent.turn_api_error import handle_api_error
+from agent.turn_api_error import ATUM_DAILY_CAP_LINE, handle_api_error
 from agent.turn_api_request import build_api_request
-from agent.turn_failure_copy import failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_boundary, failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -824,6 +824,11 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     Mutates ``agent._cached_system_prompt`` and persists a freshly-built prompt on first
     build. Row states ``missing``/``null``/``empty``/``present`` are logged and DB
     failures log at WARNING so silent prefix-cache misses show in ``agent.log``."""
+    # Managed owner turns also enter here on a warm gateway cache hit. Compare
+    # the live identity before touching the DB, tools, or any other prompt tier.
+    previous = agent._cached_system_prompt
+    if previous is not None and _stored_prompt_matches_instructions(agent, previous):
+        return
     stored_prompt = None
     stored_state = "missing"
     session_row = None
@@ -851,7 +856,10 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
-    if (stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt)
+    stale = _stored_prompt_stale_reason(agent, stored_prompt) if stored_prompt else (
+        "instructions" if previous is not None else None
+    )
+    if (stored_prompt and stale is None
             and _bot_prompt_belongs_here(agent, stored_prompt)):
         # NULL/empty rows never reach this probe: they already rebuild below.
         if _bot_chat_prompt_stale(agent, stored_prompt):
@@ -918,13 +926,38 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         from agent.system_prompt import reconstruct_static_prefix, restore_plugin_prompt_sections
         restore_plugin_prompt_sections(agent, stored_prompt)
         reconstruct_static_prefix(agent, system_message=system_message)
+        try:
+            from agent.system_prompt import capture_atum_instructions_runtime
+
+            agent._atum_instructions_runtime = capture_atum_instructions_runtime(agent)
+            agent._atum_runtime_skills = None
+        except Exception:
+            logger.debug(
+                "Could not capture Atum runtime instructions for restored session %s",
+                getattr(agent, "session_id", None),
+                exc_info=True,
+            )
         return
-    if stored_prompt:
+    if stale == "runtime" or (stored_prompt and stale is None):
         stored_state = "stale_runtime"
         logger.info(
             "Stored system prompt for session %s has stale runtime identity; "
             "rebuilding for model=%s provider=%s.",
             agent.session_id, getattr(agent, "model", "") or "", getattr(agent, "provider", "") or "",
+        )
+    elif stale == "instructions":
+        stored_state = "stale_instructions"
+        logger.info(
+            "Stored system prompt for session %s was built from earlier "
+            "instructions; rebuilding once at this turn boundary.",
+            agent.session_id,
+        )
+    elif stale == "place":
+        stored_state = "stale_place"
+        logger.info(
+            "Stored system prompt for session %s has an earlier place section; "
+            "rebuilding once at this turn boundary.",
+            agent.session_id,
         )
 
     if conversation_history and stored_state in ("null", "empty"):
@@ -956,7 +989,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     note_inert_pinned_tools(agent, built_for_this_surface)
 
     # Persistence-disabled forks share their parent's session ID and are not real sessions.
-    if not getattr(agent, "_persist_disabled", False):
+    if not getattr(agent, "_persist_disabled", False) and not stored_state.startswith("stale_"):
         try:
             from hermes_cli.lifecycle import invoke_hook as _invoke_hook
             _invoke_hook(
@@ -1014,6 +1047,117 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
     # stored bytes, it only makes their interface section out of date, and that is corrected by
     # agent.surface_switch.stage_surface_switch_note without touching the cached prefix (#104414).
     return True
+
+
+def _stored_prompt_matches_instructions(agent, prompt: str) -> bool:
+    """Return False when an Atum conversation's SOUL.md changed since ``prompt`` was built.
+
+    Atum's cloud controller writes the agent's current instructions into
+    SOUL.md before each turn, and a change applies from the next message
+    (owner rule). A prompt built now starts with its identity parts (the
+    labelled instructions and the Atum base layer), so a stored prompt that
+    does not start with exactly those bytes predates the current
+    instructions. The Atum desktop also projects a local agent's SOUL.md;
+    its canonical place marker identifies that path even though it does not
+    enable the cloud controller's managed-instructions switch. Unchanged
+    instructions render the same bytes, so the stored prompt, and its cache
+    prefix, is kept. Plain Hermes sessions retain the session-long invariant.
+
+    The launch-time ``agent.atum_full_power`` gate is part of "current
+    instructions": turning it on or off changes the expected identity bytes
+    (managed homes swap O6 for the full-power layer; an unmanaged Atum
+    identity gains or loses the purchase-boundary part), so the stored prompt
+    is rebuilt once at this boundary in either direction. With the gate on, no
+    legacy O6 wording is accepted for managed homes.
+    """
+    from agent.system_prompt import atum_instructions_enabled, atum_place_part, identity_prefix
+
+    managed = atum_instructions_enabled(agent)
+    place = ""
+    if not managed:
+        try:
+            place = atum_place_part(agent)
+            if not place:
+                return True
+        except Exception as exc:
+            logger.warning(
+                "Could not identify the Atum place for session %s: %s. "
+                "Keeping the stored system prompt.",
+                getattr(agent, "session_id", None), exc,
+            )
+            return True
+    from agent.prompt_builder import ATUM_PLACE_HEADING
+
+    try:
+        expected = identity_prefix(agent)
+    except Exception as exc:
+        logger.warning(
+            "Could not render the current instructions for session %s: %s. "
+            "Keeping the stored system prompt.",
+            getattr(agent, "session_id", None), exc,
+        )
+        return True
+    if not expected:
+        return True
+    if managed:
+        if prompt.startswith(expected):
+            return True
+        # Compatible wording changes preserve caches. Full-power activation excludes
+        # every O6-bearing predecessor and rebuilds once at this restore boundary.
+        from agent.prompt_builder import atum_base_layer, atum_legacy_base_layers
+
+        full_power = getattr(agent, "_atum_full_power", False) is True
+        layer = atum_base_layer(full_power=True) if full_power else atum_base_layer()
+        return any(
+            prompt.startswith(expected.replace(layer, legacy, 1))
+            for legacy in atum_legacy_base_layers(full_power=full_power)
+        )
+
+    # Keep place changes under the separate stale-place reason. For an
+    # unmanaged local Atum agent only the leading SOUL identity is mutable.
+    separator = f"\n\n{place.strip()}"
+    expected = expected.removesuffix(separator)
+    # Match only the structural place boundary immediately after the complete
+    # identity. A copy of the place text in a later context tier cannot cause
+    # cache thrash, while shortening SOUL.md cannot prefix-match the old one.
+    return prompt.startswith(f"{expected}\n\n{ATUM_PLACE_HEADING}\n")
+
+
+def _stored_prompt_matches_place(agent, prompt: str) -> bool:
+    """Return False when ``prompt`` lacks this Atum agent's current "Where you run" section.
+
+    The section depends only on where the agent runs (the Atum desktop on a named Mac, or
+    Atum's cloud), so it is constant for a conversation in one place. A prompt stored before
+    the section existed, or on another Mac, is rebuilt once at this turn boundary; Atum keeps
+    one long conversation per agent, which would otherwise wait for the next compression.
+    Any other Hermes, and an Atum agent without file, terminal or device tools, has no such
+    section and this check does not apply.
+    """
+    from agent.system_prompt import atum_legacy_place_parts, atum_place_part
+
+    try:
+        place = atum_place_part(agent)
+        legacy = atum_legacy_place_parts(agent) if place else ()
+    except Exception as exc:
+        logger.warning(
+            "Could not render the place section for session %s: %s. "
+            "Keeping the stored system prompt.",
+            getattr(agent, "session_id", None), exc,
+        )
+        return True
+    # An earlier wording of the same place is still this place: reworded text reaches new conversations only.
+    return not place or place in prompt or any(part in prompt for part in legacy)
+
+
+def _stored_prompt_stale_reason(agent, prompt: str) -> Optional[str]:
+    """Why a stored system prompt must be rebuilt at this turn boundary, or None."""
+    if not _stored_prompt_matches_runtime(agent, prompt):
+        return "runtime"
+    if not _stored_prompt_matches_instructions(agent, prompt):
+        return "instructions"
+    if not _stored_prompt_matches_place(agent, prompt):
+        return "place"
+    return None
 
 
 def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[list[str]] = None) -> str:
@@ -1540,6 +1684,9 @@ class _LoopState:
     api_request_id: Any = None
     _original_api_kwargs: Any = None
     _llm_middleware_trace: Any = None
+    # Durable request continuation metadata. Populated only by an owning
+    # surface that supplied RequestCheckpoint; ordinary turns keep None.
+    _checkpoint_snapshot: Any = None
     api_duration: Any = None
     assistant_message: Any = None
 
@@ -1602,6 +1749,16 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None
         except Exception as api_error:
+            from agent.request_checkpoint import CheckpointUnavailable
+
+            if isinstance(api_error, CheckpointUnavailable):
+                raise
+            if getattr(agent, "_request_checkpoint", None) is not None:
+                # Once a request checkpoint exists, an exception may describe
+                # an unobserved success. Ordinary retries/fallbacks would risk
+                # double inference or effects; leave the pending receipt for
+                # the owning recovery surface to adjudicate.
+                raise CheckpointUnavailable("task_checkpoint_not_recoverable") from api_error
             _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
             if _ae.action == "return":
                 return _ae.result
@@ -1667,6 +1824,7 @@ def _run_conversation_turn(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
+    persist_api_content: bool = True,
 ) -> dict[str, Any]:
     """Run a complete conversation with tool calling until completion; returns the result dict.
 
@@ -1697,24 +1855,32 @@ def _run_conversation_turn(
     agent._held_transforms = held_stream_transforms()
     agent._hold_stream = bool(agent._held_transforms)
 
-    # Per-turn setup: build_turn_context mutates ``agent`` and returns the locals the loop reads.
+    # Per-turn setup: a recovery resumes the exact saved boundary without
+    # re-running hooks/compression; ordinary turns build a fresh context.
+    _resume_request = getattr(agent, "_request_resume", None)
     try:
-        _ctx = build_turn_context(
-            agent, user_message, system_message, conversation_history, task_id,
-            stream_callback, persist_user_message, persist_user_timestamp,
-            persist_user_display_kind=persist_user_display_kind,
-            persist_user_display_metadata=persist_user_display_metadata,
-            persist_user_platform_id=persist_user_platform_id,
-            turn_author=turn_author,
-            restore_or_build_system_prompt=_restore_or_build_system_prompt,
-            install_safe_stdio=_install_safe_stdio,
-            sanitize_surrogates=_sanitize_surrogates,
-            summarize_user_message_for_log=_summarize_user_message_for_log,
-            set_session_context=set_session_context,
-            set_current_write_origin=set_current_write_origin,
-            ra=_ra,
-            title_user_message=title_user_message,
-        )
+        if _resume_request:
+            from agent.turn_checkpoint import restore_turn
+
+            _ctx = restore_turn(agent, _resume_request, stream_callback)
+        else:
+            _ctx = build_turn_context(
+                agent, user_message, system_message, conversation_history, task_id,
+                stream_callback, persist_user_message, persist_user_timestamp,
+                persist_user_display_kind=persist_user_display_kind,
+                persist_user_display_metadata=persist_user_display_metadata,
+                persist_user_platform_id=persist_user_platform_id,
+                turn_author=turn_author,
+                restore_or_build_system_prompt=_restore_or_build_system_prompt,
+                install_safe_stdio=_install_safe_stdio,
+                sanitize_surrogates=_sanitize_surrogates,
+                summarize_user_message_for_log=_summarize_user_message_for_log,
+                set_session_context=set_session_context,
+                set_current_write_origin=set_current_write_origin,
+                ra=_ra,
+                title_user_message=title_user_message,
+                persist_api_content=persist_api_content,
+            )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
         return _preflight_timeout_result(agent, _preflight_timeout_exc, conversation_history)
     # Voice turns may run on auxiliary.voice_chat: bound after the prompt/row/compaction were settled
@@ -1729,45 +1895,81 @@ def _run_conversation_turn(
     # thinking-only-truncation one-shot must not survive an interrupted turn; credential-
     # pool refresh tallies cap same-entry refreshes on a persistent 401 (#26080); usage
     # for on_turn_complete() stays None on turns that never reach a response.
-    agent._delivered_interim_texts = set()
-    agent._incremental_persistence_failed = False
-    agent._last_persistence_error_cause = None
-    agent._compression_adoption_failed = False
-    agent._ephemeral_reasoning_off = False
-    agent._auth_pool_refresh_counts = {}
-    agent._last_turn_usage = None
+    if not _resume_request:
+        agent._delivered_interim_texts = set()
+        agent._incremental_persistence_failed = False
+        agent._last_persistence_error_cause = None
+        agent._compression_adoption_failed = False
+        agent._ephemeral_reasoning_off = False
+        agent._auth_pool_refresh_counts = {}
+        agent._last_turn_usage = None
 
     s = _LoopState(
         system_message=system_message,
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
+    if _resume_request:
+        for name, value in _resume_request["loop"].items():
+            setattr(s, name, value)
+        for name, value in _resume_request["prepared"].items():
+            setattr(s, name, value)
+        s.retry_count = _resume_request["retry_count"]
+        s._retry = TurnRetryState()
+        for name, value in _resume_request["retry"].items():
+            setattr(s._retry, name, value)
+        s._checkpoint_snapshot = _resume_request
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 
-    _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
+    if _resume_request:
+        _prelude_action, _prelude_result = "fallthrough", None
+    else:
+        _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
-        if _run_phase(begin_iteration, agent, s).action == "break":
-            break
-        _run_phase(prepare_iteration, agent, s)
-        _run_phase(route_change_offload, agent, s)
-        _run_phase(assemble_api_request, agent, s)
-        _pg = _run_phase(run_preflight_gate, agent, s)
-        if _pg.action == "return":
-            return _pg.result
-        if _pg.action == "break":
-            break
-        if _pg.action == "continue":
-            continue
-        _run_phase(announce_api_call, agent, s)
+    _resuming_checkpoint = bool(_resume_request)
+    while _resuming_checkpoint or (_prelude_action != "break" and allows_another_model_call(agent, s.api_call_count)):
+        if _resuming_checkpoint:
+            _resuming_checkpoint = False
+            s.api_start_time = time.time()
+            s.max_retries = agent._api_max_retries
+            s.finish_reason, s.response, s.api_kwargs = "stop", None, None
+        else:
+            if _run_phase(begin_iteration, agent, s).action == "break":
+                break
+            _run_phase(prepare_iteration, agent, s)
+            _run_phase(route_change_offload, agent, s)
+            _run_phase(assemble_api_request, agent, s)
+            _pg = _run_phase(run_preflight_gate, agent, s)
+            if _pg.action == "return":
+                return _pg.result
+            if _pg.action == "break":
+                break
+            if _pg.action == "continue":
+                continue
+            _run_phase(announce_api_call, agent, s)
 
-        s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
-        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+            s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
+            s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
+        checkpoint = getattr(agent, "_request_checkpoint", None)
+        if checkpoint is not None and s._checkpoint_snapshot is None:
+            from agent.request_checkpoint import CheckpointUnavailable
+            from agent.turn_checkpoint import capture_turn
+
+            try:
+                local_state = {field.name: getattr(s, field.name) for field in fields(_LoopState)}
+                s._checkpoint_snapshot = capture_turn(agent, local_state)
+            except CheckpointUnavailable:
+                # Optional continuation metadata must not break an otherwise
+                # valid turn. Close it before continuing without recovery.
+                checkpoint.finish(completed=False)
+                agent._request_checkpoint = None
+
         early_result = _run_api_retry_loop(agent, s)
+        s._checkpoint_snapshot = None
         if early_result is not None:
             return early_result
 
@@ -1819,6 +2021,7 @@ def run_conversation(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
+    persist_api_content: bool = True,
     *, hold_silence_reply: bool = False,
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
@@ -1828,6 +2031,7 @@ def run_conversation(
     ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
     addresses, after every history rewrite including post-turn micro-compaction.
     """
+    from agent.people_facts import begin_people_facts_turn, end_people_facts_turn
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1841,6 +2045,8 @@ def run_conversation(
     agent._hold_silence_reply = hold_silence_reply is True
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
+    agent._allowance_wait_notice_sent = False
+    begin_people_facts_turn(agent)
     turn_tool_tally.reset(agent)
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
@@ -1862,8 +2068,10 @@ def run_conversation(
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,
+                persist_api_content=persist_api_content,
             )
         finally:
+            end_people_facts_turn(agent)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
@@ -1952,6 +2160,8 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
     is keyed on the DURABLE tail (``latest_conversation_role``), so a redelivery or a tail
     already closed by another writer is a no-op, and the gateway's own closer then no-ops in turn.
     """
+    from agent.system_prompt import atum_instructions_enabled
+
     try:
         if not isinstance(result, dict) or result.get("completed") is True:
             return
@@ -1974,9 +2184,7 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
-        boundary = {
-            "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
-        }
+        boundary = failed_turn_boundary(turn_messages, atum=atum_instructions_enabled(agent))
         if failure := _failed_turn_display_metadata(agent, result):
             boundary["display_metadata"] = failure
         append_message(messages, boundary)

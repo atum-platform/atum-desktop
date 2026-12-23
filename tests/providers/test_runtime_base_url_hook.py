@@ -438,11 +438,13 @@ def test_bundled_lookup_waits_for_discovery_running_on_another_thread(monkeypatc
 def test_bundled_registration_survives_another_thread_resetting_the_import_source(monkeypatch):
     import providers
 
+    providers.list_providers()
     bundled = {}
     monkeypatch.setattr(providers, "_BUNDLED", bundled)
     monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
     monkeypatch.setattr(providers, "_SOURCES", dict(providers._SOURCES))
     monkeypatch.setattr(providers, "_ALIASES", dict(providers._ALIASES))
+    monkeypatch.setattr(providers, "_discovered", providers._discovered)
     monkeypatch.setattr(providers, "_sync_auth_registry", lambda: None)
     monkeypatch.setattr(providers, "_current_source", None)  # a home-plugin import on another thread just finished
     token = providers._BUNDLED_IMPORT.set(True)

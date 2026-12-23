@@ -214,6 +214,8 @@ def test_vietnamese_config_to_catalog_and_picker(value, monkeypatch, tmp_path):
         )
         assert i18n.t("approval.denied") != i18n.t("approval.denied", lang="en")
         option = next(row for row in i18n.language_options() if row["id"] == "vi")
-        assert option == {"id": "vi", "endonym": "Tiếng Việt", "rtl": False, "source": "bundled"}
+        assert {k: option[k] for k in ("id", "endonym", "rtl", "source")} == {
+            "id": "vi", "endonym": "Tiếng Việt", "rtl": False, "source": "bundled",
+        }
     finally:
         i18n.reset_language_cache()

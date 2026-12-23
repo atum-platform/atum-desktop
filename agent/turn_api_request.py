@@ -136,7 +136,11 @@ def build_request_payload(
 
     # The real request about to go out refreshes the cache entry itself.
     cancel_prompt_cache_warming(agent, "new request in flight")
+    if agent._memory_manager:
+        agent._memory_manager.assert_run_authority()
     agent._reset_stream_delivery_tracking()
+    from agent.atum_wallet import held as wallet_held, managed_route
+    agent._atum_wallet_held_at_request = (managed_route(agent) and wallet_held())
     # Per-attempt first-chunk timestamp so a stale value never leaks into post_api_request.
     agent._last_api_first_chunk_at = agent._api_timing = None
     # api_messages was built for the primary; a fallback (DeepSeek / Kimi / MiMo) may

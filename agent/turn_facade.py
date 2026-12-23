@@ -53,9 +53,30 @@ class TurnFacadeMixin:
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
         prelude: Optional[Generator]=None,
+        persist_api_content: bool=True,
         *, hold_silence_reply: bool = False,
     ) -> dict[str, Any]:
         """Forwarder — see ``agent.conversation_loop.run_conversation``."""
+        from hermes_cli.plugins import _delivery_manager
+        from hermes_cli.turn_admission import admission_context, admission_turn_id, check_turn_admission
+
+        self._admission_turn_id = (getattr(self, "_relay_pending_turn_id", "")
+                                   or admission_turn_id.get() or str(uuid.uuid4()))
+
+        decision = (
+            check_turn_admission(
+                platform=getattr(self, "platform", None) or "cli",
+                session_id=getattr(self, "session_id", None), task_id=task_id,
+                parent_session_id=getattr(self, "_parent_session_id", None),
+                user_message=user_message, turn_author=turn_author, stage="turn",
+                turn_id=self._admission_turn_id,
+            )
+            if hasattr(_delivery_manager(), "_admission_required")
+            else None
+        )
+        if isinstance(decision, dict):
+            decision["messages"] = list(conversation_history or [])
+            return decision
         # An agent built before a plugin began running its profile elsewhere (a cached gateway or
         # dashboard session agent) runs no further turn on this host: same refusal as ``__init__``.
         from hermes_cli.profiles_run_elsewhere import require_home_runs_here
@@ -178,10 +199,17 @@ class TurnFacadeMixin:
 
             # Use the builder's turn label, not skill/memory write provenance. An ordinary turn
             # masks any inherited fork context, while a fork worker already owns its binding.
-            with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
+            with (admission_context(decision) as refusal,
+                  bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
                   bind_session_data_use(data_use_requirement(conversation_history)),
                   bind_terminal_task(effective_task_id)):
+                if refusal is not None:
+                    refusal["messages"] = list(conversation_history or [])
+                    if task_started:
+                        task_finished = True
+                        finish_task_run(**task_context, result=refusal)
+                    return refusal
                 try:
                     if lease is not None:
                         lease.start()
@@ -195,6 +223,7 @@ class TurnFacadeMixin:
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,
+                        persist_api_content=persist_api_content,
                         hold_silence_reply=hold_silence_reply,
                     )
                 finally:
@@ -212,6 +241,15 @@ class TurnFacadeMixin:
             if task_started:
                 task_finished = True
                 finish_task_run(**task_context, result=result)
+            checkpoint = getattr(self, "_request_checkpoint", None)
+            if checkpoint is not None:
+                checkpoint.finish(
+                    completed=bool(
+                        isinstance(result, dict)
+                        and result.get("completed")
+                        and not result.get("failed")
+                    )
+                )
             return result
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, InterruptedError)) or (

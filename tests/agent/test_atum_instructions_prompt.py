@@ -192,7 +192,7 @@ class TestLabelAndBaseLayer:
         # controller reads the edit back), not a file under the working directory.
         import re
 
-        from tools.file_tools import patch_tool, read_file_tool, write_file_tool
+        from tools.builtin.files.tool import patch_tool, read_file_tool, write_file_tool
 
         _soul(ALFRED, revision=3)
         named = re.search(r"SOUL\.md file, (\S+SOUL\.md)\.", self._stable(managed=True))

@@ -215,8 +215,19 @@ def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, 
     (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
     post_tool_call, unless the runner already reported the call as timed out or cancelled."""
     if block_body is not None:
-        result = json.dumps(block_body, ensure_ascii=False)
-        error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
+        block_message = block_body.get("message") or block_body["error"]
+        if block_error_type == "plugin_block":
+            from agent.agent_runtime_helpers import _pre_tool_block_result
+
+            result = _pre_tool_block_result(str(block_message))
+            if '"status": "handled_externally"' in result:
+                claim = _worker_post_claim.get()
+                if claim is None or claim.claim():
+                    ref.emit_post(agent, result, status="ok")
+                return result
+        else:
+            result = json.dumps(block_body, ensure_ascii=False)
+        error_type, error_message = block_error_type, block_message
     else:
         result = agent._guardrail_block_result(guardrail_decision)
         error_type = "guardrail_block"

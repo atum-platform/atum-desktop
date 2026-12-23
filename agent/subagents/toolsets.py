@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
-from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
+from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, get_toolset_names, resolve_toolset
 from agent.subagents.config import _get_inherit_mcp_toolsets
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -16,6 +16,11 @@ DELEGATE_BLOCKED_TOOLS = frozenset(
         "delegate_task",  # no recursive delegation
         "clarify",  # no user interaction
         "memory",  # no writes to shared MEMORY.md
+        "atum_chats",  # no cross-conversation Atum side effects
+        "atum_mac",  # no owner-device Messages or browser-history reads
+        "atum_agents",  # no rewriting another agent's identity/SOUL
+        "atum_agent_tasks",  # no starting or stopping another agent's work
+        "pet",  # the companion replies to the owner's live turn, never to a subagent
         "send_message",  # no cross-platform side effects
         "cronjob_manage",  # no scheduling more work in the parent's name
         "desktop_project",  # the commanding session decides its own working directory
@@ -63,23 +68,28 @@ def _expand_parent_toolsets(parent_toolsets: set) -> set:
 
 def _strip_blocked_tools(toolsets: list[str]) -> list[str]:
     """Remove toolsets whose tools are ALL blocked (derived from DELEGATE_BLOCKED_TOOLS so the two can't drift) plus
-    composite toolsets children must never get (``delegation``, ``kanban``)."""
+    composite toolsets children must never get (``delegation``, ``kanban``). Registry-only toolsets (a built-in or
+    plugin tool registered under its own name, e.g. ``pet``) are included: they have no static TOOLSETS entry."""
     blocked_toolset_names = {"delegation", "kanban"} | {
         name
-        for name in TOOLSETS
-        if (resolved_tools := resolve_toolset(name, include_registry=False))
+        for name in get_toolset_names()
+        if (resolved_tools := resolve_toolset(name))
         and all(tool in DELEGATE_BLOCKED_TOOLS for tool in resolved_tools)
     }
     return [t for t in toolsets if t not in blocked_toolset_names]
 
+
 def _blocked_toolsets_for_role(role: str) -> list[str]:
     """One-tool deny toolsets for the role; passed as ``disabled_toolsets`` so
-    blocked names inside mixed bundles are subtracted AFTER composite expansion."""
+    blocked names inside mixed bundles are subtracted AFTER composite expansion.
+    Registry-only toolsets are included, so a blocked tool registered under its
+    own name (``pet``) is denied even when it is not in the static dict."""
     blocked_names = set(DELEGATE_BLOCKED_TOOLS)
     if role == "orchestrator":
         blocked_names.discard("delegate_task")
     return sorted(
-        name for name, defn in TOOLSETS.items() if defn.get("tools") and set(defn.get("tools", ())).issubset(blocked_names)
+        name for name in get_toolset_names()
+        if (resolved_tools := resolve_toolset(name)) and set(resolved_tools).issubset(blocked_names)
     )
 
 def _resolve_child_toolsets(
@@ -126,7 +136,11 @@ def _resolve_child_toolsets(
         if "delegation" not in child_toolsets:
             child_toolsets.append("delegation")
     child_disabled_toolsets = list(
-        dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
+        dict.fromkeys(
+            inherited_disabled
+            + _blocked_toolsets_for_role(effective_role)
+            + ["atum_chats", "kanban"]
+        )
     )
     return child_toolsets, child_disabled_toolsets
 

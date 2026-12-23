@@ -479,13 +479,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     ) -> None:
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
-        with self._lock, self._store_synced(counters=preserve_disk_order):
-            written = persist_pool_entries(
-                self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
-                status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
-                preserve_disk_order=preserve_disk_order)
-            if written is not None:
-                self._adopt_written_rows(written)
+        with self._lock:
+            if any(entry.borrowed for entry in self._entries):
+                # External stores may be mounted read-only. Never copy their tokens
+                # or a local cooldown back to the authoritative store.
+                return
+            with self._store_synced(counters=preserve_disk_order):
+                written = persist_pool_entries(
+                    self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
+                    status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
+                    preserve_disk_order=preserve_disk_order)
+                if written is not None:
+                    self._adopt_written_rows(written)
 
     def _adopt(self, entry: PooledCredential, *, persist: bool = True, **updates: Any) -> PooledCredential:
         """``replace(entry, **updates)``, swap it into the pool, optionally persist."""
@@ -832,9 +837,35 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     # ---- refresh -----------------------------------------------------------
 
+    def adopt_borrowed(self, entry: PooledCredential) -> Optional[PooledCredential]:
+        """Read without a file lock/write; atomic store replacement is the writer's job.
+
+        A failed revision must never poison its successor. A new connection is
+        a new login, requiring a process restart rather than an account swap.
+        """
+        if not entry.borrowed or not entry.connection_id:
+            return None
+        with self._lock:
+            for row in read_credential_pool(self.provider):
+                stored = PooledCredential.from_dict(self.provider, row)
+                if (stored.id == entry.id and stored.borrowed
+                        and stored.connection_id == entry.connection_id
+                        and isinstance(stored.revision, int) and not isinstance(stored.revision, bool)
+                        and stored.revision >= entry.revision
+                        and stored.access_token and not stored.refresh_token):
+                    if stored.revision > entry.revision:
+                        self._replace_entry(entry, stored)
+                        return stored
+                    # Same revision is immutable, including its token.
+                    if stored.access_token == entry.access_token:
+                        return entry
+            return None
+
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True,
                        recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
+        if entry.borrowed:
+            return self.adopt_borrowed(entry)
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
             if force:
                 self._mark_exhausted(entry, None)
@@ -1351,6 +1382,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
         for entry in self._entries:
+            if entry.borrowed:
+                entry = self.adopt_borrowed(entry)
+                if entry is None:
+                    continue
+                expiry = (entry.expires_at_ms or 0) / 1000
+                if expiry <= now:
+                    continue
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
@@ -1387,10 +1425,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 if reopened_early:
                     # Codex quota windows can reopen EARLY; a throttled live probe lifts a stale cooldown (#43747).
                     # An expired token is rotated outside the lock first, and the caller's re-select probes with it.
-                    if clear_expired and self._codex_probe_needs_grant(entry):
+                    if clear_expired and not entry.borrowed and self._codex_probe_needs_grant(entry):
                         pending_refresh.append(entry)
                         continue
-                    if not (clear_expired and self._codex_quota_restored_upstream(entry, pending_refresh)):
+                    if not (clear_expired and not entry.borrowed and self._codex_quota_restored_upstream(entry, pending_refresh)):
                         continue
                 if clear_expired:
                     # The probe may have rotated this row's single-use token pair: clear the
@@ -1468,6 +1506,23 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's
         token refresh runs outside the pool lock."""
         with self._lock:
+            status_code = failure.get("status_code")
+            api_key_hint = failure.get("api_key_hint")
+            credential_id = failure.get("credential_id")
+            if status_code == 401:
+                entry = self._identify_failed_entry(credential_id, api_key_hint)
+                if entry is None and not (credential_id or api_key_hint):
+                    entry = self._current_unlocked() or self._select_unlocked(refresh=False)[0]
+                if entry is not None and entry.borrowed:
+                    synced = self.adopt_borrowed(entry)
+                    if synced is not None and (
+                        synced.revision > entry.revision
+                        or (api_key_hint and api_key_hint != synced.runtime_api_key)
+                    ):
+                        # A delayed refusal for N cannot invalidate N+1, even when
+                        # both requests carry the same stable credential row ID.
+                        self._current_id = synced.id
+                        return synced
             plan = self._mark_failed_entry(**failure)
         return None if plan is None else self._rotate_to(*plan)
 

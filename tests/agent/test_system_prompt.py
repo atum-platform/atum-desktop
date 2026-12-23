@@ -519,6 +519,7 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
     monkeypatch.setattr(system_prompt, "DEFAULT_AGENT_IDENTITY", "IDENTITY")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE", "HELP")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS", "HELP")
+    monkeypatch.setattr(system_prompt, "PEOPLE_FACTS_GUIDANCE", "")
     monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
     monkeypatch.setattr(system_prompt, "get_hermes_home", lambda: Path("/hermes"))
 
@@ -912,6 +913,7 @@ def test_conversation_start_uses_session_start_not_build_time(monkeypatch):
     monkeypatch.setattr(system_prompt, "DEFAULT_AGENT_IDENTITY", "IDENTITY")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE", "HELP")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS", "HELP")
+    monkeypatch.setattr(system_prompt, "PEOPLE_FACTS_GUIDANCE", "")
     monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
     monkeypatch.setattr(system_prompt, "get_hermes_home", lambda: Path("/hermes"))
 
@@ -1037,3 +1039,66 @@ class TestSessionReadsThroughTheStorageInterface:
             assert agent._session_db.method_calls == []
         finally:
             handle.close()
+
+
+class TestAtumWorkPlatformHint:
+    """``PLATFORM_HINTS['atum_work']`` activates only via ``agent.platform_hint``."""
+
+    def test_atum_work_hint_content_and_budget(self):
+        from agent.prompt_builder import PLATFORM_HINTS
+
+        hint = PLATFORM_HINTS["atum_work"]
+        assert len(hint) <= 1200
+        assert "Atum Work" in hint
+        assert "right-hand side panel" in hint
+        assert "ATUM_WORK_PYTHON" in hint
+        assert "ATUM_WORK_VALIDATE_PPTX" in hint
+        assert "ATUM_WORK_VALIDATE_XLSX" in hint
+        assert "ATUM_WORK_MEMO_SCRIPT" in hint
+        assert "orchestrator_capabilities" in hint
+        assert "delegate_task" in hint
+
+    def test_platform_hint_key_isolated_to_configured_profile(self):
+        from agent.agent_init import _apply_agent_section
+        from agent.prompt_builder import PLATFORM_HINTS
+        from agent.system_prompt import platform_hint
+
+        work_agent = _make_agent(platform="acp", _platform_hint_overrides={}, run_budget_seconds=None)
+        _apply_agent_section(work_agent, {"agent": {"platform_hint": "atum_work"}})
+        assert work_agent._platform_hint_key == "atum_work"
+        assert platform_hint(work_agent) == PLATFORM_HINTS["atum_work"]
+
+        # External ACP editors (no agent.platform_hint) stay unchanged.
+        plain_acp = _make_agent(platform="acp", _platform_hint_overrides={}, run_budget_seconds=None)
+        _apply_agent_section(plain_acp, {"agent": {}})
+        assert plain_acp._platform_hint_key == ""
+        assert platform_hint(plain_acp) == ""
+
+        # Existing core surfaces keep their exact built-in hints.
+        for key in ("cli", "tui", "desktop", "cron", "api_server"):
+            agent = _make_agent(platform=key, _platform_hint_overrides={}, run_budget_seconds=None)
+            _apply_agent_section(agent, {"agent": {}})
+            assert platform_hint(agent) == PLATFORM_HINTS[key]
+
+    def test_unknown_platform_hint_key_falls_back_to_platform_default(self):
+        from agent.prompt_builder import PLATFORM_HINTS
+        from agent.system_prompt import platform_hint
+
+        agent = _make_agent(platform="desktop", _platform_hint_key="nonexistent_hint", _platform_hint_overrides={})
+        assert platform_hint(agent) == PLATFORM_HINTS["desktop"]
+
+    def test_atum_work_hint_lands_in_stable_prompt_and_respects_overrides(self):
+        from agent.prompt_builder import PLATFORM_HINTS
+        from agent.system_prompt import platform_hint
+
+        agent = _make_agent(platform="acp", _platform_hint_key="atum_work", _platform_hint_overrides={})
+        with (
+            patch("agent.prompt_builder.load_soul_md", return_value=""),
+            patch("agent.prompt_builder.build_environment_hints", return_value=""),
+            patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
+        ):
+            stable = build_system_prompt_parts(agent)["stable"]
+        assert PLATFORM_HINTS["atum_work"] in stable
+
+        agent._platform_hint_overrides = {"atum_work": {"append": "Extra work note."}}
+        assert platform_hint(agent) == f"{PLATFORM_HINTS['atum_work']}\n\nExtra work note."

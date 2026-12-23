@@ -221,7 +221,7 @@ def _provider_error_body(payload: dict, status_code: Optional[int]) -> dict:
     normalized_error = {"message": str(message)}
     if code:
         normalized_error["code"] = str(code)
-    for key in ("request_id", "param", "type"):
+    for key in ("request_id", "param", "type", "metadata"):
         if payload.get(key):
             normalized_error[key] = payload[key]
     return {"error": normalized_error}
@@ -755,32 +755,55 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
+    from agent.people_facts import call_with_guarded_wire_send, strip_people_facts_markers
+
     if agent.api_mode == "codex_responses":
+        # Keep the inert marker intact here; run_codex_stream runs Relay and
+        # substitutes/strips on an isolated copy inside _open_codex_stream.
         return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
             on_first_delta=getattr(agent, "_codex_on_first_delta", None))
     if agent.api_mode == "anthropic_messages":
         # Request-local client so the stale/interrupt watchdog aborts sockets
         # from the stranger thread while the worker owns the SDK close (#67142).
         request_client = make_client("anthropic_messages_request", kind="anthropic_messages")
-        return agent._anthropic_messages_create(api_kwargs, client=request_client)
+        return call_with_guarded_wire_send(
+            agent,
+            api_kwargs,
+            lambda wire_kwargs: agent._anthropic_messages_create(wire_kwargs, client=request_client),
+            client=request_client,
+        )
     if agent.api_mode == "bedrock_converse":
-        return _bedrock_converse_call(api_kwargs, stream=False)
+        return call_with_guarded_wire_send(
+            agent,
+            api_kwargs,
+            lambda wire_kwargs: _bedrock_converse_call(wire_kwargs, stream=False),
+        )
     if agent.provider == "moa":
         # MoA is a virtual provider backed by the in-process MoAClient facade — never
         # rebuild a request-local client from the virtual metadata. After a client
         # replacement agent.client may be a native OpenAI client while provider stays
         # "moa": pop the MoA-internal key ONLY then (the facade consumes it; stripping
         # it there forces a duplicate fan-out). Only the facade exposes ``prepare()`` (#78382).
+        # Isolation cannot be guaranteed across MoA traces and auxiliary fan-out, so
+        # omit facts and strip any stray marker on an isolated copy.
+        wire_kwargs = strip_people_facts_markers(api_kwargs)
         _completions = getattr(getattr(agent.client, "chat", None), "completions", None)
         if not callable(getattr(_completions, "prepare", None)):
-            api_kwargs.pop("_moa_prepared_request", None)
-        return agent.client.chat.completions.create(**api_kwargs)
+            wire_kwargs = dict(wire_kwargs)
+            wire_kwargs.pop("_moa_prepared_request", None)
+        return agent.client.chat.completions.create(**wire_kwargs)
     request_client = make_client("chat_completion_request")
     # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
     # request transform. No-op unless this really is the OpenAI SDK, so the
     # MoA facade above and the suite's stand-in clients are unaffected.
-    api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
-    return _chat_completion_capturing_headers(agent, request_client, api_kwargs)
+    return call_with_guarded_wire_send(
+        agent,
+        api_kwargs,
+        lambda wire_kwargs: _chat_completion_capturing_headers(
+            agent, request_client, bypass_chat_sdk_request_transform(wire_kwargs, request_client)
+        ),
+        client=request_client,
+    )
 
 
 
@@ -1253,6 +1276,9 @@ def interruptible_api_call(agent, api_kwargs: dict):
     per-request client (interrupts close only that one); a stale-call detector
     kills the connection and raises so the main retry loop can back off / rotate
     credentials / fall back."""
+    from agent.atum_google_fence import assert_route
+
+    assert_route(agent.base_url, agent.api_mode)
     # Nested-pool contexts (cron, delegated children) wedge on a worker thread
     # (#62151): run inline. See should_use_direct_api_call.
     if should_use_direct_api_call(agent):
@@ -1965,6 +1991,8 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
     """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
     model slug and provider in place so the retry loop continues on the new backend; client
     construction goes through resolve_provider_client (no duplicated provider→key mappings)."""
+    if getattr(agent, "provider", None) == "atum-managed" or getattr(agent, "requested_provider", None) == "atum-managed":
+        return False
     from agent.fallback_cooldown import (
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
@@ -2099,10 +2127,20 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # rows still share nested dicts with history, so clone first like the main path does.
     api_messages = [_clone_message_for_send(m) for m in api_messages]
     _sanitize_messages_surrogates(api_messages)
-    return api_messages
+    from agent.people_facts import strip_people_facts_markers
+    return strip_people_facts_markers(api_messages)
 
 
 def _managed_summary_call(agent, api_request_id: str, request, callback, *, retry_count: int):
+    # A summary is a real auxiliary model attempt. Keep its capability and routing
+    # checks while separating its accounting identity from the main/training turn.
+    from agent.atum_google_fence import assert_route
+    from agent.workspace_route_guard import protect_agent_request
+    assert_route(getattr(agent, "base_url", None), getattr(agent, "api_mode", None))
+    if getattr(agent, "provider", None) == "atum-managed" or os.environ.get("ATUM_FILESYSTEM_CAPABILITY_REQUIRED") == "1":
+        request = {**request, "extra_headers": dict(request.get("extra_headers") or {})}
+        request["extra_headers"].pop("x-atum-request-id", None)
+        protect_agent_request(agent, request, purpose="auxiliary")
     from agent import relay_llm
     return relay_llm.execute_current(
         request, callback,
@@ -2461,7 +2499,14 @@ class _BedrockStream:
         return _on
 
     def _open_stream(self, next_api_kwargs: dict[str, Any]):
-        return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
+        from agent.people_facts import call_with_guarded_wire_send
+        return call_with_guarded_wire_send(
+            self.agent,
+            dict(next_api_kwargs),
+            lambda wire_kwargs: api_timed_open(
+                self.agent, _bedrock_converse_call, wire_kwargs, stream=True, on_stream_denied=self._fall_back_to_converse
+            ),
+        )
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
         # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay
@@ -2840,8 +2885,16 @@ class _StreamingCall(StreamingWaitMonitor):
         self.last_chunk_time["t"] = time.time()
         self.agent._touch_activity("waiting for provider response (streaming)")
         # #93650: as above — the streaming path carries the same bulk messages/tools payload.
-        stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
-        return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
+        from agent.people_facts import call_with_guarded_wire_send
+        return call_with_guarded_wire_send(
+            self.agent,
+            stream_kwargs,
+            lambda wire_kwargs: api_timed_open(
+                self.agent, request_client.chat.completions.create,
+                **bypass_chat_sdk_request_transform(wire_kwargs, request_client),
+            ),
+            client=request_client,
+        )
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
@@ -2927,6 +2980,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
+        response_metadata = None
         finish_reason = model_name = usage_obj = None
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
@@ -2987,6 +3041,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
             if is_progress:
                 continue
+            if isinstance(getattr(chunk, "metadata", None), dict):
+                response_metadata = chunk.metadata
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
@@ -3100,6 +3156,7 @@ class _StreamingCall(StreamingWaitMonitor):
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
+        response.metadata = response_metadata
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.
@@ -3286,10 +3343,21 @@ class _StreamingCall(StreamingWaitMonitor):
         accumulator = relay_llm.AnthropicStreamAccumulator()
 
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
+            from agent.people_facts import call_with_guarded_wire_send, scrub_wire_object
             final_kwargs = dict(next_api_kwargs)
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
-            manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
-            return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
+
+            def _start_anthropic_stream(wire_kwargs: dict[str, Any]):
+                manager = _stream_context["manager"] = request_client.messages.stream(**wire_kwargs)
+                try:
+                    raw_stream = normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__
+                finally:
+                    scrub_wire_object(manager)
+                return raw_stream
+
+            return call_with_guarded_wire_send(
+                self.agent, final_kwargs, _start_anthropic_stream, client=request_client
+            )
 
         def _anthropic_stream_created(raw_stream: Any) -> None:
             _stream_context["stream"] = raw_stream
@@ -3868,6 +3936,9 @@ def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=
     text token (tool-call turns suppress them) and returns a SimpleNamespace in
     the non-streaming response shape. codex_responses delegates to the already-
     streaming codex runner; cron turns and delegated children run inline."""
+    from agent.atum_google_fence import assert_route
+
+    assert_route(agent.base_url, agent.api_mode)
     if agent._interrupt_requested:
         raise InterruptedError("Agent interrupted before streaming API call")
     if agent.api_mode == "codex_responses":

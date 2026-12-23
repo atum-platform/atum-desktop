@@ -37,7 +37,10 @@ def _reset_providers():
     providers._HOME_LAYERS.clear()
     providers._PROVIDER_LIST_CACHE = None
     providers._discovered = False
-    for mod in [m for m in sys.modules if m.startswith("_hermes_user_provider")]:
+    for mod in [
+        m for m in sys.modules
+        if m.startswith("_hermes_user_provider") or m.startswith("plugins.model_providers")
+    ]:
         del sys.modules[mod]
 
 

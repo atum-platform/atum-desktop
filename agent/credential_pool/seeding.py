@@ -622,6 +622,9 @@ def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: 
 
 def load_pool(provider: str) -> CredentialPool:
     provider = (provider or "").strip().lower()
+    raw_borrowed = read_credential_pool(provider)
+    if raw_borrowed and all(isinstance(row, dict) and row.get("borrowed") is True for row in raw_borrowed):
+        return CredentialPool(provider, [PooledCredential.from_dict(provider, row) for row in raw_borrowed])
     if uses_single_use_refresh_grants(provider):
         # One-time heal for installs that forked this grant across profiles
         # before the clone-strip / root write-through existed (#100339).

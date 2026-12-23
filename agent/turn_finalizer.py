@@ -45,6 +45,27 @@ def _assistant_row_missing_visible_text(msg: dict) -> bool:
     return not flatten_message_text(msg.get("content")).strip()
 
 
+def _format_turn_progress(used: Any, limit: Any) -> str:
+    from hermes_cli import config as _cfg
+    fn = getattr(_cfg, "format_turn_progress", None)
+    if callable(fn):
+        return fn(used, limit)
+    return str(used) if limit == _cfg.TURN_LIMIT_UNLIMITED else f"{used}/{limit}"
+
+
+def _turn_limit_or_none(limit: Any) -> Optional[int]:
+    from hermes_cli import config as _cfg
+    fn = getattr(_cfg, "turn_limit_or_none", None)
+    if callable(fn):
+        return fn(limit)
+    if limit is None or limit == _cfg.TURN_LIMIT_UNLIMITED:
+        return None
+    try:
+        return int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _record_kanban_budget_exhausted(
     kanban_task: str, api_call_count: int, max_iterations: int, logger: logging.Logger
 ) -> None:
@@ -64,17 +85,21 @@ def _record_kanban_budget_exhausted(
         from hermes_cli import kanban_db_dispatch as _kbd
         _conn = _kbc.connect()
         try:
+            progress = _format_turn_progress(api_call_count, max_iterations)
             _kbd._record_task_failure(
                 _conn,
                 kanban_task,
                 error=(
-                    f"Iteration budget exhausted ({api_call_count}/{max_iterations}) — "
+                    f"Iteration budget exhausted ({progress}) — "
                     "task could not complete within the allowed iterations"
                 ),
                 outcome="timed_out",
                 release_claim=True,
                 end_run=True,
-                event_payload_extra={"budget_used": api_call_count, "budget_max": max_iterations},
+                event_payload_extra={
+                    "budget_used": api_call_count,
+                    "budget_max": _turn_limit_or_none(max_iterations),
+                },
             )
         finally:
             with suppress(Exception):
@@ -149,7 +174,8 @@ def _resolve_budget_fallback(
         final_response is None and budget_exhausted and not interrupted and not failed
         and str(_turn_exit_reason) in {"unknown", "budget_exhausted"}
     ):
-        _turn_exit_reason = f"max_iterations_reached({api_call_count}/{agent.max_iterations})"
+        progress = _format_turn_progress(api_call_count, agent.max_iterations)
+        _turn_exit_reason = f"max_iterations_reached({progress})"
         if _pending_verification_response:
             # A verification gate withheld a composed answer, then the budget ran out:
             # preserve it rather than make another fallible call. The explicit pending
@@ -164,12 +190,12 @@ def _resolve_budget_fallback(
         else:
             # _handle_max_iterations makes one extra toolless request for a summary.
             agent._emit_diagnostic_status(
-                f"⚠️ Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+                f"⚠️ Iteration budget exhausted ({progress}) "
                 "— asking model to summarise"
             )
             if not agent.quiet_mode:
                 agent._safe_print(
-                    f"\n⚠️  Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+                    f"\n⚠️  Iteration budget exhausted ({progress}) "
                     "— requesting summary...", diagnostic=True,
                 )
             _summary_start = time.time()
@@ -496,7 +522,7 @@ def _last_turn_reasoning(messages) -> Optional[Any]:
 
 def _apply_output_hooks(
     agent, final_response, logger, *, platform, effective_task_id, turn_id, original_user_message,
-    messages, memory_review_due=False, skill_review_due=False,
+    messages, memory_review_due=False, skill_review_due=False, completed=False, failed=False,
 ) -> tuple[Any, bool, Optional[Any]]:
     """Resolve the turn's ``transform_llm_output`` outcome, then fire ``post_llm_call`` once per
     turn after the tool loop. Returns ``(final_response, transformed, pre_transform_response)``.
@@ -541,6 +567,8 @@ def _apply_output_hooks(
             conversation_history=list(messages),
             model=agent.model,
             platform=platform,
+            completed=completed,
+            failed=failed,
             side_question_token=side_question_token,
             review_signals=review_signals,
         )
@@ -852,6 +880,7 @@ def finalize_turn(
             agent, final_response, logger, platform=_platform, effective_task_id=effective_task_id,
             turn_id=turn_id, original_user_message=original_user_message, messages=messages,
             memory_review_due=_should_review_memory, skill_review_due=_should_review_skills,
+            completed=completed, failed=failed,
         )
     else:
         from agent.prompt_suggestion import score_previous_offer

@@ -22,7 +22,7 @@ from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE,
-    PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
+    PARALLEL_TOOL_CALL_GUIDANCE, PEOPLE_FACTS_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
     TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
 )
@@ -83,6 +83,111 @@ def _tui_embedded_pane_clarifier(hint: str) -> str:
     if not hint or _TUI_EMBEDDED_PANE_CLARIFIER in hint or not is_truthy_value(os.getenv("HERMES_DESKTOP_TERMINAL")):
         return hint
     return hint + _TUI_EMBEDDED_PANE_CLARIFIER
+
+
+def atum_instructions_enabled(agent: Any) -> bool:
+    """Whether SOUL.md is the Atum card-managed instruction source."""
+    return getattr(agent, "_atum_instructions", False) is True
+
+
+def atum_mac_name() -> Optional[str]:
+    """This Mac's owner-visible name when launched by Atum Desktop."""
+    if not is_truthy_value(os.environ.get("HERMES_DESKTOP")):
+        return None
+    return os.environ.get("ATUM_MAC_NAME")
+
+
+_ATUM_PLACE_TOOLS = frozenset({
+    "terminal", "read_file", "write_file", "patch", "search_files",
+    "computer_use", "device_send_file",
+})
+
+
+def atum_place_part(agent: Any) -> str:
+    """Stable ``Where you run`` section for an Atum agent, otherwise empty."""
+    tools = set(getattr(agent, "valid_tool_names", None) or ())
+    if not tools & _ATUM_PLACE_TOOLS:
+        return ""
+    mac = atum_mac_name()
+    if mac is not None:
+        return _pb.atum_mac_place(mac, word_tool="word_document" in tools)
+    if "device_send_file" in tools:
+        return _pb.ATUM_CLOUD_PLACE
+    if atum_instructions_enabled(agent):
+        return _pb.ATUM_CLOUD_PLACE_NATIVE
+    return ""
+
+
+def atum_legacy_place_parts(agent: Any) -> tuple[str, ...]:
+    """Earlier stable place renderings accepted by restored conversations."""
+    tools = set(getattr(agent, "valid_tool_names", None) or ())
+    if not tools & _ATUM_PLACE_TOOLS:
+        return ()
+    mac = atum_mac_name()
+    if mac is None:
+        return ()
+    return (_pb.atum_mac_place_legacy(mac, word_tool="word_document" in tools),)
+
+
+_SOUL_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+
+
+def _soul_sections(soul: str) -> list[dict[str, Any]]:
+    """Every Markdown section in effective SOUL text, preserving order."""
+    sections: list[dict[str, Any]] = []
+    heading, level, body = "", 0, []
+
+    def flush() -> None:
+        text = "\n".join(body).strip()
+        if heading or text:
+            sections.append({"heading": heading, "level": level, "body": text})
+
+    for line in soul.splitlines():
+        match = _SOUL_HEADING.fullmatch(line)
+        if match is None:
+            body.append(line)
+            continue
+        flush()
+        heading, level, body = match.group(2).strip(), len(match.group(1)), []
+    flush()
+    return sections
+
+
+def capture_atum_instructions_runtime(
+    agent: Any,
+    identity_parts: Optional[list[str]] = None,
+    soul_loaded: Optional[bool] = None,
+) -> Optional[dict[str, Any]]:
+    """Atum instruction bytes actually used by this prompt build."""
+    if not atum_instructions_enabled(agent):
+        return None
+    if identity_parts is None or soul_loaded is None:
+        context_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+        identity_parts, soul_loaded = _identity_parts(
+            agent, context_len if isinstance(context_len, int) and context_len > 0 else None
+        )
+        _pb.drain_truncation_warnings()
+    identity = identity_parts[0] if identity_parts else ""
+    prefix = f"{_pb.ATUM_INSTRUCTIONS_HEADING}\n\n"
+    if identity.startswith(prefix):
+        return {"version": 1, "source": "soul", "sections": _soul_sections(identity[len(prefix):])}
+    return {
+        "version": 1,
+        "source": "scanner_fallback" if soul_loaded else "default",
+        "sections": [],
+    }
+
+
+def identity_prefix(agent: Any) -> str:
+    """Exact leading identity bytes a fresh prompt build would produce."""
+    context_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+    parts, _ = _identity_parts(
+        agent, context_len if isinstance(context_len, int) and context_len > 0 else None
+    )
+    # This comparison must not surface duplicate context-file warnings; a real
+    # rebuild below owns the user-visible diagnostic.
+    _pb.drain_truncation_warnings()
+    return "\n\n".join(part.strip() for part in parts if part and part.strip())
 
 
 def _plugin_session_info(agent: Any) -> dict[str, str]:
@@ -505,14 +610,29 @@ def _cron_delivery_hint(agent: Any) -> str:
     return f"Delivery destination ({deliver_key}): {hint}" if hint else ""
 
 
+def _platform_hint_key(agent: Any) -> str:
+    """Built-in hint key selected by ``agent.platform_hint``, else ``agent.platform``."""
+    configured = getattr(agent, "_platform_hint_key", None)
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip().lower()
+    return (getattr(agent, "platform", None) or "").lower().strip()
+
+
 def platform_hint(agent: Any, *, reply_surface: str | None = None) -> str:
     """Built-in/plugin platform hint + Telegram rich-messages opt-in + config
     override + desktop TUI clarifier; cron agents also carry their delivery channel's hint."""
     platform_key = (reply_surface or agent.platform or "").lower().strip()
     if reply_surface == "desktop" and agent.platform != "desktop":
         return _resolve_platform_hint(agent, platform_key, _pb.DESKTOP_REPLY_HINT)
-    _effective_hint = _resolve_platform_hint(
-        agent, platform_key, _default_platform_hint(platform_key, getattr(agent, "valid_tool_names", ())))
+    tools = getattr(agent, "valid_tool_names", ())
+    hint_key = "" if reply_surface else _platform_hint_key(agent)
+    configured_default = _default_platform_hint(hint_key, tools) if hint_key and hint_key != platform_key else ""
+    if configured_default:
+        _effective_hint = _resolve_platform_hint(agent, hint_key, configured_default)
+        _effective_hint = _resolve_platform_hint(agent, platform_key, _effective_hint)
+    else:
+        _effective_hint = _resolve_platform_hint(
+            agent, platform_key, _default_platform_hint(platform_key, tools))
     if platform_key == "tui" and _effective_hint:
         _effective_hint = _tui_embedded_pane_clarifier(_effective_hint)
     if platform_key == "cron":
@@ -608,12 +728,43 @@ def _memory_parts(agent: Any) -> list[str]:
 
 
 def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool]:
-    """SOUL.md (primary identity; cron keeps the persona while skipping cwd
-    instructions, scoped to the agent's OWN home) or the default identity.
-    Returns ``(parts, soul_loaded)``."""
+    """Stable leading identity parts and whether SOUL.md supplied them.
+
+    Plain Hermes keeps SOUL.md or the default identity. Atum-managed homes
+    label SOUL.md as the agent's editable card instructions and append the
+    fixed Atum base layer. Canonical Atum Mac/cloud agents then append one
+    stable place section. With the launch-time ``agent.atum_full_power`` gate on,
+    the managed layer is the full-power layer (no O6), and an Atum identity with
+    a place section but no card instructions gains only the purchase boundary.
+    These bytes change only at a documented turn-boundary restore exception
+    (a gate change rebuilds once at that boundary, on activation or rollback);
+    never during a tool loop.
+    """
     wants_soul = agent.load_soul_identity or not agent.skip_context_files
     _soul_content = _pb.load_soul_md(ctx_len, home_override=_agent_home(agent)) if wants_soul else None
-    return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
+    soul_loaded = _soul_content is not None
+    managed = atum_instructions_enabled(agent)
+    if managed and _pb.context_file_blocked(_soul_content, "SOUL.md"):
+        logger.warning(
+            "instructions_blocked: SOUL.md for session %s was blocked; using the default identity",
+            getattr(agent, "session_id", None),
+        )
+        _soul_content = None
+    if _soul_content and managed:
+        identity = f"{_pb.ATUM_INSTRUCTIONS_HEADING}\n\n{_soul_content.strip()}"
+    else:
+        identity = _soul_content or DEFAULT_AGENT_IDENTITY
+    place = atum_place_part(agent)
+    full_power = getattr(agent, "_atum_full_power", False) is True
+    parts = [identity]
+    if managed:
+        parts.append(_pb.atum_base_layer(full_power=True) if full_power else _pb.atum_base_layer())
+    elif full_power and place:
+        # No card instructions here, so no SOUL.md/card text: only the purchase boundary.
+        parts.append(_pb.atum_full_power_purchase_part())
+    if place:
+        parts.append(place)
+    return parts, soul_loaded
 
 
 def _guidance_parts(agent: Any) -> list[str]:
@@ -668,7 +819,7 @@ def _workspace_pin_key() -> str:
     directory``: a build with no cwd bound (launch dir) and a later one binding that same dir
     (TUI ``/compress``) are one workspace, not two."""
     try:
-        return str(resolve_context_cwd() or resolve_agent_cwd())
+        return str(Path(resolve_context_cwd() or resolve_agent_cwd()).resolve())
     except OSError:  # deleted cwd
         return ""
 
@@ -724,6 +875,11 @@ def _seed_workspace_pin(agent: Any, key: str) -> None:
     if not prompt:
         return
     stored_cwd = runtime_host_value(prompt, "Current working directory")
+    if stored_cwd:
+        try:
+            stored_cwd = str(Path(stored_cwd).resolve())
+        except OSError:
+            pass
     if stored_cwd and stored_cwd != key:
         return
     block = _persisted_workspace_block(prompt, key)
@@ -818,11 +974,18 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     _ctx_len = _cc_len if isinstance(_cc_len, int) and _cc_len > 0 else None
     # ── Stable tier ────────────────────────────────────────────────
     stable_parts, _soul_loaded = _identity_parts(agent, _ctx_len)
+    agent._atum_instructions_runtime = capture_atum_instructions_runtime(
+        agent, stable_parts, _soul_loaded
+    )
+    # The TUI gateway fills this from its already-filtered skills snapshot.
+    # A deliberate prompt rebuild gets a fresh one; ordinary turns never touch it.
+    agent._atum_runtime_skills = None
     # The skill_view() pointer dangles without skill tools OR without the
     # hermes-agent skill installed, so the variant is chosen after the skills
     # index is built; this slot holds its position.
     _help_guidance_slot = len(stable_parts)
     stable_parts.append(HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS)
+    stable_parts.append(PEOPLE_FACTS_GUIDANCE)
     stable_parts.extend(_guidance_parts(agent))
     skills_prompt = _skills_prompt(agent)
     # Skill-pointer variant requires BOTH skill_view AND the hermes-agent skill
@@ -897,6 +1060,8 @@ def invalidate_system_prompt(agent: Any) -> None:
     """
     agent._cached_system_prompt = None
     agent._cached_system_prompt_static = None
+    agent._atum_instructions_runtime = None
+    agent._atum_runtime_skills = None
     if hasattr(agent, "_plugin_system_prompt_sections_snapshot"):
         agent._plugin_system_prompt_sections_previous = agent._plugin_system_prompt_sections_snapshot
         del agent._plugin_system_prompt_sections_snapshot
@@ -944,9 +1109,15 @@ def format_tools_for_system_message(agent: Any) -> str:
 
 
 __all__ = [
+    "atum_instructions_enabled",
+    "atum_legacy_place_parts",
+    "atum_mac_name",
+    "atum_place_part",
     "build_system_prompt",
     "build_system_prompt_parts",
+    "capture_atum_instructions_runtime",
     "format_tools_for_system_message",
+    "identity_prefix",
     "invalidate_system_prompt",
     "platform_hint",
     "restore_plugin_prompt_sections",

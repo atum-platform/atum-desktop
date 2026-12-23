@@ -16,7 +16,13 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import (
+    RETRYABLE_CLIENT_REASONS,
+    FailoverReason,
+    classify_api_error,
+    is_atum_gateway_daily_cap_refusal,
+)
+from agent.message_metadata import append_message
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
@@ -30,6 +36,11 @@ from agent.turn_recovery import (
 )
 
 logger = logging.getLogger("agent.conversation_loop")
+
+ATUM_DAILY_CAP_LINE = (
+    "I’ve reached today’s usage limit, so I can’t answer this one right now. "
+    "I’ll pick it up again tomorrow, or you can raise the limit from the assistant card."
+)
 
 
 @dataclass
@@ -97,6 +108,22 @@ def handle_api_error(
     status_code = getattr(api_error, "status_code", None)
     error_context = agent._extract_api_error_context(api_error)
 
+    from agent.atum_wallet import refused as wallet_refused
+    if wallet_refused(agent, status_code):
+        agent._invoke_api_request_error_hook(
+            task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
+            api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
+            error_type=type(api_error).__name__, error_message="wallet_empty", status_code=402,
+            retry_count=retry_count, max_retries=max_retries, retryable=False, reason="wallet_empty")
+        # The 0462 host outbox delivers the single short top-up line.
+        append_message(messages, {"role": "assistant", "content": "[SILENT]", "display_kind": "wallet_empty", "display_metadata": {"wallet_empty": True}})
+        agent._persist_session(messages, conversation_history)
+        return _verdict("return", {
+            "final_response": "[SILENT]", "messages": messages,
+            "api_calls": api_call_count, "completed": True, "failed": False,
+            "wallet_empty": True, "session_id": agent.session_id,
+        })
+
     # A Nous 402/403 carries the same x-nous-credits-* headers as a success, and a usage-window plan's
     # "ran out for this model" / "payment paused" state is only visible on the blocking response itself
     # (the stream path captures headers after the stream opens, which a 402 never does). Fail-open.
@@ -153,6 +180,88 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+
+    if classified.reason == FailoverReason.allowance_exhausted:
+        # Stay in the existing API retry loop, before pool rotation, compression,
+        # managed-route terminal handling and the generic fallback ladder.
+        from agent.retry_utils import jittered_backoff
+
+        initial, cap, window = getattr(agent, "_allowance_wait", (2.0, 30.0, 180.0))
+        # Owner words: a short wait, never "top-up", balance or allowance (the wallet notice owns that).
+        from agent.i18n import owner_text
+        waiting = owner_text("Waiting a moment before I continue…", "Chờ mình một chút để làm tiếp nhé…")
+        if _retry.allowance_wait_started is None:
+            _retry.allowance_wait_started = time.monotonic()
+        remaining = window - (time.monotonic() - _retry.allowance_wait_started)
+        if remaining <= 0.001:  # avoid sub-clock-resolution retries at the deadline
+            summary = owner_text("I couldn’t continue just now. Please try again in a few minutes.",
+                                 "Lúc này mình chưa làm tiếp được. Bạn thử lại sau vài phút nhé.")
+            agent._persist_session(messages, conversation_history)
+            return _verdict("return", {
+                "final_response": summary, "error": summary, "messages": messages,
+                "api_calls": api_call_count, "completed": False, "failed": True,
+                "failure_reason": "allowance_exhausted", "failure_retryable": True,
+            })
+        if not getattr(agent, "_allowance_wait_notice_sent", False):
+            agent._allowance_wait_notice_sent = True
+            agent._emit_status(waiting)
+        _retry.allowance_wait_attempts += 1
+        delay = min(remaining, cap, jittered_backoff(
+            _retry.allowance_wait_attempts, base_delay=initial, max_delay=cap,
+        ))
+        result = interruptible_backoff_sleep(
+            agent, delay, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count, abort_message="Usage top-up wait interrupted.",
+            interrupt_text="Operation interrupted.", activity_label=waiting,
+        )
+        if result is not None:
+            return _verdict("return", result)
+        if _retry.restart_with_redirected_messages:
+            return _verdict("break")
+        return _verdict("continue")
+
+    _is_atum_managed = (getattr(agent, "provider", "") or "").strip().lower() == "atum-managed"
+    _is_atum_cap = (
+        (
+            _is_atum_managed
+            and classified.error_context.get("atum_daily_cap") is True
+        )
+        or is_atum_gateway_daily_cap_refusal(
+            api_error, getattr(agent, "base_url", "") or ""
+        )
+    )
+    if _is_atum_cap:
+        agent._flush_status_buffer()
+        append_message(messages, {"role": "assistant", "content": ATUM_DAILY_CAP_LINE})
+        agent._persist_session(messages, conversation_history)
+        return _verdict("return", {
+            "final_response": ATUM_DAILY_CAP_LINE,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": True,
+            "partial": False,
+            "failed": False,
+            "daily_cap": True,
+            "session_id": agent.session_id,
+        })
+
+    from agent.workspace_route_guard import TrainingRouteRequired
+
+    if _is_atum_managed or isinstance(api_error, TrainingRouteRequired):
+        # The account-owned loopback proxy already owns retries, funding and
+        # protected-route admission. Generic fallback must not repeat unknown
+        # work or move the request to another provider.
+        agent._flush_status_buffer()
+        summary = agent._summarize_api_error(api_error)
+        return _verdict("return", {
+            "final_response": summary,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "failed": True,
+            "error": summary,
+            "failure_reason": classified.reason.value,
+        })
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,

@@ -52,9 +52,13 @@ class BackendIdentity:
         cls, provider: Optional[str] = None, model: Optional[str] = None,
         base_url: Optional[str] = None,
     ) -> BackendIdentity:
+        from hermes_cli.fallback_config import _normalize_provider_id
+        from hermes_cli.model_normalize import normalize_model_for_provider
+
+        canonical = _normalize_provider_id(_norm(provider))
         return cls(
-            provider=_norm(provider), model=_norm(model),
-            base_url=normalize_route_base_url(base_url),
+            provider=canonical, model=_norm(normalize_model_for_provider(model or "", canonical)),
+            base_url=normalize_route_base_url((base_url or "").strip()),
         )
 
 

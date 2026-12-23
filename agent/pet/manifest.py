@@ -99,27 +99,30 @@ def fetch_manifest(*, timeout: float = _DEFAULT_TIMEOUT, force: bool = False) ->
     global _cache
     if not force and _cache_is_warm() and _cache is not None:
         return _cache[1]
-    try:
-        import httpx
-    except ImportError as exc:  # pragma: no cover - httpx is a core dep
-        raise ManifestError("httpx is required to fetch the petdex manifest") from exc
-    try:
-        from utils.url_safety import create_ssrf_safe_client, is_safe_url
+    import json
+    from agent.pet.store import _MAX_MANIFEST_BYTES, _fetch_bytes, _safe_slug
 
-        if not is_safe_url(MANIFEST_URL):
-            raise ManifestError(f"Pet manifest URL failed the SSRF safety check: {MANIFEST_URL}")
-        with create_ssrf_safe_client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.get(MANIFEST_URL, headers={"User-Agent": "hermes-agent-petdex"})
-        resp.raise_for_status()
-        payload = resp.json()
+    try:
+        payload = json.loads(
+            _fetch_bytes(MANIFEST_URL, timeout=timeout, limit=_MAX_MANIFEST_BYTES).decode("utf-8")
+        )
     except Exception as exc:
         raise ManifestError(f"could not fetch petdex manifest: {exc}") from exc
 
     pets = payload.get("pets") if isinstance(payload, dict) else None
     if not isinstance(pets, list):
         raise ManifestError("petdex manifest had no 'pets' array")
-    parsed = (ManifestEntry.from_dict(raw) for raw in pets if isinstance(raw, dict))
-    entries = [entry for entry in parsed if entry.slug and entry.spritesheet_url]
+    entries: list[ManifestEntry] = []
+    for raw in pets:
+        if not isinstance(raw, dict):
+            continue
+        entry = ManifestEntry.from_dict(raw)
+        if not entry.slug or not entry.spritesheet_url:
+            continue
+        if _safe_slug(entry.slug) != entry.slug:
+            logger.debug("petdex manifest: dropping entry with unusable slug %r", entry.slug)
+            continue
+        entries.append(entry)
     _cache = (time.monotonic(), entries)
     return entries
 

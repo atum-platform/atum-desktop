@@ -473,6 +473,12 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     # a code snippet, not a leaked secret value.
     if _ENV_LOOKUP_VALUE_RE.match(value):
         return False
+    # Ordinary code references are not credential values (for example
+    # ``api_key = config.get('api_key')``).  Assignment regexes intentionally
+    # run on prose/log text too, so recognize the call expression at the value
+    # boundary instead of requiring callers to label the whole block as code.
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_.]*\s*\(", value):
+        return False
     # An earlier pass already masked this value (``***`` or the ``«redacted:…»`` sentinel). Masking it
     # again only erases what the sentinel deliberately kept — the vendor label (``Digest ***`` →
     # ``***``, ``«redacted:ghp_…»`` → ``«redacted-secret»``). Same guard _redact_python_repr_fields uses.
@@ -766,7 +772,9 @@ _STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]
 # ``//`` — an optional-scheme prefix backtracked O(n²) on long alphanumeric runs
 # (~55s per sub() on a 320KB compaction payload).
 # No ``"``: ``"https://a.com","u:pw@y"`` is two JSON strings, not ``a.com","u`` userinfo.
-_STRICT_URL_USERINFO_RE = re.compile(r"//[^/\s?#@\"]+@")
+_STRICT_URL_USERINFO_RE = re.compile(
+    r"((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)([^/\s?#@\"]+)@"
+)
 # The same authority span with the delimiter and userinfo captured, for _redact_userinfo_passwords.
 _URL_USERINFO_PAIR_RE = re.compile(r"(//)([^/\s?#@\"]+)@")
 # Scheme-less network path (``mount //user:pass@host/share``), masked under force only: ``//`` must
@@ -1221,13 +1229,27 @@ def _is_sensitive_url_param(name: str) -> bool:
             or _is_python_repr_secret_key(_JSON_VALUE_SUFFIX_RE.sub("", decoded)))
 
 
-def _redact_strict_url_credentials(text: str) -> str:
+def _redact_strict_url_credentials(text: str, *, mask_username: bool = False) -> str:
     """Strict egress-boundary redaction of URL credentials (absolute, relative and
     network references); preserves keys, separators, public params, hosts, paths."""
     text = _STRICT_URL_PARAM_RE.sub(
         lambda m: f"{m.group(1)}{m.group(2)}=***"
         if _is_sensitive_url_param(m.group(2)) else m.group(0), text)
-    return _STRICT_URL_USERINFO_RE.sub("//***:***@", text)
+    if "//" not in text or "@" not in text:
+        return text
+    if mask_username:
+        return _STRICT_URL_USERINFO_RE.sub(r"\1***:***@", text)
+
+    def redact_userinfo(match: re.Match) -> str:
+        userinfo = match.group(2)
+        if ":" in userinfo:
+            username, _, password = userinfo.partition(":")
+            if not password and _looks_like_opaque_credential(username):
+                username = "***"
+            return f"{match.group(1)}{username}:***@"
+        return f"{match.group(1)}***@"
+
+    return _STRICT_URL_USERINFO_RE.sub(redact_userinfo, text)
 
 
 def redact_log_urls(text: str) -> str:
@@ -1242,7 +1264,7 @@ def redact_log_urls(text: str) -> str:
     """
     if not text or "://" not in text or not _redact_enabled():
         return text
-    return _redact_strict_url_credentials(text)
+    return _redact_strict_url_credentials(text, mask_username=True)
 
 
 def _redact_form_body(text: str) -> str:

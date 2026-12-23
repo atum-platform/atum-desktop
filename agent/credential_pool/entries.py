@@ -155,6 +155,10 @@ class PooledCredential:
     source: str
     access_token: str
     refresh_token: Optional[str] = None
+    # Externally managed access-only grant. Only its writer owns persisted status.
+    borrowed: bool = False
+    connection_id: Optional[str] = None
+    revision: int = 0
     last_status: Optional[str] = None
     last_status_at: Optional[float] = None
     last_error_code: Optional[int] = None

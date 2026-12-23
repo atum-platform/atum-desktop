@@ -58,7 +58,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -196,8 +196,10 @@ def _validate_file_path(file_path: str, working_dir: str) -> Optional[str]:
     """
     if not file_path or not file_path.strip():
         return "Empty file path"
-    if os.path.isabs(file_path):
+    if os.path.isabs(file_path) or PureWindowsPath(file_path).is_absolute():
         return f"File path must be relative, got absolute path: {file_path!r}"
+    if ".." in Path(file_path).parts or ".." in PureWindowsPath(file_path).parts:
+        return f"File path escapes the working directory via '..': {file_path!r}"
     abs_workdir = _normalize_path(working_dir)
     resolved = (abs_workdir / file_path).resolve()
     try:
@@ -915,6 +917,7 @@ class CheckpointManager:
         self.max_total_size_mb = max(0, int(max_total_size_mb))
         self.max_file_size_mb = max(0, int(max_file_size_mb))
         self._checkpointed_dirs: set[str] = set()
+        self._current_checkpoints: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Turn lifecycle
@@ -923,6 +926,11 @@ class CheckpointManager:
     def new_turn(self) -> None:
         """Reset per-turn dedup.  Call at the start of each agent iteration."""
         self._checkpointed_dirs.clear()
+        self._current_checkpoints.clear()
+
+    def current_checkpoint(self, working_dir: str) -> Optional[str]:
+        """Return the checkpoint covering this turn for ``working_dir``."""
+        return self._current_checkpoints.get(str(_normalize_path(working_dir)))
 
     def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
         """Explain why host checkpoints are off limits for a container-backed session.
@@ -1063,7 +1071,21 @@ class CheckpointManager:
             from agent.checkpoints.pruning import store_lock
 
             with store_lock(_resolve_checkpoint_base()):
-                return self._take(abs_dir, reason)
+                taken = self._take(abs_dir, reason)
+                checkpoints = self.list_checkpoints(abs_dir)
+                if checkpoints:
+                    candidate = checkpoints[0]["hash"]
+                    if taken:
+                        self._current_checkpoints[abs_dir] = candidate
+                    else:
+                        # ``_take`` also returns False when there was nothing new
+                        # to commit. Reuse the existing tip only if it exactly
+                        # matches the current pre-mutation tree; failures and stale
+                        # tips must not become restore authorities.
+                        comparison = self._diff(abs_dir, candidate)
+                        if comparison.get("success") and not comparison.get("diff"):
+                            self._current_checkpoints[abs_dir] = candidate
+                return taken
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
@@ -1145,22 +1167,26 @@ class CheckpointManager:
         if m:
             entry["deletions"] = int(m.group(1))
 
-    def diff(self, working_dir: str, commit_hash: str) -> dict:
+    def diff(self, working_dir: str, commit_hash: str, file_path: str | None = None) -> dict:
         """Show diff between a checkpoint and the current working tree."""
         from agent.checkpoints.pruning import PruneError, store_lock
 
         try:
             with store_lock(_resolve_checkpoint_base()):
-                return self._diff(working_dir, commit_hash)
+                return self._diff(working_dir, commit_hash, file_path)
         except (PruneError, OSError) as exc:
             return {"success": False, "error": str(exc)}
 
-    def _diff(self, working_dir: str, commit_hash: str) -> dict:
+    def _diff(self, working_dir: str, commit_hash: str, file_path: str | None = None) -> dict:
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
             return {"success": False, "error": hash_err}
 
         abs_dir = str(_normalize_path(working_dir))
+        if file_path:
+            path_err = _validate_file_path(file_path, abs_dir)
+            if path_err:
+                return {"success": False, "code": "path_outside_workspace", "error": path_err}
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1182,12 +1208,13 @@ class CheckpointManager:
         # A checkpoint taken before the store was excluded may still contain it; never
         # report the store as a change against such a checkpoint.
         store_excludes = _exclude_store_args(store.parent, abs_dir)
+        pathspec = ["--", file_path, *store_excludes[1:]] if file_path else store_excludes
         ok_stat, stat_out, _ = _run_git(
-            ["diff", "--stat", commit_hash, "--cached", *store_excludes],
+            ["diff", "--stat", commit_hash, "--cached", *pathspec],
             store, abs_dir, index_file=index_file,
         )
         ok_diff, diff_out, _ = _run_git(
-            ["diff", commit_hash, "--cached", "--no-color", *store_excludes],
+            ["diff", commit_hash, "--cached", "--no-color", *pathspec],
             store, abs_dir, index_file=index_file,
         )
 
@@ -1270,25 +1297,25 @@ class CheckpointManager:
     def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool) -> dict:
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
-            return {"success": False, "error": hash_err}
+            return {"success": False, "code": "invalid_checkpoint", "error": hash_err}
 
         abs_dir = str(_normalize_path(working_dir))
 
         if file_path:
             path_err = _validate_file_path(file_path, abs_dir)
             if path_err:
-                return {"success": False, "error": path_err}
+                return {"success": False, "code": "path_outside_workspace", "error": path_err}
 
         store = _store_path()
 
         if not (store / "HEAD").exists():
-            return {"success": False, "error": "No checkpoints exist for this directory"}
+            return {"success": False, "code": "checkpoint_not_found", "error": "No checkpoints exist for this directory"}
 
         ok, _, err = _run_git(
             ["cat-file", "-t", commit_hash], store, abs_dir,
         )
         if not ok:
-            return {"success": False, "error": f"Checkpoint '{commit_hash}' not found",
+            return {"success": False, "code": "checkpoint_not_found", "error": f"Checkpoint '{commit_hash}' not found",
                     "debug": err or None}
 
         ok, tree_out, err = _run_git(
@@ -1480,7 +1507,7 @@ class CheckpointManager:
             )
 
         if not ok:
-            return {"success": False, "error": f"Restore failed: {err}",
+            return {"success": False, "code": "restore_failed", "error": f"Restore failed: {err}",
                     "debug": err or None}
 
         ok2, reason_out, _ = _run_git(

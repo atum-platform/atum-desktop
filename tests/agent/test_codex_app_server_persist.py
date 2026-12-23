@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from agent.codex_runtime import run_codex_app_server_turn
+from agent.transports.codex_event_projector import CodexEventProjector
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
@@ -128,7 +129,30 @@ def test_codex_turn_persists_each_message_exactly_once():
         )
         agent._session_db_created = True
         agent._codex_session = MagicMock()
-        agent._codex_session.run_turn.return_value = _make_turn()
+        projector = CodexEventProjector(expected_user_echo="USER_TURN")
+        projected_messages = projector.project({
+            "method": "item/completed",
+            "params": {
+                "item": {
+                    "type": "userMessage",
+                    "id": "user-echo",
+                    "content": [{"type": "text", "text": "USER_TURN"}],
+                }
+            },
+        }).messages
+        projected_messages.extend(projector.project({
+            "method": "item/completed",
+            "params": {
+                "item": {
+                    "type": "agentMessage",
+                    "id": "assistant-1",
+                    "text": "CODEX_ASSISTANT",
+                }
+            },
+        }).messages)
+        turn = _make_turn()
+        turn.projected_messages = projected_messages
+        agent._codex_session.run_turn.return_value = turn
         agent.tool_progress_callback = None
 
         # Model the real flow: the inbound user turn is flushed at turn start

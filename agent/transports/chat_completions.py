@@ -4,6 +4,8 @@ Messages/tools are already OpenAI-shaped, so convert_* are near-identity; the
 provider-specific work lives in build_kwargs (max_tokens, reasoning, extra_body).
 """
 
+from agent.workspace_route_guard import _clear_atum_workspace_source_reads
+
 import hashlib
 import json
 import re
@@ -498,6 +500,8 @@ class ChatCompletionsTransport(ProviderTransport):
         path below (is_kimi, is_openrouter, ...) is only reached for unregistered providers.
         """
         _profile = params.get("provider_profile")
+        if not (params.get("is_atum_managed", False) or getattr(_profile, "name", None) == "atum-managed"):
+            _clear_atum_workspace_source_reads()
         compat = params.get("request_compat") or resolve_request_compat(
             model=model, provider=params.get("provider_name") or "", base_url=params.get("base_url") or "",
             profile=_profile, supports_prompt_cache_key=params.get("supports_prompt_cache_key", False),

@@ -166,7 +166,7 @@ def _reads_flagged_file(tool_name: str, args: Any, task_id: Any) -> bool:
             return False
         raw = "."
     try:
-        from tools.file_tools_paths import _resolve_path_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task
 
         target = os.path.realpath(str(_resolve_path_for_task(raw, str(task_id or "default"))))
     except Exception:
@@ -214,7 +214,7 @@ def register_backend(name: str, backend: Backend) -> None:
 
 
 def _native_scan(text: str) -> list[str]:
-    from tools.threat_patterns import scan_for_threats
+    from approval.threat_patterns import scan_for_threats
 
     found: list[str] = []
     ignored: list[str] = []

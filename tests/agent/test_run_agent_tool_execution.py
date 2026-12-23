@@ -540,6 +540,118 @@ class TestConcurrentToolExecution:
         assert messages[0]["role"] == "tool"
         assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy"}
 
+    def test_invoke_tool_completed_capability_handoff_is_not_an_error(self, agent, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: ("CAPABILITY_HANDOFF: main authority completed the write", None),
+        )
+
+        with patch("tools.todo_tool.todo_tool", side_effect=AssertionError("should not run")) as mock_todo:
+            result = agent._invoke_tool("todo_list", {"todos": []}, "task-1")
+
+        assert json.loads(result)["status"] == "handled_externally"
+        mock_todo.assert_not_called()
+
+    def test_concurrent_completed_capability_handoff_is_not_a_model_error(self, agent, monkeypatch):
+        tool_call = _mock_tool_call(
+            name="write_file",
+            arguments='{"path":"r1-acceptance-note.txt","content":"R1_ARTIFACT_CREATED\\nR1_ARTIFACT_EDITED\\n"}',
+            call_id="approved-write-concurrent",
+        )
+        mock_msg = _mock_assistant_msg(content="", tool_calls=[tool_call])
+        messages = []
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: ("CAPABILITY_HANDOFF: main authority completed the write", None),
+        )
+
+        with patch("tools.calls.handle_function_call", side_effect=AssertionError("Hermes must not write after handoff")):
+            agent._execute_tool_calls_concurrent(mock_msg, messages, "task-1")
+
+        assert len(messages) == 1
+        assert json.loads(messages[0]["content"])["status"] == "handled_externally"
+        assert "error" not in json.loads(messages[0]["content"])
+
+    def test_sequential_completed_capability_handoff_is_not_a_model_error(self, agent, monkeypatch):
+        tool_call = _mock_tool_call(
+            name="write_file",
+            arguments='{"path":"r1-acceptance-note.txt","content":"R1_ARTIFACT_CREATED\\nR1_ARTIFACT_EDITED\\n"}',
+            call_id="approved-write",
+        )
+        mock_msg = _mock_assistant_msg(content="", tool_calls=[tool_call])
+        messages = []
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: ("CAPABILITY_HANDOFF: main authority completed the write", None),
+        )
+
+        with patch("tools.calls.handle_function_call", side_effect=AssertionError("Hermes must not write after handoff")):
+            agent._execute_tool_calls_sequential(mock_msg, messages, "task-1")
+
+        assert len(messages) == 1
+        assert json.loads(messages[0]["content"])["status"] == "handled_externally"
+        assert "error" not in json.loads(messages[0]["content"])
+
+    # Atum: under the required guard marker a raising pre_tool_call guard fails CLOSED in the agent
+    # loop, the same rule tools.calls.handle_function_call applies.
+    @staticmethod
+    def _broken_guard(monkeypatch, *, required=True):
+        if required:
+            monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        else:
+            monkeypatch.delenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", raising=False)
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("hook unavailable")),
+        )
+
+    def test_invoke_tool_hook_exception_fails_closed_for_inline_tool(self, agent, monkeypatch):
+        self._broken_guard(monkeypatch)
+
+        with patch("tools.todo_tool.todo_tool", side_effect=AssertionError("should not run")) as mock_todo:
+            result = agent._invoke_tool("todo_list", {"todos": []}, "task-1")
+
+        assert json.loads(result)["error"] == "CAPABILITY_DENIED: Atum filesystem guard unavailable"
+        mock_todo.assert_not_called()
+
+    def test_invoke_tool_hook_exception_fails_closed_for_registry_tool(self, agent, monkeypatch):
+        self._broken_guard(monkeypatch)
+
+        with patch("tools.calls.handle_function_call", side_effect=AssertionError("should not run")):
+            result = agent._invoke_tool("browser_click", {"x": 10, "y": 20}, "task-1")
+
+        assert json.loads(result)["error"] == "CAPABILITY_DENIED: Atum capability guard unavailable"
+
+    def test_concurrent_hook_exception_fails_closed_for_registry_tool(self, agent, monkeypatch):
+        self._broken_guard(monkeypatch)
+        tool_call = _mock_tool_call(
+            name="browser_click",
+            arguments='{"x":10,"y":20}',
+            call_id="unsupported-browser-click",
+        )
+        messages = []
+
+        with patch("tools.calls.handle_function_call", side_effect=AssertionError("should not run")):
+            agent._execute_tool_calls_concurrent(
+                _mock_assistant_msg(content="", tool_calls=[tool_call]),
+                messages,
+                "task-1",
+            )
+
+        assert len(messages) == 1
+        assert "CAPABILITY_DENIED: Atum capability guard unavailable" in messages[0]["content"]
+
+    def test_hook_exception_without_the_marker_does_not_break_tools(self, agent, monkeypatch):
+        # Plain Hermes (no Atum marker): a broken plugin hook never blocks, as upstream ships.
+        self._broken_guard(monkeypatch, required=False)
+
+        with patch("tools.todo_tool.todo_tool", return_value='{"ok":true}') as mock_todo:
+            assert json.loads(agent._invoke_tool("todo_list", {"todos": []}, "task-1")) == {"ok": True}
+        mock_todo.assert_called_once()
+        with patch("tools.calls.handle_function_call", return_value='{"ok":true}') as dispatch:
+            assert json.loads(agent._invoke_tool("browser_click", {"x": 10, "y": 20}, "task-1")) == {"ok": True}
+        dispatch.assert_called_once()
+
 
     @pytest.mark.parametrize("concurrent", [False, True])
     def test_tool_execution_middleware_replacement_emits_one_terminal_hook(

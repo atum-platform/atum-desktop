@@ -68,15 +68,44 @@ def load_state() -> dict[str, Any]:
     return base
 
 
-def save_state(data: dict[str, Any]) -> None:
+@contextlib.contextmanager
+def _state_lock():
+    """Serialize curator state across CLI and gateway processes."""
+    from hermes_cli.auth import _auth_lock_holder_for, _file_lock
+
+    lock_path = _state_file().with_name(".curator_state.lock")
+    with _file_lock(
+        lock_path,
+        _auth_lock_holder_for(lock_path),
+        5.0,
+        "Timed out waiting for curator state lock",
+    ):
+        yield
+
+
+def save_state(
+    data: dict[str, Any], *, strict: bool = False, preserve_paused: bool = False
+) -> None:
     try:
-        atomic_json_write(_state_file(), data, indent=2, sort_keys=True)
+        with _state_lock():
+            persisted = dict(data)
+            if preserve_paused:
+                persisted["paused"] = load_state()["paused"]
+            atomic_json_write(_state_file(), persisted, indent=2, sort_keys=True)
     except Exception as e:
         logger.debug("Failed to save curator state: %s", e, exc_info=True)
+        if strict:
+            raise
 
 
-def set_paused(paused: bool) -> None:
-    save_state({**load_state(), "paused": bool(paused)})
+def set_paused(paused: bool, *, strict: bool = False) -> None:
+    try:
+        with _state_lock():
+            save_state({**load_state(), "paused": bool(paused)}, strict=strict)
+    except Exception:
+        logger.debug("Failed to change curator pause", exc_info=True)
+        if strict:
+            raise
 
 
 def is_paused() -> bool:
@@ -176,7 +205,8 @@ def should_run_now(now: Optional[datetime] = None) -> bool:
     if not is_enabled() or is_paused():
         return False
     return interval_due(
-        load_state(), get_interval_hours(), now=now or datetime.now(UTC), save=save_state,
+        load_state(), get_interval_hours(), now=now or datetime.now(UTC),
+        save=lambda state: save_state(state, preserve_paused=True),
         seed_summary="deferred first run — curator seeded, will run after one interval; use `hermes curator run --dry-run` to preview now")
 
 
@@ -932,6 +962,7 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
 def run_curator_review(
     on_summary: Optional[Callable[[str], None]] = None, synchronous: bool = False,
     dry_run: bool = False, consolidate: Optional[bool] = None, trigger: str = "manual",
+    require_success: bool = False,
 ) -> dict[str, Any]:
     """Execute a single curator review pass: (1) automatic state transitions (no LLM); (2) if *consolidate* and there are
     candidates, fork an AIAgent on the review prompt; (3) update .curator_state; (4) call *on_summary*.
@@ -939,6 +970,8 @@ def run_curator_review(
     ``curator.consolidate`` (OFF by default); when off only the deterministic prune runs — no fork, no aux cost.
     *dry_run* SKIPS the stale/archive transitions and instructs the fork to report only; REPORT.md is still written and
     recorded in ``state.last_report_path`` so users can read what WOULD have happened."""
+    if require_success and not synchronous:
+        raise ValueError("curator success requires a synchronous review")
     consolidate = get_consolidate() if consolidate is None else consolidate
     start = datetime.now(UTC)
     hermes_home = get_hermes_home()  # the LLM pass may run on a thread with no profile binding
@@ -972,7 +1005,7 @@ def run_curator_review(
     state = {**load_state(), "last_run_summary": f"{prefix}{auto_summary}"}
     if not dry_run:
         state.update(last_run_at=start.isoformat(), run_count=int(state.get("run_count", 0)) + 1)
-    save_state(state)
+    save_state(state, strict=require_success, preserve_paused=True)
 
     def _llm_pass():
         # Snapshot skill state BEFORE the LLM pass so the report can diff.
@@ -998,7 +1031,9 @@ def run_curator_review(
                 state2["last_report_path"] = str(report_path)
         except Exception as e:
             logger.debug("Curator report write failed: %s", e, exc_info=True)
-        save_state(state2)
+        save_state(state2, strict=require_success, preserve_paused=True)
+        if require_success and llm_meta.get("error"):
+            raise RuntimeError("curator review incomplete; changes may have been applied")
         _record_run_metric(trigger, dry_run, counts, before_report, after_report, llm_meta, hermes_home)
         _notify(on_summary, f"curator: {final_summary}")
         _notify_post_curator_run(report_path, dry_run)

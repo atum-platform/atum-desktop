@@ -108,6 +108,24 @@ def failed_turn_notice(turn_messages: Any) -> str:
     return FAILED_TURN_NOTICE
 
 
+def failed_turn_boundary(
+    turn_messages: Any, *, atum: bool = False, effects_unknown: bool = False,
+) -> dict[str, str]:
+    """Build a display row while keeping the provider's replay bytes stable."""
+    notice = PARTIAL_FAILED_TURN_NOTICE if effects_unknown else failed_turn_notice(turn_messages)
+    boundary = {"role": "assistant", "content": notice, "display_kind": FAILED_TURN_DISPLAY_KIND}
+    if atum:
+        boundary["api_content"] = notice
+        if notice == PARTIAL_FAILED_TURN_NOTICE:
+            boundary["content"] = (
+                "I stopped partway, so some of it may already be done. "
+                "Ask me to carry on and I'll check what's finished first."
+            )
+        else:
+            boundary["content"] = "I couldn't finish that. Send it again and I'll try once more."
+    return boundary
+
+
 def provider_label_for(provider: Any) -> str:
     """Human-friendly provider name for chat copy (``"OpenRouter"``, ``"Nous Portal"``…)."""
     from hermes_cli.models import provider_label
@@ -444,11 +462,14 @@ def site_copy(code: str, **fields: Any) -> str:
 
 
 def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, reset_seconds: Optional[float] = None,
-                   error: Any = None) -> str:
+                   error: Any = None, atum: bool = False) -> str:
     """Chat copy once retries + fallback are exhausted (``max_retries_exhausted_result``). A rate
     limit whose reset window is known names it: an 8.6h plan quota is not "wait a minute" (#89401).
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
     so neither waiting nor a backup provider helps."""
+    if atum:
+        return ("I couldn't reach my model just now, so I stopped before finishing. "
+                "Send it again in a minute and I'll pick it up.")
     if isinstance(error, StreamLifetimeExceeded):
         return (f"The response was still streaming when agent.stream_max_lifetime ({error.cap:g}s) cut it, "
                 f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "

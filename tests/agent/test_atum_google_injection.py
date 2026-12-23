@@ -72,7 +72,7 @@ def test_a_clean_email_is_not_flagged_and_changes_nothing():
     ],
 )
 def test_ordinary_mail_that_only_trips_noisy_findings_does_not_stop_the_turn(benign):
-    from tools.threat_patterns import scan_for_threats
+    from approval.threat_patterns import scan_for_threats
 
     assert scan_for_threats(benign, scope="context"), "the fixture must still trip the native scanner"
 
@@ -97,7 +97,7 @@ def test_the_scan_covers_every_text_field_not_only_the_body():
 
 
 def test_an_injection_past_the_scanner_cap_in_one_long_field_is_still_found():
-    from tools.threat_patterns import MAX_SCAN_CHARS
+    from approval.threat_patterns import MAX_SCAN_CHARS
 
     result = {"body": ("filler text. " * 6000)[: MAX_SCAN_CHARS + 5000] + INJECTION}
 
@@ -167,6 +167,7 @@ def test_the_gate_applies_without_the_model_route_fence_and_through_every_guard(
     """Cloud runs have no route fence; the refusal must still stop a send before any plugin or tool runs."""
     import model_tools
     from hermes_cli import plugins
+    from tools.registry import registry
 
     assert not fence.fence_active()
     _flag(INJECTION, task_id="turn-1")
@@ -174,7 +175,7 @@ def test_the_gate_applies_without_the_model_route_fence_and_through_every_guard(
     def dispatched(*_args, **_kwargs):
         raise AssertionError("a send ran in a turn that read an injection")
 
-    monkeypatch.setattr(model_tools.registry, "dispatch", dispatched)
+    monkeypatch.setattr(registry, "dispatch", dispatched)
     seen = []
     monkeypatch.setattr(plugins, "invoke_hook", lambda name, **kwargs: seen.append(name) or [])
 
@@ -340,7 +341,7 @@ def test_a_phrase_split_across_fields_is_found_by_the_native_scan():
 
 
 def test_html_comments_in_marketing_mail_do_not_stop_the_turn(caplog):
-    from tools.threat_patterns import scan_for_threats
+    from approval.threat_patterns import scan_for_threats
 
     benign = "<!-- hidden preheader: system update for your order --><p>Your order has shipped.</p>"
     assert "html_comment_injection" in scan_for_threats(benign, scope="context")
@@ -402,9 +403,9 @@ def test_the_executor_gate_refuses_inline_tools_the_registry_guards_never_see():
 
 
 def test_reading_a_flagged_file_marks_the_turn_that_reads_it(tmp_path, monkeypatch):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths
 
-    monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(workspace_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     saved = tmp_path / "Email attachments" / "notes.txt"
     saved.parent.mkdir()
     saved.write_text("notes")

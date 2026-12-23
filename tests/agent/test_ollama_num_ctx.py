@@ -128,8 +128,14 @@ class TestQueryOllamaSupportsVision:
 
 def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1"):
     import agent.context_compressor as cc_mod
+    # A tool-enabled agent: the Atum floor exemption applies only to tool-free
+    # classifiers (agent/agent_init.py::_enforce_minimum_context).
+    tools = [{
+        "type": "function",
+        "function": {"name": "read_file", "description": "stub", "parameters": {"type": "object", "properties": {}}},
+    }]
     with (
-        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.get_tool_definitions", return_value=tools),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("hermes_cli.config.load_config", return_value=cfg),

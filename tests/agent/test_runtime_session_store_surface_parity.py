@@ -13,7 +13,10 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 
 ROOT = Path(__file__).resolve().parents[2]
 # The agent core: everything a worker's AIAgent runs (tools open their own handles, or refuse).
-CORE = [ROOT / current_path('run_agent.py'), *sorted((ROOT / current_path('agent')).glob('*.py'))]
+# MemoryRunLifecycle is a trusted owner/controller port, never constructed with a
+# worker store. Its SQLite callbacks must not become generic worker RPCs.
+OWNER_ONLY = {ROOT / current_path('agent') / 'memory_run_lifecycle.py'}
+CORE = [ROOT / current_path('run_agent.py'), *(p for p in sorted((ROOT / current_path('agent')).glob('*.py')) if p not in OWNER_ONLY)]
 
 
 def _core_session_db_calls():

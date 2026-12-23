@@ -33,7 +33,11 @@ from agent.iteration_budget import IterationBudget, normalize_budget_warning_rat
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
-from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
+from agent.model_metadata import (
+    MINIMUM_CONTEXT_LENGTH,
+    ContextWindowTooSmallError,
+    fetch_model_metadata,
+)
 from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
@@ -47,7 +51,20 @@ from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
 )
-from hermes_cli.config import DEFAULT_CONFIG, cfg_get
+from hermes_cli import config as _hermes_config
+from hermes_cli.config import DEFAULT_CONFIG, TURN_LIMIT_UNLIMITED, cfg_get
+
+
+def _turn_limit_or_none(limit: Any) -> Optional[int]:
+    fn = getattr(_hermes_config, "turn_limit_or_none", None)
+    if callable(fn):
+        return fn(limit)
+    if limit is None or limit == TURN_LIMIT_UNLIMITED:
+        return None
+    try:
+        return int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return None
 from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
@@ -1056,7 +1073,8 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
     agent._session_db, agent.persistence = session_db, persistence  # optional store and its storage interface
     agent._parent_session_id = parent_session_id
     agent._session_init_model_config = {
-        "max_iterations": agent.max_iterations,
+        # null (not sys.maxsize) when unlimited: this is stored as JSON in the session row.
+        "max_iterations": _turn_limit_or_none(agent.max_iterations),
         "reasoning_config": reasoning_config,
         "max_tokens": max_tokens,
     }
@@ -1217,6 +1235,13 @@ def _apply_agent_section(agent, _agent_cfg):
     # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")
 
+    # Embedder-only Atum instruction mode. It permits one restore-time prompt
+    # rebuild at a turn boundary when card-projected SOUL.md changed; ordinary
+    # turns and every mid-turn retry keep the cached bytes unchanged.
+    agent._atum_instructions = _agent_section.get("atum_instructions", False) is True
+    # Launch-time snapshot. Activation takes effect at the next restore boundary.
+    agent._atum_full_power = _agent_section.get("atum_full_power", False) is True
+
     # Responses `text.verbosity`: "" / unknown value = not sent (never flips the provider default).
     _verbosity = str(_agent_section.get("text_verbosity") or "").strip().lower()
     if _verbosity and _verbosity not in {"low", "medium", "high"}:
@@ -1242,6 +1267,14 @@ def _apply_agent_section(agent, _agent_cfg):
 
     # platform_hints: <platform>: {append|replace}, stored verbatim (agent/system_prompt.py).
     agent._platform_hint_overrides = _cfg_dict(_agent_cfg, "platform_hints")
+    # Profile-selected built-in platform hint key (e.g. ``atum_work`` in ``self-work.yaml``)
+    # without changing ``agent.platform`` (which stays ``acp`` for transport, persistence and toolsets).
+    _platform_hint_key = _agent_section.get("platform_hint")
+    agent._platform_hint_key = (
+        _platform_hint_key.strip().lower()
+        if isinstance(_platform_hint_key, str) and _platform_hint_key.strip()
+        else ""
+    )
 
     # App-level API retry count (wraps each model API call). Default 3; 1 = single attempt.
     try:
@@ -1249,6 +1282,8 @@ def _apply_agent_section(agent, _agent_cfg):
     except (TypeError, ValueError):
         _api_retries = 3
     agent._api_max_retries = _api_retries
+    from agent.retry_utils import allowance_wait_policy
+    agent._allowance_wait = allowance_wait_policy(_agent_section.get("allowance_wait"))
     # Bounded post-exhaustion auto-recovery cycles once retries AND the fallback chain are spent
     # on a transient outage (agent/turn_recovery_autorecover.py). 0 disables the ladder.
     try:
@@ -1849,7 +1884,12 @@ def _enforce_minimum_context(agent):
         and not isinstance(agent._config_context_length, bool)
         and agent._config_context_length > 0
     )
-    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_lmstudio_explicit_below_floor:
+    if (
+        agent.tools
+        and _ctx
+        and _ctx < MINIMUM_CONTEXT_LENGTH
+        and not _allow_lmstudio_explicit_below_floor
+    ):
         floor_k = MINIMUM_CONTEXT_LENGTH // 1000
         if is_local_server(agent.base_url, agent.provider):
             # Any OpenAI-compatible local server (llama.cpp, vLLM, Ollama, ...) — the window is the
@@ -1868,7 +1908,7 @@ def _enforce_minimum_context(agent):
                 f"model.context_length in config.yaml to the real value "
                 f"(this must be at least {floor_k}K)."
             )
-        raise ValueError(
+        raise ContextWindowTooSmallError(
             f"Model {agent.model} has a context window of {_ctx:,} tokens, "
             f"which is below the minimum {MINIMUM_CONTEXT_LENGTH:,} required "
             f"by Hermes Agent.  {remedy}"

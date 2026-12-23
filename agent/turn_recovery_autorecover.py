@@ -37,10 +37,13 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from agent import retry_utils
-from agent.error_classifier import TRANSIENT_REASONS
+from agent.error_classifier import FailoverReason, TRANSIENT_REASONS
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
+
+# Transient upstream verdicts. Account/plan rate limits can outlast the entire ladder.
+_LADDER_REASONS = TRANSIENT_REASONS | frozenset({FailoverReason.upstream_rate_limit})
 
 _LADDER_BASE_DELAY_S = 15.0
 _LADDER_CAP_S = 60.0
@@ -87,7 +90,7 @@ def ladder_eligible(agent: Any, classified: Any) -> bool:
     """True when the ladder may engage: cycles configured, a transient transport verdict (auth, format,
     policy, billing, overflow ... are deterministic for this request), and no answer text streamed to
     the user yet (delivered text is never replayed by this path)."""
-    if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS:
+    if auto_recovery_cycles(agent) <= 0 or classified.reason not in _LADDER_REASONS:
         return False
     return not _answer_streamed(agent)
 
