@@ -1751,3 +1751,74 @@ def test_fs_read_data_url_allows_larger_html_artifacts_than_generic_attachments(
     latest_res = client.get("/api/fs/read-data-url", params={"path": str(latest_link)})
     assert latest_res.status_code == 200
     assert latest_res.json()["dataUrl"].startswith("data:text/html;base64,")
+
+
+def test_workspace_text_lease_is_opaque_repeatable_fenced_and_exclusive(client, tmp_path):
+    target = tmp_path / "draft.txt"
+    target.write_text("base")
+    opened = client.post("/api/fs/workspace-text-leases/open", json={"path": str(target)})
+
+    assert opened.status_code == 200
+    descriptor = opened.json()
+    assert str(target) not in str(descriptor)
+    lease_id = descriptor["leaseId"]
+    first = client.get(f"/api/fs/workspace-text-leases/{lease_id}").json()
+    assert client.get(f"/api/fs/workspace-text-leases/{lease_id}").json() == first
+
+    target.write_text("external")
+    conflict = client.put(
+        f"/api/fs/workspace-text-leases/{lease_id}",
+        json={"expectedRevision": first["revision"], "text": "lost"},
+    )
+    assert conflict.status_code == 409
+    assert target.read_text() == "external"
+
+    collision = tmp_path / "draft (preserved).txt"
+    collision.write_text("keep")
+    rescued = client.post(
+        f"/api/fs/workspace-text-leases/{lease_id}/preserve-sibling",
+        json={"expectedRevision": first["revision"], "text": "dirty"},
+    )
+    assert rescued.json() == {"displayName": "draft (preserved 2).txt"}
+    assert collision.read_text() == "keep"
+    assert (tmp_path / "draft (preserved 2).txt").read_text() == "dirty"
+
+    assert client.delete(f"/api/fs/workspace-text-leases/{lease_id}").json() == {"released": True}
+    assert client.get(f"/api/fs/workspace-text-leases/{lease_id}").status_code == 404
+
+
+def test_workspace_text_lease_rejects_final_symlink_swap(client, tmp_path):
+    target = tmp_path / "inside.txt"
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    target.write_text("inside")
+    outside.write_text("outside")
+    try:
+        opened = client.post("/api/fs/workspace-text-leases/open", json={"path": str(target)}).json()
+        target.unlink()
+        target.symlink_to(outside)
+
+        response = client.get(f"/api/fs/workspace-text-leases/{opened['leaseId']}")
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == "CAPABILITY_SCOPE_ESCAPE"
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+def test_workspace_text_lease_preserve_rejects_parent_replacement(client, tmp_path):
+    parent = tmp_path / "anchored"
+    parent.mkdir()
+    target = parent / "draft.txt"
+    target.write_text("base")
+    opened = client.post("/api/fs/workspace-text-leases/open", json={"path": str(target)}).json()
+    snapshot = client.get(f"/api/fs/workspace-text-leases/{opened['leaseId']}").json()
+    parent.rename(tmp_path / "anchored-moved")
+    parent.mkdir()
+
+    response = client.post(
+        f"/api/fs/workspace-text-leases/{opened['leaseId']}/preserve-sibling",
+        json={"expectedRevision": snapshot["revision"], "text": "dirty"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "CAPABILITY_SCOPE_ESCAPE"

@@ -43,9 +43,9 @@ def test_multiple_steps_and_stamp_are_written_once(tmp_path, monkeypatch):
     assert raw["_config_version"] == config.DEFAULT_CONFIG["_config_version"]
     assert raw["display"]["background_process_notifications"] == "concise"
     # Default-valued results may be stripped from disk, but must load correctly.
-    # v36 raises 50 -> 250, then v57 drops the stale default 250 to None (unlimited via resolve_turn_limit).
+    # Atum fork preserves the §4 invariant delegation.max_iterations = 250 default.
     loaded = config.load_config()
-    assert config.resolve_turn_limit(loaded["delegation"]["max_iterations"]) == config.TURN_LIMIT_UNLIMITED
+    assert config.resolve_turn_limit(loaded["delegation"]["max_iterations"]) == 250
     assert loaded["delegation"]["max_concurrent_children"] == 10
     assert raw["custom_setting"] == "preserved"
     assert "# Keep this user's comment" in text

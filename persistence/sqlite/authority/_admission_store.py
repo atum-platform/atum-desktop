@@ -54,6 +54,7 @@ __all__ = [
     "cancel_session_input",
     "claim_session_input",
     "clear_session_wait",
+    "fence_session_input",
     "find_session_admission",
     "get_session_admission",
     "hold_session_queue",
@@ -65,6 +66,7 @@ __all__ = [
     "recover_session_inputs",
     "rehome_queued_inputs",
     "release_session_queue_hold",
+    "requeue_checkpointed_input",
     "resolve_unknown_session_input",
     "retarget_local_automation",
     "return_session_claim",
@@ -606,4 +608,43 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         _drop_wait(conn, *(member['admission_id'] for member in members))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
+    return holder._execute_write(write)
+
+
+def fence_session_input(holder, *, epoch: int, row: Mapping[str, Any]) -> None:
+    """Retain an interrupted request without manufacturing a terminal answer."""
+    def write(conn):
+        _epoch(conn, epoch)
+        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? "
+                     "AND status='started' AND generation=? AND owner_epoch=?",
+                     (row['admission_id'], row['generation'], epoch))
+    holder._execute_write(write)
+
+
+def requeue_checkpointed_input(holder, *, epoch: int, row: Mapping[str, Any],
+                               checkpoint_key: str, checkpoint_raw: str) -> bool:
+    """Reclaim only the exact pending checkpoint authenticated by a provider adapter.
+
+    The callback must retrieve existing work without submission. A consuming
+    checkpoint, changed generation, stop or another epoch keeps the FIFO fenced.
+    """
+    def write(conn):
+        _epoch(conn, epoch)
+        current = _admission(conn, row['admission_id'])
+        session = _session(conn, current['target_session_id'])
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (checkpoint_key,)).fetchone()
+        if (current['status'] != 'unknown' or current['generation'] != row['generation']
+                or current['owner_epoch'] != row['owner_epoch']
+                or session['runtime_generation'] != row['generation']
+                or saved is None or saved[0] != checkpoint_raw):
+            return False
+        from agent.request_checkpoint import checkpoint_key as native_key
+        execution = 'native.admission:' + row['admission_id']
+        checkpoint = json.loads(checkpoint_raw)
+        if checkpoint_key != native_key(execution) or checkpoint.get('execution_id') != execution:
+            return False
+        if checkpoint.get('phase') != 'pending':
+            return False
+        conn.execute("UPDATE session_admissions SET status='queued' WHERE admission_id=?", (row['admission_id'],))
+        return True
     return holder._execute_write(write)

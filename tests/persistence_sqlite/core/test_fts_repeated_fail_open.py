@@ -6,9 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_state import SessionDB
-import hermes_state
-import hermes_state_fts
+from persistence.sqlite import _holder as holder_mod
+from persistence.sqlite import _schema as schema_mod
+from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite.conversation._store.messages import append_message
+from persistence.sqlite.conversation._store.sessions import create_session
 
 
 def _fts_error():
@@ -19,13 +21,13 @@ def _fts_error():
 
 def test_writer_can_detach_corrupt_fts_again_after_sibling_reinstalls_triggers(tmp_path):
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db = StoreHolder(path)
     try:
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable")
-        db.create_session("s", "test")
+        create_session(db, "s", "test")
         for i in range(80):
-            db.append_message("s", "user", f"seed message {i}")
+            append_message(db, "s", "user", f"seed message {i}")
         with sqlite3.connect(path) as sibling:
             triggers = sibling.execute(
                 "SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'messages_fts_%'"
@@ -33,14 +35,14 @@ def test_writer_can_detach_corrupt_fts_again_after_sibling_reinstalls_triggers(t
             sibling.execute("UPDATE messages_fts_data SET block = X'DEADBEEFDEADBEEFDEADBEEFDEADBEEF'")
         with pytest.raises(sqlite3.DatabaseError) as caught:
             db._conn.execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'seed'").fetchall()
-        assert db._enter_fts_fail_open(caught.value)
+        assert schema_mod._enter_fts_fail_open(db, caught.value)
         assert db._fts_enabled is False
         # A concurrent/older handle can publish triggers without updating this
         # writer's Python flags. The real SQL engine must still fail open.
         with sqlite3.connect(path) as sibling:
             for (ddl,) in triggers:
                 sibling.execute(ddl)
-        row_id = db.append_message("s", "user", "durable after a second FTS failure")
+        row_id = append_message(db, "s", "user", "durable after a second FTS failure")
         with sqlite3.connect(path) as reader:
             assert reader.execute("SELECT content FROM messages WHERE id=?", (row_id,)).fetchone() == (
                 "durable after a second FTS failure",)
@@ -50,7 +52,7 @@ def test_writer_can_detach_corrupt_fts_again_after_sibling_reinstalls_triggers(t
     finally:
         db.close()
     # Fail-open preserves canonical data first; reopening rebuilds the derived index.
-    recovered = SessionDB(db_path=path)
+    recovered = StoreHolder(path)
     try:
         with sqlite3.connect(path) as reader:
             assert reader.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
@@ -61,15 +63,15 @@ def test_writer_can_detach_corrupt_fts_again_after_sibling_reinstalls_triggers(t
 
 def test_expired_recovery_budget_does_not_detach_a_healthy_index(tmp_path):
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db = StoreHolder(path)
     try:
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable")
-        db.create_session("s", "test")
+        create_session(db, "s", "test")
         error = sqlite3.DatabaseError('fts5: corrupt structure record for table "messages_fts"')
         error.sqlite_errorcode = sqlite3.SQLITE_CORRUPT_VTAB
-        assert not db._enter_fts_fail_open(error, deadline=time.monotonic() - 1)
-        row = db.append_message("s", "user", "budgetproof")
+        assert not schema_mod._enter_fts_fail_open(db, error, deadline=time.monotonic() - 1)
+        row = append_message(db, "s", "user", "budgetproof")
         with sqlite3.connect(path) as reader:
             assert reader.execute(
                 "SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'budgetproof'"
@@ -79,7 +81,7 @@ def test_expired_recovery_budget_does_not_detach_a_healthy_index(tmp_path):
 
 
 def test_persistent_fts_error_has_one_recovery_per_write(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = StoreHolder(tmp_path / "state.db")
     try:
         if not db._fts_enabled:
             pytest.skip("FTS5 unavailable")
@@ -98,17 +100,17 @@ def test_persistent_fts_error_has_one_recovery_per_write(tmp_path):
         assert calls == 2
         assert not db._db_corrupt
         assert db._conn.execute("SELECT value FROM state_meta WHERE key='rolled_back'").fetchone() is None
-        db.create_session("after", "test")
-        db.append_message("after", "user", "healthy after refusing persistent FTS failure")
+        create_session(db, "after", "test")
+        append_message(db, "after", "user", "healthy after refusing persistent FTS failure")
     finally:
         db.close()
 
 
 @pytest.mark.parametrize("barrier", ["close", "deadline"])
 def test_recovery_rechecks_lifetime_and_budget_after_taking_lock(tmp_path, monkeypatch, barrier):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = StoreHolder(tmp_path / "state.db")
     clock = SimpleNamespace(now=time.monotonic())
-    monkeypatch.setattr(hermes_state_fts, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(schema_mod, "time", SimpleNamespace(monotonic=lambda: clock.now))
     lock = db._lock
 
     class BarrierLock:
@@ -127,7 +129,7 @@ def test_recovery_rechecks_lifetime_and_budget_after_taking_lock(tmp_path, monke
 
     db._lock = BarrierLock()
     try:
-        assert not db._enter_fts_fail_open(_fts_error(), deadline=clock.now + 5)
+        assert not schema_mod._enter_fts_fail_open(db, _fts_error(), deadline=clock.now + 5)
         if barrier == "close":
             assert db._conn is None
         else:
@@ -138,17 +140,17 @@ def test_recovery_rechecks_lifetime_and_budget_after_taking_lock(tmp_path, monke
 
 
 def test_recovery_does_not_reopen_a_closed_handle(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = StoreHolder(tmp_path / "state.db")
     db.close()
     try:
-        assert not db._enter_fts_fail_open(_fts_error())
+        assert not schema_mod._enter_fts_fail_open(db, _fts_error())
         assert db._conn is None
     finally:
         db.close()
 
 
 def test_recovery_does_not_run_after_close_starts(tmp_path, monkeypatch):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = StoreHolder(tmp_path / "state.db")
     closing, release = threading.Event(), threading.Event()
     errors = []
 
@@ -172,7 +174,7 @@ def test_recovery_does_not_run_after_close_starts(tmp_path, monkeypatch):
                 assert closing.wait(10), "close did not reach the barrier"
                 # The writer is still open, but teardown has begun.
                 assert db._conn is not None
-                assert not db._enter_fts_fail_open(_fts_error())
+                assert not schema_mod._enter_fts_fail_open(db, _fts_error())
                 assert db._conn.execute("SELECT value FROM state_meta WHERE key='fts_stale'").fetchone() is None
             finally:
                 release.set()
@@ -188,10 +190,10 @@ def test_recovery_does_not_run_after_close_starts(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("barrier", ["close", "deadline"])
 def test_canonical_replay_stops_when_lifetime_or_budget_ends(tmp_path, monkeypatch, barrier):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = StoreHolder(tmp_path / "state.db")
     clock = SimpleNamespace(now=time.monotonic())
-    monkeypatch.setattr(hermes_state, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    recover = db._enter_fts_fail_open
+    monkeypatch.setattr(holder_mod, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    recover = holder_mod._enter_fts_fail_open
     calls = 0
 
     def fail(conn):
@@ -208,7 +210,7 @@ def test_canonical_replay_stops_when_lifetime_or_budget_ends(tmp_path, monkeypat
             clock.now = kwargs["deadline"]
         return accepted
 
-    monkeypatch.setattr(db, "_enter_fts_fail_open", recover_then_end_lifetime_or_budget)
+    monkeypatch.setattr(holder_mod, "_enter_fts_fail_open", recover_then_end_lifetime_or_budget)
     try:
         with pytest.raises(sqlite3.DatabaseError, match="fts5: corrupt structure"):
             db._execute_write(fail)

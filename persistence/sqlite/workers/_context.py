@@ -104,3 +104,44 @@ def stamp_cache_generation(conn, session_id, clock):
         return clock
     event['generation'] = int(conn.execute(_ARCHIVED_ROWS_SQL, (session_id,)).fetchone()[0])
     return json.dumps(event, separators=(',', ':'))
+
+
+def _worker_checkpoint_key(execution_id, payload):
+    from agent.request_checkpoint import checkpoint_key
+
+    key = payload.get('key') if isinstance(payload, dict) else None
+    if key != checkpoint_key(execution_id):
+        raise AuthorityRefusal('permission_denied')
+    return key
+
+
+def worker_checkpoint_get(holder, conn, session_id, payload, execution_id):
+    """Read only this worker execution's request checkpoint."""
+    key = _worker_checkpoint_key(execution_id, payload)
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    return {'value': row[0] if row else None}
+
+
+def worker_checkpoint_claim(holder, conn, session_id, payload, execution_id):
+    """Atomically create only this worker execution's request checkpoint."""
+    key = _worker_checkpoint_key(execution_id, payload)
+    value = payload.get('value')
+    if not isinstance(value, str):
+        raise AuthorityRefusal('invalid_params')
+    inserted = conn.execute(
+        'INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)', (key, value)
+    ).rowcount == 1
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    return {'value': [inserted, row[0]]}
+
+
+def worker_checkpoint_compare(holder, conn, session_id, payload, execution_id):
+    """CAS only this worker execution's request checkpoint."""
+    key = _worker_checkpoint_key(execution_id, payload)
+    expected, value = payload.get('expected'), payload.get('value')
+    if not isinstance(expected, str) or not isinstance(value, str):
+        raise AuthorityRefusal('invalid_params')
+    changed = conn.execute(
+        'UPDATE state_meta SET value=? WHERE key=? AND value=?', (value, key, expected)
+    ).rowcount == 1
+    return {'value': bool(changed)}

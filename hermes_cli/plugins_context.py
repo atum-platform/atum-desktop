@@ -326,6 +326,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
         description: str = "", emoji: str = "", override: bool = False,
         default_platforms: tuple[str, ...] | list[str] = (),
+        max_result_size_chars: float | None = None,
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
         names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
@@ -335,7 +336,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
-        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194)."""
+        any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194).
+        ``max_result_size_chars`` preserves a wrapped built-in's own result budget, so an override
+        changes where the tool runs without silently widening its model-visible output."""
         if override and not self._tool_override_allowed(name):
             raise _facade().PluginToolOverrideError(
                 f"Plugin {self.manifest.name!r} cannot override built-in tool {name!r}. Set "
@@ -353,6 +356,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
             override=override, scope=scope, default_platforms=default_platforms,
+            max_result_size_chars=max_result_size_chars,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None
@@ -859,9 +863,37 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 _facade().logger.warning("Plugin '%s' locale file %s skipped: %s", self.manifest.name, file, exc)
         return handles
 
-    def register_hook(self, hook_name: str, callback: Callable, *, hold_stream: bool = False) -> PluginRegistration:
+    def register_hook(
+        self, hook_name: str, callback: Callable, *, hold_stream: bool = False, fail_closed: bool = False,
+    ) -> PluginRegistration:
         """Register a lifecycle hook callback (``PluginDispatchMixin.track_hook``)."""
-        return self._manager.track_hook(self, hook_name, callback, hold_stream=hold_stream)
+        if not fail_closed:
+            return self._manager.track_hook(self, hook_name, callback, hold_stream=hold_stream)
+        if hook_name != "pre_turn_admission":
+            raise ValueError("fail_closed is supported only for pre_turn_admission")
+        self._manager._admission_required.add(self.plugin_id)
+        callbacks = self._manager._admission_callbacks.setdefault(self.plugin_id, [])
+        callbacks.append(callback)
+        self._manager._hooks.setdefault(hook_name, []).append(callback)
+        self._manager._hook_owners[(hook_name, id(callback))] = self.plugin_id
+
+        def release():
+            self._manager._remove_callback(self._manager._hooks, hook_name, callback)
+            self._manager._remove_callback(self._manager._admission_callbacks, self.plugin_id, callback)
+            self._manager._hook_owners.pop((hook_name, id(callback)), None)
+
+        return self._track("hook", hook_name, release)
+
+    def register_native_turn_recovery(self, provider: str, adapter) -> PluginRegistration:
+        """Lease this profile's provider adapter for admitted native continuation.
+
+        bind_turn restores exact loop state. recover authenticates an existing
+        result and returns a pending checkpoint proof, with zero submission.
+        """
+        mapping = getattr(self._manager, "_native_turn_recovery", None)
+        if mapping is None:
+            mapping = self._manager._native_turn_recovery = {}
+        return self._track_mapping_entry("native_turn_recovery", provider, mapping, adapter)
 
     def register_middleware(self, kind: str, callback: Callable) -> PluginRegistration:
         """Register behavior-changing middleware (request kinds rewrite the payload, execution kinds

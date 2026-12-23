@@ -794,10 +794,16 @@ def _cron_resume(_engine: HermesConsoleEngine, args: list[str]) -> str:
     if ns.at and ns.run_now:
         raise ConsoleCommandError("Use exactly one of --at or --run-now.")
     from cron.jobs import AmbiguousJobReference, _hermes_now, rearm_oneshot, resume_job
+    import inspect
     try:
-        job = (
-            rearm_oneshot(ns.job, _hermes_now().isoformat() if ns.run_now else ns.at)
-            if ns.at or ns.run_now else resume_job(ns.job, skip_missed=ns.skip_missed))
+        if ns.at or ns.run_now:
+            job = rearm_oneshot(ns.job, _hermes_now().isoformat() if ns.run_now else ns.at)
+        elif "skip_missed" in inspect.signature(resume_job).parameters:
+            job = resume_job(ns.job, skip_missed=ns.skip_missed)
+        else:
+            if ns.skip_missed:
+                raise ConsoleCommandError("--skip-missed is not supported by this cron store.")
+            job = resume_job(ns.job)
     except (AmbiguousJobReference, ValueError) as exc:
         raise ConsoleCommandError(str(exc)) from exc
     if not job:

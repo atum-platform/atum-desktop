@@ -481,11 +481,8 @@ def _respawnable_command_for_current_install(argv: list[str]) -> list[str]:
     checkout's own ``hermes`` entry script stays Python, so it and every other shape replay unchanged.
     """
     root = Path(project_root_str())
-    if (len(argv) > 2 and os.path.basename(argv[0]).startswith("python")
-            and os.path.basename(argv[1]) == "hermes" and Path(argv[1]) != root / "hermes"):
-        from hermes_cli._launchers import runtime_command
-        return runtime_command(root, argv[2:])
-    return list(argv)
+    from hermes_cli._launchers import respawnable_command
+    return respawnable_command(root, argv)
 
 
 def _popen_outliving_update(command: list[str], **popen_kwargs) -> subprocess.Popen:

@@ -2592,6 +2592,22 @@ class TestImportHonorsHermesHomeOverride:
 
         assert calls and calls[0].get("context") == "import"
 
+    def test_import_start_gateway_false_skips_revive(self, tmp_path, monkeypatch):
+        import argparse
+        from unittest.mock import Mock
+        import hermes_cli.backup as backup_mod
+
+        profile = tmp_path / "scratch-profile"
+        profile.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        revive = Mock(side_effect=AssertionError("scratch import started gateway"))
+        monkeypatch.setattr("hermes_cli.backup._revive_gateway_after_import", revive)
+        zip_path = self._make_backup_zip(tmp_path)
+        args = argparse.Namespace(zipfile=str(zip_path), force=True)
+
+        backup_mod.run_import(args, start_gateway=False)
+        revive.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Live session database import (issue #100960)

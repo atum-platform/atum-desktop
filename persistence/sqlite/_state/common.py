@@ -237,7 +237,9 @@ def _write_lock_holder_record(handle) -> None:
     dead, flock inherited by a forked child — issue #100108) from a live wedged holder.  ``pidns``: see
     ``process_identity``.
     """
-    record = {"pid": os.getpid(), "pidns": pid_namespace_id(),
+    from process_identity import _get_process_epoch
+
+    record = {"pid": os.getpid(), "pidns": pid_namespace_id(), "boot_epoch": _get_process_epoch(),
               "start_ticks": _proc_start_ticks(os.getpid()), "acquired_at": time.time()}
     _rewrite_lock_file(handle, json.dumps(record, sort_keys=True).encode("utf-8"))
 
@@ -257,6 +259,10 @@ def _lock_holder_provably_dead(record) -> bool:
         return False
     if pid <= 0:
         return False
+    from process_identity import _process_epoch_conflicts
+
+    if _process_epoch_conflicts(record):
+        return True
     if not persistent_record_pidns_checkable(record.get("pidns")):
         return False  # foreign namespace: a local reading is not proof — defer
     try:

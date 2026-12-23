@@ -944,7 +944,11 @@ async def set_curator_paused(body: CuratorPause, profile: Optional[str] = None):
     # ``_state_file()`` is ``get_hermes_home()/skills/.curator_state`` resolved at call
     # time, so the request's home override is what decides which profile pauses.
     def _write():
-        curator.set_paused(bool(body.paused), strict=True)
+        import inspect
+        if "strict" in inspect.signature(curator.set_paused).parameters:
+            curator.set_paused(bool(body.paused), strict=True)
+        else:
+            curator.set_paused(bool(body.paused))
         persisted = curator.load_state().get("paused")
         if persisted is not bool(body.paused):
             raise ValueError("curator write readback failed")

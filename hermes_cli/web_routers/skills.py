@@ -18,7 +18,7 @@ from hermes_cli.web_read_coalescing import coalesced_read
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _hub_action_name, _installed_hub_identifiers
 from hermes_cli.web_models import (
-    SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
+    BundledSkillAdd, SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
     SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
     _profile_scope, config_write_scope, http_failure, log as _log,
@@ -96,10 +96,34 @@ def _clear_skills_prompt_cache() -> None:
         pass
 
 
+def _store_entitlement_http(exc: Exception) -> HTTPException:
+    code = str(getattr(exc, "code", "") or "")
+    statuses = {
+        "purchase_required": 402, "unsupported_price": 400, "entitlement_revoked": 403,
+        "entitlement_unavailable_offline": 503, "asset_unavailable_offline": 503,
+    }
+    return HTTPException(status_code=statuses.get(code, 403),
+                         detail={"code": code or "store_unavailable", "message": str(exc)})
+
+
+def _canonical_hub_identifier(identifier: str, profile: Optional[str]) -> str:
+    try:
+        meta, _bundle, _src = _resolve_hub_skill(identifier, profile)
+        return str(getattr(meta, "identifier", "") or identifier)
+    except Exception:
+        return identifier
+
+
 @hub_router.post("/api/skills/hub/install")
 async def install_skill_hub(body: SkillInstallRequest, profile: Optional[str] = None):
     identifier = require(body.identifier, "identifier is required")
     target_profile = body.profile or profile
+    from hermes_cli import atum_store_proof
+    try:
+        atum_store_proof.enforce_catalog_item(
+            "skill", _canonical_hub_identifier(identifier, target_profile))
+    except atum_store_proof.StoreEntitlementError as exc:
+        raise _store_entitlement_http(exc)
     return spawn_profile_action(
         target_profile, ["skills", "install", identifier, "--yes"],
         _hub_action_name("install", identifier, target_profile), log_msg="Failed to spawn skills install",
@@ -110,10 +134,12 @@ async def install_skill_hub(body: SkillInstallRequest, profile: Optional[str] = 
 async def uninstall_skill_hub(body: SkillUninstallRequest, profile: Optional[str] = None):
     name = require(body.name, "name is required")
     target_profile = body.profile or profile
+    verb = "archive" if body.archive else "uninstall"
+    argv = ["skills", "uninstall", name, *(["--archive"] if body.archive else []), "--yes"]
     return spawn_profile_action(
-        target_profile, ["skills", "uninstall", name, "--yes"],
-        _hub_action_name("uninstall", name, target_profile), log_msg="Failed to spawn skills uninstall",
-        prefix="Failed to uninstall skill")
+        target_profile, argv,
+        _hub_action_name(verb, name, target_profile), log_msg=f"Failed to spawn skills {verb}",
+        prefix=f"Failed to {verb} skill")
 
 
 @hub_router.post("/api/skills/hub/update")
@@ -122,6 +148,20 @@ async def update_skills_hub(
     return spawn_profile_action(
         (body.profile if body else None) or profile, ["skills", "update"], "skills-update",
         log_msg="Failed to spawn skills update", prefix="Failed to update skills")
+
+
+@hub_router.post("/api/skills/hub/update-safe")
+async def update_skills_hub_safe(body: dict, profile: Optional[str] = None):
+    if set(body) == {"all"} and body["all"] is True:
+        argv, action = ["skills", "update", "--all", "--yes"], "skills-update-safe-all"
+    elif set(body) == {"name"} and isinstance(body["name"], str) and body["name"].strip():
+        name = body["name"].strip()
+        argv, action = ["skills", "update", name, "--yes"], _hub_action_name("update", name, profile)
+    else:
+        raise HTTPException(status_code=400, detail="select one installed name or all")
+    return spawn_profile_action(profile, argv, action,
+                                log_msg="Failed to spawn safe skills update",
+                                prefix="Failed to update skills")
 
 
 def _check_hub_updates(profile: Optional[str]):
@@ -361,6 +401,33 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
         }
 
     return await _hub_lookup(_run, ident, "skills hub scan failed", "Hub scan failed")
+
+
+@router.get("/api/skills/app-readiness")
+def get_skill_app_readiness(profile: Optional[str] = None, cwd: str = "", refresh: bool = False):
+    from hermes_cli.skill_app_readiness import app_readiness
+    with _config_profile_scope(profile):
+        return app_readiness(cwd, refresh)
+
+
+@router.post("/api/skills/bundled/add")
+def add_one_bundled_skill(body: BundledSkillAdd, profile: Optional[str] = None):
+    from hermes_constants import get_hermes_home
+    from tools.skills_sync import add_bundled_skill
+    with _config_profile_scope(body.profile or profile):
+        try:
+            result = add_bundled_skill(body.name, home=get_hermes_home())
+        except FileExistsError:
+            raise HTTPException(
+                status_code=409,
+                detail="A different skill already uses this name; existing files were preserved.")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid bundled skill name.")
+    action = result["action"]
+    if action not in {"added", "already_present"}:
+        status = 404 if action == "not_found" else 409 if action == "ambiguous" else 503
+        raise HTTPException(status_code=status, detail=action)
+    return {"ok": True, **result}
 
 
 @router.get("/api/skills")

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import List, Optional
 
@@ -125,6 +126,15 @@ def _matched_entries(payload) -> list[str]:
             for op in destructive_ops(payload)]
 
 
+def _accepts_record_kwarg(fn) -> bool:
+    """True when *fn* accepts a ``record`` keyword argument (explicit or ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "record" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def _apply_one(subsystem: str, rec, memory_store):
     """``(ok, error, result)`` — *result* is the applier's full payload (empty on exceptions)."""
     payload = rec.get("payload", {})
@@ -133,10 +143,12 @@ def _apply_one(subsystem: str, rec, memory_store):
             if memory_store is None:
                 return False, "memory store unavailable", {}
             from tools.memory_tool import apply_memory_pending
-            result = apply_memory_pending(payload, memory_store)
+            kwargs = {"record": rec} if _accepts_record_kwarg(apply_memory_pending) else {}
+            result = apply_memory_pending(payload, memory_store, **kwargs)
         else:
             from tools.skill_manager_tool import apply_skill_pending
-            result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground")))
+            kwargs = {"record": rec} if _accepts_record_kwarg(apply_skill_pending) else {}
+            result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground"), **kwargs))
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:
         return False, str(e), {}

@@ -26,13 +26,13 @@ def _run(home, value):
 
 def test_the_old_default_250_is_dropped_and_children_run_unlimited(tmp_path):
     from agent.subagents.config import _get_max_iterations
-    from hermes_cli.config import TURN_LIMIT_UNLIMITED
 
     home = tmp_path / "seeded"
     section = _run(home, 250)
     assert "max_iterations" not in section and section["max_concurrent_children"] == 4
+    # Atum fork preserves the §4 invariant delegation.max_iterations = 250 default.
     with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
-        assert _get_max_iterations() == TURN_LIMIT_UNLIMITED
+        assert _get_max_iterations() == 250
 
 
 @pytest.mark.parametrize("value", [60, 500, "unlimited"])

@@ -1861,6 +1861,52 @@ class TestResolvePreToolBlock:
         msg = resolve_pre_tool_block("terminal", {})
         assert msg is not None and "gate failed" in msg  # fail-closed
 
+    def test_required_atum_guard_missing_fails_closed(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+        monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        monkeypatch.setattr(
+            "hermes_cli.plugins.invoke_hook", lambda hook_name, **kwargs: [])
+
+        assert resolve_pre_tool_block("write_file", {"path": "/tmp/private", "content": "x"}) == (
+            "CAPABILITY_DENIED: Atum filesystem guard unavailable"
+        )
+        assert resolve_pre_tool_block("read_file", {"path": "/tmp/private"}) is None
+        assert resolve_pre_tool_block("terminal", {"command": "ls"}) is None
+
+    def test_required_atum_guard_attests_an_allowed_read(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+        monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        monkeypatch.setattr(
+            "hermes_cli.plugins.invoke_hook",
+            lambda hook_name, **kwargs: [
+                {"action": "atum_filesystem_allow", "authority": "atum-filesystem"}
+            ],
+        )
+
+        assert resolve_pre_tool_block("write_file", {"path": "/scoped/file", "content": "x"}) is None
+
+    def test_required_interaction_guard_missing_uses_sanitized_capability_copy(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+        monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        monkeypatch.setattr(
+            "hermes_cli.plugins.invoke_hook", lambda hook_name, **kwargs: [])
+
+        assert resolve_pre_tool_block("computer_use", {"action": "click"}) == (
+            "CAPABILITY_DENIED: Atum capability guard unavailable"
+        )
+
+    def test_approve_denied_blocks(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+        monkeypatch.setattr(
+            "hermes_cli.plugins.invoke_hook",
+            lambda hook_name, **kwargs: [{"action": "approve", "message": "why"}],
+        )
+        monkeypatch.setattr(
+            "approval.gate.request_tool_approval",
+            lambda *a, **k: {"approved": False, "message": "user denied it"},
+        )
+        assert resolve_pre_tool_block("write_file", {}) == "user denied it"
+
 
 class TestPreToolCallModify:
     """Tests for the modify action — transforming tool args before dispatch."""

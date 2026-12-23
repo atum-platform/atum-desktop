@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone, UTC
@@ -51,6 +52,97 @@ _write_platform_enabled = late("_write_platform_enabled", "hermes_cli.web_server
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
+
+# Doctor, backup and curator runs belong to one selected home. Their child can
+# outlive a dashboard page, so retain the original process/archive per
+# ``(home, action)`` instead of the root-wide generic action registry.
+_LOCAL_MAINTENANCE_LOCK = threading.RLock()
+_LOCAL_MAINTENANCE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _maintenance_home(profile: Optional[str]) -> Path:
+    requested = (profile or "").strip()
+    home = get_hermes_home() if not requested or requested == "current" else _resolve_profile_dir(requested)
+    return Path(home).expanduser().resolve()
+
+
+def _maintenance_status(name: str, home: Path, lines: int) -> dict[str, Any]:
+    from hermes_cli.web_routers.actions import _tail_lines
+    from hermes_cli.web_server_gateway import _ACTION_LOG_FILES
+
+    with _LOCAL_MAINTENANCE_LOCK:
+        state = _LOCAL_MAINTENANCE.get((str(home), name))
+        proc = state.get("proc") if state else None
+        exit_code = proc.poll() if proc is not None else None
+        archive = state.get("archive") if state else None
+        if archive and exit_code == 0 and os.name != "nt":
+            with contextlib.suppress(OSError):
+                Path(archive).chmod(0o600)
+        return {
+            "name": name,
+            "profile_scoped": True,
+            "profile_only": state.get("profile_only") if state else None,
+            "running": proc is not None and exit_code is None,
+            "exit_code": exit_code,
+            "pid": proc.pid if proc is not None else None,
+            "lines": _tail_lines(
+                home / "logs" / _ACTION_LOG_FILES[name],
+                min(max(lines, 0), 2000),
+            ),
+            "archive": archive if state and exit_code == 0 else None,
+        }
+
+
+def _start_maintenance(
+    name: str,
+    home: Path,
+    output: str = "",
+    *,
+    profile_only: bool = True,
+    routines_paused: bool = False,
+) -> dict[str, Any]:
+    with _LOCAL_MAINTENANCE_LOCK:
+        key = (str(home), name)
+        state = _LOCAL_MAINTENANCE.get(key)
+        if state and state["proc"].poll() is None:
+            return {"ok": True, "name": name, "pid": state["proc"].pid, "reused": True}
+
+        archive = None
+        args = ["curator", "run", "--sync", "--require-success"] if name == "curator-run" else [name]
+        if name == "backup":
+            if profile_only:
+                args.append("--profile-only")
+            if routines_paused:
+                args.append("--routines-paused")
+            if output:
+                args.extend(["-o", output])
+            else:
+                stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+                directory = home / "backups"
+                directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if directory.is_symlink() or directory.resolve() != directory:
+                    raise ValueError("Backup directory must be inside the selected home")
+                if os.name != "nt":
+                    directory.chmod(0o700)
+                archive = directory / f"hermes-backup-{stamp}-{secrets.token_hex(4)}.zip"
+                fd = os.open(archive, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(fd)
+                args.extend(["-o", str(archive)])
+        try:
+            proc = _spawn_hermes_action(args, name, home=home)
+        except Exception:
+            if archive is not None:
+                archive.unlink(missing_ok=True)
+            raise
+        _LOCAL_MAINTENANCE[key] = {
+            "proc": proc,
+            "archive": str(archive) if archive else None,
+            "profile_only": profile_only,
+        }
+        response = {"ok": True, "name": name, "pid": proc.pid, "reused": False}
+        if archive is not None:
+            response["archive"] = str(archive)
+        return response
 
 
 def _spawn_action(argv: list[str], name: str, *, log_msg: str, prefix: str,
@@ -585,8 +677,11 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
 
 @router.post("/api/ops/doctor")
 async def run_doctor(profile: Optional[str] = None):
-    return _spawn_action(["doctor"], "doctor", log_msg="Failed to spawn doctor",
-                         prefix="Failed to run doctor", profile=profile)
+    try:
+        return _start_maintenance("doctor", _maintenance_home(profile))
+    except Exception:
+        _log.exception("Failed to spawn doctor")
+        raise HTTPException(status_code=500, detail="Failed to run doctor")
 
 
 @router.post("/api/ops/security-audit")
@@ -616,21 +711,18 @@ def refuse_without_config_file(what: str) -> None:
 @router.post("/api/ops/backup")
 async def run_backup(body: BackupRequest, profile: Optional[str] = None):
     refuse_without_config_file("Backup")
-    archive: Optional[Path] = None
+    home = _maintenance_home(profile)
     output = (body.output or "").strip()
-    if not output:
-        stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-        archive = _dashboard_backup_dir(profile) / f"hermes-backup-{stamp}-{secrets.token_hex(4)}.zip"
-        try:
-            archive.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"Could not create backup directory: {exc}")
-        output = str(archive)
-    response = _spawn_action(["backup", "-o", output, *(["--routines-paused"] if body.routines_paused else [])],
-                             "backup", log_msg="Failed to spawn backup", prefix="Failed to run backup", profile=profile)
-    if archive is not None:
-        response["archive"] = str(archive)
-    return response
+    if profile is not None and output:
+        raise HTTPException(status_code=400, detail="Profile backups use the local backup directory")
+    try:
+        return _start_maintenance(
+            "backup", home, output, profile_only=profile is not None,
+            routines_paused=bool(getattr(body, "routines_paused", False)),
+        )
+    except Exception:
+        _log.exception("Failed to spawn backup")
+        raise HTTPException(status_code=500, detail="Failed to run backup")
 
 
 def _dashboard_backup_path(archive: str, profile: Optional[str]) -> Path:

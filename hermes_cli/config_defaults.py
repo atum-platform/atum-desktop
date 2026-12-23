@@ -41,6 +41,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "database": DatabaseSection.defaults(),
     # Server-process fd soft limit, glibc arena cap and emergency disk reserve; 0/false/null = off.
     "runtime": RuntimeSection.defaults(),
+    # Owner recovery replies tolerate bounded provider/container clock skew.
+    "recovery": {"clock_skew_tolerance_seconds": 300},
     # Global active chat session cap across CLI, TUI/dashboard, and messaging. None/0 = unbounded.
     "max_concurrent_sessions": None,
     # Soft LRU cap on in-memory TUI/desktop/dashboard sessions. Above it the gateway evicts the
@@ -179,6 +181,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # wrapping Hermes (sandbox runner, managed platform) can describe proxy/credential/ mount
         # layout without editing SOUL.md. Env HERMES_ENVIRONMENT_HINT overrides it.
         "environment_hint": "",
+        # Embedder-only Atum flag. When true, SOUL.md contains card-managed
+        # instructions that may be refreshed between turns. The conversation
+        # loop may rebuild a restored prompt once at that turn boundary when
+        # those instructions differ; it must never rebuild mid-turn.
+        "atum_instructions": False,
+        # COS-FP O0 rollout gate for every Atum agent. Coordinator enables after
+        # native runtime release and audience/funding acceptance.
+        "atum_full_power": False,
         # Coding posture: on interactive coding surfaces (CLI, TUI, desktop, ACP) in a code
         # workspace, add a coding brief + live git/workspace snapshot to the system prompt
         # (agent/coding_context.py). "auto" = prompt-only when interactive AND cwd is a code
@@ -368,6 +378,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SSH: carry exported env vars between commands (cwd always carries). false = every command
         # starts from the login env, profile functions included. Local: TERMINAL_LOCAL_PERSISTENT.
         "persistent_shell": True,
+        "ssh_config_path": "",
         "ssh_sync_files": True,
         "ssh_passthrough_env": True,
     },
@@ -1298,8 +1309,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compression_threshold_tokens": 0,
         # Narrowed child toolsets keep the parent's MCP toolsets (toolsets=["web"] keeps MCP); false = strict
         "inherit_mcp_toolsets": True,
-        # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
-        "max_iterations": None,
+        # Per-child iteration cap, parsed like agent.max_turns: 250 default cap (int caps; null/0 = unlimited).
+        "max_iterations": 250,
         # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
         # summary is sized to the parent's remaining context headroom; trimmed text spills to
         # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing
@@ -1652,6 +1663,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Wall-clock cap (seconds) for one in-process Python plugin hook callback; shell hooks keep
         # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
         "hook_callback_timeout": 30,
+        # Host policy IDs, pinned through administrator-owned managed config.
+        # Missing, disabled or failed plugins deny every turn.
+        "required_admission": [],
+        # Strict admission always has a finite positive deadline (seconds, max 600).
+        # Zero is invalid when policy is configured, never an unlimited deadline.
+        "admission_timeout": 30,
         # Deadline (seconds) for one plugin's import + register() at load. A plugin that overruns it is
         # skipped with the reason "load timed out" and the rest keep loading; the stuck worker thread is
         # abandoned. 0 = no deadline (load inline). Max 600.
@@ -1730,6 +1747,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Lazy-install opt-in backend packages from PyPI when a backend that needs them is first
         # enabled (e.g. `elevenlabs`). False = explicit pip installs only (air-gapped setups).
         "allow_lazy_installs": True,
+        # What screens Gmail/Calendar/Drive text for prompt injection (agent/atum_google_injection.py).
+        # "native" = Hermes' own pattern scan. The native scan always runs; another backend adds to
+        # it, and if that backend is unavailable or fails the native result stands.
+        "google_content_scanner": "native",
         "require_https_downloads": False,  # True: PM refuses a plain-http npm mirror, even pinned
     },
 
@@ -2043,6 +2064,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "gateway": {  # Gateway settings (messaging platforms: Telegram, Discord, Slack, ...).
+        # Send shutdown/restart notices to active chats and home channels. Set false to skip them.
+        "shutdown_notification": True,
         "unmanaged_idle_exit_seconds": 600,  # client-auto-started gateway only; 0 disables
         "api_port": 0,  # native clients' private loopback listener; 0 = ephemeral, pin it for an OS sandbox
         # Seconds a SIGTERM-interrupted agent unwinds before teardown (short: service stop budgets).

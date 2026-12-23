@@ -187,12 +187,14 @@ def _owned_profile_platforms(writer_identity: Optional[tuple], platforms: dict) 
     """
     if writer_identity is None:
         return {}
+    from process_identity import _process_epoch_matches
     live_pid, live_start = writer_identity
     return {
         key: value for key, value in platforms.items()
         if isinstance(value, dict)
         and value.get("writer_pid") == live_pid
-        and value.get("writer_start_time") == live_start}
+        and value.get("writer_start_time") == live_start
+        and _process_epoch_matches(value, "writer_boot_epoch")}
 
 
 def _collect_profile_gateway_topology() -> dict[str, Any]:
@@ -526,7 +528,7 @@ def _action_targets_system_gateway(subcommand: list[str]) -> bool:
 
 def _spawn_hermes_action(
     subcommand: list[str], name: str, *, env_overrides: Optional[dict[str, str]] = None,
-    output: Optional[Any] = None,
+    output: Optional[Any] = None, home: Optional[Path] = None,
 ) -> subprocess.Popen:
     """Spawn ``hermes <subcommand>`` detached (via ``hermes_cli.main``) and record the handle.
 
@@ -534,9 +536,10 @@ def _spawn_hermes_action(
     of the shared action log and nothing is recorded in the shared action tables, so the generic
     action-status route never sees it."""
     from hermes_cli.web_server import PROJECT_ROOT
+    log_dir = home / "logs" if home is not None else _ACTION_LOG_DIR
     if output is None:
-        _ACTION_LOG_DIR.mkdir(parents=True, exist_ok=True)
-    log_file = output if output is not None else open(_ACTION_LOG_DIR / _ACTION_LOG_FILES[name], "ab", buffering=0)
+        log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = output if output is not None else open(log_dir / _ACTION_LOG_FILES[name], "ab", buffering=0)
     section_start = os.fstat(log_file.fileno()).st_size
     # The header carries the action id durably: the update's completion marker lands in the ROOT
     # update.log every profile shares, and only this id ties one to the action THIS log started.
@@ -547,7 +550,7 @@ def _spawn_hermes_action(
         # ...and a sidecar keeps it once build output pushes the header past the status route's
         # bounded tail, or the log rotates: a restarted dashboard still knows which action it ran.
         from hermes_cli.runtime_state import _atomic_bytes
-        _atomic_bytes(_ACTION_LOG_DIR / f"{name}.action_id", action_id.encode("ascii"))
+        _atomic_bytes(log_dir / f"{name}.action_id", action_id.encode("ascii"))
 
     from hermes_cli._launchers import runtime_command
     cmd = runtime_command(PROJECT_ROOT, subcommand)
@@ -574,7 +577,21 @@ def _spawn_hermes_action(
         cmd = ["sudo", "-n", *cmd]
     # Named-profile actions get a scrubbed, pinned environment so the child cannot inherit the
     # dashboard profile's credentials; see _profile_action_environment (also drops _HERMES_GATEWAY).
-    action_env = _profile_action_environment(subcommand, env_overrides)
+    if home is None:
+        action_env = _profile_action_environment(subcommand, env_overrides)
+    else:
+        from hermes_constants import apply_subprocess_home_env
+        from terminal_backends import local as _local_backend
+
+        target_home = home.expanduser().resolve()
+        action_env = _local_backend.build_subprocess_env(base=os.environ, scrub_secrets=True)
+        _local_backend.strip_launch_profile_env(action_env, target_home)
+        action_env["HERMES_HOME"] = str(target_home)
+        apply_subprocess_home_env(action_env)
+        action_env["HERMES_NONINTERACTIVE"] = "1"
+        action_env.pop("_HERMES_GATEWAY", None)
+        if env_overrides:
+            action_env.update(env_overrides)
 
     def _popen(**detach: Any) -> subprocess.Popen:
         return subprocess.Popen(

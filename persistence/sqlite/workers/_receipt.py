@@ -223,7 +223,10 @@ def worker_tool_dispatches(holder, session_id):
 def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generation,
                             sequence, operation, payload):
     """One closed durable mutation and receipt; never call a self-committing API here."""
-    from ._context import worker_prompt, worker_row_role, worker_sidecars, worker_tail_role, worker_tool_names
+    from ._context import (
+        worker_checkpoint_claim, worker_checkpoint_compare, worker_checkpoint_get,
+        worker_prompt, worker_row_role, worker_sidecars, worker_tail_role, worker_tool_names,
+    )
     from ._compression import WORKER_COMPRESSION_HANDLERS
     from ._lifecycle import WORKER_LIFECYCLE_HANDLERS
     handlers = {
@@ -234,6 +237,9 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         'session.tools': worker_tool_names,
         'session.tail_role': worker_tail_role,
         'session.row_role': worker_row_role,
+        'checkpoint.get': lambda holder, conn, sid, p: worker_checkpoint_get(holder, conn, sid, p, execution_id),
+        'checkpoint.claim': lambda holder, conn, sid, p: worker_checkpoint_claim(holder, conn, sid, p, execution_id),
+        'checkpoint.compare': lambda holder, conn, sid, p: worker_checkpoint_compare(holder, conn, sid, p, execution_id),
         'transcript.append': _worker_append,
         # Read-only: one page of a stored receipt's annotations (``wire_result``); keyed by this execution.
         'receipt.annotations': lambda holder, conn, sid, p: annotation_page(conn, execution_id, p),

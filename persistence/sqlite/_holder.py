@@ -1011,6 +1011,10 @@ class StoreHolder:
         # settlement unknown and must propagate — this helper owns non-idempotent transcript/counter
         # mutations, not just idempotent UPSERTs.
         ioerr_begin_retried = False
+        # Detaching all FTS sync triggers permits one canonical replay. A second
+        # FTS error in this write is not repaired by repeating the same detach.
+        # This budget is per write, independent of the handle's cached FTS flag.
+        fts_fail_open_error: Optional[sqlite3.DatabaseError] = None
         while True:
             self._raise_if_db_corrupt(storage=True)
             # NOTE: the replaced/generation live probe runs INSIDE the lock below,
@@ -1026,6 +1030,10 @@ class StoreHolder:
             fn_started = False
             try:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
+                    if fts_fail_open_error is not None and (
+                        self._read_conns_closed or self._conn is None or time.monotonic() >= deadline
+                    ):
+                        raise fts_fail_open_error
                     self._raise_if_db_replaced()
                     conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
                     conn.execute("BEGIN IMMEDIATE")
@@ -1106,7 +1114,10 @@ class StoreHolder:
                             self._raise_if_db_replaced()
                     # Corrupt FTS shadow tables fail every write via the sync triggers while canonical
                     # rows are intact: detach the derived indexes atomically and retry (never rebuild here).
-                    if _enter_fts_fail_open(self, exc, deadline=deadline, patience_s=patience_s):
+                    if fts_fail_open_error is None and _enter_fts_fail_open(
+                        self, exc, deadline=deadline, patience_s=patience_s,
+                    ):
+                        fts_fail_open_error = exc
                         continue
                     # What survives both checks is structural damage: quarantine.
                     if self._is_structural_corruption_error(exc):
@@ -1654,6 +1665,24 @@ class StoreHolder:
         """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
         return self._write_rowcount(
             "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
+
+    def claim_meta(self, key: str, value: str) -> tuple[bool, str]:
+        """Atomically retain the first value for a durable execution receipt."""
+        def _do(conn):
+            inserted = conn.execute(
+                "INSERT OR IGNORE INTO state_meta (key, value) VALUES (?, ?)",
+                (key, value),
+            ).rowcount == 1
+            row = conn.execute(
+                "SELECT value FROM state_meta WHERE key = ?", (key,)
+            ).fetchone()
+            return inserted, row[0]
+
+        return self._execute_write(_do)
+
+    def compare_meta(self, key: str, expected: str, value: str) -> bool:
+        """CAS one retained value so a stale worker cannot cross an effect fence."""
+        return self.replace_meta(key, expected, value)
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """Literal prefix matches, ASCII case folded, in stored (rowid) order.

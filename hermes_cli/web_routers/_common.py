@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import HTTPException
 
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigLockedError, ConfigValueError, ConfigWriteError
-from hermes_cli.web_deps import late
+from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_profiles import _profile_cli_args
 
 # Same logger the handlers used before extraction (identical logger object).
@@ -24,6 +24,7 @@ log = logging.getLogger("hermes_cli.web_server")
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 _spawn_hermes_action = late("_spawn_hermes_action", "hermes_cli.web_server_gateway")
+_ACTION_PROCS = LateState("_ACTION_PROCS", "hermes_cli.web_server_gateway")
 
 
 def client_error(text: Any) -> str:
@@ -164,6 +165,9 @@ def spawn_profile_action(
 ) -> dict:
     """Spawn a background ``hermes -p <profile> <argv>`` action; a spawn
     failure is logged and becomes ``500 "<prefix>: <exc>"``."""
+    existing = _ACTION_PROCS.get(name)
+    if existing is not None and existing.poll() is None:
+        raise HTTPException(status_code=409, detail=f"Action {name!r} is already running.")
     with http_failure(log_msg, 500, prefix):
         proc = _spawn_hermes_action(_profile_cli_args(profile) + argv, name)
     return {"ok": True, "pid": proc.pid, "name": name}

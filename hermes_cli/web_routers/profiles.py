@@ -53,7 +53,8 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     ProfileCreate, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
     ProfileSoulUpdate, ProfileDescriptionUpdate, ProfileModelUpdate, ProfileDescribeAuto,
-    SessionPrScanBody)
+    ProfileMaterialize, ProfileIdentityAdopt, ProfileIdentityUpdate,
+    SessionPrScanBody, SharedPersonaApprovalUpdate)
 from hermes_cli.web_server_profiles import _hermes_home_scope
 from hermes_cli.profile_provision import write_profile_model as _write_profile_model
 
@@ -101,6 +102,10 @@ def _profile_to_dict(info) -> dict[str, Any]:
         "description": attr("description", "") or "",
         "description_auto": bool(attr("description_auto", False)),
         "display_name": attr("display_name", "") or "",
+        "avatar": attr("avatar", "") or "",
+        "managed_by": attr("managed_by", "") or "",
+        "identity_id": attr("identity_id", "") or "",
+        "lifecycle_revision": int(attr("lifecycle_revision", 0) or 0),
         "bot_title": attr("bot_title", "") or "",
         # The Desktop's roster of a SECONDARY connection takes Bot Mode sections from here.
         "ui_meta": attr("ui_meta", {}) or {},
@@ -1058,6 +1063,16 @@ async def create_profile_endpoint(body: ProfileCreate):
         # socket, and on the gateway's own listener (the Webapp) that socket answers on this loop.
         result = await asyncio.to_thread(provision_profile, request)
     path = result.path
+    from hermes_cli import profiles as profiles_mod
+
+    def _apply_identity_meta():
+        profiles_mod.assign_profile_identity(path, regenerate=True)
+        profiles_mod.write_profile_meta(
+            path, display_name=body.display_name, avatar=body.avatar,
+            managed_by=body.managed_by)
+
+    with _profile_errors("POST /api/profiles identity metadata failed", not_found=()):
+        await run_in_threadpool(_apply_identity_meta)
 
     # Hub installs spawn async, scoped via `-p <name>` (a fresh subprocess re-binds
     # skills_hub.SKILLS_DIR at import). PIDs go back for the UI to poll.
@@ -1107,6 +1122,81 @@ async def set_active_profile_endpoint(body: ProfileActiveUpdate):
         # Stats the target, creates the state directory, writes via temp file + replace.
         await run_in_threadpool(profiles_mod.set_active_profile, body.name)
     return {"ok": True, "active": profiles_mod.normalize_profile_name(body.name)}
+
+
+def _store_entitlement_http(exc: Exception) -> HTTPException:
+    code = str(getattr(exc, "code", "") or "")
+    statuses = {
+        "purchase_required": 402,
+        "unsupported_price": 400,
+        "entitlement_revoked": 403,
+        "entitlement_unavailable_offline": 503,
+        "asset_unavailable_offline": 503,
+    }
+    return HTTPException(
+        status_code=statuses.get(code, 403),
+        detail={"code": code or "store_unavailable", "message": str(exc)},
+    )
+
+
+@router.get("/api/profiles/{name}/portable-definition")
+async def get_profile_portable_definition_endpoint(name: str):
+    from hermes_cli import atum_portability
+    from hermes_cli import profiles as profiles_mod
+    profile_dir = _resolve_profile_dir(name)
+    try:
+        definition = await run_in_threadpool(atum_portability.export_portable_definition, profile_dir)
+        profiles_mod.assign_profile_identity(profile_dir)
+        metadata = profiles_mod.read_profile_meta(profile_dir)
+    except atum_portability.UnsupportedLocalDefinition as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        _log.exception("GET portable definition for profile %s failed", name)
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {
+        "definition": definition,
+        "assistant": {key: metadata.get(key, "") for key in ("identity_id", "display_name", "avatar")},
+        "profile": {"name": profiles_mod.normalize_profile_name(name)},
+    }
+
+
+@router.post("/api/profiles/materialize")
+async def materialize_portable_profile_endpoint(body: ProfileMaterialize):
+    from hermes_cli import atum_portability, atum_store_proof
+    try:
+        ticket_dir = atum_portability.ticket_directory_from_environment()
+        return await run_in_threadpool(atum_portability.materialize_ticket, ticket_dir, body.ticket_id)
+    except atum_store_proof.StoreEntitlementError as exc:
+        raise _store_entitlement_http(exc)
+    except atum_portability.TicketError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except atum_portability.ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/api/profiles/export-legacy")
+async def export_legacy_profile_endpoint(body: ProfileMaterialize):
+    from hermes_cli import atum_portability
+    try:
+        ticket_dir = atum_portability.ticket_directory_from_environment()
+        return await run_in_threadpool(atum_portability.export_legacy_ticket, ticket_dir, body.ticket_id)
+    except atum_portability.ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except atum_portability.PortabilityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/profiles/sync-content")
+async def sync_profile_content_endpoint(body: ProfileMaterialize):
+    from hermes_cli import atum_portability
+    from hermes_cli.atum_content_sync import content_ticket
+    try:
+        ticket_dir = atum_portability.ticket_directory_from_environment()
+        return await run_in_threadpool(content_ticket, ticket_dir, body.ticket_id)
+    except atum_portability.ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except atum_portability.PortabilityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/api/profiles/{name}/setup-command")
@@ -1227,6 +1317,80 @@ async def update_profile_soul(name: str, body: ProfileSoulUpdate):
         _log.exception("PUT /api/profiles/%s/soul failed", name)
         raise HTTPException(status_code=500, detail=f"Could not write SOUL.md: {e}")
     return {"ok": True}
+
+
+def _shared_persona_response(snapshot: dict[str, Any]) -> dict[str, Any]:
+    return {key: snapshot[key] for key in ("content", "digest", "identity_id", "approval", "approved")}
+
+
+def _shared_persona_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, FileNotFoundError):
+        return HTTPException(status_code=404, detail="Profile is unavailable")
+    message = str(exc)
+    if message == "SOUL.md changed; refresh before approving":
+        return HTTPException(status_code=409, detail=message)
+    return HTTPException(status_code=400, detail=message or "Shared persona request failed")
+
+
+@router.get("/api/profiles/{name}/shared-persona")
+async def get_shared_persona(name: str):
+    from hermes_cli import profiles as profiles_mod
+    try:
+        snapshot = await run_in_threadpool(profiles_mod.read_shared_persona, _resolve_profile_dir(name))
+        return _shared_persona_response(snapshot)
+    except (FileNotFoundError, ValueError) as exc:
+        raise _shared_persona_http_error(exc)
+
+
+@router.post("/api/profiles/{name}/shared-persona/approve")
+async def approve_shared_persona(name: str, body: SharedPersonaApprovalUpdate):
+    from hermes_cli import profiles as profiles_mod
+    try:
+        snapshot = await run_in_threadpool(
+            profiles_mod.approve_shared_persona, _resolve_profile_dir(name), body.expected_digest)
+        return _shared_persona_response(snapshot)
+    except (FileNotFoundError, ValueError) as exc:
+        raise _shared_persona_http_error(exc)
+
+
+@router.delete("/api/profiles/{name}/shared-persona/approve")
+async def revoke_shared_persona(name: str):
+    from hermes_cli import profiles as profiles_mod
+    try:
+        revision = await run_in_threadpool(
+            profiles_mod.revoke_shared_persona_approval, _resolve_profile_dir(name))
+        return {"ok": True, "approval": None, "approved": False, "revision": revision}
+    except (FileNotFoundError, ValueError) as exc:
+        raise _shared_persona_http_error(exc)
+
+
+@router.put("/api/profiles/{name}/identity")
+async def update_profile_identity_endpoint(name: str, body: ProfileIdentityUpdate):
+    from hermes_cli import profiles as profiles_mod
+    profile_dir = _resolve_profile_dir(name)
+    try:
+        await run_in_threadpool(
+            profiles_mod.write_profile_meta, profile_dir,
+            display_name=body.display_name, avatar=body.avatar)
+        meta = profiles_mod.read_profile_meta(profile_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, **{key: meta.get(key, "") for key in
+                            ("display_name", "avatar", "identity_id", "lifecycle_revision")}}
+
+
+@router.post("/api/profiles/default/identity/adopt")
+async def adopt_default_profile_identity_endpoint(body: ProfileIdentityAdopt):
+    from hermes_cli import profiles as profiles_mod
+    try:
+        profile_dir = profiles_mod._get_default_hermes_home()
+        adopted = await run_in_threadpool(
+            profiles_mod.adopt_profile_identity, profile_dir, body.identity_id)
+        meta = profiles_mod.read_profile_meta(profile_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "identity_id": adopted,
+            "lifecycle_revision": meta.get("lifecycle_revision", 0)}
 
 
 @router.put("/api/profiles/{name}/description")

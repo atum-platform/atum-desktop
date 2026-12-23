@@ -123,8 +123,8 @@ def seams(monkeypatch):
     class _Proc:
         pid = 4242
 
-    def _spawn(argv, name, **_kwargs):
-        record["spawn"].append((name, list(argv)))
+    def _spawn(argv, name, **kwargs):
+        record["spawn"].append((name, list(argv), kwargs.get("home")))
         return _Proc()
 
     real_open = web_server_sessions._open_session_db_for_profile
@@ -263,7 +263,14 @@ def test_spawned_action_carries_the_named_profile(client, homes, seams, tmp_path
     resp = SPAWNING[route](client, "worker_beta", tmp_path)
 
     assert resp.status_code == 200, resp.text
-    assert [argv[:2] for _name, argv in seams["spawn"]] == [["-p", "worker_beta"]]
+    assert len(seams["spawn"]) == 1
+    _name, argv, home = seams["spawn"][0]
+    if route == "curator-run":
+        assert argv[:2] == ["curator", "run"]
+        assert home == homes["worker_beta"]
+    else:
+        assert argv[:2] == ["-p", "worker_beta"]
+        assert home is None
 
 
 @pytest.mark.parametrize("route", ["sessions-prune", "sessions-empty", "sessions-bulk-delete"])

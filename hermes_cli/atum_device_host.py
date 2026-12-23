@@ -185,15 +185,15 @@ def make_seatbelt_environment(
     on_spawn: Optional[Callable[[int], None]] = None,
 ):
     """Build the per-command ``SeatbeltEnvironment``. Imported lazily: macOS hosts only."""
-    from tools.environments.base_output import _pipe_stdin
-    from tools.environments.local import (
-        LocalEnvironment,
-        _find_bash,
-        _make_run_env,
-        _prepend_shell_init,
-        _resolve_safe_cwd,
-        _resolve_shell_init_files,
-    )
+    from terminal_backends import local as _local_backend
+    from terminal_backends.environment_output import _pipe_stdin
+
+    LocalEnvironment = _local_backend.LocalEnvironment
+    _find_bash = _local_backend._find_bash
+    _make_run_env = _local_backend._make_run_env
+    _prepend_shell_init = _local_backend._prepend_shell_init
+    _resolve_safe_cwd = _local_backend._resolve_safe_cwd
+    _resolve_shell_init_files = _local_backend._resolve_shell_init_files
 
     class SeatbeltEnvironment(LocalEnvironment):
         """``LocalEnvironment`` whose every bash spawn runs under the per-command Seatbelt profile.
@@ -608,7 +608,7 @@ class DeviceHost:
                 workdir=args.get("workdir") if isinstance(args.get("workdir"), str) else None,
             )
         elif tool == "read_file":
-            from tools.file_tools import read_file_tool
+            from tools.builtin.files.tool import read_file_tool
 
             raw = read_file_tool(
                 path=str(args.get("path", "")),
@@ -617,11 +617,11 @@ class DeviceHost:
                 task_id=command_id,
             )
         elif tool == "write_file":
-            from tools.file_tools import write_file_tool
+            from tools.builtin.files.tool import write_file_tool
 
             raw = write_file_tool(path=str(args.get("path", "")), content=str(args.get("content", "")), task_id=command_id)
         elif tool == "patch":
-            from tools.file_tools import patch_tool
+            from tools.builtin.files.tool import patch_tool
 
             raw = patch_tool(
                 mode=str(args.get("mode", "replace")),
@@ -633,7 +633,7 @@ class DeviceHost:
                 task_id=command_id,
             )
         else:
-            from tools.file_tools import search_tool
+            from tools.builtin.files.tool import search_tool
 
             raw = search_tool(
                 pattern=str(args.get("pattern", "")),
@@ -670,7 +670,7 @@ class DeviceHost:
             except Exception:
                 pass
         try:
-            from tools.file_tools import clear_file_ops_cache
+            from tools.builtin.files.tool import clear_file_ops_cache
 
             clear_file_ops_cache(command_id)
         except Exception:

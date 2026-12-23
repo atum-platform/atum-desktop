@@ -38,7 +38,7 @@ from ._store.messages import (
     _append_messages_in_transaction, _check_transcript_write_guards, _ensure_display_order, _execute_transcript_write,
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
-    find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
+    find_message_display_metadata, find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
     get_messages_around, get_messages_as_conversation, resume_projections, gateway_input_owner_row, has_gateway_input_owner,
     has_platform_message_id, latest_conversation_boundary, latest_conversation_role, latest_message_row_id,
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
@@ -675,6 +675,13 @@ class SQLiteMessageRepository:
             window=tuple(_message_record(r) for r in view["window"]), before=view["messages_before"],
             after=view["messages_after"], bookend_start=tuple(_message_record(r) for r in view["bookend_start"]),
             bookend_end=tuple(_message_record(r) for r in view["bookend_end"]))
+
+    def find_message_display_metadata(
+        self, session_id: SessionId, field: str
+    ) -> Optional[dict[str, Any]]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return find_message_display_metadata(holder, session_id, field)
 
     def find_pr_url_hits(self, session_ids: Sequence[SessionId]) -> tuple[PrUrlHit, ...]:
         holder = self._store.holder()

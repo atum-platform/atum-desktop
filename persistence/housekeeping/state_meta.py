@@ -41,6 +41,10 @@ class StateMetaRepository(Protocol):
         """Upsert ``key`` to ``value`` in this scope: a first write creates, a later write overwrites, and a following ``get`` reads the latest value. Empty ``key`` raises ``ValueError`` before any store access; a read-only assembly refuses with a typed store error and writes nothing."""
         ...
 
+    def claim(self, key: str, value: str) -> tuple[bool, str]:
+        """Atomically insert ``key`` with ``value`` when absent and return ``(inserted, retained_value)``."""
+        ...
+
     def replace(self, key: str, expected: str, value: str) -> bool:
         """Compare-and-set: write ``value`` only when ``key`` still holds exactly ``expected``; ``True`` when it wrote,
         ``False`` (nothing written) when the key holds anything else or was never set. The check and the write are one

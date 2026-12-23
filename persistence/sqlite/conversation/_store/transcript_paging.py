@@ -229,6 +229,8 @@ def get_messages_page(
     with_pagination: bool = True,
 ) -> tuple[list[dict[str, Any]], bool, Optional[TranscriptCursor]]:
     """Read one page of messages with optional ``has_more`` and backward ``next_cursor``."""
+    from agent.memory_run_lifecycle import assert_session_current
+    assert_session_current(holder, session_id)
     if view is not None:
         include_inactive = view is TranscriptView.ALL
         include_compacted = view is TranscriptView.DISPLAY

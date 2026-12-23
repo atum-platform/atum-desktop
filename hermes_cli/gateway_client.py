@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 import contextvars
 import json
 import os
@@ -367,7 +367,10 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None):
+async def connect_gateway(
+    endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES, sessions_only=None,
+    _idle_retry=True,
+):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``sessions_only``: a gateway this call has to start serves sessions only (no messaging platform,
@@ -381,11 +384,13 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
     ``draining`` (``restart_wait``) instead of attached, and the ticket carries that policy so the
     owner also refuses the socket when the wait opens between discovery and the dial."""
     from websockets.asyncio.client import connect
+    from websockets.exceptions import InvalidStatus
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_runtime import (attachable, ensure_gateway_runtime, gateway_profile_home,
                                            run_elsewhere_verdict)
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
 
+    may_restart_idle = endpoint is None and _idle_retry
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
     protocols = None
     if endpoint is not None:
@@ -427,17 +432,32 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_F
         url, protocols = gateway_ws_target(endpoint, ticket)
     # Explicit URLs can be tunnel entrances even when their address is loopback.
     keepalive = {} if remote else gateway_owner_keepalive(url)
-    try:
-        # The gateway is a loopback (or explicitly named) peer, never something to route through the
-        # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
-        # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
-        async with connect(url, subprotocols=protocols, open_timeout=10, max_size=max_size,
-                           proxy=None, **keepalive) as ws:
-            if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
-                raise GatewayClientError("Gateway protocol mismatch; update/restart required")
-            async with GatewayClient(ws) as client:
-                yield client
-    except GatewayClientError:
-        raise
-    except (OSError, TimeoutError) as exc:
-        raise GatewayClientError("Gateway connection failed; no local fallback") from exc
+    async with AsyncExitStack() as stack:
+        try:
+            # The gateway is a loopback (or explicitly named) peer, never something to route through the
+            # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
+            # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
+            ws = await stack.enter_async_context(connect(
+                url, subprotocols=protocols, open_timeout=10, max_size=max_size,
+                proxy=None, **keepalive))
+        except InvalidStatus as exc:
+            # Discovery and ticket minting precede the upgrade. An unmanaged owner may
+            # withdraw admission for idle exit in between. No RPC has been sent yet, so
+            # only this positively identified retirement is safe to recover automatically.
+            if may_restart_idle and not remote and exc.response.status_code == 403:
+                from hermes_cli.gateway_runtime import discover_gateway_endpoint
+                observed = await asyncio.to_thread(discover_gateway_endpoint, home)
+                if observed.state == "draining" and observed.reason_code == "idle_exit":
+                    async with connect_gateway(
+                        subject=subject, max_size=max_size, sessions_only=sessions_only, _idle_retry=False,
+                    ) as client:
+                        yield client
+                    return
+            raise GatewayClientError(
+                f"Gateway WebSocket handshake refused (HTTP {exc.response.status_code}); no local fallback") from exc
+        except (OSError, TimeoutError) as exc:
+            raise GatewayClientError("Gateway connection failed; no local fallback") from exc
+        if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
+            raise GatewayClientError("Gateway protocol mismatch; update/restart required")
+        async with GatewayClient(ws) as client:
+            yield client

@@ -267,6 +267,7 @@ def _registered_live_pids(home: Path) -> set[int]:
     matches is a reused pid, not ownership."""
     import psutil
 
+    from process_identity import _process_epoch_conflicts
     from hermes_cli.process_identity import entry_still_running, spawner_is_dead
     from hermes_constants import get_default_hermes_root
 
@@ -287,6 +288,9 @@ def _registered_live_pids(home: Path) -> set[int]:
             # rule reap_orphaned_mcp_helpers applies. Long-lived entry points (gateway, serve) that
             # outlive their launcher stay owned; an unprovable spawner keeps ownership.
             if entry.get("purpose") == "mcp-helper" and spawner_is_dead(entry) is True:
+                continue
+            # A checkpoint another instantiation wrote names a process that died with it.
+            if stamp_key == "host_start_time" and _process_epoch_conflicts(entry, "host_boot_epoch"):
                 continue
             try:
                 if stamp_key == "create_time":

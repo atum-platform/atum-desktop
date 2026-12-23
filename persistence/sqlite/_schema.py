@@ -1700,7 +1700,10 @@ def _enter_fts_fail_open(
     ``_WRITE_PATIENCE_S``), like ``_execute_write``: the writer connection's busy
     timeout is only 1 s, and the usual holder is a sibling writer detaching the
     same corrupt index — giving up after 1 s cost that turn's canonical write."""
-    if not holder._fts_enabled or not _is_fts_write_corruption_error(exc):
+    # This flag is handle-local; a sibling/older connection can reinstall
+    # triggers after our first detach. SQLite's FTS-scoped error, not a
+    # stale Python flag, decides whether canonical writes may fail open.
+    if not _is_fts_write_corruption_error(exc):
         return False
     if patience_s is None:
         patience_s = holder._WRITE_PATIENCE_S
@@ -1710,10 +1713,17 @@ def _enter_fts_fail_open(
         # Re-checked every attempt: a sibling may quarantine the file while we wait for the
         # lock, and nothing may be committed on a quarantined handle.
         holder._raise_if_db_corrupt(storage=True)
+        if time.monotonic() >= deadline:
+            return False
         try:
             with holder._lock:
+                # close() shuts the read pool before waiting for this lock.
+                # Recovery must neither extend teardown nor resurrect its
+                # connection. Lock acquisition also consumes the write budget.
+                if holder._read_conns_closed or holder._conn is None or time.monotonic() >= deadline:
+                    return False
                 holder._raise_if_db_replaced()
-                conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
+                conn = holder._conn
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     conn.execute(

@@ -2259,6 +2259,14 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
                      exc_info=True)
 
     _resolve_dashboard_web_dist(args, headless_backend)
+    # Tool-override plugins snapshot the built-in entries they wrap during
+    # discovery. Register the native tools first so dashboard/serve matches
+    # the CLI and gateway ordering.
+    try:
+        from tools.registry import discover_builtin_tools
+        discover_builtin_tools()
+    except Exception as exc:
+        print(f"⚠ Built-in tool discovery failed: {exc}", file=sys.stderr)
     # Load plugins so any DashboardAuthProvider plugin registers BEFORE
     # start_server's fail-closed gate check. Argparse setup skips discovery
     # for built-in subcommands (~500ms), but the dashboard's server-side

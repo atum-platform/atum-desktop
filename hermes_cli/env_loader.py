@@ -1078,6 +1078,13 @@ def load_hermes_dotenv(
     """Load Hermes env files: ``~/.hermes/.env`` overrides stale shell exports; project ``.env`` is a dev
     fallback that only fills gaps when the user env exists (and overrides shell vars when it does not).
     *home_elsewhere* is a caller's answer to :func:`_home_runs_elsewhere` for the home; None asks."""
+    # Honor python-dotenv's process-level opt-out before profile lookup,
+    # sanitization, or external-secret hydration. Hermetic embedded runtimes
+    # supply their complete environment and must not inspect a checkout's env
+    # files as an import-time side effect.
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}:
+        return []
+
     from agent.safe_worker_policy import worker_config_snapshot
     from hermes_cli.terminal_notify import claim_osc7577_token
 

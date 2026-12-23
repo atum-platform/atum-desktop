@@ -46,7 +46,36 @@ _profile_device_poller = late("_profile_device_poller", "hermes_cli.web_server_o
 _CODEX_ISSUER = "https://auth.openai.com"
 _JSON_HEADERS = {"Content-Type": "application/json"}
 _CODEX_EXPIRES_IN = 15 * 60  # OpenAI's effective limit
+_CODEX_HTTP_TIMEOUT_SECONDS = 15.0
+_CODEX_HANDLER_GRACE_SECONDS = 1.0
+_CODEX_HANDLER_POLL_SECONDS = 0.1
 _CANCELLED: Any = object()
+
+
+def _codex_lifecycle(marker: str, **fields: Any) -> None:
+    """Emit a closed-class lifecycle marker without provider payload data."""
+    suffix = " ".join(f"{key}={value}" for key, value in fields.items())
+    _log.info(
+        "codex_auth_lifecycle %s%s",
+        marker,
+        f" {suffix}" if suffix else "",
+    )
+
+
+def _codex_elapsed_ms(started: float) -> int:
+    return max(0, round((time.monotonic() - started) * 1000))
+
+
+def _codex_status_class(status: Optional[int]) -> str:
+    if status is None:
+        return "none"
+    if 200 <= status < 300:
+        return "2xx"
+    if 400 <= status < 500:
+        return "4xx"
+    if 500 <= status < 600:
+        return "5xx"
+    return "other"
 
 
 def _http_response_error_detail(resp: Any) -> str:
@@ -136,7 +165,10 @@ def _codex_client(httpx) -> Any:
     """
     from hermes_cli.auth_codex import _cap_codex_response_body
 
-    return httpx.Client(timeout=httpx.Timeout(15.0), event_hooks={"response": [_cap_codex_response_body]})
+    return httpx.Client(
+        timeout=httpx.Timeout(_CODEX_HTTP_TIMEOUT_SECONDS),
+        event_hooks={"response": [_cap_codex_response_body]},
+    )
 
 
 def _codex_post(httpx, url: str, **kwargs: Any) -> Any:
@@ -172,16 +204,54 @@ def _codex_request_user_code(httpx) -> dict[str, Any]:
     """Step 1: request device code; returns device_data with ``interval`` clamped (>= 3s)."""
     from hermes_cli.auth import CODEX_OAUTH_CLIENT_ID
 
-    resp = _codex_post(
-        httpx, f"{_CODEX_ISSUER}/api/accounts/deviceauth/usercode", json={"client_id": CODEX_OAUTH_CLIENT_ID},
-        headers=_JSON_HEADERS,
-    )
+    started = time.monotonic()
+    _codex_lifecycle("codex_usercode_begin")
+    try:
+        resp = _codex_post(
+            httpx, f"{_CODEX_ISSUER}/api/accounts/deviceauth/usercode", json={"client_id": CODEX_OAUTH_CLIENT_ID},
+            headers=_JSON_HEADERS,
+        )
+    except Exception:
+        _codex_lifecycle(
+            "codex_usercode_end",
+            outcome="transport_error",
+            elapsed_ms=_codex_elapsed_ms(started),
+            http_status="none",
+        )
+        raise
     if resp.status_code != 200:
+        _codex_lifecycle(
+            "codex_usercode_end",
+            outcome="http_error",
+            elapsed_ms=_codex_elapsed_ms(started),
+            http_status=resp.status_code,
+        )
         raise _codex_http_error(resp.status_code)(_codex_device_code_start_error(resp))
-    device_data = resp.json()
-    device_data["interval"] = max(3, int(device_data.get("interval", "5")))
+    try:
+        device_data = resp.json()
+        device_data["interval"] = max(3, int(device_data.get("interval", "5")))
+    except (AttributeError, TypeError, ValueError) as error:
+        _codex_lifecycle(
+            "codex_usercode_end",
+            outcome="invalid_response",
+            elapsed_ms=_codex_elapsed_ms(started),
+            http_status=200,
+        )
+        raise RuntimeError("invalid device-code response") from error
     if not device_data.get("user_code") or not device_data.get("device_auth_id"):
+        _codex_lifecycle(
+            "codex_usercode_end",
+            outcome="invalid_response",
+            elapsed_ms=_codex_elapsed_ms(started),
+            http_status=200,
+        )
         raise RuntimeError("device-code response missing user_code or device_auth_id")
+    _codex_lifecycle(
+        "codex_usercode_end",
+        outcome="ok",
+        elapsed_ms=_codex_elapsed_ms(started),
+        http_status=200,
+    )
     return device_data
 
 
@@ -189,16 +259,33 @@ def _codex_poll_authorization(httpx, sess: dict[str, Any], session_id: str) -> A
     """Step 2: poll until authorized. ``None`` = expired; ``_CANCELLED`` = user cancelled."""
     from hermes_cli.auth_codex import _is_transient_transport_error
 
-    deadline = time.monotonic() + sess["expires_in"]
+    started = time.monotonic()
+    deadline = started + sess["expires_in"]
     payload = {"device_auth_id": sess["device_auth_id"], "user_code": sess["user_code"]}
     max_consecutive_blips = 6  # same cap as the CLI poll loop: survives drops, fails fast on a dead network
     consecutive_blips = 0
+    poll_count = 0
+    last_http_status: Optional[int] = None
     with _codex_client(httpx) as client:
         while time.monotonic() < deadline:
             if _codex_cancelled(sess, session_id):
+                _codex_lifecycle(
+                    "codex_poll_terminal",
+                    outcome="cancelled",
+                    elapsed_ms=_codex_elapsed_ms(started),
+                    poll_count=poll_count,
+                    last_http_status=last_http_status or "none",
+                )
                 return _CANCELLED
             time.sleep(sess["interval"])
             if _codex_cancelled(sess, session_id):
+                _codex_lifecycle(
+                    "codex_poll_terminal",
+                    outcome="cancelled",
+                    elapsed_ms=_codex_elapsed_ms(started),
+                    poll_count=poll_count,
+                    last_http_status=last_http_status or "none",
+                )
                 return _CANCELLED
             try:
                 poll = client.post(
@@ -208,17 +295,58 @@ def _codex_poll_authorization(httpx, sess: dict[str, Any], session_id: str) -> A
                     raise
                 consecutive_blips += 1
                 if consecutive_blips >= max_consecutive_blips:
+                    _codex_lifecycle(
+                        "codex_poll_terminal",
+                        outcome="transport_error",
+                        elapsed_ms=_codex_elapsed_ms(started),
+                        poll_count=poll_count,
+                        last_http_status=last_http_status or "none",
+                    )
                     raise RuntimeError(
                         f"deviceauth/token poll failed after {consecutive_blips} consecutive"
                         f" transport errors: {exc}") from exc
                 _log.info("oauth/device: openai-codex poll transport blip, retrying (session=%s)", session_id)
                 continue
             consecutive_blips = 0
+            poll_count += 1
+            last_http_status = poll.status_code
             if poll.status_code == 200:
-                return poll.json()
+                try:
+                    result = poll.json()
+                except (TypeError, ValueError) as error:
+                    _codex_lifecycle(
+                        "codex_poll_terminal",
+                        outcome="invalid_response",
+                        elapsed_ms=_codex_elapsed_ms(started),
+                        poll_count=poll_count,
+                        last_http_status=last_http_status,
+                    )
+                    raise RuntimeError("invalid device-auth poll response") from error
+                _codex_lifecycle(
+                    "codex_poll_terminal",
+                    outcome="approved",
+                    elapsed_ms=_codex_elapsed_ms(started),
+                    poll_count=poll_count,
+                    last_http_status=last_http_status,
+                )
+                return result
             if poll.status_code in {403, 404}:
                 continue  # user hasn't authorized yet
+            _codex_lifecycle(
+                "codex_poll_terminal",
+                outcome="provider_rejected",
+                elapsed_ms=_codex_elapsed_ms(started),
+                poll_count=poll_count,
+                last_http_status=last_http_status,
+            )
             raise RuntimeError(f"deviceauth/token poll returned {poll.status_code}")
+    _codex_lifecycle(
+        "codex_poll_terminal",
+        outcome="timeout",
+        elapsed_ms=_codex_elapsed_ms(started),
+        poll_count=poll_count,
+        last_http_status=last_http_status or "none",
+    )
     return None
 
 
@@ -229,21 +357,45 @@ def _codex_exchange_tokens(httpx, code_resp: dict[str, Any]) -> dict[str, str]:
     authorization_code = code_resp.get("authorization_code", "")
     code_verifier = code_resp.get("code_verifier", "")
     if not authorization_code or not code_verifier:
+        _codex_lifecycle(
+            "token_exchange_end", outcome="failed", status_class="invalid_response"
+        )
         raise RuntimeError("device-auth response missing authorization_code/code_verifier")
-    token_resp = _codex_post(
-        httpx, CODEX_OAUTH_TOKEN_URL,
-        data={
-            "grant_type": "authorization_code", "code": authorization_code,
-            "redirect_uri": f"{_CODEX_ISSUER}/deviceauth/callback",
-            "client_id": CODEX_OAUTH_CLIENT_ID, "code_verifier": code_verifier,
-        },
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
+    try:
+        token_resp = _codex_post(
+            httpx, CODEX_OAUTH_TOKEN_URL,
+            data={
+                "grant_type": "authorization_code", "code": authorization_code,
+                "redirect_uri": f"{_CODEX_ISSUER}/deviceauth/callback",
+                "client_id": CODEX_OAUTH_CLIENT_ID, "code_verifier": code_verifier,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+    except Exception:
+        _codex_lifecycle(
+            "token_exchange_end", outcome="transport_error", status_class="none"
+        )
+        raise
     if token_resp.status_code != 200:
+        _codex_lifecycle(
+            "token_exchange_end",
+            outcome="http_error",
+            status_class=_codex_status_class(token_resp.status_code),
+        )
         raise _codex_http_error(token_resp.status_code)(f"token exchange returned {token_resp.status_code}")
-    tokens = token_resp.json()
+    try:
+        tokens = token_resp.json()
+    except (TypeError, ValueError) as error:
+        _codex_lifecycle(
+            "token_exchange_end", outcome="failed", status_class="invalid_response"
+        )
+        raise RuntimeError("invalid token exchange response") from error
     if not tokens.get("access_token"):
+        _codex_lifecycle(
+            "token_exchange_end", outcome="failed", status_class="invalid_response"
+        )
         raise RuntimeError("token exchange did not return access_token")
+    _codex_lifecycle("token_exchange_end", outcome="ok", status_class="2xx")
     return {"access_token": tokens.get("access_token", ""), "refresh_token": tokens.get("refresh_token", "")}
 
 
@@ -262,6 +414,7 @@ def _codex_full_login_worker(session_id: str) -> None:
                 device_auth_id=device_data["device_auth_id"], interval=device_data["interval"],
                 expires_in=_CODEX_EXPIRES_IN, expires_at=time.time() + _CODEX_EXPIRES_IN,
             )
+            _codex_lifecycle("codex_code_ready")
             # Captured now (not re-derived after cancel pops the session) so a
             # cancelled session can never fall back to the caller's current
             # profile scope at save time.
@@ -286,15 +439,24 @@ def _codex_full_login_worker(session_id: str) -> None:
         # (which holds _SKILLS_PROFILE_LOCK) is entered first, as in every other saver:
         # the reverse order deadlocks against a Nous/xAI/MiniMax save finishing at once.
         with _profile_scope(session_profile), _oauth_sessions_lock:
-            if _codex_cancelled(sess, session_id, " before token save"):
+            if (
+                _oauth_sessions.get(session_id) is not sess
+                or _codex_cancelled(sess, session_id, " before token save")
+            ):
+                _codex_lifecycle("credential_save_end", outcome="cancelled_before_save")
                 return
-            _save_codex_tokens(tokens, set_active=False)
-            mark_provider_active_if_unset("openai-codex")
+            try:
+                _save_codex_tokens(tokens, set_active=False)
+                mark_provider_active_if_unset("openai-codex")
+            except Exception:
+                _codex_lifecycle("credential_save_end", outcome="failed")
+                raise
             sess["status"] = "approved"
+        _codex_lifecycle("credential_save_end", outcome="ok")
         _log.info("oauth/device: openai-codex login completed (session=%s)", session_id)
     except Exception as e:
         from hermes_cli.observability.shared_metrics_setup import note_oauth_failure
-        _log.warning("codex device-code worker failed (session=%s): %s", session_id, e)
+        _log.warning("codex device-code worker failed; see lifecycle markers")
         with _oauth_sessions_lock:
             s = _oauth_sessions.get(session_id)
             note_oauth_failure(s, e)
@@ -470,13 +632,15 @@ async def _start_codex_device_code(profile: Optional[str]) -> dict[str, Any]:
     # briefly until the worker has populated the user_code, OR errored.
     sid, _ = _new_oauth_session("openai-codex", "device_code", profile=profile)
     _start_poller(_codex_full_login_worker, sid, prefix="oauth-codex")
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + (
+        _CODEX_HTTP_TIMEOUT_SECONDS + _CODEX_HANDLER_GRACE_SECONDS
+    )
     while time.monotonic() < deadline:
         with _oauth_sessions_lock:
             s = _oauth_sessions.get(sid)
         if s and (s.get("user_code") or s["status"] != "pending"):
             break
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(_CODEX_HANDLER_POLL_SECONDS)
     with _oauth_sessions_lock:
         s = _oauth_sessions.get(sid, {})
     if s.get("status") == "error":

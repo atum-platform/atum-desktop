@@ -116,6 +116,18 @@ class SQLiteAdmissionRepository:
         with refused():
             return _record(store.cancel_session_input(self._store.holder(), epoch=epoch, admission_id=admission_id))
 
+    def fence(self, *, epoch: int, row: Mapping[str, Any]) -> None:
+        with refused():
+            store.fence_session_input(self._store.holder(), epoch=epoch, row=row)
+
+    def requeue_checkpointed(self, *, epoch: int, row: Mapping[str, Any],
+                             checkpoint_key: str, checkpoint_raw: str) -> bool:
+        with refused():
+            return store.requeue_checkpointed_input(
+                self._store.holder(), epoch=epoch, row=row,
+                checkpoint_key=checkpoint_key, checkpoint_raw=checkpoint_raw,
+            )
+
     def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
         with refused():
             return store.hold_session_queue(self._store.holder(), epoch=epoch, session_id=session_id,

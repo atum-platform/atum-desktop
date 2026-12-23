@@ -771,6 +771,10 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     if log_file_name is None:
         raise HTTPException(status_code=404, detail=f"Unknown action: {name}")
 
+    if name in {"doctor", "backup", "curator-run"}:
+        from hermes_cli.web_routers.ops import _maintenance_home, _maintenance_status
+        return _maintenance_status(name, _maintenance_home(profile), lines)
+
     log_dir = _server_path("_ACTION_LOG_DIR")
     requested_lines = min(max(lines, 1), 2000)
     tail = _tail_lines(log_dir / log_file_name, requested_lines)

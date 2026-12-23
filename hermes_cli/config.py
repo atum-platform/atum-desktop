@@ -925,6 +925,7 @@ def get_missing_skill_config_vars() -> list[dict[str, Any]]:
 _EXTRA_KNOWN_ROOT_KEYS = {
     "custom_providers",  # legacy list form; modern equivalent is providers: {}
     "fallback_model",    # optional single dict or chain list; omitted when disabled
+    "editor_mcp_tools",  # Allowlist for editor-injected MCP servers
     "mcp_servers",       # MCP server definitions written by setup/tools flows
     "image_gen",         # agent/image_gen_registry.py
     "video_gen",         # agent/video_gen_registry.py
@@ -1551,7 +1552,10 @@ def resolve_turn_limit(raw: Any, default: int = TURN_LIMIT_UNLIMITED) -> int:
     if raw is None or isinstance(raw, bool):
         return default
     if isinstance(raw, (int, float)):
-        n = int(raw)
+        try:
+            n = int(raw)
+        except (OverflowError, ValueError):
+            return TURN_LIMIT_UNLIMITED if raw == float("inf") else default
     elif isinstance(raw, str):
         s = raw.strip().lower()
         if not s:
@@ -1563,14 +1567,63 @@ def resolve_turn_limit(raw: Any, default: int = TURN_LIMIT_UNLIMITED) -> int:
         except ValueError:
             try:
                 n = int(float(s))
-            except ValueError:
+            except (OverflowError, ValueError):
                 logger.debug("resolve_turn_limit: unparseable value %r → default %d", raw, default)
                 return default
     else:
         # Unknown type (list, dict, …) — don't crash the agent over a bad config.
         logger.debug("resolve_turn_limit: unsupported type %s (%r) → default %d", type(raw).__name__, raw, default)
         return default
-    return TURN_LIMIT_UNLIMITED if n <= 0 else n
+    return TURN_LIMIT_UNLIMITED if n <= 0 else min(n, TURN_LIMIT_UNLIMITED)
+
+
+def declared_max_turns(raw_cfg: Any) -> tuple[bool, Any]:
+    """Return whether raw config declares a turn cap and its effective raw value."""
+    if not isinstance(raw_cfg, dict):
+        return False, None
+    agent_cfg = raw_cfg.get("agent")
+    agent_dict = agent_cfg if isinstance(agent_cfg, dict) else {}
+    declared = "max_turns" in agent_dict
+    value = agent_dict.get("max_turns")
+    if value is None and "max_turns" in raw_cfg:
+        declared = True
+        value = raw_cfg["max_turns"]
+    return declared, value
+
+
+def is_turn_limit_unlimited(limit: Any) -> bool:
+    """True when ``limit`` is the practical unlimited sentinel."""
+    try:
+        return int(limit) >= TURN_LIMIT_UNLIMITED
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def turn_limit_or_none(limit: Any) -> Optional[int]:
+    """Return a JSON-safe turn cap, using ``None`` for unlimited."""
+    if limit is None or is_turn_limit_unlimited(limit):
+        return None
+    try:
+        return int(limit)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def format_turn_limit(limit: Any) -> str:
+    """Human-readable form of a finite or unlimited turn cap."""
+    return "unlimited" if is_turn_limit_unlimited(limit) else str(limit)
+
+
+def format_turn_progress(used: Any, limit: Any) -> str:
+    """Format progress without exposing the unlimited integer sentinel."""
+    return str(used) if is_turn_limit_unlimited(limit) else f"{used}/{limit}"
+
+
+def show_config():
+    """Compatibility entry point for the split read-only config display."""
+    from hermes_cli.config_show import show_config as _show_config
+
+    return _show_config()
 
 
 def cfg_get(cfg: Optional[dict[str, Any]], *keys: str, default: Any = None) -> Any:
@@ -1925,7 +1978,12 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
     # The same bare-model rule as managed_scope.apply_managed_overlay.
     expanded, managed_normalized = managed_scope.promote_bare_models(
         expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+    profile_required = (expanded.get("plugins") or {}).get("required_admission")
+    merged = _deep_merge(expanded, _expand_env_vars(managed_normalized))
+    managed_required = (managed_normalized.get("plugins") or {}).get("required_admission")
+    if isinstance(profile_required, list) and isinstance(managed_required, list):
+        merged["plugins"]["required_admission"] = list(dict.fromkeys(profile_required + managed_required))
+    return merged, managed_config
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
@@ -2116,6 +2174,10 @@ def save_config(
 
             if strip_defaults:
                 effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
+                if ("max_turns",) in effective_preserve_keys:
+                    # The legacy root key is normalized to agent.max_turns; preserve
+                    # the user's explicit null/value at its canonical destination.
+                    effective_preserve_keys.add(("agent", "max_turns"))
                 normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
             _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
@@ -2583,7 +2645,7 @@ def _default_value_for_key(dotted_key: str):
 # Top-level keys that accept arbitrary user-supplied child keys (schema declares the dict, the
 # user populates it): any path below is accepted without deep checking.
 _OPEN_DICT_TOP_LEVEL_KEYS = frozenset({
-    "providers", "credential_pool_strategies", "mcp_servers", "hooks", "quick_commands",
+    "providers", "credential_pool_strategies", "mcp_servers", "editor_mcp_tools", "hooks", "quick_commands",
     "personalities", "command_allowlist", "model_catalog", "channel_prompts", "server_actions",
     "secrets", "goals", "loops"})
 

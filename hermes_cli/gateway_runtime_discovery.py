@@ -251,6 +251,22 @@ def _private_lock(lock: Path, *, repair: bool | None = None) -> None:
         _private_node(lock, kind="file")
 
 
+def idle_exit_after_control_closed(home: Path) -> bool:
+    """Recognize the shutdown tail after control closes but before the owner releases its lock.
+
+    A stale status from a previous owner must never turn a new boot into retirement.
+    This only permits waiting for absence; it never releases or replaces a held lock.
+    """
+    from gateway.run_idle_exit import IDLE_EXIT_STOP_PREFIX
+    from gateway.status import _read_json_file
+    status = _read_json_file(home / "gateway_state.json") or {}
+    lock = _read_json_file(home / "gateway.lock") or {}
+    return (status.get("gateway_state") == "stopped"
+            and str(status.get("exit_reason", "")).startswith(IDLE_EXIT_STOP_PREFIX)
+            and status.get("pid") is not None and status.get("start_time") is not None
+            and all(status.get(key) == lock.get(key) for key in ("pid", "start_time")))
+
+
 def missing_owner_state(home: Path, *, repair: bool | None = None) -> Literal["starting", "absent", "inaccessible"]:
     """A reservation before PID/control publication already excludes a new owner. *repair*: as for
     :func:`_private_lock`, decided for *home* when not passed."""

@@ -71,6 +71,12 @@ def _select(description: str, *options: str, **extra: Any) -> dict[str, Any]:
 
 # Manual overrides for fields that need select options or custom types.
 _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
+    "agent.max_turns": {
+        "type": "number",
+        "description": "Maximum tool-calling turns per conversation; blank means unlimited",
+        "category": "agent",
+        "clearable": True,
+    },
     "timezone": _select(
         "IANA timezone (e.g. America/New_York). Blank uses the system timezone.",
         *_timezone_options(), searchable=True, clearable=True,
@@ -317,7 +323,9 @@ def _build_schema_from_config(config: dict[str, Any], prefix: str = "") -> dict[
     schema: dict[str, dict[str, Any]] = {}
     for key, value in config.items():
         full_key = f"{prefix}.{key}" if prefix else key
-        if full_key == "_config_version":
+        if full_key in {"_config_version", "agent.atum_instructions", "agent.atum_full_power"}:
+            # The host owns instruction projection and the full-power rollout gate; neither
+            # is a user-facing preference.
             continue
         if isinstance(value, dict):
             schema.update(_build_schema_from_config(value, full_key))
@@ -622,6 +630,11 @@ def _resolve_assignment_credentials(model_cfg: dict, provider: str, provider_ent
     the raw yaml itself stores the key as a literal (no new exposure).
     """
     from hermes_cli.model_assignment import drop_model_key
+    # The caller's explicit rotation already landed in model_cfg and wins over
+    # every stored provider pointer/value.
+    if str(model_cfg.get("api_key") or "").strip():
+        model_cfg.pop("key_env", None)
+        return
     try:
         _stored, raw_entry = find_provider_entry(read_raw_config().get("providers"), provider)
     except Exception:

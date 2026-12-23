@@ -136,6 +136,11 @@ class TestPytestProcessRecognition:
             ["/venv/bin/pytest", "-q"],
             [r"C:\venv\Scripts\pytest.exe", "-q"],
             ["/usr/bin/py.test", "tests/"],
+            [
+                "/usr/bin/python",
+                "-c",
+                "import pytest; pytest.main([]); print('HERMES_PYTEST_COMPLETED_fixture')",
+            ],
             ["/venv/bin/python", "/repo/scripts/run_tests_parallel.py", "-q"],
             ["python3.14", "-u", "scripts/run_tests_parallel.py"],
         ],

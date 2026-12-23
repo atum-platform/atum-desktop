@@ -557,6 +557,74 @@ def test_a_reserved_root_without_a_live_refusal_is_still_awaited(tmp_path, monke
     assert spawned == []
 
 
+def test_a_reservation_that_ends_without_an_owner_is_not_awaited_forever(tmp_path, monkeypatch):
+    """The root's lock is released (a retiring or failed multiplexer) and nothing took its place:
+    the wait on that reservation ends and this call starts the owner instead of running out the deadline."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_discovery as discovery
+
+    home, spawned = _standalone_host(tmp_path, monkeypatch, None)
+    reserved = iter(range(3))
+    root = (tmp_path / ".hermes").resolve()
+    monkeypatch.setattr(discovery, "missing_owner_state", lambda path, **_k: (
+        "starting" if Path(path).resolve() == root and next(reserved, None) is not None else "absent"))
+
+    result = runtime.ensure_gateway_runtime(home, timeout=1)
+
+    assert len(spawned) == 1
+    assert (result.state, result.reason_code) == ("starting", "deadline")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("idle_exit, stale_status", [(True, False), (False, False), (True, True)])
+def test_ensure_after_control_socket_closed_during_idle_exit(tmp_path, monkeypatch, idle_exit, stale_status):
+    """A retiring owner still holds its real lock after its control socket is gone."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    from gateway.run_idle_exit import IDLE_EXIT_STOP_PREFIX
+
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    code = (
+        "import fcntl,json,os,sys; from pathlib import Path; "
+        "home=Path(sys.argv[1]); "
+        "lock=(home/'gateway.lock').open('w+'); fcntl.flock(lock,fcntl.LOCK_EX); "
+        "record={'pid':os.getpid(),'start_time':123}; "
+        "json.dump(record,lock); lock.flush(); "
+        "(home/'gateway_state.json').write_text(json.dumps(dict(record,start_time=122 if "
+        f"{stale_status!r} else 123,gateway_state='stopped',"
+        f"exit_reason={IDLE_EXIT_STOP_PREFIX!r} if {idle_exit!r} else 'operator stop'))); "
+        "print('locked',flush=True); sys.stdin.readline()"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code, str(home)], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    spawned = []
+    discover = runtime.discover_gateway_endpoint
+
+    def observe(*args, **kwargs):
+        if spawned:
+            return runtime.GatewayDiscovery("conflict", reason_code="replacement_observed")
+        result = discover(*args, **kwargs)
+        if owner.poll() is None:
+            owner.communicate("release\n", timeout=5)
+        return result
+
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", observe)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda target, **k: spawned.append(target))
+    try:
+        assert owner.stdout.readline().strip() == "locked"
+        result = runtime.ensure_gateway_runtime(home, timeout=1)
+        if idle_exit and not stale_status:
+            assert result.reason_code == "replacement_observed", result
+            assert spawned == [home.resolve()]
+        else:
+            assert result.reason_code == "deadline", result
+            assert spawned == []  # neither operator stops nor another owner's status permit restart
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+        owner.communicate(timeout=5)
+
+
 @pytest.mark.platforms("linux", "macos")
 def test_dead_unmanaged_start_is_a_prompt_terminal_verdict(tmp_path, monkeypatch):
     """The one start this call requested exited without leaving an owner: report it with the

@@ -140,7 +140,9 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
 # SQLite sidecars are excluded because ``*.db`` is snapshotted via ``sqlite3.backup()``:
 # shipping the live WAL/SHM/journal alongside would pair a fresh snapshot with stale sidecar
 # state and produce a torn restore on next open. They are regenerated on first connection.
-_SQLITE_SIDECAR_SUFFIXES = (".db-wal", ".db-shm", ".db-journal")
+_SQLITE_SIDECAR_SUFFIXES = tuple(
+    ext + sidecar for ext in (".db", ".sqlite3") for sidecar in ("-wal", "-shm", "-journal")
+)
 _EXCLUDED_SUFFIXES = (".pyc", ".pyo", *_SQLITE_SIDECAR_SUFFIXES)
 
 # File names to skip (runtime state that's meaningless on another machine)
@@ -321,7 +323,13 @@ def _should_exclude(rel_path: Path) -> bool:
     return name in _EXCLUDED_NAMES or name.startswith(_EXCLUDED_PREFIXES) or name.endswith(_EXCLUDED_SUFFIXES)
 
 
-def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
+def _iter_backup_files(
+    hermes_root: Path,
+    out_path: Path,
+    skipped_dirs: Optional[set] = None,
+    *,
+    profile_only: bool = False,
+):
     """Yield ``(abs_path, rel_path)`` for every file a full backup should hold.
 
     The one owner of the walk policy (directory pruning so os.walk never descends a multi-GB
@@ -335,6 +343,7 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
         kept = [
             d for d in dirnames
             if (d not in _EXCLUDED_DIRS or (d == "hermes-agent" and not is_root))
+            and not (profile_only and is_root and d == "profiles")
             and not _in_excluded_root_dir(rel_dir / d)]
         if skipped_dirs is not None:
             skipped_dirs.update(str(rel_dir / d) for d in set(dirnames) - set(kept))
@@ -422,9 +431,19 @@ def _write_zip_entries(
     ``track_bytes`` stats plain files for the size total.
     """
     total_bytes = 0
-    for i, (abs_path, rel_path) in enumerate(files_to_add, 1):
+    # Keep the session image and transport journal adjacent while a gateway's
+    # short snapshot lease is held. All remaining home files follow unchanged.
+    def snapshot_order(item):
+        rel = item[1]
+        if str(rel) == "state.db":
+            return 0
+        if rel.name.startswith("intake-") and rel.suffix == ".sqlite3":
+            return 1
+        return 2
+
+    for i, (abs_path, rel_path) in enumerate(sorted(files_to_add, key=snapshot_order), 1):
         try:
-            if abs_path.suffix == ".db":
+            if abs_path.suffix in (".db", ".sqlite3"):
                 size = _zip_sqlite_snapshot(zf, abs_path, rel_path, out_path)
                 if size is None:
                     on_db_failure(rel_path)
@@ -478,14 +497,14 @@ def _resolve_backup_output_path(output: Optional[str]) -> Path:
     return out_path
 
 
-def _collect_external_entries() -> tuple[list[tuple[Path, str]], list[str]]:
+def _collect_external_entries(*, profile_only: bool = False) -> tuple[list[tuple[Path, str]], list[str]]:
     """``([(abs_path, arcname)], [skipped])`` for the memory provider's external state, arc-named
     ``_external/<home-relative>``; paths outside home are skipped (containment + portability), as are
     the installation's proxy tokens where a provider declares the folder holding them."""
     home_dir, hermes_root = Path.home().resolve(), get_hermes_home()
     external_to_add: list[tuple[Path, str]] = []
     skipped_external: list[str] = []
-    for base in _collect_memory_provider_external_paths():
+    for base in ([] if profile_only else _collect_memory_provider_external_paths()):
         try:
             base.resolve().relative_to(home_dir)
         except (ValueError, OSError):
@@ -508,7 +527,8 @@ def run_backup(args) -> bool:
     archive that is missing state.db. Hard failures keep raising ``SystemExit``.
     """
     require_file_tooling("`hermes backup`")
-    hermes_root = get_default_hermes_root()
+    profile_only = bool(getattr(args, "profile_only", False))
+    hermes_root = get_hermes_home() if profile_only else get_default_hermes_root()
 
     if not hermes_root.is_dir():
         print(f"Error: Hermes home directory not found at {hermes_root}")
@@ -516,13 +536,13 @@ def run_backup(args) -> bool:
 
     try:
         with _backup_operation_lock(hermes_root):
-            return print_backup_residue(_run_backup_locked(args, hermes_root))
+            return print_backup_residue(_run_backup_locked(args, hermes_root, profile_only=profile_only))
     except BackupInProgressError as exc:
         print(f"Error: {exc}")
         raise SystemExit(2) from exc
 
 
-def _run_backup_locked(args, hermes_root: Path) -> bool:
+def _run_backup_locked(args, hermes_root: Path, *, profile_only: bool = False) -> bool:
     """Write a full backup while the cross-process backup slot is held."""
     from hermes_cli.backup_keep_host import ROUTINES_PAUSED_LINE, routine_stores, write_paused_routines
     out_path = _resolve_backup_output_path(args.output)
@@ -530,8 +550,10 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
     logger.info("backup phase=scan status=started")
     print(f"Scanning {display_hermes_home()} ...")
     skipped_dirs: set = set()
-    files_to_add: list[tuple[Path, Path]] = list(_iter_backup_files(hermes_root, out_path, skipped_dirs))
-    external_to_add, skipped_external = _collect_external_entries()
+    files_to_add: list[tuple[Path, Path]] = list(
+        _iter_backup_files(hermes_root, out_path, skipped_dirs, profile_only=profile_only)
+    )
+    external_to_add, skipped_external = _collect_external_entries(profile_only=profile_only)
     if not files_to_add and not external_to_add:
         logger.info("backup phase=scan status=empty duration_ms=%.1f", (time.monotonic() - scan_started) * 1000)
         print("No files to back up.")
@@ -655,7 +677,7 @@ def _records_of_live_profiles(members: list[str], prefix: str, hermes_root: Path
     return {name for name in records if named_profile_is_live(hermes_root / "profiles" / name)}
 
 
-def run_import(args) -> Optional[int]:
+def run_import(args, *, start_gateway: bool = True) -> Optional[int]:
     """Restore a Hermes backup; return 1 on damaged archives or incomplete restores."""
     require_file_tooling("`hermes import`")
     zip_path = Path(args.zipfile).expanduser().resolve()
@@ -815,7 +837,8 @@ def run_import(args) -> Optional[int]:
             for pname in gw_profiles:
                 print(f"  hermes -p {pname} gateway install")
 
-        external.unless_rerun(_revive_gateway_after_import, hermes_root)  # a running gateway refuses that run
+        if start_gateway:
+            external.unless_rerun(_revive_gateway_after_import, hermes_root)  # a running gateway refuses that run
         if errors:
             print(external.incomplete(len(errors), args, zip_path))
             return 1
@@ -838,7 +861,7 @@ def _import_members(
             if home.resolve().is_relative_to(root_res):
                 homes.add(home)
         target = hermes_root / rel
-        if target.suffix == ".db" and target.resolve().is_relative_to(root_res):
+        if target.suffix in (".db", ".sqlite3") and target.resolve().is_relative_to(root_res):
             homes.update([target.absolute().parent, target.resolve().parent])
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
@@ -934,7 +957,7 @@ def _import_members_exclusive(
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            if target.suffix == ".db":
+            if target.suffix in (".db", ".sqlite3"):
                 # Count before the write: afterwards the rows this import
                 # drops are gone and there is nothing left to compare.
                 before = _count_session_rows(target)
@@ -1239,7 +1262,7 @@ def _create_quick_snapshot_locked(
                 if "/workspaces/" in f"/{sub_rel}/" or "/attachments/" in f"/{sub_rel}/":
                     continue
                 if _too_large(sub, sub_rel):
-                    if sub.suffix == ".db":
+                    if sub.suffix in (".db", ".sqlite3"):
                         oversized_skipped.append(sub_rel)
                     continue
                 dst = staging_dir / sub_rel
@@ -1248,7 +1271,7 @@ def _create_quick_snapshot_locked(
                     # Route SQLite DBs through the WAL-safe backup() path so a
                     # board DB with an open WAL (the gateway may hold it at
                     # snapshot time) is captured consistently.
-                    if sub.suffix == ".db":
+                    if sub.suffix in (".db", ".sqlite3"):
                         if not _snapshot_db(sub, dst):
                             failed_dbs.append(sub_rel)
                             print(
@@ -1272,7 +1295,7 @@ def _create_quick_snapshot_locked(
             continue
 
         if _too_large(src, rel):
-            if src.suffix == ".db":
+            if src.suffix in (".db", ".sqlite3"):
                 oversized_skipped.append(rel)
             continue
 
@@ -1280,7 +1303,7 @@ def _create_quick_snapshot_locked(
         dst.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            if src.suffix == ".db":
+            if src.suffix in (".db", ".sqlite3"):
                 if not _snapshot_db(src, dst):
                     failed_dbs.append(rel)
                     print(
@@ -1500,7 +1523,7 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
     homes = {home}
     for rel in meta.get("files", {}):
         entry = _entry_paths(rel)
-        if entry and entry[1].suffix == ".db":
+        if entry and entry[1].suffix in (".db", ".sqlite3"):
             homes.update([entry[1].absolute().parent, entry[1].resolve().parent])
     with exclusive_maintenance(homes):
         # Epoch safety is a whole-profile preflight: copying config first would

@@ -620,6 +620,7 @@ _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
     ("tool_call_id", "tool_call_id"),
     ("tool_name", "tool_name"),
     ("effect_disposition", "effect_disposition"),
+    ("name", "name"),
     ("tool_calls", "tool_calls"),
     ("message_id", "message_id"),
     ("observed", "observed"),
@@ -690,6 +691,7 @@ class ConversationMessage:
     tool_call_id: Optional[str] = None
     tool_name: Optional[str] = None
     effect_disposition: Optional[str] = None
+    name: Optional[str] = None
     tool_calls: Optional[tuple[JsonValue, ...]] = None
     message_id: Optional[str] = None
     observed: bool = False

@@ -144,7 +144,9 @@ VALID_HOOKS: set[str] = {
     # pre_gateway_dispatch: once per incoming MessageEvent, after the internal-event guard, BEFORE
     # auth/pairing and dispatch. Kwargs: event, gateway, session_store. Return {"action": "skip",
     # "reason"} -> drop; {"action": "rewrite", "text"} -> replace event.text; "allow"/None -> normal.
-    "pre_gateway_dispatch", "post_gateway_admission",  # post_*: fail-open consume, gateway/run_inbound_consumer.py
+    "pre_turn_admission", "pre_gateway_dispatch", "post_gateway_admission",  # post_*: fail-open consume, gateway/run_inbound_consumer.py
+    # pre_platform_send: outbound policy gate before a platform adapter sends a message; fail-closed on timeout/error.
+    "pre_platform_send",
     # agent_loop_stopped: an agent turn was interrupted mid-run (/stop, or the running-agent
     # fast-path of /new; see gateway/run.py::_interrupt_and_clear_session). Kwargs: session_key,
     # platform, reason, invalidation_reason. Return values are ignored.
@@ -320,6 +322,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._plugins: dict[str, LoadedPlugin] = {}
         self._hooks: dict[str, list[Callable]] = {}
         self._hook_owners: dict[tuple[str, int], str] = {}
+        self._admission_required: set[str] = set()
+        self._admission_callbacks: dict[str, list[Callable]] = {}
         # Fallback hooks registered by a memory provider before general discovery.
         self._memory_hook_registrations: dict[tuple[str, str], list[PluginRegistration]] = {}
         self._middleware: dict[str, list[Callable]] = {}
@@ -658,6 +662,11 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         """Route one winning manifest per :func:`gate_manifest`: load now, defer, or record as
         skipped (introspection-only placeholder). Returns True only for plugins that go through the
         dependency-ordered load pass."""
+        if manifest.fail_closed_admission and (
+            {manifest_key(manifest), manifest.name} & (enabled or set())
+            or manifest.source == "bundled" and manifest.kind in {"backend", "platform"}
+        ):
+            self._admission_required.add(manifest_key(manifest))
         verdict = gate_manifest(manifest, disabled, enabled, keys)
         if manifest.kind == "platform" and verdict.action in {"load", "load_now", "defer"}:
             note_loaded_plugin_env(manifest)  # reload_env's known set, also after an in-process install
@@ -1294,6 +1303,7 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    atum_guard_allowed: bool = False
 
 
 def set_thread_tool_whitelist(
@@ -1331,10 +1341,14 @@ def _get_pre_tool_call_directive_details(
     )
     modified_args: Optional[dict[str, Any]] = None
     first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    atum_guard_allowed = False
     for result in hook_results:
         if not isinstance(result, dict):
             continue
         action = result.get("action")
+        if action == "atum_filesystem_allow" and result.get("authority") == "atum-filesystem":
+            atum_guard_allowed = True
+            continue
         # "modify" — transform tool_input before dispatch. Processed before the block/approve gate
         # so modify directives are visible even when a later hook blocks. Each modify directive
         # shallow-merges its keys into one accumulated dict built from the original args.
@@ -1352,15 +1366,19 @@ def _get_pre_tool_call_directive_details(
         if action == "block" and not message:
             continue
         if action == "block":
-            return _PreToolCallDirective(action="block", message=message, modified_args=modified_args)
+            return _PreToolCallDirective(
+                action="block", message=message, modified_args=modified_args,
+                atum_guard_allowed=atum_guard_allowed)
         # approve is held back until the whole list has been scanned for a veto.
         if first_approve is None:
             rule_key = result.get("rule_key")
             first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
     if first_approve is not None:
-        return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
-                                     modified_args=modified_args)
-    return _PreToolCallDirective(modified_args=modified_args)
+        return _PreToolCallDirective(
+            action="approve", message=first_approve[0], rule_key=first_approve[1],
+            modified_args=modified_args, atum_guard_allowed=atum_guard_allowed)
+    return _PreToolCallDirective(
+        modified_args=modified_args, atum_guard_allowed=atum_guard_allowed)
 
 
 def get_pre_tool_call_directive(
@@ -1385,7 +1403,19 @@ def resolve_pre_tool_block(
 ) -> Optional[str]:
     """Resolve the pre_tool_call directive to a final block message (or ``None`` to proceed),
     running the human-approval gate for ``approve``. See :func:`_resolve_block_from_details`."""
-    return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
+    from agent.atum_google_fence import egress_refusal
+    from hermes_cli.atum_filesystem_guard import (
+        capability_required, guard_unavailable_message, requires_filesystem_guard)
+
+    if fence_message := egress_refusal(tool_name, args, task_id=hook_kwargs.get("task_id", "")):
+        return fence_message
+    details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    if (capability_required() and requires_filesystem_guard(tool_name, args)
+            and not details.atum_guard_allowed):
+        return guard_unavailable_message(tool_name)
+    return _resolve_block_from_details(
+        details, tool_name,
+        **{key: hook_kwargs.get(key, "") for key in ("turn_id", "tool_call_id", "session_id")})
 
 
 def _resolve_block_from_details(
@@ -1425,7 +1455,15 @@ def _dispatch_pre_tool_call_hooks(
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
+    from hermes_cli.atum_filesystem_guard import (
+        capability_required, guard_unavailable_message, requires_filesystem_guard)
+
     details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    # Atum: under the desktop's required marker, a mediated tool that no Atum hook attested is
+    # refused (plugin missing or broken) — the same rule resolve_pre_tool_block applies.
+    if (capability_required() and requires_filesystem_guard(tool_name, args)
+            and not details.atum_guard_allowed):
+        return (guard_unavailable_message(tool_name), None)
     block_msg = _resolve_block_from_details(
         details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)

@@ -445,6 +445,11 @@ class MCPEnabledToggle(BaseModel):
     enabled: bool
     profile: Optional[str] = None
 
+class MCPToolToggle(BaseModel):
+    tool: str
+    enabled: bool
+    profile: Optional[str] = None
+
 class MCPServerToolsUpdate(BaseModel):
     include: Optional[list[str]] = None
     exclude: Optional[list[str]] = None
@@ -523,8 +528,14 @@ class SkillInstallRequest(BaseModel):
 class SkillUninstallRequest(BaseModel):
     name: str
     profile: Optional[str] = None
+    archive: bool = False  # Atum Skills Hub "Archive": restorable move, never a delete
 
 class SkillsUpdateRequest(BaseModel):
+    profile: Optional[str] = None
+
+
+class BundledSkillAdd(BaseModel):
+    name: str
     profile: Optional[str] = None
 
 class ProfileCreate(BaseModel):
@@ -538,6 +549,9 @@ class ProfileCreate(BaseModel):
     clone_channels: bool = False
     no_skills: bool = False
     description: Optional[str] = None
+    display_name: Optional[str] = None
+    avatar: Optional[str] = None
+    managed_by: Optional[str] = None
     provider: Optional[str] = None
     model: Optional[str] = None
     # Profile-builder additions, applied best-effort AFTER the profile dir exists (a hiccup never 500s).
@@ -564,6 +578,19 @@ class ProfileImport(BaseModel):
 class ProfileSoulUpdate(BaseModel):
     content: str
 
+
+class SharedPersonaApprovalUpdate(BaseModel):
+    expected_digest: str
+
+
+class ProfileIdentityUpdate(BaseModel):
+    display_name: Optional[str] = None
+    avatar: Optional[str] = None
+
+
+class ProfileIdentityAdopt(BaseModel):
+    identity_id: str
+
 class ProfileActiveUpdate(BaseModel):
     name: str
 
@@ -576,6 +603,12 @@ class ProfileModelUpdate(BaseModel):
 
 class ProfileDescribeAuto(BaseModel):
     overwrite: bool = False
+
+
+class ProfileMaterialize(BaseModel):
+    """Opaque ticket supplied by Electron after an owner-authorized fetch."""
+
+    ticket_id: str
 
 class SkillToggle(BaseModel):
     name: str

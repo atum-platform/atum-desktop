@@ -56,7 +56,8 @@ def _make_cli(env_overrides=None, config_overrides=None, **kwargs):
                 import cli as _cli_mod
                 _cli_mod = importlib.reload(_cli_mod)
                 with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), \
-                     patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}):
+                     patch.dict(_cli_mod.__dict__, {"CLI_CONFIG": _clean_config}), \
+                     patch("hermes_cli.config_effective.load_user_config_effective", return_value=_clean_config):
                     return _cli_mod.HermesCLI(**kwargs)
             finally:
                 imported = {name: mod for name, mod in sys.modules.items() if name not in before}

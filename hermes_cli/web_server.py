@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 import asyncio
 from collections import deque
 import hmac
+import json
 import logging
 import os
 import re
@@ -28,7 +29,7 @@ from hermes_cli.pty_session import run_reaper
 from hermes_cli import web_server_file_tickets as _file_tickets
 from hermes_cli.web_server_session_token import resolve_session_token
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 
 from hermes_cli._startup_fast import project_root_str
@@ -39,6 +40,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 from hermes_cli.config import load_config
+from hermes_cli.web_server_config import CONFIG_SCHEMA
 from hermes_cli.version_info import get_version_info
 
 try:
@@ -97,6 +99,108 @@ def _gateway_owns_cron(name: str, home) -> bool:
     return owned and not owner_is_sessions_only(Path(home))
 
 
+def _desktop_cron_delivery():
+    """Live Matrix delivery through the desktop host's encrypted client."""
+    from gateway.config import Platform
+    from tui_gateway.host_delivery import DesktopMatrixDelivery
+
+    loop = asyncio.new_event_loop()
+    running = threading.Event()
+    loop.call_soon(running.set)
+    thread = threading.Thread(target=loop.run_forever, daemon=True, name="desktop-cron-delivery")
+    thread.start()
+    running.wait(5)
+    adapters = {Platform.MATRIX: DesktopMatrixDelivery()}
+
+    class _ProfileAdapters(dict):
+        def get(self, key, default=None):
+            return adapters
+
+        def __bool__(self):
+            return True
+
+    def stop() -> None:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        if thread.is_alive():
+            _log.warning("Desktop cron delivery loop did not stop within 5 s")
+        else:
+            loop.close()
+
+    return adapters, loop, _ProfileAdapters(), stop
+
+
+def _desktop_cron_enabled(env: Mapping[str, str]) -> bool:
+    """Whether this Desktop-owned backend should run the cron scheduler."""
+    return (
+        env.get("HERMES_DESKTOP") == "1"
+        and env.get("HERMES_DESKTOP_CRON", "1") != "0"
+    )
+
+
+def _desktop_cron_can_dispatch(
+    env: Mapping[str, str],
+) -> Optional[Callable[[], bool]]:
+    """Return the host-owned per-tick hold gate, failing closed on I/O errors."""
+    raw = env.get("HERMES_DESKTOP_CRON_HOLD", "").strip()
+    if not raw or not os.path.isabs(raw):
+        return None
+    marker = Path(raw)
+
+    def can_dispatch() -> bool:
+        try:
+            return not marker.exists()
+        except OSError:
+            return False
+
+    return can_dispatch
+
+
+def _desktop_cron_can_dispatch_job(env: Mapping[str, str]):
+    """Return the host's managed-job inventory gate beside the legacy whole-home hold.
+
+    Missing inventory preserves ordinary Desktop cron. Malformed or unreadable inventory fails
+    closed, while a valid inventory suppresses only its platform-owned job IDs.
+    """
+    raw = env.get("HERMES_DESKTOP_CRON_HOLD", "").strip()
+    if not raw or not os.path.isabs(raw):
+        return None
+    marker = Path(raw + ".managed")
+
+    def can_dispatch_job(job_id: str) -> bool:
+        try:
+            value = json.loads(marker.read_text(encoding="utf-8-sig"))
+            if (
+                not isinstance(value, dict)
+                or value.get("profile") != "atum.mac-job-hold/1"
+                or not isinstance(value.get("jobIds"), list)
+                or not all(isinstance(item, str) for item in value["jobIds"])
+            ):
+                return False
+            return job_id not in value["jobIds"]
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+
+    return can_dispatch_job
+
+
+def _desktop_cron_can_dispatch_without_inventory(
+    env: Mapping[str, str], can_dispatch: Optional[Callable[[], bool]],
+) -> Callable[[], bool]:
+    """Hold the whole profile when a provider cannot honor the per-job inventory."""
+    marker = Path(env.get("HERMES_DESKTOP_CRON_HOLD", "").strip() + ".managed")
+
+    def can_dispatch_without_inventory() -> bool:
+        try:
+            return not marker.exists() and (can_dispatch is None or can_dispatch())
+        except OSError:
+            return False
+
+    return can_dispatch_without_inventory
+
+
 def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) -> None:
     """Tick the cron scheduler from inside a Desktop-owned dashboard backend.
 
@@ -119,6 +223,23 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
     from hermes_constants import get_hermes_home, profile_name_for_home
 
     provider = effective_cron_scheduler()
+    can_dispatch = _desktop_cron_can_dispatch(os.environ)
+    can_dispatch_job = _desktop_cron_can_dispatch_job(os.environ)
+    import inspect
+
+    if can_dispatch is not None:
+        if "can_dispatch" not in inspect.signature(provider.start).parameters:
+            _log.warning(
+                "Cron provider %s cannot honour the host hold; using the built-in ticker",
+                provider.name,
+            )
+            provider = InProcessCronScheduler()
+    if "can_dispatch_job" not in inspect.signature(provider.start).parameters:
+        if can_dispatch_job is not None:
+            can_dispatch = _desktop_cron_can_dispatch_without_inventory(
+                os.environ, can_dispatch
+            )
+        can_dispatch_job = None
     own_home = Path(get_hermes_home())
     own_name = profile_name_for_home(own_home) or "default"
     # Ownership is re-checked every tick, not once at startup, so Desktop takes over when the
@@ -127,7 +248,12 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     profile_gate = lambda name, home: not _gateway_owns_cron(name, home) and run_elsewhere_for_home(home) is None
 
-    start_kwargs: dict = {"interval": interval}
+    adapters, delivery_loop, profile_adapters, stop_delivery = _desktop_cron_delivery()
+    start_kwargs: dict = {"interval": interval, "adapters": adapters, "loop": delivery_loop}
+    if can_dispatch is not None:
+        start_kwargs["can_dispatch"] = can_dispatch
+    if can_dispatch_job is not None:
+        start_kwargs["can_dispatch_job"] = can_dispatch_job
     if isinstance(provider, InProcessCronScheduler):
         try:
             from hermes_cli.profiles import profiles_to_serve
@@ -144,6 +270,7 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
                 # Desktop races its dedicated gateway for the same cron store.
                 start_kwargs["profile_homes"] = profile_homes
                 start_kwargs["profile_gate"] = profile_gate
+                start_kwargs["profile_adapters"] = profile_adapters
                 from hermes_logging import enable_profile_log_routing
 
                 enable_profile_log_routing(initial_profile_homes)
@@ -160,6 +287,7 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
             # neither ticked nor heartbeated, so Desktop never marks the gateway's store healthy.
             start_kwargs["profile_homes"] = lambda: [(own_name, own_home)]
             start_kwargs["profile_gate"] = profile_gate
+            start_kwargs["profile_adapters"] = profile_adapters
     else:
         # External providers take no per-tick gate: defer their start until the gateway is gone.
         def _owned() -> bool:
@@ -177,12 +305,16 @@ def _start_desktop_cron_ticker(stop_event: threading.Event, interval: int = 60) 
             )
             while True:
                 if stop_event.wait(interval):
+                    stop_delivery()
                     return
                 if not _owned():
                     break
 
     _log.info("Desktop cron scheduler started (provider=%s, interval=%ds)", provider.name, interval)
-    provider.start(stop_event, **start_kwargs)
+    try:
+        provider.start(stop_event, **start_kwargs)
+    finally:
+        stop_delivery()
 
 
 # Desktop `serve` only (start_server(start_mcp_discovery_after_bind=True)):
@@ -642,7 +774,12 @@ async def _dashboard_selftest_once() -> None:
         return  # optional dependency — leave status "unknown"
     try:
         # Loopback base_url so the Host-header middleware accepts the request.
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+        host = getattr(app.state, "bound_host", None) or "127.0.0.1"
+        if host in {"0.0.0.0", "::"}:
+            host = "127.0.0.1"
+        authority = f"[{host}]" if ":" in host else host
+        port = getattr(app.state, "bound_port", None) or 80
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=f"http://{authority}:{port}") as client:
             resp = await client.get(_DASHBOARD_SELFTEST_ROUTE, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
         DASHBOARD_HEALTH.record_selftest(resp.status_code == 200, resp.status_code)
     except Exception:
@@ -818,6 +955,7 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 # Router mounting. ORDER IS ROUTE-MATCHING ORDER: literal paths must land before
 # templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
 from hermes_cli.web_routers import (
+    atum as _atum_routes,
     files as _files_routes,
     report_export as _report_export_routes,
     git as _git_routes,
@@ -905,6 +1043,7 @@ app.include_router(_webapp_routes.router)
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
 app.include_router(_shared_metrics_routes.router)
+app.include_router(_atum_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
 app.include_router(_ui_preferences_routes.router, dependencies=[_Depends(_route_on("ui_preferences"))])

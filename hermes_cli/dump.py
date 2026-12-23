@@ -268,7 +268,7 @@ def _scoped_env(name: str) -> str:
         return ""
 
 
-def _api_key_lines(show_keys: bool) -> list[str]:
+def _api_key_lines(show_keys: bool, *, read_only: bool = False) -> list[str]:
     dotenv_keys = _dotenv_key_names()
     lines = []
     for env_var, label in _API_KEYS:
@@ -279,7 +279,9 @@ def _api_key_lines(show_keys: bool) -> list[str]:
         if val and env_var not in dotenv_keys:
             display += " (shell only — not in .env; managed/desktop backend may not see it)"
         # `hermes auth add` keys and OAuth logins live in the credential pool, not env (#42130, #20675).
-        if not val and pool_holds_credential_for(env_var):
+        if not val and read_only and label == "openrouter":
+            display += " (auth pool not inspected in read-only capture)"
+        elif not val and not read_only and pool_holds_credential_for(env_var):
             display = "set (auth pool)"
         lines.append(f"  {label:<20} {display}")
     return lines
@@ -293,16 +295,22 @@ def _openai_version() -> str:
         return "not installed"
 
 
-def run_dump(args):
-    """Output a compact, copy-pasteable setup summary."""
+def collect_dump(args) -> str:
+    """Return a compact setup summary without redirecting process stdout."""
     show_keys = getattr(args, "show_keys", False)
-    # Load env from .env file so key checks work
-    load_hermes_dotenv(hermes_home=get_env_path().parent, project_env=get_project_root() / ".env")
+    read_only = bool(getattr(args, "read_only", False))
+    if not getattr(args, "skip_env_load", False):
+        load_hermes_dotenv(
+            hermes_home=get_env_path().parent,
+            project_env=get_project_root() / ".env",
+        )
     project_root, hermes_home = get_project_root(), get_hermes_home()
-    try:
-        config = load_config()
-    except Exception:
-        config = {}
+    config = getattr(args, "config_snapshot", None)
+    if config is None:
+        try:
+            config = load_config()
+        except Exception:
+            config = {}
     model, provider = _get_model_and_provider(config)
     try:
         from hermes_cli.profiles import get_active_profile_name
@@ -322,12 +330,12 @@ def run_dump(args):
         f"model:            {model}",
         f"provider:         {provider}",
         f"terminal:         {_effective_terminal_backend(config)}",
-        "", "api_keys:", *_api_key_lines(show_keys),
+        "", "api_keys:", *_api_key_lines(show_keys, read_only=read_only),
         "", "features:",
         f"  toolsets:           {', '.join(toolsets) if toolsets else '(default)'}",
         f"  mcp_servers:        {len(config.get('mcp', {}).get('servers', {}))}",
         f"  memory_provider:    {config.get('memory', {}).get('provider', '') or 'built-in'}",
-        f"  gateway:            {_gateway_status()}",
+        f"  gateway:            {'not inspected (read-only capture)' if read_only else _gateway_status()}",
         f"  platforms:          {', '.join(platforms) if platforms else 'none'}",
         f"  cron_jobs:          {_cron_summary(hermes_home)}",
         f"  skills:             {_count_skills(hermes_home)}",
@@ -335,4 +343,9 @@ def run_dump(args):
     overrides = _config_overrides(config)
     if overrides:
         lines += ["", "config_overrides:"] + [f"  {key}: {val}" for key, val in overrides.items()]
-    print("\n".join(lines + ["--- end dump ---"]))
+    return "\n".join(lines + ["--- end dump ---"])
+
+
+def run_dump(args):
+    """Print the setup summary for the CLI caller."""
+    print(collect_dump(args))

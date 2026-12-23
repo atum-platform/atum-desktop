@@ -80,6 +80,17 @@ def _process_looks_like_pytest(proc: Any) -> bool:
         cmdline = proc.cmdline() or []
     except Exception:
         return False
+    # The canonical per-file runner invokes pytest through a small ``python
+    # -c`` completion-receipt wrapper rather than ``python -m pytest``. Match
+    # that exact wrapper signature so a child that scrubs its environment
+    # still inherits test ancestry without treating arbitrary Python commands
+    # containing the word "pytest" as test processes.
+    for index, arg in enumerate(cmdline[:-1]):
+        if str(arg) != "-c" or index + 1 >= len(cmdline):
+            continue
+        code = str(cmdline[index + 1])
+        if "pytest.main(" in code and "HERMES_PYTEST_COMPLETED_" in code:
+            return True
     names = []
     for arg in cmdline:
         try:

@@ -230,6 +230,11 @@ def _save_codex_tokens(
     if last_refresh is None:
         last_refresh = _utc_now_z()
     with _provider_state_transaction("openai-codex") as (auth_store, state, source_path):
+        if write_through and not state:
+            # Refresh cannot create a grant: Disconnect may have removed its authority
+            # while the caller was waiting. In particular never fork it into a profile.
+            raise _codex_err(_NO_CREDENTIALS_MSG.format(relogin=_codex_relogin_command()),
+                             "codex_auth_missing", relogin=True)
         state = dict(state) if state else {}
         # Capture the previous singleton tokens BEFORE overwriting: the pool sync uses them to
         # tell legacy singleton-aliases (refresh) from independent ``auth add`` accounts (keep).
@@ -517,6 +522,19 @@ def _codex_refresh_failure_error(response: httpx.Response) -> AuthError:
 def refresh_codex_oauth_pure(
     access_token: str, refresh_token: str, *, timeout_seconds: float = 20.0) -> dict[str, Any]:
     """Refresh Codex OAuth tokens without mutating Hermes auth state."""
+    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _auth_file_path, ACCOUNT_AUTH_HOME_ENV
+    account_home = os.environ.get(ACCOUNT_AUTH_HOME_ENV, "").strip()
+    target = Path(account_home).expanduser() / "auth.json" if account_home else _auth_file_path()
+    # Same lock as the carry transaction. An already-running refresh finishes
+    # before begin snapshots its rotated pair; cached pool entries cannot rotate
+    # the paused/carried chain after begin has committed.
+    with _auth_store_lock(target_path=target):
+        if _load_auth_store(target).get("chatgpt_carry", {}).get("state") in {"paused", "carried"}:
+            raise _codex_err("ChatGPT sign-in is held by the cloud.", "codex_carried", relogin=False)
+        return _refresh_codex_owned(access_token, refresh_token, timeout_seconds=timeout_seconds)
+
+
+def _refresh_codex_owned(access_token, refresh_token, *, timeout_seconds):
     from hermes_cli.auth import _nonempty_str, _utc_now_z
     del access_token  # Access token is only used by callers to decide whether to refresh.
     if not _nonempty_str(refresh_token):
@@ -569,7 +587,13 @@ def _refresh_codex_auth_tokens(tokens: dict[str, str], timeout_seconds: float) -
         stored = (state or {}).get("tokens")
         stored = stored if isinstance(stored, dict) else {}
         stored_at, stored_rt = _stripped(stored.get("access_token")), _stripped(stored.get("refresh_token"))
-        if stored_at and stored_rt and stored_rt != _stripped(tokens.get("refresh_token")):
+        if not stored_rt:
+            # The source transaction re-reads under its lock. A captured generation is no
+            # longer refreshable once its authority was removed (Disconnect). A stored refresh
+            # token without an access token is still refreshable (upstream cron self-heal).
+            raise _codex_err(_NO_CREDENTIALS_MSG.format(relogin=_codex_relogin_command()),
+                             "codex_auth_missing", relogin=True)
+        if stored_rt != _stripped(tokens.get("refresh_token")):
             logger.info("Codex refresh token already rotated by a peer — adopting the stored pair.")
             return {**tokens, "access_token": stored_at, "refresh_token": stored_rt}
         try:
@@ -1192,6 +1216,8 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
     from hermes_cli.auth import _nonempty_str, read_credential_pool
     try:
         for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+            if entry.get("borrowed") and (entry.get("expires_at_ms", 0) / 1000 <= time.time()):
+                continue
             token = entry.get("access_token")
             # Same normaliser as ``_codex_pool_rate_limit_status``: a millisecond epoch compared
             # raw reads as far-future here and as elapsed there, hiding a usable entry (#103349).
@@ -1199,7 +1225,8 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
             in_cooldown = reset_at is not None and reset_at > time.time()
             # A revoked (DEAD) row never serves a request: resolving it made model pickers list
             # fallback models while a healthy row sat behind it (#140838).
-            if _nonempty_str(token) and not in_cooldown and entry.get("last_status") != "dead":
+            dead = str(entry.get("last_status") or "").strip().lower() == "dead"
+            if _nonempty_str(token) and not in_cooldown and not dead:
                 if token.strip() in exclude_access_tokens:
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))

@@ -30,6 +30,12 @@ class SQLiteStateMetaRepository:
         with translated():
             self._store.holder().set_meta(key, value)
 
+    def claim(self, key: str, value: str) -> tuple[bool, str]:
+        if not key:
+            raise ValueError("state_meta key must be non-empty")
+        with translated():
+            return self._store.holder().claim_meta(key, value)
+
     def replace(self, key: str, expected: str, value: str) -> bool:
         if not key:
             raise ValueError("state_meta key must be non-empty")

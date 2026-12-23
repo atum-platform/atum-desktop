@@ -1420,9 +1420,26 @@ def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[di
             chunk)]
 
 
+def find_message_display_metadata(
+    holder: StoreHolder, session_id: str, field: str
+) -> Optional[dict[str, Any]]:
+    """Find one public metadata field without loading transcript bodies."""
+    if not session_id or not field:
+        return None
+    row = holder._read_one(
+        "SELECT display_metadata FROM messages WHERE session_id = ? "
+        "AND active = 1 AND json_valid(display_metadata) "
+        "AND json_type(display_metadata, ?) IS NOT NULL ORDER BY id LIMIT 1",
+        (session_id, "$." + field),
+    )
+    return _decode_display_metadata(row[0]) if row is not None else None
+
+
 def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5) -> dict[str, Any]:
     """Up to *window* messages either side of an anchor id (ascending). ``messages_before``/``_after`` count
     strictly around the anchor (fewer than *window* = session boundary). Empty for a foreign anchor."""
+    from agent.memory_run_lifecycle import assert_session_current
+    assert_session_current(holder, session_id)
     window = max(window, 0)
     with holder._read_ctx() as conn:
         if not conn.execute("SELECT 1 FROM messages WHERE id = ? AND session_id = ? LIMIT 1",
@@ -1547,6 +1564,8 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
     repairs the loaded list for LIVE REPLAY callers (a durable ``user;user`` pair would re-trigger the
     per-request repair forever), preserving summary markers before repair so derivative context
     cannot merge with an original user turn; the stored transcript is never mutated."""
+    from agent.memory_run_lifecycle import assert_session_current
+    assert_session_current(holder, session_id)
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed
     segments = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
     rows = _fetch_conversation_rows(holder, segments,
@@ -1600,6 +1619,10 @@ def _restore_optional_columns(row, msg, include_summary_markers):
     for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition"):
         if value := row[col]:
             msg[col] = value
+    if msg["role"] == "tool" and row["tool_name"]:
+        # Preserve the exact OpenAI tool-result shape across resume so
+        # the cached request prefix does not change at the first result.
+        msg["name"] = row["tool_name"]
     if calls := row["tool_calls"]:
         msg["tool_calls"] = _json_or(
             calls, [], "Failed to deserialize tool_calls in conversation replay, falling back to []")
@@ -1766,6 +1789,8 @@ def assert_resume_safe(holder: StoreHolder, session_id: str, max_messages: int, 
     """Resume row count, or raise ``SessionResumeTooLargeError``. 0
     disables the guard without counting. ``tip_only`` bounds only the tip's active rows for callers that
     never materialize the lineage: a heavily compressed conversation is a success, not a rejection."""
+    from agent.memory_run_lifecycle import assert_session_current
+    assert_session_current(holder, session_id)
     from persistence.sqlite.conversation._store.core import SessionResumeTooLargeError
     if max_messages < 0:
         raise ValueError("max_messages must be non-negative")

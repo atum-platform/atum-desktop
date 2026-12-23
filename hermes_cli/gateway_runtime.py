@@ -361,6 +361,10 @@ def _missing_owner_verdict(home: Path, *, repair: bool | None = None) -> Gateway
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):
             return GatewayDiscovery(state, reason_code="foreign_stale_lock", detail=detail)
+    if state == "starting":
+        from hermes_cli.gateway_runtime_discovery import idle_exit_after_control_closed
+        if idle_exit_after_control_closed(home):
+            return GatewayDiscovery("draining", reason_code="idle_exit")
     return GatewayDiscovery(state)
 
 
@@ -562,6 +566,8 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
     deadline = runway.deadline
     home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
     requested = False
+    # True while the only reason this call has not started an owner is a root reservation it saw.
+    awaiting_reservation = False
     child = None
     child_home, child_offset = home, 0
     waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
@@ -610,11 +616,12 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 return GatewayDiscovery("inaccessible", reason_code="runtime_exited",
                                         detail=startup_failure_report(child_home, child_offset, status, child.pid))
             if observed.state == "starting" and not retiring:
-                requested = True
+                requested, awaiting_reservation = True, False
                 waiting[home] = None
             if observed.state == "absent":
                 retiring = False
-            reserved = _starting_multiplexer_root(home, repair=repair) if observed.state == "absent" and not requested else None
+            reserved = (_starting_multiplexer_root(home, repair=repair)
+                        if observed.state == "absent" and (not requested or awaiting_reservation) else None)
             # Every pass, not only before joining: a root reserves before it publishes a standalone
             # refusal, and its CPU (now sampled) must not stretch a doomed wait.
             if reason := _awaited_root_refusal(home, reserved, waiting):
@@ -622,8 +629,12 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
             # A default multiplexer that is still starting will serve this named profile; never
             # spawn a competing per-profile daemon while its reservation is pending.
             if reserved is not None:
-                requested = True
+                requested = awaiting_reservation = True
                 waiting[reserved] = None
+            elif awaiting_reservation and observed.state == "absent":
+                # The reservation ended (its owner exited, or a retiring one released its lock) and
+                # no owner appeared: nothing is coming, so this call owes the client the start.
+                requested = awaiting_reservation = False
             if observed.state == "absent" and not requested:
                 # A named profile the default multiplexer serves has no daemon of its own: start
                 # (or await) the MULTIPLEXER. A per-profile spawn here would become a second owner

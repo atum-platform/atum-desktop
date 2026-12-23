@@ -72,7 +72,9 @@ def _local_dependencies(cwd: str) -> dict[str, bool]:
     agent session, installs packages, or provisions a remote environment.
     """
     import shlex
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends import local as _local_backend
+
+    LocalEnvironment = _local_backend.LocalEnvironment
 
     class ProbeEnvironment(LocalEnvironment):
         _snapshot_timeout = 4

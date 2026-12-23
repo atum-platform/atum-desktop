@@ -680,6 +680,10 @@ class ProfileInfo:
     description_auto: bool = False
     # Presentation-only display name; resolution/comparison/spawn always use ``name``.
     display_name: str = ""
+    avatar: str = ""
+    managed_by: str = ""
+    identity_id: str = ""
+    lifecycle_revision: int = 0
     # Bot Mode title (``profile.yaml`` ``ui_meta['hermes-bots'].title``) — the name
     # the Bots roster shows. Presentation-only, like ``display_name``.
     bot_title: str = ""
@@ -876,21 +880,71 @@ def _cached_skill_count(profile_dir: Path) -> int:
 # never an error; the kanban decomposer falls back to the profile name.
 
 
+_MAX_DISPLAY_NAME = 64
+_MAX_AVATAR = 16
+_MAX_MANAGED_BY = 32
+_CONTROL_CHARS = "".join(chr(code) for code in range(32)) + "\x7f"
+_MANAGED_BY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_AVATAR_FORBIDDEN = set("/\\:")
+
+
+def _clean_meta_text(value, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    collapsed = "".join(" " if char in _CONTROL_CHARS else char for char in value)
+    return collapsed.strip()[:limit]
+
+
+def _clean_avatar(value) -> str:
+    cleaned = _clean_meta_text(value, _MAX_AVATAR)
+    if not cleaned or cleaned.startswith(".") or any(char in _AVATAR_FORBIDDEN for char in cleaned):
+        return ""
+    return cleaned
+
+
+def _read_profile_meta_for_update(profile_dir: Path) -> dict:
+    """Strict writer-side read: malformed metadata is never replaced as empty."""
+    path = profile_dir / "profile.yaml"
+    if not path.exists():
+        return {}
+    if not path.is_file():
+        raise ValueError(f"profile metadata is not a regular file: {path}")
+    try:
+        import hermes_yaml as yaml
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"profile metadata is unreadable: {path}") from exc
+    if not isinstance(loaded, dict):
+        raise ValueError(f"profile metadata must be a mapping: {path}")
+    return loaded
+
+
 def read_profile_meta(profile_dir: Path) -> dict:
     """Read ``profile.yaml`` -> ``{description, description_auto, display_name, bot_title,
-    ui_meta, previous_names}`` (empty defaults when missing/unreadable). Never raises — a
-    corrupt file on one profile must not break ``hermes profile list``."""
+    ui_meta, previous_names, avatar, managed_by, identity_id, lifecycle_revision}`` (empty defaults
+    when missing/unreadable). Never raises — a corrupt file on one profile must not break
+    ``hermes profile list``."""
     def _read() -> dict:
         data = _load_yaml_dict(profile_dir / "profile.yaml") or {}
         ui_meta = data.get("ui_meta") if isinstance(data.get("ui_meta"), dict) else {}
         bots = ui_meta.get("hermes-bots") if isinstance(ui_meta.get("hermes-bots"), dict) else {}
+        try:
+            lifecycle_revision = max(0, int(data.get("lifecycle_revision") or 0))
+        except (TypeError, ValueError):
+            lifecycle_revision = 0
+        managed_by = _clean_meta_text(data.get("managed_by"), _MAX_MANAGED_BY).lower()
+        from hermes_cli.atum_profile_identity import clean_identity
         return {
             "description": str(data.get("description") or "").strip(),
             "description_auto": bool(data.get("description_auto", False)),
-            "display_name": str(data.get("display_name") or "").strip(),
+            "display_name": _clean_meta_text(data.get("display_name"), _MAX_DISPLAY_NAME),
             "bot_title": str(bots.get("title") or "").strip(),
             "ui_meta": json_safe_dumps({"hermes-bots": bots} if bots else {}),
             "previous_names": _clean_previous_names(data.get("previous_names")),
+            "avatar": _clean_avatar(data.get("avatar")),
+            "managed_by": managed_by if _MANAGED_BY_RE.fullmatch(managed_by) else "",
+            "identity_id": clean_identity(data.get("identity_id")),
+            "lifecycle_revision": lifecycle_revision,
         }
 
     # A copy per caller (list and ui_meta included): the cached value is shared, and a caller that
@@ -919,36 +973,56 @@ def _clean_previous_names(raw) -> list[str]:
 def write_profile_meta(
     profile_dir: Path, *, description: Optional[str] = None, description_auto: Optional[bool] = None,
     display_name: Optional[str] = None, previous_names: Optional[list[str]] = None,
+    avatar: Optional[str] = None, managed_by: Optional[str] = None,
 ) -> None:
     """Update ``profile.yaml`` in place: only passed fields are overwritten; the file is
     created if missing. The profile directory itself must exist."""
     if not profile_dir.is_dir():
         raise FileNotFoundError(f"profile directory does not exist: {profile_dir}")
     path = profile_dir / "profile.yaml"
-    existing: dict = _load_yaml_dict(path) or {}
-    if description is not None:
-        existing["description"] = description.strip()
-    if description_auto is not None:
-        existing["description_auto"] = bool(description_auto)
-    if display_name is not None:
-        # Empty string clears the key (falls back to the canonical id).
-        if display_name.strip():
-            existing["display_name"] = display_name.strip()
-        else:
-            existing.pop("display_name", None)
-    if previous_names is not None:
-        # Rename history for group-chat member sync (#110200): consumers match
-        # stale persisted handles against the live roster via these names.
-        cleaned = _clean_previous_names(previous_names)
-        if cleaned:
-            existing["previous_names"] = cleaned
-        else:
-            existing.pop("previous_names", None)
-    # Atomic write: bare open("w") truncates before the dump, and the read path swallows
-    # parse errors as {}, so a crashed write would silently drop unspecified fields.
-    # See #51356.
-    from utils import atomic_yaml_write
-    atomic_yaml_write(path, existing, sort_keys=False)
+    from hermes_cli.atum_profile_identity import profile_meta_lock
+    with profile_meta_lock(profile_dir):
+        existing = _read_profile_meta_for_update(profile_dir)
+        if description is not None:
+            existing["description"] = description.strip()
+        if description_auto is not None:
+            existing["description_auto"] = bool(description_auto)
+        if display_name is not None:
+            # Empty string clears the key (falls back to the canonical id).
+            cleaned_display_name = _clean_meta_text(display_name, _MAX_DISPLAY_NAME)
+            if cleaned_display_name:
+                existing["display_name"] = cleaned_display_name
+            else:
+                existing.pop("display_name", None)
+        if avatar is not None:
+            cleaned_avatar = _clean_avatar(avatar)
+            if avatar.strip() and not cleaned_avatar:
+                raise ValueError(f"invalid avatar: {avatar!r}")
+            existing["avatar"] = cleaned_avatar
+        if managed_by is not None:
+            cleaned_managed_by = _clean_meta_text(managed_by, _MAX_MANAGED_BY).lower()
+            if cleaned_managed_by and not _MANAGED_BY_RE.fullmatch(cleaned_managed_by):
+                raise ValueError(f"invalid managed_by: {managed_by!r}")
+            existing["managed_by"] = cleaned_managed_by
+        if previous_names is not None:
+            # Rename history for group-chat member sync (#110200): consumers match
+            # stale persisted handles against the live roster via these names.
+            cleaned = _clean_previous_names(previous_names)
+            if cleaned:
+                existing["previous_names"] = cleaned
+            else:
+                existing.pop("previous_names", None)
+        # Atomic write: bare open("w") truncates before the dump, and the read path swallows
+        # parse errors as {}, so a crashed write would silently drop unspecified fields.
+        # See #51356.
+        from utils import atomic_yaml_write
+        atomic_yaml_write(path, existing, sort_keys=False)
+
+
+from hermes_cli.atum_profile_identity import (  # noqa: E402, F401
+    adopt_profile_identity, approve_shared_persona, assign_profile_identity,
+    read_shared_persona, revoke_shared_persona_approval,
+)
 
 
 def format_profile_label(name: str, display_name: Optional[str]) -> str:

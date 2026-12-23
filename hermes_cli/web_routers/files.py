@@ -20,12 +20,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.parse
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -1582,6 +1585,199 @@ async def fs_rename(
             },
         )
     return {"ok": True, "path": str(renamed_path)}
+
+
+@dataclass
+class _WorkspaceTextLease:
+    path: Path
+    parent: Path
+    parent_identity: Tuple[int, int]
+    observed_revisions: set[str]
+
+
+class WorkspaceTextLeaseOpen(BaseModel):
+    path: str
+
+
+class WorkspaceTextLeaseMutation(BaseModel):
+    expectedRevision: str
+    text: str
+
+
+_workspace_text_leases: Dict[str, _WorkspaceTextLease] = {}
+_workspace_text_leases_lock = threading.RLock()
+
+
+def _workspace_text_parent_fd(lease: _WorkspaceTextLease) -> Optional[int]:
+    parent = lease.parent.resolve(strict=True)
+    parent_stat = parent.stat()
+    if parent != lease.parent or (parent_stat.st_dev, parent_stat.st_ino) != lease.parent_identity:
+        raise HTTPException(status_code=403, detail="CAPABILITY_SCOPE_ESCAPE")
+    if os.name == "nt":
+        return None
+    try:
+        fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        opened = os.fstat(fd)
+    except OSError:
+        raise HTTPException(status_code=400, detail="WORKSPACE_IO_FAILED")
+    if (opened.st_dev, opened.st_ino) != lease.parent_identity:
+        os.close(fd)
+        raise HTTPException(status_code=403, detail="CAPABILITY_SCOPE_ESCAPE")
+    return fd
+
+
+def _workspace_text_read_at(lease: _WorkspaceTextLease, parent_fd: Optional[int]) -> Tuple[str, bytes]:
+    try:
+        st = (os.lstat(lease.path.name, dir_fd=parent_fd) if parent_fd is not None
+              else os.lstat(lease.path))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="File not found")
+    except OSError:
+        raise HTTPException(status_code=400, detail="WORKSPACE_IO_FAILED")
+    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        raise HTTPException(status_code=403, detail="CAPABILITY_SCOPE_ESCAPE")
+    if st.st_size > _FS_TEXT_SOURCE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="File too large")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = (os.open(lease.path.name, flags, dir_fd=parent_fd) if parent_fd is not None
+              else os.open(lease.path, flags))
+        with os.fdopen(fd, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                raise HTTPException(status_code=403, detail="CAPABILITY_SCOPE_ESCAPE")
+            data = handle.read(_FS_TEXT_SOURCE_MAX_BYTES + 1)
+    except OSError:
+        raise HTTPException(status_code=400, detail="WORKSPACE_IO_FAILED")
+    if len(data) > _FS_TEXT_SOURCE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="File too large")
+    revision = "sha256:" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode("ascii").rstrip("=")
+    return revision, data
+
+
+def _workspace_text_read(lease: _WorkspaceTextLease) -> Tuple[str, bytes]:
+    parent_fd = _workspace_text_parent_fd(lease)
+    try:
+        return _workspace_text_read_at(lease, parent_fd)
+    finally:
+        if parent_fd is not None:
+            os.close(parent_fd)
+
+
+def _workspace_text_lease(lease_id: str) -> _WorkspaceTextLease:
+    with _workspace_text_leases_lock:
+        lease = _workspace_text_leases.get(lease_id)
+    if lease is None:
+        raise HTTPException(status_code=404, detail="CAPABILITY_REVOKED")
+    return lease
+
+
+@router.post("/api/fs/workspace-text-leases/open")
+async def workspace_text_lease_open(payload: WorkspaceTextLeaseOpen):
+    target, _ = _fs_regular_file(_fs_path(payload.path))
+    if target.is_symlink():
+        raise HTTPException(status_code=403, detail="CAPABILITY_SCOPE_ESCAPE")
+    parent = target.parent.resolve(strict=True)
+    parent_stat = parent.stat()
+    lease_id = secrets.token_urlsafe(32)
+    with _workspace_text_leases_lock:
+        _workspace_text_leases[lease_id] = _WorkspaceTextLease(
+            target, parent, (parent_stat.st_dev, parent_stat.st_ino), set())
+    return {"leaseId": lease_id, "displayName": target.name}
+
+
+@router.get("/api/fs/workspace-text-leases/{lease_id}")
+async def workspace_text_lease_read(lease_id: str):
+    lease = _workspace_text_lease(lease_id)
+    revision, data = _workspace_text_read(lease)
+    with _workspace_text_leases_lock:
+        lease.observed_revisions.add(revision)
+    return {"revision": revision, "text": data.decode("utf-8", errors="replace"), "truncated": False}
+
+
+@router.put("/api/fs/workspace-text-leases/{lease_id}")
+async def workspace_text_lease_write(lease_id: str, payload: WorkspaceTextLeaseMutation):
+    lease = _workspace_text_lease(lease_id)
+    data = payload.text.encode("utf-8")
+    if len(data) > _FS_TEXT_WRITE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Content too large")
+    with _workspace_text_leases_lock:
+        if payload.expectedRevision not in lease.observed_revisions:
+            raise HTTPException(status_code=409, detail="WORKSPACE_CONFLICT")
+        parent_fd = _workspace_text_parent_fd(lease)
+        temporary_name = f".{lease.path.name}.atum-{secrets.token_hex(12)}"
+        try:
+            current, _ = _workspace_text_read_at(lease, parent_fd)
+            if current != payload.expectedRevision:
+                raise HTTPException(status_code=409, detail="WORKSPACE_CONFLICT")
+            if parent_fd is None:
+                fd = os.open(lease.parent / temporary_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            else:
+                fd = os.open(temporary_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent_fd)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            current, _ = _workspace_text_read_at(lease, parent_fd)
+            if current != payload.expectedRevision:
+                raise HTTPException(status_code=409, detail="WORKSPACE_CONFLICT")
+            if parent_fd is None:
+                os.replace(lease.parent / temporary_name, lease.path)
+            else:
+                os.replace(temporary_name, lease.path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            revision, _ = _workspace_text_read_at(lease, parent_fd)
+        finally:
+            try:
+                if parent_fd is None:
+                    (lease.parent / temporary_name).unlink(missing_ok=True)
+                else:
+                    os.unlink(temporary_name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+            if parent_fd is not None:
+                os.close(parent_fd)
+        lease.observed_revisions.add(revision)
+    return {"revision": revision}
+
+
+@router.post("/api/fs/workspace-text-leases/{lease_id}/preserve-sibling")
+async def workspace_text_lease_preserve(lease_id: str, payload: WorkspaceTextLeaseMutation):
+    lease = _workspace_text_lease(lease_id)
+    data = payload.text.encode("utf-8")
+    if len(data) > _FS_TEXT_WRITE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Content too large")
+    with _workspace_text_leases_lock:
+        if payload.expectedRevision not in lease.observed_revisions:
+            raise HTTPException(status_code=409, detail="WORKSPACE_CONFLICT")
+        stem, suffix = lease.path.stem, lease.path.suffix
+        parent_fd = _workspace_text_parent_fd(lease)
+        try:
+            for ordinal in range(1, 10_001):
+                label = "preserved" if ordinal == 1 else f"preserved {ordinal}"
+                display_name = f"{stem} ({label}){suffix}"
+                candidate = lease.parent / display_name
+                try:
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                    fd = (os.open(display_name, flags, 0o600, dir_fd=parent_fd) if parent_fd is not None
+                          else os.open(candidate, flags, 0o600))
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    return {"displayName": display_name}
+                except FileExistsError:
+                    continue
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
+    raise HTTPException(status_code=409, detail="WORKSPACE_PRESERVE_EXHAUSTED")
+
+
+@router.delete("/api/fs/workspace-text-leases/{lease_id}")
+async def workspace_text_lease_release(lease_id: str):
+    with _workspace_text_leases_lock:
+        _workspace_text_leases.pop(lease_id, None)
+    return {"released": True}
 
 
 async def _fs_download_path(

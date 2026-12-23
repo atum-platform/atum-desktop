@@ -78,8 +78,12 @@ def _raise_if_managed_dir_unreadable() -> None:
         return
     try:
         path.stat()
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if override:
+            raise ValueError("Configured managed directory is unavailable") from exc
         return
+    if override and not path.is_dir():
+        raise ValueError("Configured managed directory is unavailable")
 
 
 def invalidate_managed_cache() -> None:

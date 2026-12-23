@@ -489,6 +489,16 @@ class _SessionDB:
         names = SEARCH_RESULT_FIELDS if fields is None else tuple(f for f in SEARCH_RESULT_FIELDS if f in set(fields))
         return [_hit_dict(hit, names) for hit in hits]
 
+    @_held
+    def get_compression_lineage(self, session_id: "str") -> "list[str]":
+        return [str(sid) for sid in self._store.lineage.lineage(session_id)]
+
+    @_held
+    def find_message_display_metadata(
+        self, session_id: "str", field: "str"
+    ) -> "Optional[dict[str, Any]]":
+        return self._store.messages.find_message_display_metadata(session_id, field)
+
     # -- export and prune ------------------------------------------------------------------
     @_held
     def export_session(self, session_id: "str", include_compacted: "bool" = False,
@@ -531,6 +541,14 @@ class _SessionDB:
     @_held
     def set_meta(self, key: "str", value: "str") -> None:
         self._store.state_meta.set(key, value)
+
+    @_held
+    def claim_meta(self, key: "str", value: "str") -> "tuple[bool, str]":
+        return self._store.state_meta.claim(key, value)
+
+    @_held
+    def compare_meta(self, key: "str", expected: "str", value: "str") -> "bool":
+        return self._store.state_meta.replace(key, expected, value)
 
     @_held
     def list_meta_prefix(self, prefix: "str") -> "list[tuple[str, str]]":
