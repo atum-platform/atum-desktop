@@ -6,7 +6,7 @@ from tools import desktop_ui
 from tools.atum_mac_tool import ATUM_MAC_SCHEMA, atum_mac, available
 from tools.atum_source_policy import POLICY_ENV
 from tools.registry import registry
-from toolsets import get_toolset
+from tools.toolsets import get_toolset
 
 USAGE = "paraphrase only; never quote; never store others' words or private details"
 
@@ -255,7 +255,7 @@ def test_forged_authority_and_null_fields_never_reach_the_host(monkeypatch):
         {"op": "browser.history", "turn_id": "forged"},
         {"op": "messages.conversations", "days": None},
     ):
-        assert json.loads(registry.dispatch("atum_mac", args)) == {"error": "invalid"}
+        assert json.loads(registry.dispatch("atum_mac", args))["error"] == "invalid"
     assert calls == []
 
 

@@ -106,6 +106,7 @@ class TestStripBlockedTools(unittest.TestCase):
         disabled = kwargs["disabled_toolsets"]
         self.assertIn("browser", disabled)
         for toolset_name in (
+            "atum_chats",
             "clarify",
             "cronjob",
             "delegation",
@@ -2095,6 +2096,12 @@ class TestAtomicChildCredentialBundle(unittest.TestCase):
         parent = _make_mock_parent(depth=0)
         with self.assertRaises(ValueError):
             _resolve_delegation_credentials({"provider": "copilot", "model": "gpt-5"}, parent)
+
+
+class TestAtumBlockedTools(unittest.TestCase):
+    def test_atum_owner_tools_are_blocked_in_subagents(self):
+        for tool in ("atum_chats", "atum_mac", "atum_agents", "atum_agent_tasks"):
+            self.assertIn(tool, DELEGATE_BLOCKED_TOOLS)
 
 
 if __name__ == "__main__":

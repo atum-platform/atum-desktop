@@ -72,6 +72,14 @@ _denial_tally: dict[str, int] = {}
 _DENIAL_TALLY_MAX_SESSIONS = 256
 
 
+def reset_permanent_approvals() -> None:
+    """Forget every profile's in-memory permanent approvals (tests/reload)."""
+    with _lock:
+        _permanent_approved.clear()
+        _permanent_approved_by_home.clear()
+        _permanent_baseline_by_home.clear()
+
+
 def _get_denial_breaker_threshold() -> int:
     """``approvals.denial_breaker_threshold``: default 3; 0 or negative disables."""
     try:
@@ -148,15 +156,43 @@ def unregister_gateway_notify(session_key: str) -> None:
             _gateway_queues.pop(session_key, None)
 
 
+def exact_gateway_approval_choice(text: str, request_id: str, *, allow_unscoped: bool = False) -> Optional[str]:
+    """Exact once/deny reply, optionally for the sole pending conversational question.
+
+    Callers allowing a bare answer must fence older queued input themselves.
+    No timeout, session grant or YOLO bypass applies to this decision.
+    """
+    import unicodedata
+
+    answer = unicodedata.normalize('NFC', text).casefold().strip()
+    answer = answer.replace("’", "'").replace("'", "")
+    # Ignore surrounding punctuation, preserving separators inside an ambiguous reply.
+    answer = answer.strip(''.join(c for c in answer if unicodedata.category(c).startswith('P')) + ' ')
+    answer = ' '.join(answer.split())
+    for choice, words in (
+        # Natural answers to the resume reminder in both owner languages (exact matches only).
+        ('once', ('yes', 'yeah', 'yep', 'ok', 'okay', 'go ahead', 'do it', 'sure', 'yes please',
+                  'carry on', 'go on', 'continue', 'có', 'ừ', 'ừm', 'vâng', 'được', 'đồng ý', 'làm đi',
+                  'làm tiếp', 'làm tiếp đi', 'tiếp đi', 'tiếp tục')),
+        ('deny', ('no', 'nope', 'no thanks', 'dont', 'leave it', 'skip it', 'stop', 'cancel', 'không',
+                  'không cần', 'thôi', 'khỏi', 'đừng', 'dừng', 'bỏ qua', 'hủy', 'huỷ')),
+    ):
+        if any(answer == word + ' ' + request_id.casefold() or
+               (allow_unscoped and answer == word) for word in words):
+            return choice
+    return None
+
+
 def resolve_gateway_approval(session_key: str, choice: str,
                              resolve_all: bool = False,
                              reason: Optional[str] = None,
+                             pattern_key: Optional[str] = None,
                              request_id: Optional[str] = None) -> int:
     """Unblock waiting agent thread(s) from the gateway's /approve or /deny handler.
 
-    *resolve_all* resolves every pending approval (``/approve all``); otherwise the oldest
-    (FIFO) or the one matching *request_id*. *reason* is the ``/deny <reason>`` free text,
-    relayed to the agent in the BLOCKED message. Returns the number resolved.
+    A request id or pattern key scopes the response to the exact card. Entries
+    marked ``exact_response_required`` are never resolved by a generic FIFO or
+    ``resolve_all`` response. *reason* is relayed to the agent on denial.
     """
     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
@@ -166,17 +202,42 @@ def resolve_gateway_approval(session_key: str, choice: str,
         queue = _gateway_queues.get(session_key)
         if not queue:
             return 0
-        if request_id:
-            entry = _entry_for_request(session_key, request_id)
-            if entry is None:
+        if request_id is not None:
+            index = next((
+                index for index, entry in enumerate(queue)
+                if entry.data.get("request_id") == request_id
+                and (
+                    pattern_key is None
+                    or entry.data.get("pattern_key") == pattern_key
+                )
+            ), None)
+            if index is None:
                 return 0
-            queue.remove(entry)
-            targets = [entry]
+            targets = [queue.pop(index)]
+        elif pattern_key:
+            index = next((
+                index for index, entry in enumerate(queue)
+                if entry.data.get("pattern_key") == pattern_key
+            ), None)
+            if index is None:
+                return 0
+            targets = [queue.pop(index)]
         elif resolve_all:
-            targets = list(queue)
-            queue.clear()
+            targets = [
+                entry for entry in queue
+                if not entry.data.get("exact_response_required")
+            ]
+            if not targets:
+                return 0
+            queue[:] = [entry for entry in queue if entry not in targets]
         else:
-            targets = [queue.pop(0)]
+            index = next((
+                index for index, entry in enumerate(queue)
+                if not entry.data.get("exact_response_required")
+            ), None)
+            if index is None:
+                return 0
+            targets = [queue.pop(index)]
         if not queue:
             _gateway_queues.pop(session_key, None)
         # Popping the entry and committing its outcome are ONE critical section: the waiter's
@@ -515,6 +576,48 @@ def approve_permanent(pattern_key: str):
         _permanent_set().add(pattern_key)
 
 
+def list_permanent_approvals(prefix: str = "") -> list[str]:
+    """Return durable allowlist entries, optionally filtered by prefix."""
+    try:
+        from hermes_cli.config import load_config
+
+        entries = load_config().get("command_allowlist", []) or []
+    except Exception as exc:
+        logger.warning("Failed to list permanent allowlist: %s", exc)
+        return []
+    return [
+        entry
+        for entry in entries
+        if isinstance(entry, str) and (not prefix or entry.startswith(prefix))
+    ]
+
+
+def revoke_approval(pattern_key: str) -> bool:
+    """Remove a standing approval from durable, permanent and session state."""
+    aliases = _approval_key_aliases(pattern_key)
+    from hermes_cli.config import load_config, save_config
+
+    with _lock:
+        config = load_config()
+        entries = list(config.get("command_allowlist", []) or [])
+        kept = [entry for entry in entries if entry not in aliases]
+        removed = len(kept) != len(entries)
+        if removed:
+            config["command_allowlist"] = kept
+            save_config(config)
+            _permanent_baseline_by_home[_baseline_key()] = set(kept)
+        permanent = _permanent_set()
+        for alias in aliases:
+            if alias in permanent:
+                permanent.discard(alias)
+                removed = True
+            for approved in _session_approved.values():
+                if alias in approved:
+                    approved.discard(alias)
+                    removed = True
+    return removed
+
+
 def load_permanent(patterns: set):
     """Bulk-load permanent allowlist entries from config."""
     with _lock:
@@ -721,7 +824,9 @@ def _gateway_notify_cb(session_key: str):
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str], body: str | None,
-                    smart_denied: bool, gateway: bool = False, one_shot: bool = False) -> dict:
+                    smart_denied: bool, gateway: bool = False, one_shot: bool = False,
+                    choices: tuple[str, ...] | None = None,
+                    exact_response_required: bool = False) -> dict:
     """Return the result for an approval nobody can answer right now (no gateway notifier, no
     CLI panel): a refusal when the scanners could not read the command to the end (only a human
     may approve it), a fail-closed denial for a gateway background child no chat can prompt for
@@ -733,12 +838,15 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
     if (denied := stranded_denial(session_key, gateway, spec.noun, pattern_key, description)) is not None:
         return denied
     if not spec.pending_keys:
-        return {
+        result = {
             "approved": False, "pattern_key": pattern_key, "status": "approval_required",
             "command": command, "description": description,
             "message": (f"⚠️ This action is potentially dangerous ({description}). "
                         f"Asking the user for approval.\n\n**Target:**\n```\n{command}\n```"),
         }
+        if choices is not None:
+            result.update(choices=list(choices), exact_response_required=exact_response_required)
+        return result
     body = body or f"**Command:**\n```\n{command}\n```"
     result = {
         "approved": False, "pattern_key": pattern_key, "status": "pending_approval",
@@ -750,6 +858,8 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
             "user's decision; if this turn must end, report that approval is pending."
         ),
     }
+    if choices is not None:
+        result.update(choices=list(choices), exact_response_required=exact_response_required)
     if smart_denied:
         result.update(smart_denied=True, allow_permanent=False)
     if one_shot:
@@ -1106,7 +1216,9 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None,
+               choices: tuple[str, ...] | None = None,
+               exact_response_required: bool = False) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1119,6 +1231,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     """
     from agent.redact import redact_approval_display
 
+    gate_choices = choices or ("once", "session", "always", "deny")
+    allowed_choices = gate_choices
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:
@@ -1131,7 +1245,19 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # always grant on its key would wave through every later command that trips the scan budget.
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
     one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
-    allow_permanent = not one_shot
+    if one_shot:
+        allowed_choices = tuple(
+            choice for choice in allowed_choices if choice in {"once", "deny"}
+        ) or ("deny",)
+    allow_session = "session" in allowed_choices and not one_shot
+    allow_permanent = "always" in allowed_choices and not one_shot
+
+    def accepted(choice: str) -> bool:
+        # An answer outside the gate's declared set (a plugin gate restricted to once/deny) is
+        # refused. A smart-DENY override only narrows what is OFFERED: an older client may still
+        # answer "session"/"always", which grant() downgrades to this one operation.
+        canonical = canonical_approval_choice(choice)
+        return canonical in allowed_choices or (one_shot and canonical in gate_choices)
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1165,14 +1291,14 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if spec.transport:
         attempt = _present_with_selected_transport(
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
-            session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
+            session_key=session_key, allow_session=allow_session, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
             return denied
         if choice is not None:
-            if choice == "deny":
+            if choice == "deny" or (canonical_approval_choice(choice) in CONSENT_ANSWERS and not accepted(choice)):
                 _record_denial(session_key)
                 return deny(spec.transport_denied, "denied")
             return grant(choice)
@@ -1191,8 +1317,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             data = {
                 "command": display_command, "pattern_key": pattern_key,
                 "pattern_keys": pattern_keys, "description": display_description,
-                "allow_permanent": not one_shot,
-                "allow_session": not one_shot,
+                "allow_permanent": allow_permanent,
+                "allow_session": allow_session,
+                "choices": list(allowed_choices),
+                "exact_response_required": exact_response_required,
             }
             if smart_denied:
                 data["smart_denied"] = True
@@ -1218,6 +1346,15 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 return deny(spec.gateway_refused, "denied", reason="denied by user",
                             reason_addendum=(f' Reason given by the user: "{deny_reason}".' if deny_reason else ""),
                             timeout_addendum="", deny_reason=deny_reason)
+            if canonical_approval_choice(choice) in CONSENT_ANSWERS and not accepted(choice):
+                return deny(
+                    spec.gateway_refused,
+                    "invalid_choice",
+                    reason="was rejected as an invalid approval choice",
+                    reason_addendum="",
+                    timeout_addendum="",
+                    deny_reason=None,
+                )
             return grant(choice)
 
         # No gateway callback (cron, batch, or ask-mode leaked into an interactive CLI, historically via `import
@@ -1231,7 +1368,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             return _pending_result(
                 spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
-                one_shot=one_shot,
+                one_shot=one_shot, choices=allowed_choices, exact_response_required=exact_response_required,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
@@ -1243,7 +1380,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
-                                       allow_session=not one_shot, smart_denied=smart_denied,
+                                       allow_session=allow_session, smart_denied=smart_denied,
                                        approval_callback=approval_callback)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
@@ -1255,7 +1392,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                     reason="was not approved: the approval prompt could not be delivered or was not answered "
                            f"({getattr(choice, 'cause', 'no answer')})",
                     reason_addendum="", timeout_addendum=" Silence is not consent.", deny_reason=None)
-    if choice == "deny":
+    if choice == "deny" or (canonical_approval_choice(choice) in CONSENT_ANSWERS and not accepted(choice)):
         # No _record_denial(): the breaker counts consecutive guardian LLM
         # DENY verdicts, not deliberate human denials.
         return deny(spec.cli_denied, "denied")
@@ -1305,6 +1442,8 @@ def _run_approval_gate(
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None,
+    choices: tuple[str, ...] | None = None, allow_yolo_bypass: bool = True,
+    exact_response_required: bool = False,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1324,10 +1463,25 @@ def _run_approval_gate(
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
     # guards honour it, so every action routed through this gate (computer_use, plugin rules, SSH-config writes,
     # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces.
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
+    allowed_choices = choices or ("once", "session", "always", "deny")
+    if not allowed_choices or any(
+        choice not in {"once", "session", "always", "deny"}
+        for choice in allowed_choices
+    ):
+        return _blocked(
+            "BLOCKED: invalid approval choices were configured.",
+            pattern_key=pattern_key,
+            description=description,
+        )
+    if allow_yolo_bypass and (
+        _yolo_active() or approval_context._get_approval_mode() == "off"
+    ):
         return _approved()
     session_key = get_current_session_key()
-    if is_approved(session_key, pattern_key):
+    if (
+        {"session", "always"}.intersection(allowed_choices)
+        and is_approved(session_key, pattern_key)
+    ):
         return _approved()
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
@@ -1372,6 +1526,8 @@ def _run_approval_gate(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
+        choices=allowed_choices,
+        exact_response_required=exact_response_required,
     )
 
 
@@ -1440,7 +1596,16 @@ def check_dangerous_command(command: str, env_type: str,
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
 
 
-def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
+def request_tool_approval(
+    tool_name: str,
+    reason: str,
+    *,
+    rule_key: str = "",
+    approval_callback=None,
+    choices: tuple[str, ...] | None = None,
+    allow_yolo_bypass: bool = True,
+    exact_response_required: bool = False,
+) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1476,6 +1641,9 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
+        choices=choices,
+        allow_yolo_bypass=allow_yolo_bypass,
+        exact_response_required=exact_response_required,
     )
 
 

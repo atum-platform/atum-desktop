@@ -82,7 +82,7 @@ _MAILBOX_OPERATIONS = (
 )
 
 #: The arguments each action forwards; everything else stays here.
-_FIELDS: Dict[str, Tuple[str, ...]] = {
+_FIELDS: dict[str, tuple[str, ...]] = {
     "status": (),
     "agenda": ("when",),
     "waiting": (),
@@ -122,7 +122,7 @@ _OUTGOING_MAX_BYTES = 18 * 1024 * 1024
 _OUTGOING_ACTIONS = frozenset({"send_email", "create_draft", "update_draft"})
 
 
-def _broker() -> Optional[Tuple[str, str]]:
+def _broker() -> Optional[tuple[str, str]]:
     """The desktop loopback or exact cloud controller broker and this task's capability."""
     url = os.environ.get(URL_ENV, "").strip()
     token = os.environ.get(TOKEN_ENV, "").strip()
@@ -139,11 +139,11 @@ _available = available
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
-def atum_google(args: Dict[str, Any], task_id: Optional[str] = None) -> str:
+def atum_google(args: dict[str, Any], task_id: Optional[str] = None) -> str:
     transport = source_transport()
     if source_transport_enabled() and transport is None:
         return tool_error("Google is unavailable for this run.")
@@ -163,7 +163,7 @@ def atum_google(args: Dict[str, Any], task_id: Optional[str] = None) -> str:
                     "report what you would do.",
         })
 
-    payload: Dict[str, Any] = {"action": action}
+    payload: dict[str, Any] = {"action": action}
     for key in _FIELDS[action]:
         value = args.get(key)
         if value is not None and value != "" and value != [] and value != {}:
@@ -264,9 +264,9 @@ def _background_run() -> bool:
     try:
         from gateway.session_context import get_session_env
 
-        read = lambda name: get_session_env(name, "") or ""  # noqa: E731
+        read = lambda name: get_session_env(name, "") or ""
     except Exception:  # standalone/tests: the process env is the fallback
-        read = lambda name: os.environ.get(name, "") or ""  # noqa: E731
+        read = lambda name: os.environ.get(name, "") or ""
     cron = str(read("HERMES_CRON_SESSION")).strip().lower() in {"1", "true", "yes", "on"}
     return cron or bool(str(read("HERMES_KANBAN_TASK")).strip())
 
@@ -277,7 +277,7 @@ def _workspace_root(task_id: Optional[str] = None) -> str:
     Overrides are keyed by the session's own task id, the same key the file tools resolve with, so two
     sessions in one process each save into their own workspace."""
     try:
-        from tools.file_tools_paths import _authoritative_workspace_root
+        from terminal_backends.workspace_paths import _authoritative_workspace_root
 
         root = _authoritative_workspace_root(task_id or "default")
     except Exception:
@@ -394,7 +394,7 @@ def _read_workspace_file(workspace: str, raw_path: str, remaining: int) -> bytes
         os.close(file_fd)
 
 
-def _load_outgoing_files(value: Any, task_id: Optional[str]) -> Tuple[list, Optional[str]]:
+def _load_outgoing_files(value: Any, task_id: Optional[str]) -> tuple[list, Optional[str]]:
     """Reads the files named by ``attachments`` from THIS session's workspace for an outgoing message.
 
     Each item is a path (relative to the workspace, or absolute inside it) or ``{"path": ..., "filename": ...}``.
@@ -403,7 +403,7 @@ def _load_outgoing_files(value: Any, task_id: Optional[str]) -> Tuple[list, Opti
     files or too many bytes is refused before anything leaves, and a file swapped while it is being read cannot
     put outside bytes under an approved name.
     """
-    def refuse(message: str, code: str = "invalid_input") -> Tuple[list, Optional[str]]:
+    def refuse(message: str, code: str = "invalid_input") -> tuple[list, Optional[str]]:
         return [], tool_error(message, code=code)
 
     if not isinstance(value, list) or not value or len(value) > _OUTGOING_MAX_FILES:
@@ -439,7 +439,7 @@ def _unique_path(folder: str, filename: str) -> str:
     raise OSError("too many files with that name")
 
 
-def _download_attachment(base: str, token: str, payload: Dict[str, Any], task_id: Optional[str] = None) -> str:
+def _download_attachment(base: str, token: str, payload: dict[str, Any], task_id: Optional[str] = None) -> str:
     """Fetch one attachment from the broker's raw route and save it as a file in the workspace."""
     request = urllib.request.Request(
         f"{base}{_ATTACHMENT_PATH}",
@@ -494,7 +494,7 @@ def _download_attachment(base: str, token: str, payload: Dict[str, Any], task_id
     return json.dumps(saved, ensure_ascii=False)
 
 
-def atum_google_readonly(args: Dict[str, Any], task_id: Optional[str] = None) -> str:
+def atum_google_readonly(args: dict[str, Any], task_id: Optional[str] = None) -> str:
     """The same broker reads with write actions absent and refused by construction."""
     if not source_enabled("google"):
         return tool_error("disabled")

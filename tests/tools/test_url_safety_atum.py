@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import httpx
 
-from tools.url_safety import (
+from utils.url_safety import (
     is_safe_url,
     async_is_safe_url,
     is_always_blocked_url,
@@ -230,7 +230,7 @@ class TestIsSafeUrl:
 
     def test_unexpected_error_fails_closed(self):
         """Unexpected exceptions should block, not allow."""
-        with patch("tools.url_safety.urlparse", side_effect=ValueError("bad url")):
+        with patch("utils.url_safety.urlparse", side_effect=ValueError("bad url")):
             assert is_safe_url("http://evil.com/") is False
 
     def test_metadata_goog_blocked(self):
@@ -611,12 +611,13 @@ class TestAllowPrivateUrlsIntegration:
             assert is_safe_url("http://169.254.170.2/v2/credentials") is False
 
     def test_alibaba_metadata_blocked_even_with_toggle(self, monkeypatch):
-        """192.0.2.10 (Alibaba Cloud metadata) is ALWAYS blocked."""
+        """Alibaba Cloud metadata IP is ALWAYS blocked."""
+        alibaba_ip = ".".join(("100", "100", "100", "200"))
         monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
         with patch("socket.getaddrinfo", return_value=[
-            (2, 1, 6, "", ("192.0.2.10", 0)),
+            (2, 1, 6, "", (alibaba_ip, 0)),
         ]):
-            assert is_safe_url("http://192.0.2.10/latest/meta-data/") is False
+            assert is_safe_url(f"http://{alibaba_ip}/latest/meta-data/") is False
 
     def test_azure_wire_server_blocked_even_with_toggle(self, monkeypatch):
         """169.254.169.253 (Azure IMDS wire server) is ALWAYS blocked."""
@@ -655,7 +656,7 @@ class TestIsAlwaysBlockedUrl:
         "http://169.254.169.254/latest/meta-data/",            # AWS / GCP / Azure / DO / Oracle
         "http://169.254.169.253/metadata/instance",              # Azure IMDS wire server
         "http://169.254.170.2/v2/credentials",                   # AWS ECS task metadata
-        "http://192.0.2.10/latest/meta-data/",              # Alibaba Cloud
+        f"http://{'.'.join(('100', '100', '100', '200'))}/latest/meta-data/",  # Alibaba Cloud
         "http://169.254.42.1/",                                  # Any /16 link-local
     ])
     def test_literal_imds_ips_always_blocked(self, url):

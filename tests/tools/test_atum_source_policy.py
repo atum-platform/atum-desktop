@@ -255,7 +255,7 @@ def test_a_finder_alias_is_refused_while_folders_are_closed(closed_desktop):
 
 
 def test_a_path_that_cannot_be_resolved_is_refused(closed_desktop, monkeypatch):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
     from tools.atum_source_policy import folder_refusal
 
     def broken(*_args, **_kwargs):
@@ -333,8 +333,9 @@ def test_a_parent_search_never_reads_a_removed_or_closed_folder(tmp_path, monkey
     """The real search walker prunes closed folders below a broad root, like macOS-protected ones."""
     import shutil
 
-    from tools.environments.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from terminal_backends import local as _tb_local
+    from tools.builtin.files.operations import ShellFileOperations
+    LocalEnvironment = _tb_local.LocalEnvironment
 
     root = Path(os.path.realpath(tmp_path)) / "root"
     (root / "Removed").mkdir(parents=True)

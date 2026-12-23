@@ -12,7 +12,10 @@ from dataclasses import dataclass, field
 from itertools import zip_longest
 from typing import Any, Literal, Optional
 
-import snowballstemmer
+try:
+    import snowballstemmer
+except ImportError:  # Python 3.11-3.13: the pinned package is 3.14-only.
+    snowballstemmer = None
 
 from tools.mcp.models import _resolve_server_key, get_runtime_store, mcp_field
 from tools.mcp.schema import mcp_prefixed_tool_name
@@ -68,9 +71,21 @@ def _stem(token: str) -> str:
     """Stem one token, memoized across stateless catalog rebuilds. Snowball stemmers carry
     mutable parsing state and bridge dispatch runs on parallel tool-call threads, so the
     stemmer is one-per-thread, created lazily."""
-    if getattr(_thread_local, "stemmer", None) is None:
-        _thread_local.stemmer = snowballstemmer.stemmer("english")
-    return _thread_local.stemmer.stemWord(token)
+    if snowballstemmer is not None:
+        if getattr(_thread_local, "stemmer", None) is None:
+            _thread_local.stemmer = snowballstemmer.stemmer("english")
+        return _thread_local.stemmer.stemWord(token)
+    # Compact compatibility fallback for supported pre-3.14 interpreters. It
+    # preserves the catalog's essential singular/gerund matching without
+    # making tool dispatch depend on an unavailable package.
+    if token.endswith("ies") and len(token) > 4:
+        return token[:-3] + "y"
+    if token.endswith("ing") and len(token) > 5:
+        root = token[:-3]
+        return root + "e" if root.endswith(("at", "bl", "iz")) else root
+    if token.endswith("s") and not token.endswith("ss") and len(token) > 3:
+        return token[:-1]
+    return token
 
 
 def _words(text: str) -> list[str]:

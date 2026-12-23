@@ -45,6 +45,25 @@ is_parked_mcp_tool_selected = getattr(
 logger = logging.getLogger(__name__)
 
 
+# Generic plugin directives currently expose only proceed/block/approve. Atum's
+# filesystem plugin can complete an already-approved write in the native host;
+# until the generic hook contract carries a terminal result, preserve this one
+# fail-closed marker at the shared dispatch boundary.
+_CAPABILITY_HANDOFF_PREFIX = "CAPABILITY_HANDOFF:"
+
+
+def pre_tool_block_result(block_message: str) -> str:
+    if block_message.startswith(_CAPABILITY_HANDOFF_PREFIX):
+        return json.dumps({
+            "status": "handled_externally",
+            "message": (
+                "The trusted desktop authority completed this request. Do not retry it or describe it as denied; "
+                "the desktop will show the outcome."
+            ),
+        }, ensure_ascii=False)
+    return tool_error(block_message)
+
+
 _post_tool_call_hook_suppressed: ContextVar[bool] = ContextVar("post_tool_call_hook_suppressed", default=False)
 _validate_deferred_after_revival: ContextVar[bool] = ContextVar("validate_deferred_after_revival", default=False)
 
@@ -260,6 +279,14 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     ``(args, None)`` to proceed (args possibly plugin-modified), or
     ``(args, (result, error_type, error_message))`` when blocked.
     """
+    from agent.atum_google_fence import egress_refusal
+
+    if fence_message := egress_refusal(function_name, function_args, task_id=ids.task_id):
+        return function_args, (
+            pre_tool_block_result(fence_message),
+            "google_fence",
+            fence_message,
+        )
     # pre_tool_call fires exactly once per execution: one invoke_hook pass yields
     # both the block message and modified args. skip=True: caller already fired it.
     if not skip_pre_tool_call_hook:
@@ -273,8 +300,11 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
                 function_args = modified_args
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
+            from hermes_cli.atum_filesystem_guard import broken_guard_block
+
+            block_message = broken_guard_block(function_name)  # Atum: fail closed under the marker
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            return function_args, (pre_tool_block_result(block_message), "plugin_block", block_message)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.

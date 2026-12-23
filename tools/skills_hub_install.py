@@ -60,8 +60,12 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
     return target
 
 
-def quarantine_bundle(bundle: SkillBundle) -> Path:
-    """Write a skill bundle to the quarantine directory for scanning."""
+def quarantine_bundle(bundle: SkillBundle, *, unique: bool = False) -> Path:
+    """Write a skill bundle to the quarantine directory for scanning.
+
+    Every call stages into a unique per-request directory; ``unique`` is kept
+    for caller compatibility."""
+    _ = unique
     from tools.skills_hub import _quarantine_dir, ensure_hub_dirs
     skill_name = _validate_skill_name(bundle.name)
     ensure_hub_dirs()
@@ -269,6 +273,62 @@ def uninstall_skill(skill_name: str) -> tuple[bool, str]:
     from hermes_cli.observability.shared_metrics_disabled import record_skill_removed
     record_skill_removed(skill_name)
     return True, f"Uninstalled '{skill_name}' from {entry['install_path']}"
+
+
+def archive_hub_skill(skill_name: str) -> tuple[bool, str]:
+    """Atum: archive a hub-installed skill without deleting it (the Matrix Skills Hub "Archive").
+
+    The skill directory, local edits included, moves into the curator's archive
+    (``<HERMES_HOME>/skills/.archive/<name>``, the layout ``tools.skill_usage.archive_skill``
+    writes) and the hub receipt is dropped, so ``hermes curator restore <name>``
+    (``tools.skill_usage.restore_skill``) brings it back as a local skill. Nothing is
+    ever removed: any failure leaves the skill where it was. Upstream's curator archive
+    refuses hub skills (their lock receipt would dangle); this is the hub-side counterpart.
+    """
+    import os
+    from datetime import UTC, datetime
+
+    from tools.skills_hub import HubLockFile, append_audit_log
+    from tools import skill_usage
+
+    lock = HubLockFile()
+    entry = lock.get_installed(skill_name)
+    if not entry:
+        return False, f"'{skill_name}' is not a hub-installed skill (may be a builtin)"
+    try:
+        install_path = _resolve_lock_install_path(entry.get("install_path", ""), skill_name)
+    except ValueError as exc:
+        return False, f"Refusing to archive '{skill_name}': {exc}"
+    if not install_path.is_dir():
+        return False, f"Refusing to archive '{skill_name}': installed skill directory is missing"
+    archive_root = skill_usage._archive_dir()
+    if _is_path_redirect(archive_root) or (archive_root.exists() and not archive_root.is_dir()):
+        return False, f"Refusing to archive '{skill_name}': archive directory is unsafe"
+    try:
+        archive_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, f"Refusing to archive '{skill_name}': {exc}"
+    dest = archive_root / skill_name
+    if os.path.lexists(dest):
+        dest = archive_root / f"{skill_name}-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
+    if os.path.lexists(dest):
+        return False, f"Refusing to archive '{skill_name}': {dest} already exists"
+    moved, message = skill_usage._relocate(install_path, dest, skill_name, "archive")
+    if not moved:
+        return False, f"Refusing to archive '{skill_name}': {message}"
+    try:
+        lock.record_uninstall(skill_name)
+    except Exception as exc:
+        # Put the bytes back under the intact receipt rather than leave a dangling one.
+        try:
+            dest.rename(install_path)
+            skill_usage.set_state(skill_name, skill_usage.STATE_ACTIVE)
+        except Exception:
+            logger.warning("Archived skill %s kept at %s; hub receipt could not be updated", skill_name, dest)
+        return False, f"Refusing to archive '{skill_name}': {exc}"
+    append_audit_log("ARCHIVE", skill_name, entry.get("source", "unknown"), entry.get("trust_level", "unknown"),
+                     "n/a", "user_archive")
+    return True, f"Archived '{skill_name}' to {dest} (restore with `hermes curator restore {skill_name}`)"
 
 
 def bundle_content_hash(bundle: SkillBundle) -> str:

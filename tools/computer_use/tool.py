@@ -400,10 +400,20 @@ def _shutdown_backend_atexit() -> None:
         _stop_backend(backend, call_lock, lambda e: logger.debug("cua-driver atexit teardown failed: %s", e))
 
 # ── Dispatch ────────────────────────────────────────────────────────────────
-def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
+def handle_computer_use(
+    args: dict[str, Any], *,
+    action_authorizer: Optional[Callable[[str, dict[str, Any], str, ComputerUseBackend], bool]] = None,
+    **kwargs,
+) -> Any:
     """Main entry point (tools.registry): a JSON string (text-only) or a dict marked `_multimodal`. Order: hard
     blocks (_reject_unsafe) -> approval scopes (destructive action, then 'bring_to_front' — persistent focus is a
-    separate visible side effect with its own scope) -> backend -> dispatch under the session call lock."""
+    separate visible side effect with its own scope) -> backend -> dispatch under the session call lock.
+
+    A trusted embedding host may supply ``action_authorizer`` instead of the human-approval gate.
+    It runs under the backend lock immediately before dispatch and cannot be bypassed by approval
+    settings. Hosts must not enable approval bypass, which also widens driver permissions.
+    It is a Python callable, never a model-visible argument or a wire-supplied verdict.
+    """
     action = (args.get("action") or "").strip().lower()
     if not action:
         return json.dumps({"error": "missing `action`"})
@@ -422,14 +432,18 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
     if admitted is not None:
-        _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+        try:
+            _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+        except RuntimeError as e:
+            return json.dumps({"error": str(e), "action": action})
     if (err := _reject_unsafe(action, args)) is not None:
         return err
     scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
         ["bring_to_front"] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
-    for scope in scopes:
-        if (err := _request_approval(scope, args)) is not None:
-            return err
+    if action_authorizer is None:
+        for scope in scopes:
+            if (err := _request_approval(scope, args)) is not None:
+                return err
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
@@ -460,6 +474,12 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
+            # A device host owns authorization independently of Hermes's human-approval modes.
+            # Check every scope against the actual locked backend, even with yolo/cached approvals.
+            if action_authorizer is not None:
+                for scope in scopes:
+                    if not action_authorizer(scope, args, _summarize_action(scope, args), backend):
+                        return json.dumps({"error": "denied by device host", "action": action})
             _fence()  # input actions never receive fence=; refuse before the device op starts
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()
@@ -475,9 +495,18 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
-    """
-    from approval.gate import _run_approval_gate
 
+    Atum seam (atum-main semantics): under the required Atum guard marker the Atum dispatch plugin has already
+    settled this exact operation, so the gateway does not ask a second time; a gateway card offers only once/deny
+    (nothing persists); a human denial reads "denied by user".
+    """
+    from approval.context import _is_gateway_approval_context
+    from approval.gate import _run_approval_gate
+    from hermes_cli.atum_filesystem_guard import capability_required
+
+    if _approval_callback is None and capability_required():
+        return None
+    gateway = _approval_callback is None and _is_gateway_approval_context()
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
     result = _run_approval_gate(
@@ -489,9 +518,12 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: computer_use `{action}` requires approval but no interactive user or "
                                 "gateway is present to approve it."),
+        choices=("once", "deny") if gateway else None,
     )
     if result.get("approved"):
         return None
+    if not gateway and result.get("outcome") == "denied":
+        return json.dumps({"error": "denied by user", "action": action})
     return json.dumps({"error": result.get("message") or "denied by user", "action": action})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:

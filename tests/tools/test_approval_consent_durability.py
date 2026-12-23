@@ -14,9 +14,9 @@ and NOT a hardline sandbox.
 import pytest
 import yaml
 
-import tools.approval as approval
-import tools.approval_context as approval_context
-from tools.approval import (
+import approval.gate as approval
+import approval.context as approval_context
+from approval.gate import (
     _run_approval_gate,
     check_all_command_guards,
     detect_hardline_command,
@@ -179,7 +179,7 @@ def test_terminal_hardline_is_unconditional_and_execute_code_is_not_a_sandbox(is
     # documentation cannot drift into claiming otherwise.
     monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", False, raising=False)
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
-    from tools.approval import check_execute_code_guard
+    from approval.gate import check_execute_code_guard
 
     assert check_execute_code_guard("import os; os.system('rm -rf /')", "local")["approved"] is True
 

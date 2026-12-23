@@ -271,6 +271,15 @@ class Shell:
         files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
         Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
         ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
+        # Some local-host environments intentionally wrap every shell spawn in
+        # an OS sandbox. Native reads/writes would bypass that wrapper entirely,
+        # so those environments explicitly keep all file operations on the
+        # backend command path.
+        if (
+            getattr(self.env, "hermes_file_tools_shell_only", False)
+            or getattr(self.env, "_hermes_force_shell_file_ops", False)
+        ):
+            return False
         flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
         if flag in ("0", "false", "no", "off"):
             return False

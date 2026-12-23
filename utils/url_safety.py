@@ -25,7 +25,7 @@ from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
 
-# Proxy env vars: when set, the runtime should delegate DNS to the proxy.
+# Proxy env vars. Only Atum's cloud sandbox delegates DNS to its proxy (_dns_delegated_to_egress_proxy).
 _PROXY_ENV_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
 _HTTP_SCHEMES = frozenset({"http", "https"})
 _IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -33,6 +33,40 @@ _IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 def _proxy_is_configured() -> bool:
     return any(os.environ.get(v) for v in _PROXY_ENV_VARS)
+
+
+def _request_goes_through_proxy(hostname: str, scheme: str) -> bool:
+    """True when a request for *hostname* is routed through an env proxy: that scheme's
+    proxy (or ``ALL_PROXY``) is set and ``NO_PROXY`` does not send the host direct. Only
+    such a request has the proxy as its egress boundary; a bypassed host connects directly."""
+    if not _proxy_is_configured():
+        return False
+    try:
+        import urllib.request
+
+        proxies = urllib.request.getproxies_environment()
+        if not (proxies.get(scheme) or proxies.get("all")):
+            return False
+        return not urllib.request.proxy_bypass_environment(hostname, proxies)
+    except Exception:
+        return False
+
+
+def _dns_delegated_to_egress_proxy(hostname: str, scheme: str) -> bool:
+    """True inside Atum's cloud sandbox for a name its egress proxy will carry.
+
+    The sandbox network has no direct DNS: its only route out is the egress proxy, which
+    resolves each destination itself and refuses private, link-local, metadata and rebinding
+    targets before connecting. A local lookup there can only fail (or stall on resolver
+    timeouts), so the name is not resolved here at all. Narrow on purpose: only inside the
+    cloud sandbox, never for an IP literal and never for a host reached directly (``NO_PROXY``).
+    """
+    try:
+        from hermes_cli.atum_home import in_cloud_sandbox
+
+        return in_cloud_sandbox() and _request_goes_through_proxy(hostname, scheme)
+    except Exception:
+        return False
 
 
 def normalize_url_for_request(url: str) -> str:
@@ -553,18 +587,16 @@ def is_safe_url(url: str) -> bool:
         allow_all_private = _global_allow_private_urls()
         allow_private_ip = _allows_private_ip_resolution(hostname, scheme)
         allow_private = allow_all_private or allow_private_ip
+        if _parse_ip(hostname) is None and _dns_delegated_to_egress_proxy(hostname, scheme):
+            logger.debug("Destination check delegated to the Atum egress proxy: %s", hostname)
+            return True
         try:
             addr_info = _getaddrinfo(hostname)
         except socket.gaierror:
-            # Sandbox/proxy environments may block direct DNS; when a proxy is
-            # configured, delegate resolution to it (metadata hostnames were already
-            # rejected above). Literal IPs need no DNS, so a failure on one is not a
-            # proxy symptom — keep them fail-closed.
-            if _parse_ip(hostname) is None and _proxy_is_configured():
-                logger.debug(
-                    "DNS resolution failed for %s — proxy configured, allowing through for proxy-side resolution",
-                    hostname)
-                return True
+            # Fail closed. Upstream (#32217) lets any env proxy stand in for the check on a DNS
+            # failure; Atum delegates only inside its cloud sandbox (above), whose egress proxy
+            # enforces the private/metadata policy. Elsewhere an HTTPS_PROXY is not a boundary
+            # we can vouch for (atum-main semantics).
             logger.warning("Blocked request — DNS resolution failed for: %s", hostname)
             return False
         for raw, ip_str, ip in _iter_resolved_ips(addr_info):

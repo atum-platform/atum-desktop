@@ -236,11 +236,10 @@ def parse_published(text: str) -> dict[str, str]:
     printable value are kept, and DISPLAY must be a plain X display (``:20``, ``:20.0``); any other line is
     dropped. Without a valid DISPLAY the screen counts as not published: ``{}``."""
     out: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):
         key, sep, value = line.partition("=")
         if not sep:
             continue
-        key, value = key.strip(), value.strip()
         if _valid_published(key, value):
             out[key] = value
             continue

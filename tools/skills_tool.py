@@ -193,7 +193,8 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
         if inode_key is not None:
             memo[inode_key] = frozen
         sig.append((key, frozen))
-    return (tuple(sig), frozenset(disabled), platform)
+    from hermes_cli.atum_store_proof import store_epoch
+    return (tuple(sig), frozenset(disabled), platform, store_epoch())
 
 
 HERMES_HOME = get_hermes_home()  # all skills live in ~/.hermes/skills/ (seeded from bundled)
@@ -511,6 +512,11 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
                 all_skills = [s for s in all_skills if s.get("name") not in managed_names] + managed
         except Exception:
             logger.debug("Gateway skill listing failed", exc_info=True)
+        from hermes_cli.atum_training import public_skills
+        cloud_skills = public_skills(task_id)
+        cloud_names = {item["name"] for item in cloud_skills}
+        all_skills = [item for item in all_skills if item.get("name") not in cloud_names]
+        all_skills.extend(cloud_skills)
         if not all_skills:
             return _json({"success": True, "skills": [], "categories": [],
                           "message": "No skills found in skills/ directory."})
@@ -880,6 +886,10 @@ def skill_view(
     skills. ``preprocess`` applies the configured SKILL.md template / inline shell rendering;
     slash/preload callers render the message themselves."""
     try:
+        from hermes_cli.atum_training import view_selected_skill
+        selected = view_selected_skill(name, task_id, file_path)
+        if selected is not None:
+            return json.dumps(selected, ensure_ascii=False)
         # Validate before the ':' dispatch so a Windows drive path (C:\skills\foo) can't be
         # reinterpreted as a plugin namespace.
         if lookup_error := skill_lookup_path_error(name):
@@ -898,6 +908,9 @@ def skill_view(
         error, skill_dir, skill_md = locate_skill(name, local_category_name, roots)
         if error is not None:
             return error
+        from agent.skill_utils import skill_hold
+        if (held := skill_hold(skill_md.parent)) is not None:
+            return _fail(f"Skill '{name}' is a Store item this account has not acquired.", error_code=held)
         try:  # read once — reused for platform check and main content
             content = _read_skill_text(skill_md)
         except Exception as e:

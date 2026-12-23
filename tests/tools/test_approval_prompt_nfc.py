@@ -5,7 +5,7 @@ import unicodedata
 import pytest
 
 from agent import i18n
-from tools.approval_prompt import _ask_human
+from approval.prompt import _ask_human
 
 
 @pytest.mark.parametrize("reply, expected", [

@@ -140,3 +140,29 @@ def test_local_search_runs_the_pinned_ripgrep_not_the_first_on_path(_local_env, 
                         lambda name: InstalledPackage(pinned.parent, "15", pinned) if name == "ripgrep" else None)
     ops = ShellFileOperations(_local_env, cwd=str(tmp_path))
     assert ops.shell.resolve_command("rg") == str(pinned).replace("\\", "/")
+
+
+def test_completed_child_keeps_drained_output_when_pgid_lookup_races(tree, ops_factory, monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from tools.builtin.files import search as file_search
+
+    proc = SimpleNamespace(
+        pid=12345,
+        stdout=io.BytesIO(b"fixture match\n"),
+        stderr=None,
+        poll=Mock(side_effect=[None, 0]),
+        wait=Mock(return_value=0),
+        returncode=0,
+    )
+    monkeypatch.setattr(file_search.subprocess, "Popen", lambda *a, **kw: proc)
+
+    def exited_before_lookup(_proc):
+        raise ProcessLookupError("child already exited")
+
+    monkeypatch.setattr(file_search, "_kill_process_group_posix", exited_before_lookup)
+    result = ops_factory(tree, []).searcher._run_rg_native(["rg", "fixture"], 10, timeout=1)
+    assert result.exit_code == 0
+    assert result.stdout == "fixture match\n"
+    proc.wait.assert_called_once()

@@ -470,6 +470,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         chain = [self._task_snapshot_path(t) for t in _shell_state_chain.get()]
         return [*chain, self._snapshot_path] if chain else [self._snapshot_path]
 
+    def _post_snapshot_commands(self) -> list[str]:
+        """Reapply execution-context values that a shell snapshot cannot own."""
+        return []
+
     def _wrap_command(self, command: str, cwd: str, *, cwd_fallback: bool = False) -> str:
         """Full bash script: source snapshot, cd, run, re-dump env, emit CWD markers.
         ``cwd_fallback`` lets the ``cd`` walk up from a missing *cwd* (see ``execute``)."""
@@ -480,6 +484,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             passthrough_names=self._snapshot_excluded_passthrough_names(),
             snapshot_ready=self._snapshot_ready,
             persist_env=self._persist_env,
+            post_snapshot_commands=self._post_snapshot_commands(),
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",

@@ -31,7 +31,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from tools.registry import tool_error
-from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
+from tools.toolsets import (
+    _HERMES_CORE_TOOLS, ATUM_DIRECT_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS,
+)
 from tools.tool_search_catalog import (
     BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
     CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
@@ -433,8 +435,8 @@ load_config_readonly = functools.partial(_config_from_loader, "load_config_reado
 
 
 def _core_tool_names() -> frozenset[str]:
-    """Names that never defer by default."""
-    return frozenset(_HERMES_CORE_TOOLS)
+    """Names that never defer by default (Atum adds its direct source tools)."""
+    return frozenset(_HERMES_CORE_TOOLS) | ATUM_DIRECT_TOOLS
 
 
 # Session-gated GUI toolsets: off ``_HERMES_CORE_TOOLS`` so non-GUI clients never pay

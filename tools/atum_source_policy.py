@@ -213,7 +213,7 @@ def _check(path: object, task_id: str) -> tuple[str, str] | None:
     text = path.strip() if isinstance(path, str) and path.strip() else "."
     task = task_id or "default"
     try:
-        from tools import file_tools_paths as paths
+        from terminal_backends import workspace_paths as paths
 
         if "\x00" in text:
             return ("unresolved", "")

@@ -30,6 +30,7 @@ _TIER1_SAMPLE = {
     "MODAL_TOKEN_SECRET": "modal-secret",
     "HERMES_DASHBOARD_SESSION_TOKEN": "dash-secret",
     "OSC7577_TOKEN": "dummy-token-replace-me",
+    "ATUM_GOOGLE_TOOLS_TOKEN": "google-broker-key",
 }
 
 _PROVIDER_SAMPLE = {

@@ -364,6 +364,43 @@ def _mock_ssh_runtime(monkeypatch, tmp_path):
     return hooks
 
 
+class TestSSHConfigPath:
+    """Neutral ssh_config_path thread (-F) across terminal_tool, backends, and SSHEnvironment."""
+
+    def test_config_path_adds_dash_f_and_distinct_control_socket(self, _mock_ssh_runtime, tmp_path):
+        cfg_file = str(tmp_path / "ssh_config")
+        plain = ssh_env.SSHEnvironment(host="example.com", user="alice", probe_only=True)
+        custom = ssh_env.SSHEnvironment(host="example.com", user="alice", config_path=cfg_file, probe_only=True)
+        try:
+            cmd = custom._build_ssh_command()
+            idx = cmd.index("-F")
+            assert cmd[idx + 1] == cfg_file
+            assert "-F" not in plain._build_ssh_command()
+            assert custom.control_socket != plain.control_socket
+        finally:
+            plain.cleanup()
+            custom.cleanup()
+
+    def test_terminal_tool_and_backends_thread_ssh_config_path(self, monkeypatch, _mock_ssh_runtime, tmp_path):
+        from terminal_backends.backends import _build_ssh_env, _ssh_config_from_config
+        from tools import terminal_tool
+
+        cfg_file = str(tmp_path / "custom_ssh_config")
+        monkeypatch.setenv("TERMINAL_SSH_HOST", "example.com")
+        monkeypatch.setenv("TERMINAL_SSH_USER", "alice")
+        monkeypatch.setenv("TERMINAL_SSH_CONFIG_PATH", cfg_file)
+        config = terminal_tool._get_env_config()
+        assert config["ssh_config_path"] == cfg_file
+        ssh_cfg = _ssh_config_from_config(config)
+        assert ssh_cfg["config_path"] == cfg_file
+        env = _build_ssh_env(cwd="~", timeout=30, ssh_config=ssh_cfg, probe_only=True)
+        try:
+            assert env.config_path == cfg_file
+            assert "-F" in env._build_ssh_command()
+        finally:
+            env.cleanup()
+
+
 class TestSSHProbeOnly:
     def test_probe_only_skips_state_sync_and_session_setup(self, _mock_ssh_runtime):
         env = ssh_env.SSHEnvironment(host="example.com", user="alice", probe_only=True)

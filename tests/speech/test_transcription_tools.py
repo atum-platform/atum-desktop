@@ -515,7 +515,11 @@ class TestTranscribeLocalExtended:
             }
         }
 
+        # Apple Silicon/Rosetta deliberately pins CPU/int8 (speech.transcription); this case is the
+        # configured-forwarding path every other host takes.
+        from speech.transcription import local as _trans_local
         with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
+             patch.object(_trans_local, "_should_force_faster_whisper_cpu", return_value=False), \
              patch("faster_whisper.WhisperModel", mock_whisper_cls), \
              patch("speech.transcription.transcriber._local_model", None), \
              patch("speech.transcription.transcriber._local_model_name", None), \

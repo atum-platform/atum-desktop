@@ -2340,3 +2340,46 @@ class TestBoundsScaleField:
         assert _bounds_hints(elems, 1455, 791)[0] is None
         assert _bounds_hints([], 1455, 791)[0] is None
         assert _bounds_hints(elems, 0, 0)[0] is None
+
+
+class TestAtumDriverChildHome:
+    """Atum: on macOS the cua-driver child runs with the OS user's real home (it cannot bind sockets
+    under deep isolated profile homes) while the agent keeps its profile home. The driver binary
+    itself is PM-selected upstream, so only the child-environment seam is Atum's."""
+
+    def test_driver_child_gets_the_device_home_and_the_agent_keeps_its_own(self, tmp_path, monkeypatch):
+        import pwd
+        from types import SimpleNamespace
+        from tools.computer_use import cua_backend
+        from hermes_constants import get_subprocess_home
+
+        device_home = tmp_path / "device"
+        device_home.mkdir()
+        profile = tmp_path / "agent"
+        profile_home = profile / "home"
+        profile_home.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(profile_home))
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")
+        monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
+        monkeypatch.setattr(pwd, "getpwuid", lambda _: SimpleNamespace(pw_dir=str(device_home)))
+
+        with patch("tools.computer_use.cua_backend.sys.platform", "darwin"):
+            assert get_subprocess_home(dict(os.environ)) == str(profile_home)
+            assert get_subprocess_home(cua_backend.cua_driver_child_env()) == str(device_home)
+            assert os.environ["HOME"] == str(profile_home)
+        # Explicit operator selection remains authoritative, even when bad.
+        assert cua_backend.resolve_cua_driver_cmd(str(tmp_path / "absent-driver")) is None
+
+
+def test_handle_computer_use_returns_json_error_when_ensure_started_raises_runtime_error(monkeypatch):
+    from types import SimpleNamespace
+    from tools.computer_use.tool import handle_computer_use
+
+    monkeypatch.setattr("bots.desktop.lease.assert_agent_may_act", lambda: SimpleNamespace(epoch=1))
+    monkeypatch.setattr(
+        "bots.desktop.runtime.ensure_started_for_tool",
+        lambda: (_ for _ in ()).throw(RuntimeError("bot screen failed to start")),
+    )
+    out = json.loads(handle_computer_use({"action": "screenshot"}))
+    assert out == {"error": "bot screen failed to start", "action": "screenshot"}

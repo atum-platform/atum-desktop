@@ -351,8 +351,21 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
         _planned_backends, _resolve_container_task_id, get_session_cwd, record_session_cwd)
 
     raw_task_id = task_id or "default"
-    task_id = _resolve_container_task_id(raw_task_id)
+    resolved_task_id = _resolve_container_task_id(raw_task_id)
     backends = _planned_backends(raw_task_id)
+
+    # A host adapter may inject a purpose-built environment under the raw tool
+    # call id. Routed-profile scoping can qualify the normal Hermes cache key,
+    # so prefer that key when present but retain the native terminal lookup's
+    # raw-key fallback. The Atum Mac device host relies on this seam to place
+    # every file operation inside its per-command Seatbelt environment.
+    with _env_lock:
+        if resolved_task_id in _active_environments:
+            env_key = resolved_task_id
+        elif raw_task_id in _active_environments:
+            env_key = raw_task_id
+        else:
+            env_key = resolved_task_id
 
     # Fast path: cached AND built on the environment still registered for the key. The cleanup
     # thread may have killed it, and an eviction (degraded backend, sandbox image switch) drops it
@@ -363,12 +376,12 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     shell = current_machine_shell.get()
     private_shell = shell is not None and shell.env_task == raw_task_id
     with _file_ops_lock:
-        cached = None if private_shell else _file_ops_cache.get(task_id)
+        cached = None if private_shell else _file_ops_cache.get(env_key)
     if cached is not None:
         with _env_lock:
-            live = _cached_env_on_backend(task_id, backends)
+            live = _cached_env_on_backend(env_key, backends)
             if live is not None and live is cached.env:
-                _last_activity[task_id] = time.time()
+                _last_activity[env_key] = time.time()
                 return cached
             # Env was cleaned up: rescue its cwd into the session record FILL-ONLY
             # (``cached.cwd`` is the SHARED env's cwd, not this session's own).
@@ -389,27 +402,35 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
                 except Exception:
                     pass
             with _file_ops_lock:
-                _file_ops_cache.pop(task_id, None)
+                _file_ops_cache.pop(env_key, None)
 
     with _creation_locks_lock:
-        task_lock = _creation_locks.setdefault(task_id, threading.Lock())
+        task_lock = _creation_locks.setdefault(env_key, threading.Lock())
 
     with task_lock:
-        # Double-check: another thread may have created it while we waited.
+        # Double-check both native lookup keys: a host adapter may have
+        # installed its raw-keyed environment while this caller waited.
         with _env_lock:
-            terminal_env = _lookup_active_env(task_id, None, backends)
+            if resolved_task_id in _active_environments:
+                env_key = resolved_task_id
+            elif raw_task_id in _active_environments:
+                env_key = raw_task_id
+            else:
+                env_key = resolved_task_id
+            terminal_env = _lookup_active_env(env_key, None, backends)
         if terminal_env is None:
-            env_type, terminal_env = _create_terminal_env_for_file_ops(raw_task_id, task_id)
+            env_type, terminal_env = _create_terminal_env_for_file_ops(raw_task_id, resolved_task_id)
+            env_key = resolved_task_id
             with _env_lock:
-                _active_environments[task_id] = terminal_env
-                _last_activity[task_id] = time.time()
+                _active_environments[env_key] = terminal_env
+                _last_activity[env_key] = time.time()
             _start_cleanup_thread()
-            logger.info("%s environment ready for task %s", env_type, task_id[:8])
+            logger.info("%s environment ready for task %s", env_type, env_key[:8])
 
     file_ops = ShellFileOperations(terminal_env)
     if not private_shell:
         with _file_ops_lock:
-            _file_ops_cache[task_id] = file_ops
+            _file_ops_cache[env_key] = file_ops
     return file_ops
 
 

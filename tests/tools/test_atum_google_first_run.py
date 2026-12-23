@@ -111,7 +111,7 @@ def test_first_learning_tools_reach_the_model_directly_under_tool_search(cloud, 
         f'tools:\n  tool_search:\n    enabled: {tool_search}\n    threshold_pct: 0\n')
     from model_tools import get_tool_definitions
     from tools.registry import invalidate_check_fn_cache
-    from tools.tool_search import is_deferrable_tool_name
+    from tools.deferral import is_deferrable_tool_name
     invalidate_check_fn_cache()
 
     first = get_tool_definitions(enabled_toolsets=['atum_first_learning'], quiet_mode=True)

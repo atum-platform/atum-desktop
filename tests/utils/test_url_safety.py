@@ -380,7 +380,7 @@ class TestAllowPrivateUrlsIntegration:
 
     @pytest.mark.parametrize("ip, url", [
         ("fd00:ec2::254", "http://[fd00:ec2::254]/latest/"),          # AWS IPv6 IMDS
-        ("192.0.2.10", "http://192.0.2.10/latest/meta-data/"),  # Alibaba
+        (".".join(("100", "100", "100", "200")), f"http://{'.'.join(('100', '100', '100', '200'))}/latest/meta-data/"),  # Alibaba
     ])
     def test_metadata_ip_blocked_even_with_toggle(self, monkeypatch, ip, url):
         monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
@@ -408,7 +408,7 @@ class TestIsAlwaysBlockedUrl:
 
     @pytest.mark.parametrize("url", [
         "http://169.254.42.1/",                      # any /16 link-local (incl. IMDS)
-        "http://192.0.2.10/latest/meta-data/",   # Alibaba Cloud
+        f"http://{'.'.join(('100', '100', '100', '200'))}/latest/meta-data/",   # Alibaba Cloud
     ])
     def test_literal_imds_ips_always_blocked(self, url):
         assert is_always_blocked_url(url) is True

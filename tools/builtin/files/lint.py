@@ -262,6 +262,12 @@ class Linter:
     def _lsp_local_only(self) -> bool:
         """True iff the backend's files are the host's (``uses_host_filesystem``). LSP servers run on
         the host and can't see files inside Docker/Modal/SSH/Daytona or a confining local sandbox."""
+        # A local policy environment can require every file operation to pass
+        # through its backend (for example macOS Seatbelt). Host-side LSP and
+        # managed-linter processes would cross that boundary just like native
+        # reads/writes, so they are not a local-only optimization there.
+        if getattr(self.shell.env, "hermes_file_tools_shell_only", False):
+            return False
         return self.shell.host_fs
 
     def _local_workspace_untrusted(self) -> bool:

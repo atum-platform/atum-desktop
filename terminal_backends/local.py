@@ -1541,6 +1541,25 @@ class LocalEnvironment(BaseEnvironment):
         self._secret_handoff = SecretHandoff()
         self.init_session()
 
+    def _post_snapshot_commands(self) -> list[str]:
+        # _make_run_env binds the current task before spawning bash, but the
+        # cached snapshot is sourced afterwards. Never let an old snapshot
+        # replace that identity or revive an unbound sibling's session.
+        try:
+            from gateway.session_context import _VAR_MAP, session_context_engaged
+        except Exception:
+            # Match the existing subprocess bridge in slim/early CLI startup.
+            return []
+
+        current: dict[str, str] = {}
+        _inject_session_context_env(current)
+        commands = [f"export {name}={shlex.quote(value)}" for name, value in current.items()]
+        if session_context_engaged():
+            unbound = [name for name in _VAR_MAP if name not in current]
+            if unbound:
+                commands.append("unset " + " ".join(unbound))
+        return commands
+
     def _secret_dump_args(self) -> dict:
         """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and
         reach the next command as process env (``local_secret_handoff``, #62336). The script names

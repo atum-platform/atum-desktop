@@ -148,6 +148,10 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     the child has a Wayland display). Used by every spawn site (MCP, status, doctor, install) so CLI and gateway
     runtimes share one policy."""
     env = dict(os.environ if base_env is None else base_env)
+    if sys.platform == "darwin":
+        # The OS-user driver cannot bind sockets under deep isolated profile homes.
+        # The existing sanitizer applies this only to the driver child.
+        env["TERMINAL_HOME_MODE"] = "real"
     # A running Bot Desktop for this profile owns the agent's screen: DISPLAY/XAUTHORITY/DBUS point there so
     # cua-driver never acts on a seat the human is sitting at (#90374 class) and headless hosts get a display.
     from bots.desktop.runtime import desktop_env as _bot_desktop_env

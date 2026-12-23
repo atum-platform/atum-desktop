@@ -20,6 +20,11 @@ from tools.registry import tool_error
 
 # (sid, event, payload) sink, installed by the desktop gateway.
 _emit: Optional[Callable[[str, str, dict], None]] = None
+# (sid, event, payload, timeout) -> serialized response, installed by the
+# desktop gateway. Unlike the one-way emitter this keeps path-bearing or other
+# main-private authority out of renderer/model payloads: desktop tools send a
+# bounded semantic request and receive only the renderer's serialized receipt.
+_request: Optional[Callable[[str, str, dict, float], str]] = None
 
 # Events that target a specific chat session rather than a window/socket.
 # The renderer's gateway-event stream is keyed on the session id, so
@@ -33,6 +38,17 @@ def set_emitter(fn: Optional[Callable[[str, str, dict], None]]) -> None:
     """Install (or clear) the renderer-event sink. Called by the desktop gateway."""
     global _emit
     _emit = fn
+
+
+def set_requester(fn: Optional[Callable[[str, str, dict, float], str]]) -> None:
+    """Install (or clear) the blocking renderer-request bridge."""
+    global _request
+    _request = fn
+
+
+def available() -> bool:
+    """True when running under the desktop app (either bridge is wired)."""
+    return _emit is not None or _request is not None
 
 
 def user_enabled(setting: str, default: bool) -> bool:
@@ -63,6 +79,19 @@ def emit(event: str, payload: dict) -> bool:
         sid = get_session_env("HERMES_UI_SESSION_ID", "")
     _emit(sid, event, payload)
     return True
+
+
+def request(event: str, payload: dict, timeout: float = 30) -> Optional[str]:
+    """Round-trip one semantic request through the owning desktop window.
+
+    ``None`` means no requester is installed. The gateway itself represents a
+    timeout or expired renderer as an empty string, preserving that distinction
+    for callers that want a specific error message.
+    """
+    fn = _request
+    if fn is None:
+        return None
+    return fn(get_session_env("HERMES_UI_SESSION_ID", ""), event, payload, timeout)
 
 
 def emit_or_error(event: str, payload: dict, fail_prefix: str, desktop_only: str, result: dict) -> str:

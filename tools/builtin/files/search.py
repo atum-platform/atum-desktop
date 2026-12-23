@@ -737,7 +737,13 @@ class Searcher:
                 exit_code = 124
                 break
         if proc.poll() is None:
-            _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            try:
+                _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            except ProcessLookupError:
+                # A short search may exit between poll() and the PGID lookup.
+                # Preserve its drained output; a still-live process remains an error.
+                if proc.poll() is None:
+                    raise
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -793,7 +799,12 @@ class Searcher:
         if env is not None and getattr(env, "is_local", True) is False:
             return []
         cwd = self.shell.cwd
-        return _macos_protected_search_exclusions(path, cwd=cwd, home=_HOME, platform=sys.platform)
+        from tools.atum_source_policy import closed_folders_below
+        exclusions = _macos_protected_search_exclusions(path, cwd=cwd, home=_HOME, platform=sys.platform)
+        # Folders the Atum owner kept closed or removed are pruned the same way (no-op elsewhere).
+        root = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+        exclusions += [item for item in closed_folders_below(root) if item not in exclusions]
+        return exclusions
 
     def _protected_prune_paths(self, path: str) -> list[str]:
         """Absolute-ish protected paths for find's ``-path ... -prune``."""

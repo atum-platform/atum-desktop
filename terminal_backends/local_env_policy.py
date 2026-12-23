@@ -81,6 +81,8 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
     "HERMES_DASHBOARD_BASIC_AUTH_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_MEET_REALTIME_KEY",
+    # Task-local broker capability: only atum_google_tool consumes it in-process.
+    "ATUM_GOOGLE_TOOLS_TOKEN",
     # Keys read in code that no registry row declares: the Hugging Face token aliases trace upload
     # accepts beside HF_TOKEN (``agent.trace_upload._TOKEN_ENV_VARS``), the Azure Foundry Claude key
     # (``runtime_provider``) and the custom endpoint's fallback key (``auth_declared_providers``).
@@ -779,6 +781,8 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     # Local subscription-proxy caller token: grants spend access to the operator's OAuth subscription.
     "HERMES_PROXY_TOKEN",
+    # Never let a child call Atum's Google broker around the fenced tool.
+    "ATUM_GOOGLE_TOOLS_TOKEN",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",
 }) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV

@@ -132,6 +132,7 @@ class SSHEnvironment(BaseEnvironment):
 
     def __init__(self, host: str, user: str, cwd: str = "~",
                  timeout: int = 60, port: int = 22, key_path: str = "",
+                 config_path: str = "",
                  probe_only: bool = False, sync_files: bool = True, persistent: bool = True,
                  passthrough_env: bool = True):
         from terminal_backends.config import coerce_ssh_remote_cwd
@@ -143,12 +144,15 @@ class SSHEnvironment(BaseEnvironment):
         if not passthrough_env:
             self._profile_scoped_passthrough = False
         self.host, self.user, self.port, self.key_path = host, user, port, key_path
+        self.config_path = config_path
         self.control_dir, self._owns_control_dir = _open_control_dir()
         # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
         # limit (raw user@host:port + SSH's 16-byte suffix under a deep $TMPDIR exceeds it), and
         # stability across reconnects keeps ControlMaster reuse working. A probe gets its own
         # per-instance socket so its cleanup() can never close the agent's shared master.
         socket_key = f"{user}@{host}:{port}:{key_path or ''}"
+        if config_path:
+            socket_key = f"{socket_key}:{config_path}"
         if probe_only:
             socket_key = f"{socket_key}:probe:{self._session_id}"
         _socket_id = hashlib.sha256(socket_key.encode()).hexdigest()[:16]
@@ -204,8 +208,10 @@ class SSHEnvironment(BaseEnvironment):
         return f"{self.user}@{self.host}" if self.user else self.host
 
     def _target_flags(self, port_flag: str) -> list:
-        """Port/key flags shared by ssh (``-p``) and scp (``-P``)."""
-        flags = [port_flag, str(self.port)] if self.port != 22 else []
+        """Config/port/key flags shared by ssh (``-p``) and scp (``-P``)."""
+        flags = ["-F", self.config_path] if getattr(self, "config_path", "") else []
+        if self.port != 22:
+            flags.extend([port_flag, str(self.port)])
         return flags + (["-o", "IdentitiesOnly=yes", "-i", self.key_path] if self.key_path else [])
 
     def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = ()) -> list:
@@ -438,7 +444,8 @@ class SSHEnvironment(BaseEnvironment):
             if not socket.exists():
                 continue
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", "--", self._target]
+                config_flags = ["-F", self.config_path] if getattr(self, "config_path", "") else []
+                cmd = ["ssh", *config_flags, "-o", f"ControlPath={socket}", "-O", "exit", "--", self._target]
                 subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
             with contextlib.suppress(OSError):
                 socket.unlink()

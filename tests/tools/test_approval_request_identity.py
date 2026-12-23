@@ -1,7 +1,7 @@
 """An approval occurrence is not its reusable allowlist pattern."""
-import tools.approval as approval
-import tools.approval_context as approval_context
-import tools.approval_gateway_wait as approval_gateway_wait
+import approval.gate as approval
+import approval.context as approval_context
+import approval.gateway_wait as approval_gateway_wait
 
 
 def setup(monkeypatch):
@@ -50,7 +50,7 @@ def test_exact_occurrence_does_not_resolve_other_parallel_approval(monkeypatch):
 
 
 def test_gateway_forwards_occurrence_id(monkeypatch):
-    import tui_gateway.server as server
+    from tui_gateway import server
     setup(monkeypatch)
     entry = approval_gateway_wait._ApprovalEntry({"pattern_key": "same"})
     approval._gateway_queues["s"] = [entry]

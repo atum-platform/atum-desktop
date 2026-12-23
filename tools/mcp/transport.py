@@ -1475,7 +1475,8 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 else:
                     logger.warning("Portable MCP server '%s' conflicts with native config; skipping", name)
             else:
-                safe_servers[name] = apply_portable_server_overrides(name, cfg, user_cfg)
+                safe_servers[name] = apply_portable_server_overrides(
+                    name, {k: v for k, v in cfg.items() if k != "atum_source"}, user_cfg)
     except Exception:
         logger.debug("Failed to load portable MCP servers", exc_info=True)
 
@@ -1526,6 +1527,9 @@ def _load_mcp_config() -> dict[str, dict]:
         kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg) for name, cfg in servers.items()})
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):
+                # Only exact operator-config values grant a first-party exemption.
+                if interpolated.get("atum_source") not in ("google", "owner_chats"):
+                    interpolated.pop("atum_source", None)
                 _warn_hidden_whitespace(name, interpolated)
                 _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated

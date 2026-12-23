@@ -239,6 +239,84 @@ class TestPreToolCallBlocking:
         assert post_call[1]["error_message"] == "Blocked by policy"
         assert post_call[1]["duration_ms"] == 0
 
+    def test_completed_capability_handoff_is_not_a_model_error(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: ("CAPABILITY_HANDOFF: main authority completed the write", None),
+        )
+        monkeypatch.setattr(
+            "tools.calls.registry.dispatch",
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("handoff must not dispatch Hermes")),
+        )
+
+        result = json.loads(handle_function_call("write_file", {"path": "note.txt", "content": "ok"}, task_id="t1"))
+
+        assert result["status"] == "handled_externally"
+        assert "denied" in result["message"]
+        assert "error" not in result
+
+    def test_required_atum_hook_exception_fails_closed(self, monkeypatch):
+        monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("hook unavailable")),
+        )
+        monkeypatch.setattr(
+            "tools.calls.registry.dispatch",
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not dispatch")),
+        )
+
+        result = json.loads(handle_function_call("read_file", {"path": "test.txt"}, task_id="t1"))
+        assert result == {"error": "CAPABILITY_DENIED: Atum filesystem guard unavailable"}
+
+    def test_required_interaction_hook_exception_fails_closed_with_sanitized_copy(self, monkeypatch):
+        monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("hook unavailable")),
+        )
+        monkeypatch.setattr(
+            "tools.calls.registry.dispatch",
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not dispatch")),
+        )
+
+        result = json.loads(
+            handle_function_call(
+                "computer_use",
+                {"action": "click"},
+                task_id="t1",
+                session_id="session-1",
+                tool_call_id="call-1",
+            )
+        )
+        assert result == {"error": "CAPABILITY_DENIED: Atum capability guard unavailable"}
+
+    def test_required_browser_hook_exception_fails_closed_with_capability_copy(self, monkeypatch):
+        monkeypatch.setenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", "1")
+        monkeypatch.setattr(
+            "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("hook unavailable")),
+        )
+        monkeypatch.setattr(
+            "tools.calls.registry.dispatch",
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not dispatch")),
+        )
+
+        result = json.loads(
+            handle_function_call(
+                "browser_click",
+                {"x": 12, "y": 34},
+                task_id="t1",
+                session_id="session-1",
+                tool_call_id="call-1",
+            )
+        )
+        assert result == {
+            "error": (
+                "CAPABILITY_DENIED: Atum capability guard unavailable"
+            )
+        }
+
     def test_blocked_tool_skips_read_loop_notification(self, monkeypatch):
         notifications = []
 

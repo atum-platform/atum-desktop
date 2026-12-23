@@ -207,6 +207,12 @@ TOOLSETS = {
         "messaging, audio, or clarify UI",
         [t for t in _CODING_TOOLS if t != "clarify"],
     ),
+    "hermes-work": _ts(
+        "Atum Work workspace toolset — core file, terminal, web, browser, vision, "
+        "image generation, skills, todo, memory, and delegation tools without "
+        "audio, clarify UI, local cron, kanban, or computer use",
+        _core_without("text_to_speech", "clarify", "cronjob_manage", "computer_use", kanban=False),
+    ),
     "hermes-api-server": _ts(
         "OpenAI-compatible API server — full agent tools accessible via HTTP (no "
         "interactive UI tools like clarify or send_message)",
@@ -232,6 +238,18 @@ TOOLSETS = {
     "hermes-matrix": _bundle("Matrix bot toolset - decentralized encrypted messaging (full access)"),
     "hermes-sms": _bundle("SMS bot toolset - interact with Hermes via SMS (Twilio)"),
     "hermes-webhook": _ts("Webhook toolset - receive and process external webhook events", _HERMES_WEBHOOK_SAFE_TOOLS),
+    "atum_first_learning": _ts(
+        "Atum first learning: read-only sources and durable memory",
+        ["read_file", "search_files", "memory", "session_search", "skills_list", "skill_view",
+         "atum_chats", "atum_mac", "atum_google_readonly"],
+        posture=True,
+    ),
+    "atum_background_readonly": _ts(
+        "Atum background reading: read-only sources, no memory writes",
+        ["read_file", "search_files", "session_search", "skills_list", "skill_view",
+         "atum_chats", "atum_mac", "atum_google_readonly"],
+        posture=True,
+    ),
     "hermes-gateway": _ts(
         "Gateway toolset - union of all messaging platform tools",
         [],
@@ -250,6 +268,13 @@ TOOLSETS = {
 # surface advertises an adapter core no longer ships.
 RETIRED_CORE_BUNDLES = {"hermes-weixin": _bundle("Weixin toolset (retired; Weixin is the weixin plugin)"),
                         "hermes-qqbot": _bundle("QQ Bot toolset (retired; QQ Bot is the qqbot plugin)")}
+
+# Atum: the owner's source tools (check_fn-gated, so absent unless configured) and the pet
+# companion (a for-fun Atum core feature, gated by ATUM_PET_INTENTS) are always loaded
+# directly, never only behind tool_search/tool_call: an agent must know its access.
+# tools/deferral.py ``_core_tool_names`` treats them like core tools; an explicit
+# user ``tools.tool_search.defer`` list naming one of them still wins (upstream semantics).
+ATUM_DIRECT_TOOLS = frozenset({"atum_chats", "atum_mac", "atum_google_readonly", "pet"})
 
 # Toolset -> the session platforms it exists for, from the specs that carry ``platforms``.
 TOOLSET_SESSION_PLATFORMS = {name: spec["platforms"] for name, spec in TOOLSETS.items() if "platforms" in spec}

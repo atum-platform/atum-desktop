@@ -21,11 +21,13 @@ from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tools.session_search_tool import (
+    _HIDDEN_SESSION_SOURCES,
     _format_timestamp,
     _is_compacted_message,
     _resolve_to_parent,
     _session_link,
     session_search,
+    set_search_persistence_wrapper,
 )
 
 
@@ -1876,3 +1878,61 @@ class TestOwnEchoRetryEdges:
         result = json.loads(session_search(query=query, db=db, persistence=persistence, current_session_id="s_cur"))
         assert [r["session_id"] for r in result["results"]] == ["s_past"], result
         assert "hidden_same_lineage" not in result, result
+
+
+class TestHiddenSources:
+    """Atum: recall never surfaces internal or private-advisory sessions."""
+
+    def test_tool_source_hidden(self):
+        assert "tool" in _HIDDEN_SESSION_SOURCES
+
+    def test_private_advisory_sessions_are_hidden_from_discovery_and_browse(self, db, persistence):
+        seed_session(db, "ordinary", "cli")
+        seed_messages(db, "ordinary", {"role": "user", "content": "meeting conclusion"})
+        seed_session(db, "private-advisory", "atum-private-advisory")
+        seed_messages(
+            db,
+            "private-advisory",
+            {"role": "user", "content": "meeting conclusion secret"},
+            {"role": "assistant", "content": "secret advisory answer"},
+        )
+
+        assert "atum-private-advisory" in _HIDDEN_SESSION_SOURCES
+        discovery = json.loads(session_search(query="meeting conclusion", db=db, persistence=persistence))
+        assert [row["session_id"] for row in discovery["results"]] == ["ordinary"]
+        browse = json.loads(session_search(db=db, persistence=persistence))
+        assert "private-advisory" not in [row["session_id"] for row in browse["results"]]
+
+
+def test_schema_carries_the_atum_source_first_limit():
+    """Atum contract: history is never primary proof of what a direct source contains now."""
+    from tools.registry import registry
+    from tools.session_search_tool import SESSION_SEARCH_SCHEMA
+
+    description = SESSION_SEARCH_SCHEMA["description"]
+    assert "SOURCE-FIRST LIMIT" in description
+    assert "inspect that original source before" in description
+    # The advisory source's model-facing contract (atum-main) sits before the limit.
+    assert "ATUM ADVISORY HISTORY" in description
+    assert "unavailable/denied does not mean no discussion happened" in description
+    assert description.index("ATUM ADVISORY HISTORY") < description.index("SOURCE-FIRST LIMIT")
+    assert registry.get_schema("session_search")["description"] == description
+
+
+def test_search_persistence_wrapper_hook_wraps_handle(db, persistence):
+    """Neutral read-view hook lets callers wrap the persistence handle before dispatch."""
+    seen = []
+    seed_session(db, "s_wrap", "cli")
+    seed_messages(db, "s_wrap", {"role": "user", "content": "wrapped search needle"})
+
+    def wrapper(handle):
+        seen.append(handle)
+        return handle
+
+    set_search_persistence_wrapper(wrapper)
+    try:
+        result = json.loads(session_search(query="wrapped search needle", db=db, persistence=persistence))
+    finally:
+        set_search_persistence_wrapper(None)
+    assert seen == [persistence]
+    assert [row["session_id"] for row in result["results"]] == ["s_wrap"]
