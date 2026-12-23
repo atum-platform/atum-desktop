@@ -81,6 +81,7 @@ export interface CompanyBaseMacLocalEnvironment {
 export interface CompanyBaseMacLocalProvider {
   deviceIdentity(): CompanyBaseMacLocalDeviceIdentity | null
   deviceSigner(): DeviceSigner | null
+  /** Read-only lookup of the attached company runtime. Status and clear must never provision or sign. */
   resolveEnvironment(companyId: string, signal: AbortSignal): Promise<CompanyBaseMacLocalEnvironment | null>
   ownerMacDisplayName?(deviceServiceId: string): Promise<string | null>
 }
@@ -494,11 +495,27 @@ async function mapCompanyBaseMacErrorResponse(response: Response): Promise<Compa
 async function buildStatusView(
   actorRole: CompanyBaseMacActorRole,
   status: CompanyBaseMacStatus,
-  localProvider: CompanyBaseMacLocalProvider | undefined
+  { localProvider, signal, allowedEndpointSuffixes }: CompanyBaseMacRequestOptions,
+  signedEnvironment?: CompanyBaseMacLocalEnvironment
 ): Promise<CompanyBaseMacStatusView> {
   const localDevice = localProvider?.deviceIdentity() ?? null
   const localDeviceServiceId = localDevice?.deviceServiceId ?? null
-  const localMacReady = Boolean(localDevice && localProvider?.deviceSigner())
+  let localMacReady = false
+
+  // A missing Work runtime disables set/switch only. Keep a successful read or clear intact.
+  try {
+    if (localDevice && localProvider?.deviceSigner()) {
+      const environment = signedEnvironment ?? await localProvider.resolveEnvironment(status.companyId, signal)
+
+      localMacReady = Boolean(
+        !signal.aborted && environment && isValidCompanyBaseMacUuid(environment.environmentId) &&
+        isAllowedCompanyBaseMacEndpoint(environment.endpoint, allowedEndpointSuffixes)
+      )
+    }
+  } catch {
+    localMacReady = false
+  }
+
   const isThisMac =
     status.state === 'active' &&
     status.deviceServiceId !== null &&
@@ -599,7 +616,7 @@ export async function getCompanyBaseMacStatus(
       return { ok: false, error: 'unavailable' }
     }
 
-    const view = await buildStatusView(decoded.actorRole, decoded.status, options.localProvider)
+    const view = await buildStatusView(decoded.actorRole, decoded.status, options)
 
     return { ok: true, view }
   } catch {
@@ -717,7 +734,7 @@ export async function setCompanyBaseMac(
     const actorRole: CompanyBaseMacActorRole =
       options.knownActorRole === 'admin' ? 'admin' : 'owner'
 
-    const view = await buildStatusView(actorRole, decoded.status, options.localProvider)
+    const view = await buildStatusView(actorRole, decoded.status, options, environment)
 
     return {
       ok: true,
@@ -804,7 +821,7 @@ export async function clearCompanyBaseMac(
     const actorRole: CompanyBaseMacActorRole =
       options.knownActorRole === 'admin' ? 'admin' : 'owner'
 
-    const view = await buildStatusView(actorRole, decoded.status, options.localProvider)
+    const view = await buildStatusView(actorRole, decoded.status, options)
 
     return {
       ok: true,

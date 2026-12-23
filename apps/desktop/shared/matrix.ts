@@ -79,9 +79,8 @@ import type { MatrixCompanyStoreBridge } from './matrix-company-store'
 import type { MatrixContactsBridge } from './matrix-contacts'
 import type { MatrixContinuityTarget } from './matrix-continuity'
 import type { MatrixDecryptionReason } from './matrix-decryption-reason'
-import type { MatrixUiDisplayPortBridge } from './matrix-display-port'
-import type { MatrixUiSecuritySheetBridge } from './matrix-security-sheet'
 import type { MatrixDeviceIsolation } from './matrix-device-isolation'
+import type { MatrixUiDisplayPortBridge } from './matrix-display-port'
 import type { MatrixDisplayPreferenceChange, MatrixDisplayPreferences } from './matrix-display-preferences'
 import type { MatrixDraftsSnapshot } from './matrix-drafts'
 import type { MatrixDriveBridge } from './matrix-drive'
@@ -108,11 +107,8 @@ import type {
   MatrixCloudModelChoiceView,
   MatrixConnectedModel,
   MatrixEffort,
-  MatrixModelCatalog,
   MatrixModelDestinationsView,
-  MatrixModelId,
-  MatrixModelRouteSelection,
-  MatrixModelRouteTarget
+  MatrixModelId
 } from './matrix-models'
 import type { MatrixNativeAppsBridge } from './matrix-native-apps'
 import type { MatrixNativeMacBridge } from './matrix-native-mac'
@@ -140,6 +136,7 @@ import type { MatrixRoomPredecessor, MatrixRoomSuccessor } from './matrix-room-u
 import type { MatrixRosterSearchCommand } from './matrix-roster-search'
 import type { MatrixSavedMessagesSnapshot } from './matrix-saved-messages'
 import type { MatrixNativeSecurityCommand, MatrixSecurity, MatrixSecurityCommand } from './matrix-security'
+import type { MatrixUiSecuritySheetBridge } from './matrix-security-sheet'
 import type { MatrixShelfModelId, MatrixShelfModelView } from './matrix-shelf-models'
 import type { MatrixSnapshotUpdate } from './matrix-snapshot-lanes'
 import type { MatrixStoreBridge, MatrixStoreSnapshot } from './matrix-store'

@@ -303,7 +303,7 @@ describe('company-base-mac/1 HTTP controller (GET, POST, DELETE, refusal mapping
         status,
         isThisMac: true,
         localDeviceServiceId: DEVICE_ID,
-        localMacReady: true,
+        localMacReady: false,
         activeDeviceDisplayName: 'Minh’s MacBook Pro'
       }
     })
@@ -338,10 +338,41 @@ describe('company-base-mac/1 HTTP controller (GET, POST, DELETE, refusal mapping
         status: otherStatus,
         isThisMac: false,
         localDeviceServiceId: DEVICE_ID,
-        localMacReady: true,
+        localMacReady: false,
         activeDeviceDisplayName: null
       }
     })
+  })
+
+  it('requires the requested company runtime for readiness without signing on GET or DELETE', async () => {
+    const { signer } = makeSoftwareP256Signer()
+    const { environment } = makeEd25519Environment()
+    const countersign = vi.spyOn(environment, 'countersign')
+    const signIdentity = vi.spyOn(signer, 'signIdentity')
+    const resolveEnvironment = vi.fn<CompanyBaseMacLocalProvider['resolveEnvironment']>()
+      .mockResolvedValueOnce(environment)
+      .mockRejectedValueOnce(new Error('runtime offline'))
+      .mockRejectedValueOnce(new Error('runtime offline'))
+    const localProvider: CompanyBaseMacLocalProvider = {
+      deviceIdentity: () => ({ deviceServiceId: DEVICE_ID, enrollmentEpoch: 2, enrollmentId: 'enr_1' }),
+      deviceSigner: () => signer,
+      resolveEnvironment
+    }
+    const signal = AbortSignal.timeout(5_000)
+    const fetcher = vi.fn<typeof fetch>(async (_, init) => init?.method === 'DELETE'
+      ? jsonResponse({ ok: true, alreadyCleared: false, status: makeClearedStatus() }, 200)
+      : jsonResponse({ ok: true, actorRole: 'admin', status: makeActiveStatus({ deviceServiceId: OTHER_DEVICE_ID }) }, 200))
+    const options = { signal, localProvider, fetcher }
+
+    await expect(getCompanyBaseMacStatus(RESOURCE, GRANT, COMPANY_ID, options))
+      .resolves.toMatchObject({ ok: true, view: { localMacReady: true, isThisMac: false } })
+    expect(resolveEnvironment).toHaveBeenCalledWith(COMPANY_ID, signal)
+    await expect(getCompanyBaseMacStatus(RESOURCE, GRANT, COMPANY_ID, options))
+      .resolves.toMatchObject({ ok: true, view: { localMacReady: false, canManage: true } })
+    await expect(clearCompanyBaseMac(RESOURCE, GRANT, { companyId: COMPANY_ID, expectedEpoch: 1 }, options))
+      .resolves.toMatchObject({ ok: true, view: { localMacReady: false, status: { state: 'cleared' } } })
+    expect(signIdentity).not.toHaveBeenCalled()
+    expect(countersign).not.toHaveBeenCalled()
   })
 
   it('GET fails closed on leaked credentialRef, extra keys, or mismatched companyId', async () => {

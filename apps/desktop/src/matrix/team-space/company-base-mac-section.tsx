@@ -10,6 +10,7 @@ import type { MatrixIdentity } from '../../../shared/matrix'
 import type {
   CompanyBaseMacErrorCode,
   CompanyBaseMacStatusView,
+  CompanyBaseMacFailure as Failure,
   MatrixCompanyBaseMacBridge
 } from '../../../shared/matrix-company-base-mac'
 import { matrixDeviceLastSeen } from '../device-last-seen'
@@ -32,12 +33,13 @@ export interface CompanyBaseMacSectionProps {
 
 type BusyAction = 'clear' | 'refresh' | 'set'
 type Tone = 'attention' | 'off' | 'ready'
-type Failure = { readonly ok: false; readonly error: CompanyBaseMacErrorCode }
 /** What the dialog described is what gets sent: the epoch and Mac are pinned when it opens. */
 type Confirming = { kind: 'clear' | 'set'; epoch: number; deviceLabel: string }
 
 /** The server has not opened this to the company: draw nothing at all. */
-const NOT_OFFERED: ReadonlySet<CompanyBaseMacErrorCode> = new Set(['capability_off', 'rollout_held'])
+function notOffered({ error, status }: Failure): boolean {
+  return status === 404 || status === 426 || error === 'capability_off' || error === 'rollout_held' || error === 'contract_unsupported'
+}
 /** A read that failed on the way says nothing new, so the last answer stays beside the error. */
 const TRANSIENT: ReadonlySet<CompanyBaseMacErrorCode> = new Set(['rate_limited', 'unavailable'])
 
@@ -132,7 +134,7 @@ function CompanyBaseMacPane({ bridge, companyId, companyName, identity }: {
 
     if (!TRANSIENT.has(result.error)) {setView(undefined)}
 
-    if (!cause && NOT_OFFERED.has(result.error)) {setHidden(true)}
+    if (notOffered(result)) {setHidden(true)}
 
     setError(cause ?? result.error)
   }, [])
@@ -180,13 +182,15 @@ function CompanyBaseMacPane({ bridge, companyId, companyName, identity }: {
 
     if (result.ok) {
       setView(result.view)
+    } else if (notOffered(result)) {
+      setView(undefined)
+      setHidden(true)
     } else if (REREAD.has(result.error)) {
       const latest = await read()
 
       if (running.current !== ticket) {return}
       settleRead(latest, result.error)
     } else {
-      if (NOT_OFFERED.has(result.error)) {setView(undefined)}
       setError(result.error)
     }
 

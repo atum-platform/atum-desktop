@@ -186,14 +186,29 @@ describe('Company Base Mac — reading the state', () => {
     expect(bridge.set).not.toHaveBeenCalled()
   })
 
-  it.each(['capability_off', 'rollout_held'] as const)('draws nothing for a company with %s', async code => {
-    const bridge = fakeBridge(refused(code))
+  it.each([
+    refused('capability_off'), refused('rollout_held'), refused('contract_unsupported'),
+    { ...refused('grant_not_found'), status: 404 }
+  ])('draws nothing for a company with $error', async refusal => {
+    const bridge = fakeBridge(refusal)
     const { container } = render(tree(bridge))
     expect(container.innerHTML).toBe('')
     await waitFor(() => expect(bridge.get).toHaveBeenCalled())
     await settle()
 
     expect(container.innerHTML).toBe('')
+  })
+
+  it('hides the setting when rollout is held during a conflict refresh', async () => {
+    const bridge = fakeBridge(ok(makeView()))
+    bridge.set.mockResolvedValueOnce(refused('epoch_conflict'))
+    render(tree(bridge))
+    const use = await screen.findByRole('button', { name: en.actionEnable })
+    bridge.get.mockResolvedValueOnce(refused('rollout_held'))
+    fireEvent.click(use)
+    await waitFor(() => expect(section()).toBeNull())
+    expect(bridge.set).toHaveBeenCalledTimes(1)
+    expect(bridge.get).toHaveBeenCalledTimes(2)
   })
 
   it('draws nothing and asks nothing without a signed-in identity', () => {
@@ -364,6 +379,13 @@ describe('Company Base Mac — changing it', () => {
       bridge.set.mockResolvedValueOnce(refused(code))
       render(tree(bridge))
       fireEvent.click(await screen.findByRole('button', { name: en.actionEnable }))
+
+      if (code === 'capability_off' || code === 'rollout_held' || code === 'contract_unsupported') {
+        await waitFor(() => expect(section()).toBeNull())
+        expect(bridge.set).toHaveBeenCalledTimes(1)
+
+        return
+      }
 
       expect((await screen.findByRole('alert')).textContent).toBe(en.errorMessage(code))
       // Nothing is left spinning, and there is always a way on.
