@@ -112,6 +112,9 @@ class Row:
     # The declared transport is mandated by the provider's OWN host (e.g. a Responses-native
     # endpoint); at a foreign base URL the product speaks plain chat completions instead.
     host_mandated: bool = False
+    # Bundled plugin directory under ``plugins/model-providers/`` that registered this profile
+    # (multi-profile plugins such as ``google/`` register multiple profiles from one dir).
+    plugin_dir: str | None = None
 
     @property
     def dialect(self) -> str | None:
@@ -156,15 +159,43 @@ class Row:
 _CATALOG: list[Row] | None = None
 
 _DISCOVER = """
-import json, providers
+import inspect, json, providers
+from pathlib import Path
+from hermes_agent.compat.paths import current_path
 from hermes_cli.providers import host_mandated_api_mode
+
+root = (Path.cwd() / current_path("plugins") / "model-providers").resolve()
+plugin_dir_of = {}
+orig_register = providers.register_provider
+
+def _observe_register(profile):
+    frame = inspect.currentframe()
+    try:
+        frame = frame.f_back if frame is not None else None
+        while frame is not None:
+            filename = frame.f_globals.get("__file__")
+            if filename:
+                try:
+                    rel = Path(filename).resolve().relative_to(root)
+                except ValueError:
+                    rel = None
+                if rel is not None and rel.parts:
+                    plugin_dir_of[profile.name] = rel.parts[0]
+                    break
+            frame = frame.f_back
+    finally:
+        del frame
+    return orig_register(profile)
+
+providers.register_provider = _observe_register
 out = []
 for p in providers.list_providers():
     key = next((e for e in p.env_vars if not e.endswith("_BASE_URL")), None)
     out.append(dict(name=p.name, api_mode=p.api_mode, auth_type=p.auth_type, key_env=key,
                     base_url=p.base_url, aliases=list(p.aliases),
                     supports_model_listing=bool(p.supports_model_listing),
-                    host_mandated=host_mandated_api_mode(p.base_url) is not None))
+                    host_mandated=host_mandated_api_mode(p.base_url) is not None,
+                    plugin_dir=plugin_dir_of.get(p.name)))
 print("CATALOG=" + json.dumps(out))
 """
 
@@ -202,10 +233,6 @@ def hermetic_env(home: Path, extra: dict[str, str]) -> dict[str, str]:
         "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb",
         # The child's HOME is tmp_path; this is the state-db guard's documented child escape hatch.
         "HERMES_STATE_DB_GUARD_BYPASS": "1",
-        # The catalog is a transport test against an already-prepared PM test
-        # environment. The scrubbed child must not turn each row into a real
-        # source-completion/lazy-install launch before its gateway can start.
-        "HERMES_DISABLE_LAZY_INSTALLS": "1",
     })
     env.update(extra)
     return env
@@ -218,11 +245,9 @@ def write_home(root: Path, model: dict[str, Any], extra_cfg: dict[str, Any] | No
            # auto_recovery_cycles: 0 — the documented post-exhaustion ladder (15/30/60/60/60 s) would
            # otherwise park a transport-failed turn for minutes; one bounded attempt is the contract here.
            "agent": {"api_max_retries": 1, "auto_recovery_cycles": 0}, "updates": {"check": False},
-           # A row owns a finite gateway-backed CLI turn. Use the product's
-           # existing idle-exit config to retire that owner after the client
-           # disconnects instead of accumulating the 600-second production
-           # default across the whole catalog matrix.
-           "gateway": {"unmanaged_idle_exit_seconds": 1},
+           # The gateway's periodic model-catalog refresh fetches catalog, OpenRouter and Nous hosts
+           # on its own clock; a slow turn overlapping it reads as foreign-provider egress.
+           "model_catalog": {"enabled": False},
            **(extra_cfg or {})}
     (home / ".hermes" / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
     select_test_dependencies(home / ".hermes", REPO_ROOT)
@@ -371,17 +396,11 @@ def shard_params(shard: int) -> list:
 
 
 def drive_shard(shard: int, tmp_path_factory: pytest.TempPathFactory) -> dict[str, TurnResult]:
-    """Every runnable row of the shard driven concurrently (own home, fake and process each).
-
-    A row now cold-starts a canonical gateway owner in addition to its CLI and
-    fake provider. Two per-file workers may run catalog shards together, so a
-    bound of two keeps the hosted lane at four gateway process trees instead
-    of the old direct-CLI harness's sixteen.
-    """
+    """Every runnable row of the shard driven concurrently (own home, fake and process each)."""
     catalog = discover_catalog()
     runnable = [r for r in shard_rows(shard) if r.skip_reason() is None and r.dialect]
     roots = {r.name: Path(tmp_path_factory.mktemp(f"cat-{r.name}")) for r in runnable}
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="catalog") as pool:
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix="catalog") as pool:
         futs = {r.name: pool.submit(drive_turn, r, roots[r.name], catalog) for r in runnable}
         return {name: f.result() for name, f in futs.items()}
 

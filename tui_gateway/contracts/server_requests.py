@@ -7,9 +7,9 @@ the transport and declared on the shared base) and the ``result`` the client ans
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from tools.tour_presets import TourPreset
 
@@ -45,6 +45,9 @@ class ClarifyRequestParams(ServerRequestParams):
 
     questions: list[ClarifyQuestion]
     answers: dict[str, str | None] | None = None
+    # A plugin command's ``ctx.ask_choice``: the ``ask_owner`` its ``slash.exec`` carried, so the viewer
+    # that ran it answers it on the command's waiter, not in the turn's clarify (absent: the turn's own).
+    owner: str | None = None
 
 
 class ClarifyResult(Result):
@@ -170,8 +173,30 @@ class ApprovalChoice(WireEnum):
     deny = "deny"
 
 
+class ApprovalKind(WireEnum):
+    command = "command"
+    access = "access"
+    network = "network"
+
+
+class ApprovalAccessLevel(WireEnum):
+    read = "read"
+    read_write = "read_write"
+
+
 class ApprovalRequestParams(ServerRequestParams):
-    """``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side."""
+    """``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side.
+
+    ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with
+    ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``
+    (``host``, and an optional display ``label``). ``risk`` is one short line shown under the
+    folder or site. On those two kinds ``once`` allows until the sandbox is switched off and
+    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.
+
+    An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are
+    refused: the desktop answers with an error and shows no card. A card that outlives its turn
+    stays on screen only while its sender lists it in ``approval.pending``: the desktop removes
+    a card that list does not name."""
 
     request_id: str
     command: str = ""
@@ -182,18 +207,35 @@ class ApprovalRequestParams(ServerRequestParams):
     smart_denied: bool | None = None
     tool_name: str | None = None
     session_id_hint: str | None = Field(default=None, alias="gateway_session_id")
+    kind: ApprovalKind | None = None
+    path: str | None = None
+    access: ApprovalAccessLevel | None = None
+    host: str | None = None
+    label: str | None = None
+    risk: str | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
-    # of keys is owned by tools/approval.py, so it stays open here.
+    # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}
+
+    @model_validator(mode="after")
+    def _names_its_folder_or_site(self) -> ApprovalRequestParams:
+        if self.kind == ApprovalKind.access and not (self.path or "").strip():
+            raise ValueError("an access request needs a path")
+        if self.kind == ApprovalKind.network and not (self.host or "").strip():
+            raise ValueError("a network request needs a host")
+        return self
 
 
 class ApprovalResult(Result):
+    """``reason``: why the user denied an ``access`` or ``network`` card; command approvals ignore it."""
+
     choice: ApprovalChoice
     all: bool | None = None
+    reason: str | None = None
 
 
 server_request("approval", params=ApprovalRequestParams, result=ApprovalResult,
-               doc="A dangerous command awaits the user's decision.")
+               doc="A dangerous command, or a sandbox's folder or site request, awaits the user's decision.")
 
 
 # ── one-string prompts ────────────────────────────────────────────────────────────────────────
@@ -266,6 +308,14 @@ server_request("window.read", params=EmptyRequestParams, result=ValueResult,
                doc="Enumerate the native window below the app (JSON text answer).")
 
 
+class PreviewVaultOperation(Params):
+    """Internal vault transport, never arguments exposed to the model."""
+
+    operation: Literal["open", "evaluate", "close"]
+    target: str | None = None
+    expression: str | None = None
+
+
 class PreviewActRequestParams(ServerRequestParams):
     """``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."""
 
@@ -280,6 +330,7 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    vault: PreviewVaultOperation | None = None
 
 
 server_request("preview.act", params=PreviewActRequestParams, result=ValueResult,
@@ -358,185 +409,111 @@ server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResu
                doc="Show an accent or layout picker card in the chat and wait for the pick.")
 
 
-# ── Atum host adapters ───────────────────────────────────────────────────────
-# Runtime authority stamps ``turn_id`` (and expiry where applicable). Model
-# tool arguments can select only the closed operation fields below.
+class PluginRequestParams(ServerRequestParams):
+    """``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own
+    desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask
+    its own half); ``payload`` is the plugin's own JSON."""
+
+    plugin: str
+    name: str
+    payload: JsonValue = None
 
 
-class AtumTurnRequestParams(ServerRequestParams):
-    turn_id: str
+class PluginRequestResult(Result):
+    """``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,
+    or the handler threw)."""
+
+    ok: bool
+    value: JsonValue = None
+    error: str | None = None
 
 
-class AtumAppsListRequestParams(AtumTurnRequestParams):
-    pass
+server_request("plugin.request", params=PluginRequestParams, result=PluginRequestResult,
+               doc="A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest).")
 
 
-class AtumAppsOpenRequestParams(AtumTurnRequestParams):
-    app_id: str
+# ── the user's computer (device bridge) ───────────────────────────────────────────────────────
+# Sent ONLY to the connection that declared ``client.capabilities {device}``. Electron's main process
+# is the authority: it checks the setting and the grant on every exec. Errors: 4403 refused (setting
+# Off, missing/expired grant), 4404 another device (this window declines), 4500 could not run.
 
 
-server_request("atum.apps.list", params=AtumAppsListRequestParams, result=ValueResult,
-               doc="Read the account-authorized Atum app catalog (JSON text answer).")
-server_request("atum.apps.open", params=AtumAppsOpenRequestParams, result=ValueResult,
-               doc="Open one account-authorized Atum app (JSON text answer).")
+class DeviceRequestParams(ServerRequestParams):
+    #: The ``UserDeviceDescriptor.device_id`` the backend means; any other install declines (4404).
+    device_id: str
+    #: The profile whose session this is (the agent the app judges the setting for). Absent from a
+    #: backend that cannot attribute it: the app then applies that machine's strictest setting.
+    profile: Annotated[str, Field(min_length=1, max_length=200)] | None = None
 
 
-class AtumStoreRequestParams(AtumTurnRequestParams):
-    operation: str
-    query: str = ""
-    limit: int = 10
-    kind: str | None = None
-    itemId: str | None = None
+class DeviceAuthorizeRequestParams(DeviceRequestParams):
+    """Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a
+    ``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny)."""
+
+    #: The model tool ("terminal", "write_file", "computer_use").
+    tool: Annotated[str, Field(max_length=64)]
+    #: One line naming the action ("Run a command", "Edit C:\\Users\\tek\\notes.txt").
+    summary: Annotated[str, Field(max_length=500)]
+    #: The full command / path / input the card shows in a scroll box, never truncated.
+    detail: Annotated[str, Field(max_length=1_000_000)] | None = None
+    tool_call_id: Annotated[str, Field(max_length=200)] | None = None
 
 
-server_request("atum.store", params=AtumStoreRequestParams, result=ValueResult,
-               doc="Read-only Store discovery and item inspection (JSON text answer).")
+class DeviceAuthorizeResult(Result):
+    """``grant`` to carry on each ``device.exec`` of this tool call, or ``denied``. A ``session`` grant
+    covers later calls in the same chat until it expires, the app restarts or the setting changes."""
+
+    grant: Annotated[str, Field(max_length=200)] | None = None
+    scope: Literal["once", "session"] | None = None
+    expires_in_s: int | None = None
+    denied: bool | None = None
+    reason: Annotated[str, Field(max_length=500)] | None = None
 
 
-class AtumAgentsRequestParams(AtumTurnRequestParams):
-    operation: str
-    target: str | None = None
-    expectedDefinitionRevision: int | None = None
-    expectedIdentityRevision: int | None = None
-    displayName: str | None = None
-    soul: str | None = None
-    avatar: dict[str, str] | None = None
+class DeviceExecRequestParams(DeviceRequestParams):
+    """Run one shell script on the user's computer with the device's POSIX shell (``bash -c``; ``-l``
+    when ``login``), stdin from ``stdin``, combined stdout+stderr captured."""
+
+    exec_id: Annotated[str, Field(min_length=1, max_length=64)]
+    grant: Annotated[str, Field(max_length=200)]
+    command: str
+    login: bool = False
+    timeout_s: Annotated[int, Field(ge=1, le=86_400)] = 180
+    stdin: str | None = None
+    cwd: Annotated[str, Field(max_length=4096)] | None = None
 
 
-server_request("atum.agents", params=AtumAgentsRequestParams, result=ValueResult,
-               doc="Identity-bound Atum agent profile management (JSON text answer).")
+class DeviceExecResult(Result):
+    #: Combined stdout+stderr (UTF-8, lossy); the TAIL is kept past the app's cap and ``truncated`` set.
+    output: str
+    exit_code: int
+    truncated: bool = False
 
 
-class AtumAgentTasksRequestParams(AtumTurnRequestParams):
-    operation: str
-    target: str | None = None
-    taskId: str | None = None
-    prompt: str | None = None
-    text: str | None = None
-    timeoutMinutes: int | None = None
+class DeviceCancelRequestParams(DeviceRequestParams):
+    exec_id: Annotated[str, Field(min_length=1, max_length=64)]
 
 
-server_request("atum.agent_tasks", params=AtumAgentTasksRequestParams, result=ValueResult,
-               doc="Persistent agent task hand-offs and control (JSON text answer).")
+class DeviceCancelResult(Result):
+    cancelled: bool
 
 
-class AtumRoutinesRequestParams(AtumTurnRequestParams):
-    profile: str
-    operation: str
-    routineId: str | None = None
-    expectedRevision: int | None = None
-    title: str | None = None
-    instruction: str | None = None
-    schedule: dict[str, JsonValue] | None = None
-    timezone: str | None = None
-    enabled: bool | None = None
-    notifications: bool | None = None
+class DeviceReleaseRequestParams(DeviceRequestParams):
+    grant: Annotated[str, Field(max_length=200)]
 
 
-server_request("atum.routines", params=AtumRoutinesRequestParams, result=ValueResult,
-               doc="The managed account's routine projection (JSON text answer).")
+class DeviceReleaseResult(Result):
+    released: bool = True
 
 
-class AtumChatsRequestParams(AtumTurnRequestParams):
-    op: str
-    unreadOnly: bool | None = None
-    sinceMs: int | None = None
-    limit: int | None = None
-    id: str | None = None
-    before: str | None = None
-    query: str | None = None
-
-
-server_request("atum.chats", params=AtumChatsRequestParams, result=ValueResult,
-               doc="Bounded read-only Atum chat access (JSON text answer).")
-
-
-class AtumMacRequestParams(AtumTurnRequestParams):
-    op: str
-    days: int | None = None
-    limit: int | None = None
-    id: str | None = None
-    browser: str | None = None
-    mode: str | None = None
-    precision: str | None = None
-
-
-server_request("atum.mac", params=AtumMacRequestParams, result=ValueResult,
-               doc="Read one consented source on the owner's live Mac (JSON text answer).")
-
-
-class AtumWorkspaceFetchRequestParams(AtumTurnRequestParams):
-    path: str
-    destination: str | None = None
-
-
-server_request("atum.workspace.fetch", params=AtumWorkspaceFetchRequestParams, result=ValueResult,
-               doc="Fetch one validated workspace-relative file through the owning host.")
-
-
-class AtumAdvisorySearchRequestParams(AtumTurnRequestParams):
-    query: str = ""
-    reference: str | None = None
-    limit: int = 3
-
-
-server_request("atum.advisory.search", params=AtumAdvisorySearchRequestParams, result=ValueResult,
-               doc="One bounded read of the active advisor's admitted discussion history.")
-
-
-class AtumAwarenessRetrieveRequestParams(AtumTurnRequestParams):
-    request: dict[str, JsonValue]
-
-
-server_request("atum.awareness.retrieve", params=AtumAwarenessRetrieveRequestParams, result=ValueResult,
-               doc="Retrieve one authority-bound, cited awareness result for the active run.")
-
-
-class AtumDeviceRequestParams(AtumTurnRequestParams):
-    tool: str
-    device: str | None = None
-    args: dict[str, JsonValue] = Field(default_factory=dict)
-    tool_call_id: str = ""
-    needs: list[str] | None = None
-    expires_at: int
-
-
-server_request("atum.device", params=AtumDeviceRequestParams, result=ValueResult,
-               doc="Route one admitted tool call to the controller's device host.")
-
-
-class WordDocumentRequestParams(AtumTurnRequestParams):
-    action: str
-    revision: str = ""
-    find: str = ""
-    replacement: str = ""
-    expires_at: float
-
-
-server_request("word.document", params=WordDocumentRequestParams, result=ValueResult,
-               doc="Read or replace text in the live turn's paired Word document.")
-
-
-class CronDeliveryRequestParams(ServerRequestParams):
-    platform: str
-    room_id: str
-    text: str
-    job_id: str
-    execution_id: str
-
-
-server_request("cron.delivery.request", params=CronDeliveryRequestParams, result=ValueResult,
-               doc="Ask the connected host app to post one cron occurrence.")
-
-
-class HeartbeatHostRequestParams(ServerRequestParams):
-    job_id: str
-
-
-server_request("heartbeat.gate.request", params=HeartbeatHostRequestParams, result=ValueResult,
-               doc="Ask the connected owner app whether one local check-in occurrence is due.")
-server_request("heartbeat.off.request", params=HeartbeatHostRequestParams, result=ValueResult,
-               doc="Ask the connected owner app to turn check-ins off for the account.")
+server_request("device.authorize", params=DeviceAuthorizeRequestParams, result=DeviceAuthorizeResult,
+               doc="Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer.")
+server_request("device.exec", params=DeviceExecRequestParams, result=DeviceExecResult,
+               doc="Run one shell script on the user's computer under a grant device.authorize minted.")
+server_request("device.cancel", params=DeviceCancelRequestParams, result=DeviceCancelResult,
+               doc="Kill a running device.exec (its whole process tree).")
+server_request("device.release", params=DeviceReleaseRequestParams, result=DeviceReleaseResult,
+               doc="Drop a once-grant when its tool call ends.")
 
 
 # ── withdrawal ────────────────────────────────────────────────────────────────────────────────
@@ -553,7 +530,7 @@ class RequestCancelReason(WireEnum):
 class RequestCancelPayload(Payload):
     id: str
     method: str
-    reason: str  # a RequestCancelReason value; callers in tools/approval may pass their own wording
+    reason: str  # a RequestCancelReason value; callers in approval/gate may pass their own wording
 
 
 event("request.cancel", RequestCancelPayload,

@@ -76,15 +76,6 @@ def base_config(f: Fleet) -> tuple[dict[str, Any], dict[str, str]]:
                           "key_env": "C11_ALIAS_KEY"},
         },
         "agent": {"api_max_retries": 1},
-        # The gateway refreshes public /model catalogs after its first 30s.
-        # Catalog GETs carry neither prompts nor keys, but the CONNECT trap
-        # intentionally rejects ALL inference-host traffic. Isolate maintenance
-        # through its existing config, keeping the routing detector strict.
-        "model_catalog": {"enabled": False},
-        # Every finite CLI leg starts a detached gateway owner. Retire it as
-        # soon as the client disconnects so the parallel truth table cannot
-        # leave one production-default ten-minute daemon per case behind.
-        "gateway": {"unmanaged_idle_exit_seconds": 1},
     }
     env = {
         "C11_MAIN_KEY": f.key("main"),
@@ -256,8 +247,10 @@ CASES: list[Case] = [
          profiles=_profile_work),
     Case("aux_bare_custom_never_reaches_env_openai_base_url",
          [Leg(Q, ("named",), {"named": 1}, "named")], _aux_bare_custom),
-    Case("aux_title_endpoint_separate_from_main",
-         [Leg(Q, ("main", "aux"), {"main": 1, "aux": 1}, "main")], _aux_title_endpoint),
+    # A one-shot sends no title call (#151820), so a pinned title endpoint must see nothing; the
+    # interactive twin is test_tui_gateway_title_call_uses_its_pinned_endpoint.
+    Case("oneshot_sends_no_title_call_to_aux_endpoint",
+         [Leg(Q, ("main",), {"main": 1}, "main")], _aux_title_endpoint),
     Case("delegation_endpoint_child_routed",
          [Leg(Q, ("main", "deleg"), {"main": 2, "deleg": 1}, "main")], _delegation_endpoint),
     Case("delegation_named_provider_child_routed",
@@ -416,22 +409,27 @@ def test_tui_gateway_model_switch_routing(tmp_path: Path, request: pytest.Fixtur
         trap.stop()
 
 
-def test_routing_home_disables_catalog_maintenance(tmp_path, monkeypatch):
-    """Exercise the watcher's real refresh entry point without waiting for its timer."""
-    from hermes_cli.model_catalog import refresh_catalogs
-    import urllib.request
-
+def test_tui_gateway_title_call_uses_its_pinned_endpoint(tmp_path: Path) -> None:
+    """An interactive session's title call goes to ``auxiliary.title_generation``'s own host with
+    that host's key, and the turn stays on main (the one-shot twin above sends no title call)."""
     fleet = Fleet(ROLES).start()
+    trap = EgressTrap()
+    home = tmp_path / "home"
+    config, env = base_config(fleet)
+    _aux_title_endpoint(config, env, fleet)
+    write_home(home / ".hermes", config, env)
+    gw = TuiGateway(home, proxy=trap.url)
     try:
-        config, env = base_config(fleet)
-        home = write_home(tmp_path / "catalog-home", config, env)
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        attempted = []
-        def forbidden_catalog(*_args, **_kwargs):
-            attempted.append(True)
-            raise RoutingLeak("routing fixture allowed remote catalog maintenance")
-        monkeypatch.setattr(urllib.request.OpenerDirector, "open", forbidden_catalog)
-        assert refresh_catalogs() is False
-        assert not attempted
+        gw.wait(gw.event("gateway.ready"), timeout=120)
+        sid = gw.call("session.create", {"cols": 100})["result"]["session_id"]
+        done = gw.turn(sid, "hello")
+        gw.seen_or_wait(_titled(gw, sid, "aux-from-aux"), timeout=120)
+        log = fleet.since()
+        ctx = f"{describe(log)}\n{done}"
+        assert_routing(check_routing(fleet, log, {"main": fleet.keys["main"], "aux": fleet.keys["aux"]},
+                                     {"main": 1, "aux": 1}), ctx)
+        assert ((done.get("params") or {}).get("payload") or {}).get("text") == "answer-from-main", ctx
     finally:
+        gw.close()
         fleet.stop()
+        trap.stop()

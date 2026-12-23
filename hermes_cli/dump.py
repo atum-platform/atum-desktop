@@ -8,8 +8,12 @@ import sys
 from pathlib import Path
 
 from hermes_cli.config import get_hermes_home, get_env_path, get_project_root, load_config
+from hermes_cli.credential_presence import pool_holds_credential_for
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.profile_env import load_env_file
 from hermes_constants import display_hermes_home
+from hermes_platform.resolver.git import inspect_git
+from agent.secret_scope import UnscopedSecretError, get_secret
 from agent.skill_utils import is_excluded_skill_path
 from datetime import UTC
 
@@ -23,26 +27,14 @@ def _dotenv_key_names() -> set[str]:
     mismatch (the exact trap behind #48504-style "no web_search" reports: key exported in the shell, absent
     from .env, invisible to the launchd backend).
     """
-    try:
-        env_path = get_env_path()
-        text = env_path.read_text(encoding="utf-8-sig", errors="ignore")
-    except (OSError, UnicodeError):
-        return set()
-    names: set[str] = set()
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if line.lower().startswith("export "):
-            line = line[len("export "):].lstrip()
-        name, _, value = line.partition("=")
-        if name.strip() and value.strip().strip("'\""):  # a bare `KEY=` is effectively unset for the backend
-            names.add(name.strip())
-    return names
+    # A bare `KEY=` is effectively unset for the backend.
+    return {name for name, value in load_env_file(get_env_path()).items() if value.strip()}
 
 
 def _git_output(project_root: Path, *args: str) -> str:
     """Stripped stdout of ``git <args>`` run in *project_root*, or '' on any failure."""
+    if not inspect_git(cwd=project_root).usable:
+        return ""
     try:
         result = subprocess.run(["git", *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
                                 timeout=5, cwd=str(project_root), check=False)
@@ -103,9 +95,11 @@ def _gateway_status() -> str:
     """Return a short gateway status string."""
     try:
         from hermes_cli.gateway import get_gateway_runtime_snapshot
+        from hermes_cli.gateway_status_notes import gateway_manager_label
+
         snapshot = get_gateway_runtime_snapshot()
         if snapshot.running:
-            mode = "manual" if snapshot.has_process_service_mismatch else snapshot.manager
+            mode = gateway_manager_label(snapshot)
             # A supervised gateway may have no scannable PID (s6 `python -c` launcher, #125390).
             pid = f", pid {snapshot.gateway_pids[0]}" if snapshot.gateway_pids else ""
             return f"running ({mode}{pid})"
@@ -139,9 +133,6 @@ _PLATFORM_ENV_VARS = {
     "telegram": "TELEGRAM_BOT_TOKEN", "discord": "DISCORD_BOT_TOKEN", "slack": "SLACK_BOT_TOKEN",
     "whatsapp": "WHATSAPP_ENABLED", "signal": "SIGNAL_HTTP_URL", "email": "EMAIL_ADDRESS",
     "sms": "TWILIO_ACCOUNT_SID", "matrix": "MATRIX_HOMESERVER_URL", "mattermost": "MATTERMOST_URL",
-    "dingtalk": "DINGTALK_CLIENT_ID", "feishu": "FEISHU_APP_ID",
-    "wecom": "WECOM_BOT_ID", "wecom_callback": "WECOM_CALLBACK_CORP_ID", "weixin": "WEIXIN_ACCOUNT_ID",
-    "qqbot": "QQ_APP_ID",
 }
 
 
@@ -266,29 +257,30 @@ def _effective_terminal_backend(config: dict) -> str:
     return config_backend
 
 
-def _api_key_lines(show_keys: bool, *, read_only: bool = False) -> list[str]:
+def _scoped_env(name: str) -> str:
+    """*name* as the profile being dumped sees it: the bound secret scope when a caller serves a
+    profile (the System page's ``?profile=`` debug share), else ``os.environ`` as before. Inside a
+    multi-profile process ``os.getenv`` holds the LAUNCH profile's values, so reading it there
+    would report another profile's keys and platforms; an unscoped read there fails closed."""
+    try:
+        return get_secret(name) or ""
+    except UnscopedSecretError:
+        return ""
+
+
+def _api_key_lines(show_keys: bool) -> list[str]:
     dotenv_keys = _dotenv_key_names()
     lines = []
     for env_var, label in _API_KEYS:
-        val = os.getenv(env_var, "")
+        val = _scoped_env(env_var)
         display = _redact(val) if show_keys and val else ("set" if val else "not set")
         # Set in this shell but absent from ~/.hermes/.env: a managed backend loads .env, not the login
         # shell, so it likely can't see this key — flag it so support doesn't chase a phantom "configured".
         if val and env_var not in dotenv_keys:
             display += " (shell only — not in .env; managed/desktop backend may not see it)"
-        # `hermes auth add openrouter` credentials live in the pool, not env — don't read "not set".
-        # A credential added via `hermes auth add openrouter` lives in the credential pool, not as an env
-        # var — surface it so the dump doesn't misleadingly read "not set" while `hermes auth list` shows it
-        # (#42130).
-        if not val and label == "openrouter" and read_only:
-            display += " (auth pool not inspected in read-only capture)"
-        elif not val and label == "openrouter":
-            try:
-                from agent.credential_pool import load_pool as _load_pool
-                if _load_pool("openrouter").has_credentials():
-                    display = "set (auth pool)"
-            except Exception:
-                pass
+        # `hermes auth add` keys and OAuth logins live in the credential pool, not env (#42130, #20675).
+        if not val and pool_holds_credential_for(env_var):
+            display = "set (auth pool)"
         lines.append(f"  {label:<20} {display}")
     return lines
 
@@ -301,22 +293,16 @@ def _openai_version() -> str:
         return "not installed"
 
 
-def collect_dump(args) -> str:
-    """Return a compact setup summary without redirecting process stdout."""
+def run_dump(args):
+    """Output a compact, copy-pasteable setup summary."""
     show_keys = getattr(args, "show_keys", False)
-    read_only = bool(getattr(args, "read_only", False))
-    if not getattr(args, "skip_env_load", False):
-        load_hermes_dotenv(
-            hermes_home=get_env_path().parent,
-            project_env=get_project_root() / ".env",
-        )
+    # Load env from .env file so key checks work
+    load_hermes_dotenv(hermes_home=get_env_path().parent, project_env=get_project_root() / ".env")
     project_root, hermes_home = get_project_root(), get_hermes_home()
-    config = getattr(args, "config_snapshot", None)
-    if config is None:
-        try:
-            config = load_config()
-        except Exception:
-            config = {}
+    try:
+        config = load_config()
+    except Exception:
+        config = {}
     model, provider = _get_model_and_provider(config)
     try:
         from hermes_cli.profiles import get_active_profile_name
@@ -324,7 +310,7 @@ def collect_dump(args) -> str:
     except Exception:
         profile = "(default)"
     toolsets = config.get("toolsets", ["hermes-cli"])
-    platforms = [name for name, env in _PLATFORM_ENV_VARS.items() if os.getenv(env)]
+    platforms = [name for name, env in _PLATFORM_ENV_VARS.items() if _scoped_env(env)]
     lines = [
         "--- hermes dump ---",
         f"version:          {_version_line(project_root)}",
@@ -336,12 +322,12 @@ def collect_dump(args) -> str:
         f"model:            {model}",
         f"provider:         {provider}",
         f"terminal:         {_effective_terminal_backend(config)}",
-        "", "api_keys:", *_api_key_lines(show_keys, read_only=read_only),
+        "", "api_keys:", *_api_key_lines(show_keys),
         "", "features:",
         f"  toolsets:           {', '.join(toolsets) if toolsets else '(default)'}",
         f"  mcp_servers:        {len(config.get('mcp', {}).get('servers', {}))}",
         f"  memory_provider:    {config.get('memory', {}).get('provider', '') or 'built-in'}",
-        f"  gateway:            {'not inspected (read-only capture)' if read_only else _gateway_status()}",
+        f"  gateway:            {_gateway_status()}",
         f"  platforms:          {', '.join(platforms) if platforms else 'none'}",
         f"  cron_jobs:          {_cron_summary(hermes_home)}",
         f"  skills:             {_count_skills(hermes_home)}",
@@ -349,9 +335,4 @@ def collect_dump(args) -> str:
     overrides = _config_overrides(config)
     if overrides:
         lines += ["", "config_overrides:"] + [f"  {key}: {val}" for key, val in overrides.items()]
-    return "\n".join(lines + ["--- end dump ---"])
-
-
-def run_dump(args):
-    """Print the setup summary for the CLI caller."""
-    print(collect_dump(args))
+    print("\n".join(lines + ["--- end dump ---"]))

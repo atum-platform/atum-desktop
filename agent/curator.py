@@ -9,12 +9,12 @@ all auto-transitions; the fork uses the auxiliary client and never touches the m
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import logging
 import os
 import re
 import threading
-import time
 from collections import Counter
 from contextvars import copy_context
 from datetime import datetime, timedelta, timezone, UTC
@@ -25,6 +25,17 @@ from hermes_constants import get_hermes_home
 from agent.skill_utils import get_disabled_skill_names
 from tools import skill_usage
 from utils import atomic_json_write
+
+
+# v0.23.3 and earlier gateways cache agent.skill_utils at boot without get_skill_desc_limit.
+_skill_utils = importlib.import_module("agent.skill_utils")
+
+
+def _default_skill_desc_limit() -> int:
+    return getattr(_skill_utils, "SKILL_PROMPT_DESC_LIMIT", 60)
+
+
+get_skill_desc_limit = getattr(_skill_utils, "get_skill_desc_limit", _default_skill_desc_limit)
 
 logger = logging.getLogger(__name__)
 
@@ -57,44 +68,15 @@ def load_state() -> dict[str, Any]:
     return base
 
 
-@contextlib.contextmanager
-def _state_lock():
-    """Serialize curator state across CLI and gateway processes."""
-    from hermes_cli.auth import _auth_lock_holder_for, _file_lock
-
-    lock_path = _state_file().with_name(".curator_state.lock")
-    with _file_lock(
-        lock_path,
-        _auth_lock_holder_for(lock_path),
-        5.0,
-        "Timed out waiting for curator state lock",
-    ):
-        yield
-
-
-def save_state(
-    data: dict[str, Any], *, strict: bool = False, preserve_paused: bool = False
-) -> None:
+def save_state(data: dict[str, Any]) -> None:
     try:
-        with _state_lock():
-            persisted = dict(data)
-            if preserve_paused:
-                persisted["paused"] = load_state()["paused"]
-            atomic_json_write(_state_file(), persisted, indent=2, sort_keys=True)
+        atomic_json_write(_state_file(), data, indent=2, sort_keys=True)
     except Exception as e:
         logger.debug("Failed to save curator state: %s", e, exc_info=True)
-        if strict:
-            raise
 
 
-def set_paused(paused: bool, *, strict: bool = False) -> None:
-    try:
-        with _state_lock():
-            save_state({**load_state(), "paused": bool(paused)}, strict=strict)
-    except Exception:
-        logger.debug("Failed to change curator pause", exc_info=True)
-        if strict:
-            raise
+def set_paused(paused: bool) -> None:
+    save_state({**load_state(), "paused": bool(paused)})
 
 
 def is_paused() -> bool:
@@ -180,32 +162,22 @@ def get_consolidate() -> bool:
 # --- Idle / interval check ---
 
 def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
-    try:
-        return datetime.fromisoformat(ts) if ts else None
-    except (TypeError, ValueError):
-        return None
+    from agent.idle_schedule import parse_iso
+
+    return parse_iso(ts)
 
 
 def should_run_now(now: Optional[datetime] = None) -> bool:
     """Gates: curator.enabled, not paused, ``last_run_at`` present AND older than interval_hours. First observation seeds
     ``last_run_at`` to now and defers one interval, so a fresh install/update never mutates the library on its first tick.
     ``hermes curator run`` bypasses this; the idle check is the caller's."""
+    from agent.idle_schedule import interval_due
+
     if not is_enabled() or is_paused():
         return False
-    state = load_state()
-    last = _parse_iso(state.get("last_run_at"))
-    now = now or datetime.now(UTC)
-    if last is None:
-        try:
-            state["last_run_at"] = now.isoformat()
-            state["last_run_summary"] = "deferred first run — curator seeded, will run after one interval; use `hermes curator run --dry-run` to preview now"
-            save_state(state, preserve_paused=True)
-        except Exception as e:  # pragma: no cover — best-effort persistence
-            logger.debug("Failed to seed curator last_run_at: %s", e)
-        return False
-    if last.tzinfo is None:
-        last = last.replace(tzinfo=UTC)
-    return (now - last) >= timedelta(hours=get_interval_hours())
+    return interval_due(
+        load_state(), get_interval_hours(), now=now or datetime.now(UTC), save=save_state,
+        seed_summary="deferred first run — curator seeded, will run after one interval; use `hermes curator run --dry-run` to preview now")
 
 
 # --- Automatic state transitions (pure function, no LLM) ---
@@ -230,7 +202,7 @@ def _archive_as_curator(_u, name: str) -> bool:
     try:
         return _u.archive_skill(name)[0]
     finally:
-        if tok is not None:
+        if tok is not None and callable(reset_ledger_actor):
             with contextlib.suppress(Exception):
                 reset_ledger_actor(tok)
 
@@ -253,10 +225,12 @@ def apply_automatic_transitions(now: Optional[datetime] = None) -> dict[str, int
         _u.set_state(name, state)
         counts[key] += 1
 
+    from tools.skill_lock import is_locked_skill
+    locked_names = _u.locked_skill_names()  # keyed by directory; rows carry the frontmatter name
     for row in _u.curated_report():
         counts["checked"] += 1
         name = row["name"]
-        if row.get("pinned") or name in protected:
+        if row.get("pinned") or name in protected or (locked_names and is_locked_skill(name, locked_names)):
             continue
         # First sight with no persisted record: anchor its clock to now and defer.
         if not row.get("_persisted", True):
@@ -324,9 +298,9 @@ CURATOR_REVIEW_PROMPT = (
     "INSTRUCTIONS AND EXPERIENTIAL KNOWLEDGE. A collection of hundreds of "
     "narrow skills where each one captures one session's specific bug is "
     "a FAILURE of the library — not a feature. An agent searching skills "
-    "matches on descriptions, not on exact names (note: long descriptions "
-    "are truncated to 57 chars in the system prompt skill index — keep the "
-    "trigger class in that window). One broad umbrella "
+    "matches on descriptions, not on exact names (note: the system prompt "
+    "skill index shows {desc_limit} chars of a description — keep the trigger "
+    "class in that window). One broad umbrella "
     "skill with labeled subsections beats five narrow siblings for "
     "discoverability, not the other way around.\n\n"
     "The right target shape is CLASS-LEVEL skills whose SKILL.md carries the "
@@ -716,13 +690,27 @@ def _rewrite_cron_refs(consolidated: list[dict[str, Any]], pruned: list[dict[str
         return {"rewrites": [], "jobs_updated": 0, "jobs_scanned": 0, "error": str(e)}
 
 
-def _write_file(path: Path, label: str, render: Any) -> None:
-    """Best-effort write of *render()* (or the JSON dump of a non-callable payload);
-    rendering runs inside the guard so a serialisation error is logged, not raised."""
+def _write_file(path: Path, label: str, render: Any) -> bool:
+    """Best-effort write of *render()* (or the JSON dump of a non-callable payload); True once written.
+    Rendering runs inside the guard so a serialisation error is logged, not raised; a partial file a
+    failed write left behind is removed, so an existing report file is always a complete one."""
     try:
         path.write_text(render() if callable(render) else json.dumps(render, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return True
     except Exception as e:
         logger.debug("Curator %s write failed: %s", label, e)
+        path.unlink(missing_ok=True)
+        return False
+
+
+def _notify_post_curator_run(run_dir: Optional[Path], dry_run: bool) -> None:
+    """``post_curator_run`` for a finished pass whose run.json and REPORT.md both exist; fired after the
+    pass's state is saved, so a slow plugin load never delays what ``hermes curator status`` reports."""
+    if run_dir is None or not ((run_dir / "run.json").is_file() and (run_dir / "REPORT.md").is_file()):
+        return
+    from hermes_cli.lifecycle import invoke_hook  # observers + plugins; each callback isolated there
+    invoke_hook("post_curator_run", run_dir=str(run_dir), run_json_path=str(run_dir / "run.json"),
+                report_md_path=str(run_dir / "REPORT.md"), dry_run=dry_run)
 
 
 def _write_run_report(
@@ -848,8 +836,8 @@ def _render_report_markdown(p: dict[str, Any]) -> str:
     final = (p.get("llm_final") or "").strip()
     if final:
         lines += ["## LLM final summary\n", final, ""]
-    elif not error and (p.get("llm_summary") or ""):
-        lines += ["## LLM summary\n", p.get("llm_summary"), ""]
+    elif not error and isinstance(p.get("llm_summary"), str) and p["llm_summary"]:
+        lines += ["## LLM summary\n", p["llm_summary"], ""]
     lines += ["## Recovery\n", "- Restore an archived skill: `hermes curator restore <name>`",
               "- All archives live under `~/.hermes/skills/.archive/` and are recoverable by `mv`",
               "- See `run.json` in this directory for the full machine-readable record.", ""]
@@ -920,7 +908,7 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
             # prune_builtins: archival is the deterministic pass's job, and
             # the bundled policy is archive-only. Hard rule #1 therefore
             # stands unqualified.
-            prompt = f"{CURATOR_REVIEW_PROMPT}\n\n{candidate_list}"
+            prompt = f"{CURATOR_REVIEW_PROMPT.replace('{desc_limit}', str(get_skill_desc_limit()))}\n\n{candidate_list}"
             if dry_run:
                 prompt = f"{CURATOR_DRY_RUN_BANNER}\n\n{prompt}"
             llm_meta = _run_llm_review(prompt)
@@ -944,7 +932,6 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
 def run_curator_review(
     on_summary: Optional[Callable[[str], None]] = None, synchronous: bool = False,
     dry_run: bool = False, consolidate: Optional[bool] = None, trigger: str = "manual",
-    require_success: bool = False,
 ) -> dict[str, Any]:
     """Execute a single curator review pass: (1) automatic state transitions (no LLM); (2) if *consolidate* and there are
     candidates, fork an AIAgent on the review prompt; (3) update .curator_state; (4) call *on_summary*.
@@ -952,8 +939,6 @@ def run_curator_review(
     ``curator.consolidate`` (OFF by default); when off only the deterministic prune runs — no fork, no aux cost.
     *dry_run* SKIPS the stale/archive transitions and instructs the fork to report only; REPORT.md is still written and
     recorded in ``state.last_report_path`` so users can read what WOULD have happened."""
-    if require_success and not synchronous:
-        raise ValueError("curator success requires a synchronous review")
     consolidate = get_consolidate() if consolidate is None else consolidate
     start = datetime.now(UTC)
     hermes_home = get_hermes_home()  # the LLM pass may run on a thread with no profile binding
@@ -987,7 +972,7 @@ def run_curator_review(
     state = {**load_state(), "last_run_summary": f"{prefix}{auto_summary}"}
     if not dry_run:
         state.update(last_run_at=start.isoformat(), run_count=int(state.get("run_count", 0)) + 1)
-    save_state(state, strict=require_success, preserve_paused=True)
+    save_state(state)
 
     def _llm_pass():
         # Snapshot skill state BEFORE the LLM pass so the report can diff.
@@ -1003,6 +988,7 @@ def run_curator_review(
         state2 = {**load_state(), "last_run_duration_seconds": elapsed, "last_run_summary": final_summary}
         # Per-run report, best-effort; path recorded for `hermes curator status`.
         after_report = _safe_curated_report()
+        report_path = None  # this pass's own report only: state2 still carries the previous pass's path
         try:
             report_path = _write_run_report(
                 started_at=start, elapsed_seconds=elapsed, auto_counts=counts, auto_summary=auto_summary,
@@ -1012,11 +998,10 @@ def run_curator_review(
                 state2["last_report_path"] = str(report_path)
         except Exception as e:
             logger.debug("Curator report write failed: %s", e, exc_info=True)
-        save_state(state2, strict=require_success, preserve_paused=True)
-        if require_success and llm_meta.get("error"):
-            raise RuntimeError("curator review incomplete; changes may have been applied")
+        save_state(state2)
         _record_run_metric(trigger, dry_run, counts, before_report, after_report, llm_meta, hermes_home)
         _notify(on_summary, f"curator: {final_summary}")
+        _notify_post_curator_run(report_path, dry_run)
 
     if synchronous:
         _llm_pass()
@@ -1133,6 +1118,7 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
         acp_command = rp.get("command")
         if isinstance(acp_command, str) and acp_command:
             agent_kwargs.update(acp_command=acp_command, acp_args=list(rp.get("args") or []))
+        from agent.conversation_compression_checkpoint import checkpoint_required_from_config
         from hermes_cli.config import load_config_readonly
         from hermes_constants import resolve_reasoning_config
 
@@ -1150,7 +1136,10 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
             enabled_toolsets=["skills"],
             # Umbrella-building over hundreds of skills takes 50-100 API calls.
             max_iterations=9999,
-            quiet_mode=True, platform="curator", skip_context_files=True, skip_memory=True,
+            quiet_mode=True, platform="curator", skip_context_files=True,
+            # A curation run can compact (50-100 calls): under compression.checkpoint_required it needs the
+            # provider it checkpoints with, scoped as a fork.
+            skip_memory=not checkpoint_required_from_config(), memory_agent_context="subagent",
         )
         # Disable recursive nudges — the curator must never spawn its own review.
         review_agent._memory_nudge_interval = 0
@@ -1202,31 +1191,16 @@ def _run_claim_path() -> Path:
 
 def _claim_run() -> bool:
     """One automatic pass per home across processes: two CLIs launched seconds apart both saw the
-    weekly interval elapsed and both pruned the tree. O_EXCL create wins the claim; a claim older than
-    an hour is a crashed holder and is taken over. When the lock dir cannot be created, run anyway."""
-    lock = _run_claim_path()
-    try:
-        lock.parent.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return True
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        try:
-            if time.time() - lock.stat().st_mtime > _CLAIM_STALE_SECONDS:
-                lock.unlink()
-                return _claim_run()
-        except OSError:
-            pass
-        return False
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(str(os.getpid()))
-    return True
+    weekly interval elapsed and both pruned the tree."""
+    from agent.idle_schedule import claim_run
+
+    return claim_run(_run_claim_path(), _CLAIM_STALE_SECONDS)
 
 
 def _release_run_claim() -> None:
-    with contextlib.suppress(OSError):
-        _run_claim_path().unlink()
+    from agent.idle_schedule import release_run
+
+    release_run(_run_claim_path())
 
 
 def maybe_run_curator(*, idle_for_seconds: Optional[float] = None, on_summary: Optional[Callable[[str], None]] = None) -> Optional[dict[str, Any]]:

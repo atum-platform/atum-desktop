@@ -1,5 +1,3 @@
-
-from tests.runtime_identity import current_owner_fields
 from datetime import datetime, timedelta, timezone, UTC
 
 from hermes_cli.gateway import _runtime_health_lines
@@ -23,7 +21,7 @@ def test_runtime_health_lines_flags_stale_running_with_dead_pid(monkeypatch):
 
     monkeypatch.setattr(
         "gateway.status.read_runtime_status",
-        lambda: {**current_owner_fields(4242),
+        lambda: {
             "gateway_state": "running",
             "pid": 4242,
             "start_time": 111,
@@ -72,7 +70,7 @@ def test_runtime_health_lines_flag_stale_heartbeat_with_live_pid(monkeypatch):
     Render it as a heartbeat warning naming the age and the live PID; a fresh stamp stays silent."""
     from gateway import status as status_mod
 
-    record = {**current_owner_fields(4242), "gateway_state": "running", "pid": 4242, "start_time": 111,
+    record = {"gateway_state": "running", "pid": 4242, "start_time": 111,
               "updated_at": _iso_age(900), "active_agents": 0, "platforms": {}}
     monkeypatch.setattr("gateway.status.read_runtime_status", lambda: record)
     monkeypatch.setattr(status_mod, "_pid_exists", lambda pid: True)
@@ -91,7 +89,7 @@ def test_runtime_health_lines_flag_stale_heartbeat_with_live_pid(monkeypatch):
 def test_runtime_health_lines_render_watchdog_degraded_exit(monkeypatch):
     """A watchdog-stamped ``degraded`` + exit_reason renders as a health line; the startup-time
     ``degraded`` (retryable platforms queued, no exit_reason) stays silent (#113372)."""
-    record = {**current_owner_fields(4242), "gateway_state": "degraded", "exit_reason": "loop_liveness_watchdog",
+    record = {"gateway_state": "degraded", "exit_reason": "loop_liveness_watchdog",
               "pid": 4242, "updated_at": _iso_age(30), "platforms": {}}
     monkeypatch.setattr("gateway.status.read_runtime_status", lambda: record)
 
@@ -106,21 +104,20 @@ def test_runtime_health_lines_render_watchdog_degraded_exit(monkeypatch):
 def test_runtime_status_running_pid_validates_live_gateway_record(monkeypatch):
     from gateway import status as status_mod
 
-    runtime = {**current_owner_fields(12345),
+    runtime = {
         "pid": 12345,
         "kind": "hermes-gateway",
         "argv": ["/opt/hermes/hermes_cli/main.py", "gateway", "run", "--replace"],
-        "start_time": 111,
+        "start_time": None,
         "gateway_state": "running",
     }
     monkeypatch.setattr(status_mod, "_pid_exists", lambda pid: pid == 12345)
-    monkeypatch.setattr(status_mod, "_get_process_start_time", lambda pid: 111)
-    # Exercise the persisted-record fallback without inspecting a real process
-    # that happens to have this fixture PID on the test runner.
+    monkeypatch.setattr(status_mod, "_get_process_start_time", lambda pid: None)
+    monkeypatch.setattr(status_mod, "_looks_like_gateway_process", lambda pid: False)
+    # PID 12345 is fake but can be a real process on the host (a busy CI runner): its live command
+    # line would then win over the record, so pin the unreadable-cmdline path this test exercises.
     monkeypatch.setattr(status_mod, "_read_process_cmdline", lambda pid: None)
 
     assert status_mod.get_runtime_status_running_pid(runtime) == 12345
-    runtime["start_time"] = None
-    assert status_mod.get_runtime_status_running_pid(runtime) is None
 
 

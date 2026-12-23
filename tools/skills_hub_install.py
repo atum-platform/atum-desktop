@@ -11,7 +11,9 @@ from __future__ import annotations
 import logging
 import hashlib
 import shutil
+from contextlib import suppress
 import tempfile
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
@@ -21,7 +23,6 @@ from tools.skills_hub_models import (
     SkillBundle, SkillSource, _normalize_lock_install_path, _validate_bundle_rel_path,
     _validate_install_parent_path, _validate_skill_name,
 )
-from datetime import UTC
 
 if TYPE_CHECKING:  # origin class; runtime use is via the lazy origin import
     from tools.skills_hub import HubLockFile
@@ -59,32 +60,62 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
     return target
 
 
-def quarantine_bundle(bundle: SkillBundle, *, unique: bool = False) -> Path:
+def quarantine_bundle(bundle: SkillBundle) -> Path:
     """Write a skill bundle to the quarantine directory for scanning."""
     from tools.skills_hub import _quarantine_dir, ensure_hub_dirs
-    ensure_hub_dirs()
     skill_name = _validate_skill_name(bundle.name)
+    ensure_hub_dirs()
     # Validate every path before touching disk so a bad member aborts cleanly.
     validated_files = [(_validate_bundle_rel_path(rel_path), content) for rel_path, content in bundle.files.items()]
-    if unique:
-        container = Path(tempfile.mkdtemp(prefix=f".scan-{skill_name}-", dir=_quarantine_dir()))
-        dest = container / skill_name
+    quarantine_dir = _quarantine_dir()
+    if _is_path_redirect(quarantine_dir):
+        raise ValueError(f"Unsafe quarantine directory: {quarantine_dir}")
+    # Per-request staging dir so concurrent installs/scans of one name never share a tree; the
+    # bundle keeps its own name inside it because the scanner reports ``skill_path.name``.
+    staging = Path(tempfile.mkdtemp(prefix=f"{skill_name}-", dir=quarantine_dir))
+    dest = staging / skill_name
+    try:
         dest.mkdir()
-    else:
-        dest = _quarantine_dir() / skill_name
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.mkdir(parents=True)
-    for rel_path, file_content in validated_files:
-        file_dest = dest.joinpath(*rel_path.split("/"))
-        file_dest.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(file_content, bytes):
-            file_dest.write_bytes(file_content)
-        else:
-            # newline="" keeps the bundle's LF bytes verbatim; the default None mode would
-            # translate to os.linesep on Windows and desync content_hash from bundle_content_hash.
-            file_dest.write_text(file_content, encoding="utf-8", newline="")
+        for rel_path, file_content in validated_files:
+            file_dest = dest.joinpath(*rel_path.split("/"))
+            file_dest.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(file_content, bytes):
+                file_dest.write_bytes(file_content)
+            else:
+                # newline="" keeps the bundle's LF bytes verbatim; the default None mode would
+                # translate to os.linesep on Windows and desync content_hash from bundle_content_hash.
+                file_dest.write_text(file_content, encoding="utf-8", newline="")
+    except BaseException:
+        # Callers only clean up a returned path: a failed or interrupted write must not strand a partial tree.
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return dest
+
+
+def discard_quarantine(q_path: Path) -> None:
+    """Remove a quarantined bundle together with its per-request staging dir."""
+    from tools.skills_hub import _quarantine_dir
+    root, staging = _quarantine_dir().resolve(), q_path.parent.resolve()
+    shutil.rmtree(staging if staging != root and staging.is_relative_to(root) else q_path, ignore_errors=True)
+
+
+_INSTALL_LOCK_HOLDER = threading.local()
+# Same-profile installs queue: profile create spawns one install per hub skill at once, and two
+# quick Desktop Install clicks must both land. One budget covers the whole wait, queued installs included.
+_INSTALL_LOCK_TIMEOUT_S = 600.0
+
+
+def hub_install_lock():
+    """One profile's Skills Hub install lock (fetch through lock.json persistence), so a CLI and a
+    dashboard install cannot interleave their target rmtree/move. Waits behind the running and queued
+    installs; raises ``TimeoutError`` once this waiter has waited ``_INSTALL_LOCK_TIMEOUT_S`` in total."""
+    from hermes_cli.auth import _file_lock
+    from tools.skills_hub import _hub_dir, ensure_hub_dirs
+
+    ensure_hub_dirs()
+    return _file_lock(_hub_dir() / "install.lock", _INSTALL_LOCK_HOLDER, _INSTALL_LOCK_TIMEOUT_S,
+                      f"Waited over {int(_INSTALL_LOCK_TIMEOUT_S // 60)} minutes for other Skills Hub installs in this "
+                      f"profile (one may be waiting at its install prompt); try again once they finish")
 
 
 def _category_skill_dirs(directory: Path) -> list[str]:
@@ -147,6 +178,16 @@ def _check_install_target(install_dir: Path) -> None:
                              f"Use a different --name or install into a subcategory.")
 
 
+def resolve_install_dir(skill_name: str, category: str) -> Path:
+    """The directory an install of ``skill_name`` into ``category`` replaces."""
+    safe_skill_name = _validate_skill_name(skill_name)
+    safe_category = _validate_install_parent_path(category) if category else ""
+    install_rel_path = f"{safe_category}/{safe_skill_name}" if safe_category else safe_skill_name
+    # Same validator the uninstaller uses, so a lock entry can never point at a
+    # symlink-redirected target.
+    return _resolve_lock_install_path(install_rel_path, safe_skill_name)
+
+
 def install_from_quarantine(
     quarantine_path: Path, skill_name: str, category: str, bundle: SkillBundle, scan_result: ScanResult,
     scan_provenance: Optional[dict[str, Any]] = None,
@@ -154,15 +195,11 @@ def install_from_quarantine(
     """Move a scanned skill from quarantine into the skills directory."""
     from tools.skills_hub import HubLockFile, _quarantine_dir, _skills_dir, append_audit_log
     safe_skill_name = _validate_skill_name(skill_name)
-    safe_category = _validate_install_parent_path(category) if category else ""
     quarantine_resolved = quarantine_path.resolve()
     if not quarantine_resolved.is_relative_to(_quarantine_dir().resolve()):
         raise ValueError(f"Unsafe quarantine path: {quarantine_path}")
 
-    install_rel_path = f"{safe_category}/{safe_skill_name}" if safe_category else safe_skill_name
-    # Same validator the uninstaller uses, so a lock entry can never point at a
-    # symlink-redirected target.
-    install_dir = _resolve_lock_install_path(install_rel_path, safe_skill_name)
+    install_dir = resolve_install_dir(skill_name, category)
     _check_install_target(install_dir)
     if install_dir.exists():
         shutil.rmtree(install_dir)
@@ -191,6 +228,9 @@ def install_from_quarantine(
 
     install_dir.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(quarantine_path), str(install_dir))
+    if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
+        with suppress(OSError):
+            quarantine_path.parent.rmdir()
     installed_hash = content_hash(install_dir)
     HubLockFile().record_install(
         name=safe_skill_name, source=bundle.source, identifier=bundle.identifier, trust_level=bundle.trust_level,
@@ -229,62 +269,6 @@ def uninstall_skill(skill_name: str) -> tuple[bool, str]:
     from hermes_cli.observability.shared_metrics_disabled import record_skill_removed
     record_skill_removed(skill_name)
     return True, f"Uninstalled '{skill_name}' from {entry['install_path']}"
-
-
-def archive_hub_skill(skill_name: str) -> tuple[bool, str]:
-    """Atum: archive a hub-installed skill without deleting it (the Matrix Skills Hub "Archive").
-
-    The skill directory, local edits included, moves into the curator's archive
-    (``<HERMES_HOME>/skills/.archive/<name>``, the layout ``tools.skill_usage.archive_skill``
-    writes) and the hub receipt is dropped, so ``hermes curator restore <name>``
-    (``tools.skill_usage.restore_skill``) brings it back as a local skill. Nothing is
-    ever removed: any failure leaves the skill where it was. Upstream's curator archive
-    refuses hub skills (their lock receipt would dangle); this is the hub-side counterpart.
-    """
-    import os
-    from datetime import datetime, timezone
-
-    from tools.skills_hub import HubLockFile, append_audit_log
-    from tools import skill_usage
-
-    lock = HubLockFile()
-    entry = lock.get_installed(skill_name)
-    if not entry:
-        return False, f"'{skill_name}' is not a hub-installed skill (may be a builtin)"
-    try:
-        install_path = _resolve_lock_install_path(entry.get("install_path", ""), skill_name)
-    except ValueError as exc:
-        return False, f"Refusing to archive '{skill_name}': {exc}"
-    if not install_path.is_dir():
-        return False, f"Refusing to archive '{skill_name}': installed skill directory is missing"
-    archive_root = skill_usage._archive_dir()
-    if _is_path_redirect(archive_root) or (archive_root.exists() and not archive_root.is_dir()):
-        return False, f"Refusing to archive '{skill_name}': archive directory is unsafe"
-    try:
-        archive_root.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return False, f"Refusing to archive '{skill_name}': {exc}"
-    dest = archive_root / skill_name
-    if os.path.lexists(dest):
-        dest = archive_root / f"{skill_name}-{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
-    if os.path.lexists(dest):
-        return False, f"Refusing to archive '{skill_name}': {dest} already exists"
-    moved, message = skill_usage._relocate(install_path, dest, skill_name, "archive")
-    if not moved:
-        return False, f"Refusing to archive '{skill_name}': {message}"
-    try:
-        lock.record_uninstall(skill_name)
-    except Exception as exc:
-        # Put the bytes back under the intact receipt rather than leave a dangling one.
-        try:
-            dest.rename(install_path)
-            skill_usage.set_state(skill_name, skill_usage.STATE_ACTIVE)
-        except Exception:
-            logger.warning("Archived skill %s kept at %s; hub receipt could not be updated", skill_name, dest)
-        return False, f"Refusing to archive '{skill_name}': {exc}"
-    append_audit_log("ARCHIVE", skill_name, entry.get("source", "unknown"), entry.get("trust_level", "unknown"),
-                     "n/a", "user_archive")
-    return True, f"Archived '{skill_name}' to {dest} (restore with `hermes curator restore {skill_name}`)"
 
 
 def bundle_content_hash(bundle: SkillBundle) -> str:

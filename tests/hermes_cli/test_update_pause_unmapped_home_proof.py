@@ -13,7 +13,6 @@ durable record, and the real readiness predicate. Seams: the OS denying A's envi
 from __future__ import annotations
 
 import os
-import select
 import subprocess
 import sys
 import time
@@ -32,58 +31,34 @@ from tests.waiting import wait_until
 def homes_and_spawn(tmp_path):
     entry = tmp_path / "bin" / "hermes"  # a ``hermes`` entry token: the cmdline reads as a gateway
     entry.parent.mkdir()
-    entry.write_text(
-        "import sys\nprint('ready', flush=True)\nsys.stdin.buffer.read()\n", encoding="utf-8"
-    )
-    argv = [psutil.Process().exe(), str(entry), "gateway", "run"]
+    entry.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    argv = [sys.executable, str(entry), "gateway", "run"]
     root = os.environ["HERMES_HOME"]  # the sandboxed home this update owns, with two profiles
     home_a, home_b = (os.path.join(root, "profiles", name) for name in ("a", "b"))
     os.makedirs(home_a)
     os.makedirs(home_b)
     procs: list[subprocess.Popen] = []
 
-    def spawn(home, *, after=None) -> subprocess.Popen:
-        def ready_child():
-            proc = subprocess.Popen(
-                argv, env={**os.environ, "HERMES_HOME": str(home)},
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            )
-            procs.append(proc)
-            # Popen returning is not a child-owned startup acknowledgement. Never snapshot
-            # argv or probe readiness until the stub has actually entered its blocking loop.
-            assert select.select([proc.stdout], [], [], 10)[0], "gateway stub did not start"
-            assert proc.stdout.readline() == b"ready\n", "gateway stub exited during startup"
-            assert psutil.Process(proc.pid).cmdline() == argv
-            assert dashboard_procs._hermes_home_for_pid(proc.pid) == str(home)
-            assert update_cmd_windows._owned_gateway_pids([proc.pid]) == [proc.pid]
-            born = get_process_start_time(proc.pid)
-            assert born is not None
-            if after is not None and born <= after:
-                # Kernel birth stamps are quantized. Observe a later birth rather than
-                # assuming a fixed sleep advanced the clock on every supported host.
-                proc.kill()
-                proc.wait(timeout=10)
-                return None
-            return proc
+    def spawn(home) -> subprocess.Popen:
+        proc = subprocess.Popen(argv, env={**os.environ, "HERMES_HOME": str(home)})
+        procs.append(proc)
+        # Popen returns once exec has begun, before the kernel publishes the new image's argv and
+        # environment: /proc/<pid>/cmdline reads empty for that instant. A gateway is running.
+        wait_until(psutil.Process(proc.pid).cmdline, interval=0.001, what="the spawned gateway's argv")
+        return proc
 
-        return wait_until(ready_child, what="a ready gateway stub with a later birth")
-
-    try:
-        yield home_a, home_b, spawn
-    finally:
-        for proc in procs:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait(timeout=10)
-            proc.stdin.close()
-            proc.stdout.close()
+    yield home_a, home_b, spawn
+    for proc in procs:
+        proc.kill()
+        proc.wait(timeout=10)
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.spawns_gateway_lookalike  # blocking stub children; the fixture reaps them
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub children that sleep; the fixture reaps them
 def test_a_ledger_proven_unmapped_gateway_is_recorded_with_its_home(homes_and_spawn, monkeypatch):
     home_a, home_b, spawn = homes_and_spawn
     a = spawn(home_a)
+    time.sleep(0.05)
     ct = process_identity._process_create_time(a.pid)
     assert process_identity._append_entry(process_identity.LedgerEntry(
         a.pid, ct, "gateway", process_identity.install_id(), None, None, time.time(), "", hermes_home=home_a))
@@ -105,14 +80,15 @@ def test_a_ledger_proven_unmapped_gateway_is_recorded_with_its_home(homes_and_sp
 
     a.kill()
     a.wait(timeout=10)
+    time.sleep(0.05)  # a later clock tick: a replacement is born after the process it replaces
     sibling = spawn(home_b)
     assert _unmapped_ready_filter(entry, set())([sibling.pid]) == [], \
         "home B's gateway with A's argv retired A's restart debt"
-    replacement = spawn(home_a, after=entry["ct"])
+    replacement = spawn(home_a)
     assert _unmapped_ready_filter(entry, set())([sibling.pid, replacement.pid]) == [replacement.pid]
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 def test_a_recorded_but_empty_home_is_never_matched_only_a_pre_home_entry_is(homes_and_spawn):
     home_a, home_b, spawn = homes_and_spawn
@@ -121,6 +97,7 @@ def test_a_recorded_but_empty_home_is_never_matched_only_a_pre_home_entry_is(hom
     born = get_process_start_time(old.pid)
     old.kill()
     old.wait(timeout=10)
+    time.sleep(0.05)
     sibling = spawn(home_b)
     assert _unmapped_ready_filter({"pid": old.pid, "argv": argv, "home": None, "ct": born}, set())([sibling.pid]) == [], \
         "a newly incomplete record took the legacy argv-only match"

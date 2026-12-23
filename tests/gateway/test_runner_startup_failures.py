@@ -110,11 +110,9 @@ async def test_start_gateway_verbosity_imports_redacting_formatter(monkeypatch, 
     class _CleanExitRunner:
         def __init__(self, config):
             from gateway.session import SessionStore
-            from hermes_state import SessionDB
             from hermes_constants import get_hermes_home
             self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = SessionDB(get_hermes_home() / 'state.db')
-            self.session_store._db = self._session_db
+            self.persistence = self.session_store.persistence
             self._draining = False
             self.config = config
             self.should_exit_cleanly = True
@@ -128,7 +126,6 @@ async def test_start_gateway_verbosity_imports_redacting_formatter(monkeypatch, 
 
         async def stop(self):
             self.session_store.close_all_db_handles()
-            self._session_db.close()
 
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
     monkeypatch.setattr("tools.skills_sync.sync_skills", lambda quiet=True: None)
@@ -258,11 +255,9 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
     class _CleanExitRunner:
         def __init__(self, config):
             from gateway.session import SessionStore
-            from hermes_state import SessionDB
             from hermes_constants import get_hermes_home
             self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = SessionDB(get_hermes_home() / 'state.db')
-            self.session_store._db = self._session_db
+            self.persistence = self.session_store.persistence
             self._draining = False
             self.config = config
             self.should_exit_cleanly = True
@@ -275,7 +270,6 @@ async def test_start_gateway_replace_writes_takeover_marker_before_sigterm(
 
         async def stop(self):
             self.session_store.close_all_db_handles()
-            self._session_db.close()
 
     _pid_state = {"alive": True}
     def _mock_get_running_pid():
@@ -496,11 +490,9 @@ async def test_start_gateway_propagates_fatal_config_exit_code(monkeypatch, tmp_
     class _FatalConfigRunner:
         def __init__(self, config):
             from gateway.session import SessionStore
-            from hermes_state import SessionDB
             from hermes_constants import get_hermes_home
             self.session_store = SessionStore(get_hermes_home() / 'sessions', config)
-            self._session_db = SessionDB(get_hermes_home() / 'state.db')
-            self.session_store._db = self._session_db
+            self.persistence = self.session_store.persistence
             self._draining = False
             self.config = config
             self.should_exit_cleanly = True
@@ -513,7 +505,6 @@ async def test_start_gateway_propagates_fatal_config_exit_code(monkeypatch, tmp_
 
         async def stop(self):
             self.session_store.close_all_db_handles()
-            self._session_db.close()
 
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
     monkeypatch.setattr("tools.skills_sync.sync_skills", lambda quiet=True: None)
@@ -638,5 +629,51 @@ async def test_token_lock_plus_retryable_peer_stays_alive(monkeypatch, tmp_path)
         assert state["gateway_state"] == "degraded"
         assert state["platforms"]["telegram"]["state"] == "fatal"
         assert state["platforms"]["discord"]["state"] == "retrying"
+    finally:
+        await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_own_predecessor_token_lock_at_startup_stays_retryable(monkeypatch, tmp_path):
+    """#131875: a supervised restart (launchd ``kickstart -k`` and friends) starts the
+    replacement while the OLD gateway of the SAME home is still draining and holds the
+    platform lock. Routing that as a foreign startup conflict exits 78 — which the launchd
+    wrapper maps to 0 and ``KeepAlive.SuccessfulExit=false`` parks — leaving no gateway at
+    all. The own-home predecessor keeps the adapter retryable: the gateway stays up and the
+    reconnect watcher takes the lock over once the old process lands."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    # Our own predecessor: a live holder record stamped with THIS home.
+    monkeypatch.setattr(
+        "gateway.status.acquire_scoped_lock",
+        lambda scope, identity, metadata=None: (
+            False,
+            {"pid": 424242, "start_time": 1, "hermes_home": str(tmp_path), "profile": "default"},
+        ),
+    )
+    config = GatewayConfig(
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="***")},
+        sessions_dir=tmp_path / "sessions",
+    )
+    runner = GatewayRunner(config)
+    monkeypatch.setattr(
+        runner, "_create_adapter", lambda platform, platform_config: _ForeignTokenLockAdapter()
+    )
+
+    ok = await runner.start()
+    try:
+        assert ok is True
+        assert runner.should_exit_cleanly is False
+        assert runner.exit_code is None
+        # The lock conflict stays retryable: queued for the reconnect watcher instead of
+        # exit-78 parking.
+        assert set(runner._failed_platforms) == {Platform.TELEGRAM}
+        state = read_runtime_status()
+        assert state["gateway_state"] != "startup_failed"
+        assert state["platforms"]["telegram"]["state"] == "retrying"
+        assert state["platforms"]["telegram"]["error_code"] == "telegram-bot-token_lock"
+        # No "stop that gateway" remedy: for this home it would stop the gateway that is retrying.
+        assert "retrying until it is released" in state["platforms"]["telegram"]["error_message"]
+        assert "gateway stop" not in state["platforms"]["telegram"]["error_message"]
     finally:
         await runner.stop()

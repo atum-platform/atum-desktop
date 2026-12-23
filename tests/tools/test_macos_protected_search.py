@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from tools import file_operations
-from tools.environments.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import _macos_protected_search_exclusions
+from tools.builtin.files import search as file_search
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import _macos_protected_search_exclusions
 
 
 class RecordingEnvironment:
@@ -80,9 +80,9 @@ def test_grep_pruned_search_still_finds_nested_protected_names(tmp_path, monkeyp
     protected = home / "Downloads"
     protected.mkdir()
     (protected / "secret.txt").write_text("needle protected\n")
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_search, "_HOME", str(home))
     ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
 
     result = ops.search("needle", path=str(home), target="content")
 
@@ -101,7 +101,7 @@ def test_remote_backend_never_prunes(tmp_path, monkeypatch):
     env = RecordingEnvironment(home)
     env.is_local = False  # remote/container-shaped backend
     ops = ShellFileOperations(env)
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_search, "_HOME", str(home))
 
     result = ops.search("*.txt", path=str(home), target="files")
 
@@ -114,12 +114,12 @@ def test_remote_backend_never_prunes(tmp_path, monkeypatch):
 def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkeypatch):
     env = RecordingEnvironment("/")
     ops = ShellFileOperations(env)
-    monkeypatch.setattr(file_operations, "_HOME", "/home/example")
+    monkeypatch.setattr(file_search, "_HOME", "/Users/alice")
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
         if command.startswith("test -e"):
-            output = "not_found\n" if "'/home/example /repo'" in command else "exists\n"
+            output = "not_found\n" if "'/Users/alice /repo'" in command else "exists\n"
             return {"output": output, "returncode": 0}
         if command.startswith("command -v rg"):
             return {"output": "/usr/bin/rg\n", "returncode": 0}
@@ -127,14 +127,14 @@ def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkey
             return {"output": "ripgrep 14.1.1\n", "returncode": 0}
         if "--files" in command:
             return {
-                "output": "repo/Downloads/visible.txt\nhome/example/safe.txt\n",
+                "output": "repo/Downloads/visible.txt\nUsers/alice/safe.txt\n",
                 "returncode": 0,
             }
         raise AssertionError(command)
 
     env.execute = execute
     result = ops.search(
-        "*.txt", path="/home/example /repo", target="files", order="modified"
+        "*.txt", path="/Users/alice /repo", target="files", order="modified"
     )
 
     commands = _rg_files_commands(env.commands)
@@ -142,20 +142,20 @@ def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkey
     command = commands[0]
     assert command.startswith("set -o pipefail; cd '/' && ")
     assert "--sortr=modified" in command
-    assert "'!home/example/Downloads/**'" in command
+    assert "'!Users/alice/Downloads/**'" in command
     assert "'!repo/Downloads/**'" not in command
-    assert "'home/example' 'repo'" in command
+    assert "'Users/alice' 'repo'" in command
     assert result.files == [
         "/repo/Downloads/visible.txt",
-        "/home/example/safe.txt",
+        "/Users/alice/safe.txt",
     ]
 
 
 @pytest.mark.platforms("macos")
 def test_rg_scoped_multi_root_terminates_options_before_dash_prefixed_root(monkeypatch):
-    env = RecordingEnvironment("/home/example")
+    env = RecordingEnvironment("/Users/alice")
     ops = ShellFileOperations(env)
-    monkeypatch.setattr(file_operations, "_HOME", "/home/example")
+    monkeypatch.setattr(file_search, "_HOME", "/Users/alice")
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
@@ -172,8 +172,8 @@ def test_rg_scoped_multi_root_terminates_options_before_dash_prefixed_root(monke
     result = ops.search("*.txt", path="., --version", target="files")
 
     command = _rg_files_commands(env.commands)[0]
-    assert "cd '/home/example' &&" in command
-    assert " -- '.' '--version' 2>/dev/null" in command
+    assert "cd '/Users/alice' &&" in command
+    assert " -- '.' '--version'" in command
     assert result.error is None
 
 
@@ -186,7 +186,7 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     protected.mkdir()
     (safe / "visible.txt").write_text("needle")
     (protected / "protected.txt").write_text("needle")
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_search, "_HOME", str(home))
     ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
 
     result = ops.search("needle", path=str(home), target="content")

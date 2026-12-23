@@ -88,7 +88,12 @@ def _mirror_subagent_to_child(event_type: str, payload: dict, profile_home) -> N
             _emit("tool.start", csid, tool)
         else:
             summary = str(payload.get("summary") or payload.get("text") or "")
-            _emit("message.complete", csid, {"text": summary})
+            # A completed child may summarize an HTTP response. Preserve its success
+            # verdict so Desktop does not mistake "HTTP 200 OK" for a provider failure.
+            terminal = {"text": summary}
+            if payload.get("status") == "completed":
+                terminal["status"] = "complete"
+            _emit("message.complete", csid, terminal)
             _child_mirrors.pop(key, None)
 
 
@@ -108,10 +113,11 @@ def _agent_presentation_enabled(sid: str, *, diagnostic: bool) -> bool:
 
 
 def _agent_status_update(sid: str, kind: str, text: str | None = None) -> None:
+    from agent.conversation_compression import compaction_status_kind
     from gateway.warning_notifications import is_warning_status
     if not _agent_presentation_enabled(sid, diagnostic=is_warning_status(kind, text if text is not None else kind)):
         return
-    _status_update(sid, str(kind), None if text is None else str(text))
+    _status_update(sid, compaction_status_kind(kind, text), None if text is None else str(text))
 
 
 def _agent_thinking_update(sid: str, text: str) -> None:
@@ -139,12 +145,6 @@ def _emit_reasoning_delta(sid: str, text: str) -> None:
 
 
 def _agent_cbs(sid: str) -> dict:
-    # The bridge must be installed before AIAgent snapshots check_fn results
-    # and its tool schema. It never changes a live conversation's inventory.
-    from tui_gateway.desktop_ui_bridge import wire as _wire_desktop_ui
-
-    _wire_desktop_ui()
-
     # Late import: bind_module rebinds this function to server.py's globals and skips plain imports.
     from tui_gateway.theme_bridge import theme_request
 
@@ -170,7 +170,8 @@ def _agent_cbs(sid: str) -> dict:
         "status_callback": lambda kind, text=None: _agent_status_update(sid, kind, text),
         # Credits/notice spine: AgentNotice → notification.show; recovery → notification.clear.
         "notice_callback": lambda n: _agent_notice_update(sid, n),
-        "notice_clear_callback": lambda key: _emit("notification.clear", sid, {"key": key}),
+        "notice_clear_callback": lambda key, scope=None: _emit(
+            "notification.clear", sid, {"key": key, **({"scope": scope} if scope else {})}),
         "clarify_callback": lambda questions: _clarify_block(sid, questions),
         "read_terminal_callback": _read_block("terminal.read", 30),
         "read_preview_callback": _read_block("preview.read", 45),
@@ -197,11 +198,12 @@ def _agent_cbs(sid: str) -> dict:
     return callbacks
 
 
-def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
+def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> bool:
     """Intentional workspace move from the project_* tools: re-anchor the live session's cwd
-    and push session.info. The ONLY auto-cwd path — an explicit tool call, never a `cd`."""
+    and push session.info. The ONLY auto-cwd path — an explicit tool call, never a `cd`.
+    False when no live session owns *task_id* (the tool then reports ``moved: false``)."""
     if not path:
-        return
+        return False
     # task_id is the durable session_key; _sessions (and desktop event routing) key by sid.
     key = str(task_id or "")
     with _sessions_lock:
@@ -211,7 +213,7 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
             ("", None))
     resolved = os.path.abspath(os.path.expanduser(str(path)))
     if session is None or not os.path.isdir(resolved):
-        return
+        return False
     # explicit switch supersedes a settle-adopted cwd
     session.update(cwd=resolved, explicit_cwd=True, cwd_from_settle=False)
     _register_session_cwd(session)
@@ -225,11 +227,12 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> None:
         _emit("session.info", sid, info)
     except Exception:
         logger.debug("failed to emit session.info after project workspace move", exc_info=True)
+    return True
 
 
 def _wire_callbacks(sid: str):
     from tools.terminal_tool import set_sudo_password_callback
-    from tools.terminal_tool_sudo import get_sudo_prompt_command
+    from terminal_backends.sudo import get_sudo_prompt_command
     from gateway.run import _redact_approval_command
     from tools.skills_tool import set_secret_capture_callback
     from tools.project_tools import set_project_workspace_callback
@@ -267,22 +270,45 @@ def _wire_callbacks(sid: str):
     # answer is consumed by the manager CLI on stdin and only a session token stays in memory.
     from agent.vault_backends.unlock import (set_code_prompt_callback, set_current_session_id,
                                              set_save_login_prompt_callback, set_unlock_prompt_callback)
+    from tui_gateway import server_requests
+
+    # ``_ask`` folds "nobody answered" into "" like a decline; these send directly and keep them apart.
     set_current_session_id(sid)  # an unlock made on this turn belongs to this session (released with it)
-    set_unlock_prompt_callback(lambda backend, display_name: _ask(
-        "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120))
+    set_unlock_prompt_callback(lambda backend, display_name: _vault_answer(server_requests.send(
+        "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120)))
 
     def save_login_cb(origin, site):
-        # The renderer shows identifier + masked password; the JSON answer goes straight to the vault store.
-        raw = _ask("vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)
-        try:
-            data = json.loads(raw) if raw else None
-        except ValueError:
-            return None
-        return data if isinstance(data, dict) and data.get("password") else None
+        return _save_login_from(_vault_answer(server_requests.send(
+            "vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)))
 
     set_save_login_prompt_callback(save_login_cb)
-    set_code_prompt_callback(lambda site, hint: _ask(
-        "vault.code", sid, {"site": site, "hint": hint}, timeout=180))
+    set_code_prompt_callback(lambda site, hint: _vault_answer(server_requests.send(
+        "vault.code", sid, {"site": site, "hint": hint}, timeout=180)))
+
+
+def _vault_answer(result: dict | None) -> str:
+    """The card's ``value`` from one ``vault.*`` server request (unlock, save login, one-time code).
+
+    An answered empty value is the user's decline. Raises VaultPromptUnavailable when NO renderer
+    answered at all (a client build without the card, an error response, a timeout, cancelled before
+    delivery), so the tool reports the limitation instead of blaming the user for a card that never
+    appeared (#135420)."""
+    from agent.vault_backends.unlock import VaultPromptUnavailable
+
+    if result is None:
+        raise VaultPromptUnavailable
+    value = result.get("value")
+    return value if isinstance(value, str) else ""
+
+
+def _save_login_from(raw: str):
+    """The save-login card's JSON answer (identifier + password), straight to the vault store.
+    None = the user was asked and declined."""
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and data.get("password") else None
 
 
 def _available_personalities(cfg: dict | None = None) -> dict:
@@ -342,23 +368,17 @@ def _apply_personality_to_session(
 
 
 def _cfg_max_turns(cfg: dict, default: int | None = None) -> int:
-    from hermes_cli.config import (
-        TURN_LIMIT_UNLIMITED,
-        resolve_turn_limit as _resolve_turn_limit,
-    )
-
+    """Foreground agents use the shared default; background tasks pass their separate 25-turn budget."""
+    from hermes_cli.config import DEFAULT_CONFIG, cfg_get, resolve_turn_limit as _resolve_turn_limit
     if default is None:
-        default = TURN_LIMIT_UNLIMITED
+        default = _resolve_turn_limit(cfg_get(DEFAULT_CONFIG, "agent", "max_turns"))
     # Env override wins; resolve_turn_limit makes "none"/"unlimited"/0 first-class spellings.
-    if env_val := os.environ.get("HERMES_TUI_MAX_TURNS", "").strip():
-        from_env = _resolve_turn_limit(env_val, default=0)
-        if from_env:
-            return from_env
-    agent_cfg = cfg.get("agent")
-    raw = agent_cfg.get("max_turns") if isinstance(agent_cfg, dict) else None
+    if env_val := os.environ.get("HERMES_TUI_MAX_TURNS"):
+        return _resolve_turn_limit(env_val, default=default)
+    raw = (cfg.get("agent") or {}).get("max_turns")
     if raw is None:
         raw = cfg.get("max_turns")
-    return _resolve_turn_limit(raw, default=default)
+    return default if raw is None else _resolve_turn_limit(raw, default=default)
 
 
 def _parse_tui_skills_env() -> list[str]:
@@ -420,27 +440,14 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
                     else _load_fallback_model())
     # Detached tasks declare platform="tui" (no UI sid for renderer-routed events), so resolve
     # toolsets against it — never GUI schema they can't use.
-    profile = g("_session_init_model_config") or {}
-    shared = profile.get("_shared_room") is True
-    reply = profile.get("_reply_only") is True
-    enabled = g("enabled_toolsets")
-    disabled = g("disabled_toolsets")
-    if reply:
-        enabled = []
-    if shared:
-        disabled = sorted(set(disabled or _load_disabled_toolsets() or []) | set(SHARED_ROOM_DISABLED_TOOLSETS))
-    if os.environ.get("ATUM_PET_INTENTS") == "reply":
-        disabled = sorted(set(disabled or _load_disabled_toolsets() or []) | {"pet"})
     return {
         **{k: g(k) or None for k in ("base_url", "api_key", "provider", "api_mode", "acp_command",
                                      "acp_args", "ephemeral_system_prompt")},
         **{k: g(k) for k in ("providers_allowed", "providers_ignored", "providers_order", "provider_sort",
                              "provider_data_collection", "openrouter_min_coding_score")},
-        "model": g("model") or _resolve_model(), "max_iterations": _cfg_max_turns(cfg),
-        "enabled_toolsets": enabled if enabled is not None else _load_enabled_toolsets("tui"),
-        "disabled_toolsets": disabled if disabled is not None else _load_disabled_toolsets(),
-        **({"skip_memory": True} if shared or reply or g("skip_memory", False) else {}),
-        **({"skip_context_files": True} if reply or g("skip_context_files", False) else {}),
+        "model": g("model") or _resolve_model(), "max_iterations": _cfg_max_turns(cfg, 25),
+        "enabled_toolsets": g("enabled_toolsets") or _load_enabled_toolsets("tui"),
+        "disabled_toolsets": g("disabled_toolsets") or _load_disabled_toolsets(),
         "quiet_mode": True, "verbose_logging": False,
         "provider_require_parameters": g("provider_require_parameters", False), "session_id": task_id,
         "reasoning_config": g("reasoning_config") or _load_reasoning_config(str(g("model", "") or "")),
@@ -453,28 +460,23 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
 
 
 def _ephemeral_preview_agent_kwargs(agent, task_id: str) -> dict:
-    kwargs = _background_agent_kwargs(agent, task_id)
-    return {**kwargs, "enabled_toolsets": [] if kwargs.get("enabled_toolsets") == [] else ["terminal", "file"],
-            "session_db": None, "skip_memory": True}
+    return {**_background_agent_kwargs(agent, task_id),
+            "enabled_toolsets": ["terminal", "file"], "session_db": None, "skip_memory": True}
 
 
 @contextlib.contextmanager
 def _side_agent_session_db(parent_db):
-    """A side agent's OWN registry reference on the parent's store for the duration of its turn.
+    """A side agent's OWN reference on the parent's store for the duration of its turn.
     Handing the parent's object across is not enough: the parent releases its reference from
-    ``AIAgent.close()`` / a session reset, and when it was the last holder the registry tears the
-    connection down under the still-running background turn (the delegated-child path acquires
-    the same way, ``tools/delegate_tool._open_child_session_db``). Released on exit."""
-    path = getattr(parent_db, "db_path", None)
-    if parent_db is None or path is None:
+    ``AIAgent.close()`` / a session reset, and when it was the last holder the store closes
+    under the still-running background turn (the delegated-child path opens its own reference
+    the same way, ``agent/subagents/spawn._open_child_session_db``). Released on exit."""
+    if not _is_handle(parent_db):
         yield parent_db
         return
-    from hermes_state_registry import acquire, release_or_close
-    db = acquire(path)
-    try:
+    from persistence_assembly import open_persistence
+    with open_persistence(parent_db.scope, eager=True) as db:
         yield db
-    finally:
-        release_or_close(db)
 
 
 def _preview_restart_history(messages: list[dict] | None, max_messages: int = 24,
@@ -568,7 +570,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
     """
     old_agent = session.get("agent")
     profile_home = session.get("profile_home")
-    session_db = getattr(old_agent, "_session_db", None)
+    session_db, persistence = getattr(old_agent, "_session_db", None), getattr(old_agent, "persistence", None)
     # No live agent to inherit from (rebuild before the deferred build ran): open the profile's store the
     # same FAIL-CLOSED way _start_agent_build does rather than letting _make_agent reach for the launch db.
     opened = session_db is None and bool(profile_home)
@@ -578,6 +580,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
         config_model_seen = _config_model_target()
         if opened:
             session_db = _open_profile_session_db(profile_home)
+            persistence = _persistence_beside(session_db)
         # A rebuild is not a conversation boundary (/new pops the pins before calling us): carry the
         # session's /model, /reasoning and /fast picks, else config_model_seen below hides the
         # reversion from the per-turn sync.
@@ -587,11 +590,12 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
                            ("create_service_tier_override", "service_tier_override")):
             if kwarg not in kwargs and session.get(pin) is not None:
                 kwargs[kwarg] = session[pin]
-        agent = _make_agent(sid, session["session_key"], session_db=session_db, **kwargs)
+        agent = _make_agent(sid, session["session_key"], session_db=session_db, persistence=persistence, **kwargs)
     except BaseException:
         if opened and session_db is not None:
             with contextlib.suppress(Exception):
                 session_db.close()
+            _release_persistence(persistence)
         raise
     finally:
         if scopes is not None:
@@ -615,6 +619,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
             elif opened:
                 with contextlib.suppress(Exception):
                     session_db.close()
+                _release_persistence(persistence)
     if closed_midbuild:
         with contextlib.suppress(Exception), _session_profile_runtime_scope(session):
             if hasattr(agent, "close"):
@@ -622,13 +627,14 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
         if opened:
             with contextlib.suppress(Exception):
                 session_db.close()
+            _release_persistence(persistence)
         raise RuntimeError("session was closed while its agent was being rebuilt")
     return agent
 
 
 def _reset_session_agent(sid: str, session: dict) -> dict:
     updates = dict(
-        attached_images=[], queued_prompt=None,
+        attached_images=[], attached_media=[], queued_prompt=None,
         _queued_prompt_generation=int(session.get("_queued_prompt_generation", 0)) + 1,
         edit_snapshots={}, image_counter=0, running=False, show_reasoning=_load_show_reasoning(),
         tool_progress_mode=_load_tool_progress_mode(), tool_started_at={})

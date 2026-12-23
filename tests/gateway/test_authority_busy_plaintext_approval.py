@@ -8,9 +8,8 @@ from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session_authority import SessionAuthority, initialize_session_authority
-from hermes_state_runtime import list_session_admissions
 
-CHAT = '12025550113@s.whatsapp.net'
+CHAT = '15551234567@s.whatsapp.net'
 
 
 class _RunningAgent:
@@ -25,9 +24,9 @@ class _RunningAgent:
 @pytest.mark.parametrize('mode', ['interrupt', 'queue'])
 async def test_busy_plaintext_yes_resolves_blocking_approval_not_interrupt_or_queue(tmp_path, monkeypatch, mode):
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
-    from tools.approval import _gateway_queues
-    from tools.approval_gateway_wait import _ApprovalEntry
-    monkeypatch.setenv('WHATSAPP_ALLOWED_USERS', '12025550113')
+    from approval.gate import _gateway_queues
+    from approval.gateway_wait import _ApprovalEntry
+    monkeypatch.setenv('WHATSAPP_ALLOWED_USERS', '15551234567')
     # No drain: an admitted "yes" would then wait on a turn, which is exactly the regression.
     monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
@@ -57,8 +56,8 @@ async def test_busy_plaintext_yes_resolves_blocking_approval_not_interrupt_or_qu
         assert entry.event.is_set() and entry.result == 'once'
         assert agent.interrupts == []
         admitted = [row for sid in authority.sessions
-                    for row in list_session_admissions(authority.db, session_id=sid, pending_only=False)]
+                    for row in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
         assert admitted == [], admitted
     finally:
         _gateway_queues.pop(key, None)
-        authority.db.close()
+        runner.session_store.close_all_db_handles()

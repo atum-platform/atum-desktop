@@ -7,26 +7,33 @@ History:
   values, newly-added platforms) were silently dropped from the resume
   picker — users reported "lots of sessions are missing from browse
   but exist in .hermes/sessions."
-- The handler deny-lists internal/noisy sources, including ``tool``
-  (sub-agent runs) and the private advisory execution scope, while surfacing
-  every ordinary user-facing source to the picker.
+- The handler now deny-lists only the internal/noisy source ``tool``
+  (sub-agent runs) and surfaces every other source to the picker.
 - The default ``limit`` raised from 20 to 200 so longer-running users
   can scroll through their history without hitting an artificial cap.
 """
 
 from __future__ import annotations
 
+import contextlib
+from pathlib import Path
+from types import SimpleNamespace
+
 from tui_gateway import server
 
 
-class _StubDB:
-    def __init__(self, rows):
-        self.rows = rows
-        self.calls: list[dict] = []
+class _StubStore:
+    """Storage handle double: ``sessions.list_sessions`` answers ``rows`` as listing entries."""
 
-    def list_sessions_rich(self, **kwargs):
-        self.calls.append(kwargs)
-        return list(self.rows)
+    def __init__(self, rows, home: Path):
+        self.rows = rows
+        self.calls: list[tuple] = []
+        self.scope = SimpleNamespace(profile_dir=home)
+        self.sessions = SimpleNamespace(list_sessions=self._list_sessions)
+
+    def _list_sessions(self, query, window, *, compact_rows=False):
+        self.calls.append((query, window, compact_rows))
+        return tuple(SimpleNamespace(as_list_row=lambda row=row: dict(row)) for row in self.rows)
 
 
 def _call(limit: int | None = None):
@@ -40,20 +47,20 @@ def _call(limit: int | None = None):
     })
 
 
-def test_session_list_surfaces_all_user_facing_sources(monkeypatch):
-    """Ordinary sources appear; internal tool and advisory scopes do not."""
+def test_session_list_surfaces_all_user_facing_sources(monkeypatch, tmp_path):
+    """acp / webhook / custom sources should all appear; only ``tool`` is hidden."""
     rows = [
         {"id": "tui-1", "source": "tui", "started_at": 9},
         {"id": "tool-1", "source": "tool", "started_at": 8},
-        {"id": "kanban-1", "source": "kanban", "started_at": 8},
         {"id": "tg-1", "source": "telegram", "started_at": 7},
         {"id": "acp-1", "source": "acp", "started_at": 6},
         {"id": "cli-1", "source": "cli", "started_at": 5},
         {"id": "webhook-1", "source": "webhook", "started_at": 4},
         {"id": "custom-1", "source": "my-custom-source", "started_at": 3},
     ]
-    db = _StubDB(rows)
-    monkeypatch.setattr(server, "_get_db", lambda: db)
+    store = _StubStore(rows, tmp_path)
+    monkeypatch.setattr(server, "_get_db", lambda: store)
+    monkeypatch.setattr(server, "_persistence_for", lambda _db: contextlib.nullcontext(store))
 
     resp = _call(limit=10)
     ids = [s["id"] for s in resp["result"]["sessions"]]
@@ -67,8 +74,7 @@ def test_session_list_surfaces_all_user_facing_sources(monkeypatch):
     assert "webhook-1" in ids, "webhook sessions were being hidden by the old allow-list"
     assert "custom-1" in ids, "custom HERMES_SESSION_SOURCE values were being hidden"
 
-    # Internal sessions, including scoped advisory transcripts, stay hidden.
+    # Only internal sub-agent runs stay hidden.
     assert "tool-1" not in ids
-    assert "kanban-1" not in ids
 
 

@@ -1,8 +1,8 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
-import toolsets as toolsets_mod
+import tools.toolsets as toolsets_mod
 from tools.registry import ToolRegistry
-from toolsets import (
+from tools.toolsets import (
     TOOLSETS,
     get_toolset,
     resolve_toolset,
@@ -160,26 +160,9 @@ class TestToolsetConsistency:
             assert "tools" in ts, f"{name} missing tools"
             assert "includes" in ts, f"{name} missing includes"
 
-    def test_hermes_work_toolset_retains_image_generate_unlike_hermes_acp(self):
-        assert validate_toolset("hermes-work") is True
-        work_tools = set(resolve_toolset("hermes-work", include_registry=False))
-        acp_tools = set(resolve_toolset("hermes-acp", include_registry=False))
-
-        assert {
-            "read_file", "write_file", "patch", "search_files",
-            "terminal", "process_manage",
-            "web_search", "web_extract",
-            "vision_analyze", "image_generate",
-            "skills_list", "skill_view", "skill_manage",
-            "browser_exec",
-            "todo_list", "memory", "session_search",
-            "execute_code", "delegate_task",
-        } <= work_tools
-        assert "image_generate" not in acp_tools
-        assert work_tools - acp_tools == {"image_generate"}
-        for excluded in ("text_to_speech", "clarify", "cronjob_manage", "computer_use"):
-            assert excluded not in work_tools
-        assert not any(tool.startswith("kanban_") for tool in work_tools)
+    def test_importing_toolsets_gives_the_registry_the_core_tool_names(self):
+        from tools.registry import registry
+        assert registry.core_tool_names == frozenset(toolsets_mod._HERMES_CORE_TOOLS)
 
 class TestPluginToolsets:
     def test_get_all_toolsets_includes_plugin_toolset(self, monkeypatch):

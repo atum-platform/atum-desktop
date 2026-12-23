@@ -12,6 +12,34 @@ metadata:
 
 ---
 
+<<<<<<<< d8f0df24c863b7edadb2c8847519d9f6f47dbd3f:optional-skills/mlops/models/segment-anything/SKILL.md
+========
+<!-- This page is auto-generated from the skill's SKILL.md by apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->
+
+# Segment Anything Model
+
+SAM: zero-shot image segmentation via points, boxes, masks.
+
+## Skill metadata
+
+| | |
+|---|---|
+| Source | Optional — install with `hermes skills install official/mlops/segment-anything-model` |
+| Path | `optional-skills/mlops/models/segment-anything-model` |
+| Version | `1.0.0` |
+| Author | Orchestra Research |
+| License | MIT |
+| Dependencies | `segment-anything`, `transformers>=4.30.0`, `torch>=1.7.0` |
+| Platforms | linux, macos, windows |
+| Tags | `Multimodal`, `Image Segmentation`, `Computer Vision`, `SAM`, `Zero-Shot` |
+
+## Reference: full SKILL.md
+
+:::info
+The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+:::
+
+>>>>>>>> a6a705983d77be85fa50121eb5f7768f4f6c321d:apps/docs/content/en/user-guide/skills/optional/mlops/mlops-models-segment-anything-model.md
 # Segment Anything Model (SAM)
 
 Comprehensive guide to using Meta AI's Segment Anything Model for zero-shot image segmentation.

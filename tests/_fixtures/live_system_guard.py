@@ -4,7 +4,7 @@ Imported into ``tests/conftest.py`` so pytest registers the fixture there;
 ``pytest_plugins`` is not an option because ``tests/conftest.py`` is not the
 rootdir conftest (the rootdir is the repo root, where ``pyproject.toml`` lives).
 """
-import shlex
+import errno
 from pathlib import Path
 
 import pytest
@@ -48,27 +48,6 @@ _GATEWAY_LOOKALIKE_MARK = "spawns_gateway_lookalike"
 
 # Tests may designate a temporary repo to exercise the real guard safely.
 _LIVE_GUARD_PROTECTED_GIT_ROOTS = (PROJECT_ROOT,)
-
-
-# systemctl verbs that only read unit state. A test may inspect the live unit
-# (status/is-active/show/...) but never start, restart or enable it.
-_READONLY_SYSTEMCTL_VERBS = frozenset({
-    "status", "is-active", "is-enabled", "is-failed", "show", "cat",
-    "list-units", "list-unit-files", "list-timers",
-})
-
-
-def _readonly_systemctl(cmd_str: str) -> bool:
-    try:
-        words = shlex.split(cmd_str)
-    except ValueError:
-        return False
-    for index, word in enumerate(words):
-        if word.rsplit("/", 1)[-1] != "systemctl":
-            continue
-        verb = next((w for w in words[index + 1:] if not w.startswith("-")), "")
-        return verb in _READONLY_SYSTEMCTL_VERBS
-    return False
 
 
 @pytest.fixture(autouse=True)
@@ -120,21 +99,6 @@ def _live_system_guard(request, monkeypatch):
         _psutil = None
         _initial_children = set()
 
-    # Parentage is only a snapshot. Remember processes spawned through the
-    # guarded APIs by PID plus create time so a child reparented during cleanup
-    # remains attributable without allowing a recycled PID.
-    _spawned_pid_identities: dict[int, float] = {}
-
-    def _remember_spawned_pid(pid: int | None) -> None:
-        if pid is None or _psutil is None:
-            return
-        try:
-            process = _psutil.Process(int(pid))
-            _spawned_pid_identities[int(pid)] = process.create_time()
-        except Exception:
-            # The live ancestry check below can still admit a current child.
-            pass
-
     def _is_own_subtree(pid: int) -> bool:
         # PID 0 means "our own process group"; -1 means "every process we
         # can signal". Both are dangerous when paired with SIGTERM/SIGKILL,
@@ -149,26 +113,20 @@ def _live_system_guard(request, monkeypatch):
         if _psutil is None:
             return False
         try:
-            walker = _psutil.Process(pid)
-        except Exception:
-            # Stale PID — kill would be a no-op anyway, allow it.
-            return True
-        spawned_create_time = _spawned_pid_identities.get(pid)
-        if spawned_create_time is not None:
-            try:
-                if walker.create_time() == spawned_create_time:
-                    return True
-            except Exception:
-                # Fall through: destructive signals still require positive
-                # ownership from the current ancestry check.
-                pass
-        try:
-            for parent in walker.parents():
-                if parent.pid == test_pid:
-                    return True
+            return any(parent.pid == test_pid for parent in _psutil.Process(pid).parents())
+        except _psutil.NoSuchProcess as gone:
+            # Stale PID — kill would be a no-op anyway, allow it. A killed child can also be
+            # reaped (by the thread waiting on it) midway through the ancestry walk; that is the
+            # same stale PID, not a foreign one, or the verdict would depend on the reap's timing.
+            # A vanished ancestor of a live PID proves nothing: refuse. ZombieProcess (a
+            # NoSuchProcess subclass) is an unreaped target, not a gone one: killpg of a
+            # foreign zombie leader still reaches its live group members. psutil also raises
+            # NoSuchProcess for the target when its PID was reused: a PID that exists again
+            # belongs to someone else.
+            return (gone.pid == pid and not isinstance(gone, _psutil.ZombieProcess)
+                    and not _psutil.pid_exists(pid))
         except Exception:
             return False
-        return False
 
     def _is_zombie(pid: int) -> bool:
         # A zombie cannot be harmed by any signal. A killed descendant whose parent exited is
@@ -178,6 +136,10 @@ def _live_system_guard(request, monkeypatch):
             return False
         try:
             return _psutil.Process(pid).status() == _psutil.STATUS_ZOMBIE
+        except _psutil.NoSuchProcess:
+            # Reaped since the subtree walk (init collected the zombie): a real kill would find no
+            # process, so answer as it would, without sending a signal a reused PID could receive.
+            raise ProcessLookupError(errno.ESRCH, _os.strerror(errno.ESRCH), pid) from None
         except Exception:
             return False
 
@@ -382,7 +344,7 @@ def _live_system_guard(request, monkeypatch):
             real_home = Path.home().resolve()
         # The child must not resolve the REAL Hermes root. Comparing HERMES_HOME against the whole
         # account home refused every Windows sandbox: %TEMP% lives under %USERPROFILE%.
-        from hermes_state_guard import _real_platform_state_root
+        from persistence.sqlite._state.guard import _real_platform_state_root
         real_root = _real_platform_state_root() or real_home / ".hermes"
         try:
             return (Path(home).resolve() != real_home
@@ -464,11 +426,9 @@ def _live_system_guard(request, monkeypatch):
         # A gateway launched INSIDE a container (`docker exec … hermes gateway start`) cannot
         # reach the host's systemd unit or webhook port; tests/docker/ exists to exercise it.
         in_container = _first_token_basename(cmd_str) in _CONTAINER_RUNTIMES
-        readonly_systemctl = _readonly_systemctl(cmd_str)
         if (
             not lookalike_ok
             and not in_container
-            and not readonly_systemctl
             and gateway_spawn_intent_subcommand(cmd_str) in ("run", "start", "restart")
             and not _sandboxed_gateway_child(cmd_str, (kwargs or {}).get("env"))
         ):
@@ -506,7 +466,6 @@ def _live_system_guard(request, monkeypatch):
             def __init__(self, cmd, *args, **kwargs):
                 _check_subprocess_cmd("Popen", cmd, kwargs)
                 super().__init__(cmd, *args, **kwargs)
-                _remember_spawned_pid(self.pid)
 
         _GuardedPopen.__name__ = "Popen"
         _GuardedPopen.__qualname__ = "Popen"
@@ -578,15 +537,11 @@ def _live_system_guard(request, monkeypatch):
             _check_subprocess_cmd(
                 "asyncio.create_subprocess_exec", [program, *args], kwargs
             )
-            proc = await real_async_exec(program, *args, **kwargs)
-            _remember_spawned_pid(proc.pid)
-            return proc
+            return await real_async_exec(program, *args, **kwargs)
 
         async def _guarded_async_shell(cmd, *args, **kwargs):
             _check_subprocess_cmd("asyncio.create_subprocess_shell", cmd, kwargs)
-            proc = await real_async_shell(cmd, *args, **kwargs)
-            _remember_spawned_pid(proc.pid)
-            return proc
+            return await real_async_shell(cmd, *args, **kwargs)
 
         monkeypatch.setattr(_asyncio, "create_subprocess_exec", _guarded_async_exec)
         monkeypatch.setattr(

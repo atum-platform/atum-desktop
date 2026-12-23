@@ -38,6 +38,17 @@ def _note_user_input(session: dict) -> None:
             session["_turn_user_input"] = True
 
 
+def _note_turn_pause(session: dict, resume: bool) -> None:
+    """``resume``: the caller pauses the running turn and continues it itself, so its completion says ``paused``
+    (``prompt_turn._complete_turn_payload``). A plain interrupt (the user's Stop) for the same turn wins. Kept on
+    the turn's inflight record (``_pause``; never in ``_inflight_snapshot``): a copy of the record (an accepted
+    steer or redirect) carries it, and a mark the turn never consumed cannot reach a later turn."""
+    with session["history_lock"]:
+        turn = session.get("inflight_turn") if session.get("running") else None
+        if isinstance(turn, dict) and not (resume and "_pause" in turn):
+            turn["_pause"] = resume
+
+
 def _recover_unreachable_compute_host_turn(sid: str, session: dict, inflight_at_interrupt) -> None:
     """Stop on a compute host that is gone (broken pipe, respawn exhausted, #82603).
 
@@ -63,7 +74,7 @@ def _recover_unreachable_compute_host_turn(sid: str, session: dict, inflight_at_
     _clear_pending(sid)
     with contextlib.suppress(Exception):
         _announce_cancelled_gateway_approvals(session, "interrupt", session_id=sid)
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
 
 
@@ -82,27 +93,8 @@ def _(rid, params: dict) -> dict:
                     resume_wake = False
                     return _ok(rid, {"status": "not_interrupted", "interrupted": False})
         sid = str(params.get("session_id") or "")
-        stop_persist_failed = False
-        from tui_gateway.managed_model_failure import managed_identity
-        if os.environ.get("ATUM_FILESYSTEM_CAPABILITY_REQUIRED") == "1" and (
-            managed_identity(session) or session.get("agent") is None
-        ):
-            from tui_gateway.request_recovery import latch_stop
-            from tui_gateway.surface_context import capabilities
-            try:
-                with session["history_lock"]:
-                    session["_turn_cancel_requested"] = True
-                    latch_stop(
-                        session.get("profile_home") or _hermes_home,
-                        capabilities(_hermes_home, session),
-                    )
-            except Exception:
-                stop_persist_failed = True
-                logger.warning(
-                    "Could not persist task interruption for %s",
-                    params.get("session_id"),
-                )
         _note_user_input(session)
+        _note_turn_pause(session, params.get("resume") is True)
         if _session_uses_compute_host(session):
             with session["history_lock"]:
                 inflight_at_interrupt = session.get("inflight_turn")
@@ -111,13 +103,6 @@ def _(rid, params: dict) -> dict:
             except Exception as exc:  # health: allow BLE001 -- the bridge raises transport-specific errors unknown here; logged, and Stop recovers the session instead of failing
                 logger.warning("session.interrupt: compute-host interrupt failed for %s: %s", sid, exc)
                 _recover_unreachable_compute_host_turn(sid, session, inflight_at_interrupt)
-            if stop_persist_failed:
-                return _err(
-                    rid,
-                    5030,
-                    "The task was interrupted here, but Atum could not save that Stop for restart recovery. "
-                    "Keep the app open and press Stop again before restarting.",
-                )
             return _ok(rid, {"status": "interrupted", "turn_isolation": True})
         # No agent wait: a turn parked on the deferred build already honors _turn_cancel_requested. Waiting here
         # failed Stop with 5032 once the build failed or outlived 30s (and started a build for a lazy session), so
@@ -129,13 +114,6 @@ def _(rid, params: dict) -> dict:
         with session["history_lock"]:
             active_marker_key = str(session.pop("_active_turn_marker_key", "") or "")
         _retire_turn_marker(session, active_marker_key)
-        if stop_persist_failed:
-            return _err(
-                rid,
-                5030,
-                "The task was interrupted here, but Atum could not save that Stop for restart recovery. "
-                "Keep the app open and press Stop again before restarting.",
-            )
         return _ok(rid, {"status": "interrupted"})
     finally:
         if resume_wake:
@@ -145,24 +123,13 @@ def _(rid, params: dict) -> dict:
                 logger.debug("session.interrupt wake resume failed", exc_info=True)
 
 
-def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str, steer_id: str | None = None) -> dict:
+def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status: str,
+                      voice: str | None = None) -> dict:
     """``agent.<verb>(text)``; on acceptance record it on the live turn (mid-turn resume rebuilds the bubble)
-    and purge queued self-copies so post-turn drain cannot re-fire the old prompt."""
+    and purge queued self-copies so post-turn drain cannot re-fire the old prompt. ``voice``: the client
+    heard it said aloud (``params.voice_aside``, agent/voice_turn_route.py)."""
     try:
-        if steer_id is not None:
-            with session["history_lock"]:
-                if session.get("_atum_steer_admission_closed"):
-                    return _ok(rid, {"status": "rejected", "text": text, "steer_id": steer_id})
-                tickets = session.setdefault("_atum_steer_tickets", {})
-                if steer_id in tickets:
-                    if tickets[steer_id] != text:
-                        return _err(rid, 4002, "steer_id already names different text")
-                    return _ok(rid, {"status": accepted_status, "text": text, "steer_id": steer_id})
-                accepted = session["agent"].steer(text, ticket=steer_id)
-                if accepted:
-                    tickets[steer_id] = text
-        else:
-            accepted = getattr(session["agent"], verb)(text)
+        accepted = getattr(session["agent"], verb)(text, **({"voice": voice} if voice else {}))
     except Exception as exc:
         return _err(rid, 5000, f"{verb} failed: {exc}")
     if accepted:
@@ -174,8 +141,30 @@ def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status:
             # restart the pre-correction prompt.
             _drop_queued_duplicates_of_inflight_user(session)
             session["last_active"] = time.time()
-    return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text,
-                     **({"steer_id": steer_id} if steer_id is not None else {})})
+    return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text})
+
+
+def _queue_correction(rid, session: dict, text: str) -> dict:
+    """Durably queue a correction that cannot reach the live agent yet.
+
+    ``session.steer`` and ``session.redirect`` bypass ``prompt.submit`` on
+    their queue fallback. Write the accept-time row with the envelope, just
+    like a regular busy submit, so a cold resume or a restart keeps it.
+    ``running`` is re-checked under the lock (as ``_handle_busy_submit``
+    does): a turn that ended since the caller's check has no drain left to
+    run the envelope or re-place its row, so nothing is queued and the reply
+    is ``rejected``, which clients send as a normal next prompt.
+    """
+    with session["history_lock"]:
+        if not session.get("running"):
+            return _ok(rid, {"status": "rejected", "text": text})
+        submitted_at = time.time()  # ty: ignore[unresolved-reference]  # server globals
+        envelope = _enqueue_prompt(session, text, current_transport() or _stdio_transport)
+        if envelope is not None:
+            envelope.setdefault("_goal_replies", []).append((submitted_at, text))
+            _persist_queued_user_row(session, envelope, display_kind=None)
+        session["last_active"] = time.time()
+    return _ok(rid, {"status": "queued", "text": text})
 
 
 def _correction_method(name: str, verb: str, accepted_status: str, supported, unsupported: str):
@@ -183,13 +172,14 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
     ``supported(agent)`` gates 4010."""
     @method(name)
     def _(rid, params: dict) -> dict:
-        steer_id = params.get("steer_id")
-        if steer_id is not None:
-            if verb != "steer" or not isinstance(steer_id, str) or re.fullmatch(
-                    r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", steer_id) is None:
-                return _err(rid, 4002, "invalid steer_id")
-        if not (text := (params.get("text") or "").strip()):
+        text = (params.get("text") or "").strip()
+        attachments = params.get("attachments")
+        if attachments is not None and verb != "steer":
+            return _err(rid, 4002, "attachments are only accepted by session.steer")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+        if not text and not attachments:
             return _err(rid, 4002, "text is required")
+        from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
+        voice = voice_aside_mode(params.get("voice_aside"))
         session, err = _sess_nowait(params, rid)
         if err:
             return err
@@ -198,27 +188,35 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
         # Redirect during the turn-build window (running=True, agent None): queue for the next turn instead of
         # a misleading 4010 the client swallows into a lost follow-up.
         if verb == "redirect" and agent is None and session.get("running"):
-            _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-            session["last_active"] = time.time()
-            return _ok(rid, {"status": "queued", "text": text})
+            return _queue_correction(rid, session, text)
         # Compression in flight: queue instead of steering/redirecting. A correction that
         # reaches the provider mid-compression aborts the compression (explicit_interrupt)
         # — the follow-up kills the turn that would answer it (#61042). Queued here, it
         # drains when compression finishes (the Discord-gateway contract; mirrors the
         # interrupt→queue demotion in gateway/run_busy.py for the channel busy path).
         if _session_compression_in_flight(session):
-            if steer_id is not None:
-                return _ok(rid, {"status": "rejected", "text": text, "steer_id": steer_id})
-            _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-            session["last_active"] = time.time()
-            return _ok(rid, {"status": "queued", "text": text})
+            return _queue_correction(rid, session, text)
         if not supported(agent):
             return _err(rid, 4010, unsupported)
         # An idle agent accepts steer() but only the next turn drains it, spliced after an old tool
         # row (#64578). 'rejected' makes the client queue it as a normal next prompt.
         if verb == "steer" and not session.get("running"):
             return _ok(rid, {"status": "rejected", "text": text})
-        return _apply_correction(rid, session, verb, text, accepted_status, steer_id)
+        if attachments is not None:
+            # Same validation and immutable capture as the owner's session.steer (prompt.submit's shape).
+            from gateway.session_busy_controls import steer_media_text
+            from gateway.session_ingress_media import admit_attachments
+            from persistence.core.errors import AuthorityRefusal
+            try:
+                committed = admit_attachments(attachments)["attachments_v1"]
+            except AuthorityRefusal:
+                return _err(rid, 4002, "invalid attachments")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+            delivered = steer_media_text(text, [ref["path"] for ref in committed["media"]], committed["media_types"])
+            response = _apply_correction(rid, session, verb, delivered, accepted_status, voice)
+            if isinstance(response.get("result"), dict):
+                response["result"]["text"] = text  # the ack echoes what the client sent
+            return response
+        return _apply_correction(rid, session, verb, text, accepted_status, voice)
 
 
 # Inject text into the next tool result without interrupting (AIAgent.steer(): no new user turn, no role

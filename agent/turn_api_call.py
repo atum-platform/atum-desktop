@@ -18,6 +18,7 @@ from agent.error_classifier import FailoverReason
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -73,7 +74,7 @@ def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
     api_call_count: Any, api_request_id: Any, effective_task_id: Any, turn_id: Any,
-    interrupted: Any, _checkpoint_snapshot: Any,
+    interrupted: Any,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
@@ -84,6 +85,9 @@ def perform_api_call(
             interrupted=interrupted,
         )
 
+    # Read here: the wires stamp their first output (``note_first_output``) on worker threads.
+    agent._api_turn_trace = bind_turn_trace(agent)  # None for a child conversation
+
     def _stop_spinner():
         nonlocal thinking_spinner
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
@@ -91,50 +95,33 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
-        from agent.atum_google_fence import assert_route
-
-        assert_route(agent.base_url, agent.api_mode, client=getattr(agent, "client", None))
         if agent.api_mode == "codex_responses":
+            from agent.codex_responses_adapter import drops_replay_item_ids
+
             next_api_kwargs = agent._get_transport().preflight_kwargs(
-                next_api_kwargs, allow_stream=False, is_github_responses=agent._is_copilot_url(),
+                next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
-        def issue(request):
-            if _use_streaming:
-                return agent._interruptible_streaming_api_call(
-                    request, on_first_delta=_stop_spinner
-                )
-            from agent import relay_llm
-
-            return relay_llm.execute(
-                request,
-                agent._interruptible_api_call,
-                session_id=str(agent.session_id or ""),
-                name=str(agent.provider or "provider"),
-                model_name=str(agent.model or ""),
-                metadata={
-                    "api_mode": agent.api_mode,
-                    "api_request_id": api_request_id,
-                    "call_role": (
-                        "delegated"
-                        if getattr(agent, "is_subagent", False)
-                        else "fallback"
-                        if int(getattr(agent, "_fallback_index", 0) or 0) > 0
-                        else "primary"
-                    ),
-                    "retry_count": retry_count,
-                },
-                defer_logical_completion=True,
+        if _use_streaming:
+            return agent._interruptible_streaming_api_call(
+                next_api_kwargs, on_first_delta=_stop_spinner
             )
+        from agent import relay_llm
 
-        if getattr(agent, "_request_checkpoint", None) is not None:
-            from agent.turn_checkpoint import checkpointed_call
-
-            return checkpointed_call(agent, next_api_kwargs, _checkpoint_snapshot, issue)
-        from agent.workspace_route_guard import protect_agent_request
-
-        protect_agent_request(agent, next_api_kwargs)
-        return issue(next_api_kwargs)
+        return relay_llm.execute(
+            next_api_kwargs,
+            agent._interruptible_api_call,
+            session_id=str(agent.session_id or ""),
+            name=str(agent.provider or "provider"),
+            model_name=str(agent.model or ""),
+            metadata={
+                "api_mode": agent.api_mode,
+                "api_request_id": api_request_id,
+                "call_role": relay_llm.model_call_role(agent),
+                "retry_count": retry_count,
+            },
+            defer_logical_completion=True,
+        )
 
     from hermes_cli.middleware import run_llm_execution_middleware
 
@@ -215,11 +202,12 @@ def handle_api_interrupt(
         # The interrupted row is replayed next turn; looped bytes there re-seed the loop
         # (#112764). Same hidden shape as the redirect placeholder: nothing visible in the
         # transcript, a neutral api_content so the pre-call sanitizer does not re-heal it.
-        append_message(messages, hidden_interrupt_placeholder_row())
+        append_message(messages, {**hidden_interrupt_placeholder_row(), "finish_reason": "interrupted"})
         final_response = REPETITION_LOOP_INTERRUPTED
     elif _partial:
         append_message(messages, {
-            "role": "assistant", "content": _partial, "display_metadata": {"interrupted": True},
+            "role": "assistant", "content": _partial, "finish_reason": "interrupted",
+            "display_metadata": {"interrupted": True},
         })
         final_response = _partial
     else:
@@ -264,21 +252,26 @@ def nous_rate_limit_guard(
             pass
         try:
             from agent.nous_rate_guard import (
-                nous_rate_limit_remaining, format_remaining as _fmt_nous_remaining
+                active_nous_cooldown, format_remaining as _fmt_nous_remaining
             )
             from hermes_cli import anon_auth
             _anonymous = anon_auth.is_anonymous_agent(agent)
-            _nous_remaining = nous_rate_limit_remaining(anonymous=_anonymous)
-            if _nous_remaining is not None and _nous_remaining > 0:
+            cooldown = active_nous_cooldown(anonymous=_anonymous)
+            if cooldown is not None:
+                _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
-                if _anonymous:
-                    _nous_msg = anon_auth.FREE_TIER_RATE_LIMIT_CHAT.format(
-                        reset=anon_auth.friendly_wait(_nous_remaining))
+                if _anonymous and cooldown.trial_used:  # never refills: the sign-in card, no Retry
+                    _nous_msg = anon_auth.welcome_refusal_copy({"reason": "free_trial_used"}, in_chat=True)
+                    _free_tier = {"kind": "refused", "message": anon_auth.FREE_TRIAL_USED_COPY}
+                elif _anonymous:
+                    _nous_msg = anon_auth.free_tier_rate_limit_chat()
+                    _free_tier = {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}
                 else:
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
                 agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
                 agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
                 if agent._try_activate_fallback():
+                    logger.warning("%sNous rate limit recorded (resets in %s) — switched to fallback", agent.log_prefix, reset)
                     active_system_prompt = _arm_fallback_restart(
                         agent, api_messages, active_system_prompt, _retry)
                     retry_count = 0
@@ -298,8 +291,7 @@ def nous_rate_limit_guard(
                     "failed": True,
                     "error": _nous_msg,
                     # The free tier's card body and its sign-in door (agent/error_surface.py).
-                    **({"free_tier": {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD.format(
-                        reset=anon_auth.friendly_wait(_nous_remaining))}} if _anonymous else {}),
+                    **({"free_tier": _free_tier} if _anonymous else cooldown.free_plan_fields(agent)),
                 }, FailoverReason.rate_limit.value, True))
         except Exception:
             pass  # Never let rate guard break the agent loop

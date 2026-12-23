@@ -9,8 +9,6 @@ from typing import Callable
 
 from acp.schema import ModelInfo, SessionModelState
 
-from acp_adapter.model_labels import ATUM_LINEUP, ATUM_PROVIDERS, ATUM_RETIRED, model_display_name
-
 logger = logging.getLogger("acp_adapter.server")
 
 # Per-provider row cap (clients render all `availableModels` in one dropdown; mirrors the
@@ -154,6 +152,19 @@ def encode_model_choice(provider: str | None, model: str | None) -> str:
     return f"{raw_provider}:{raw_model}" if raw_provider else raw_model
 
 
+def fallback_model_state(model: str, provider: str) -> SessionModelState | None:
+    """Keep the current identity when inventory is unavailable, without offering gated models."""
+    from hermes_cli.codex_models import codex_model_requires_account_discovery
+    from hermes_cli.models import normalize_provider
+
+    if not model:
+        return None
+    codex = _semantic_provider(provider, normalize_provider) == "openai-codex"
+    choice = encode_model_choice("openai-codex" if codex else provider, model)
+    available = [] if codex and codex_model_requires_account_discovery(model) else [ModelInfo(model_id=choice, name=model)]
+    return SessionModelState(available_models=available, current_model_id=choice)
+
+
 @dataclass
 class _ModelCatalog:
     """Deduplicated ACP model rows from the inventory + named endpoints.
@@ -184,7 +195,6 @@ class _ModelCatalog:
         semantic_id = f"{self.semantic(provider_id)}:{model_id}"
         if not choice_id or choice_id in self.seen_ids or semantic_id in self.seen_semantic_ids:
             return
-        name = model_display_name(self.semantic(provider_id), model_id, name)
         self.models.append(ModelInfo(model_id=choice_id, name=name, description=description))
         self.seen_ids.add(choice_id)
         self.seen_semantic_ids.add(semantic_id)
@@ -238,22 +248,10 @@ class _ModelCatalog:
                 self.add(named_slug, named_model, named_model, " • ".join(part for part in parts if part))
 
 
-def atum_model_state(model: str, provider: str) -> SessionModelState:
-    """A session on Atum's own provider picks among Atum's line-up only: the profile's other
-    connections are separate instances in the client, not rows under Atum's name."""
-    slug = str(provider or "").strip().lower()
-    current = ATUM_RETIRED.get(model, model)
-    rows = [ModelInfo(model_id=encode_model_choice(slug, alias), name=name) for alias, name in ATUM_LINEUP]
-    ids = [row.model_id for row in rows]
-    current_id = encode_model_choice(slug, current)
-    return SessionModelState(available_models=rows, current_model_id=current_id if current_id in ids else ids[0])
-
-
 def build_model_state(model: str, provider: str, base_url: str) -> SessionModelState | None:
     """Picker state from the shared inventory + named endpoints; ``None`` when nothing is listable
     (caller falls back to a single current-model row). Raises on inventory failure."""
-    if str(provider or "").strip().lower() in ATUM_PROVIDERS:
-        return atum_model_state(model, provider)
+    from hermes_cli.codex_models import codex_model_requires_account_discovery
     from hermes_cli.inventory import build_models_payload, load_picker_context
     from hermes_cli.models import normalize_provider, provider_label
 
@@ -279,7 +277,8 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     # runs on the canonical endpoint — alone, or picking "current" re-routes to the proxy.
     all_rows = payload.get("providers") or []
     canonical_current = any(
-        str(r.get("slug") or "").strip().lower() == current_choice_provider and not r.get("is_user_defined")
+        not r.get("is_user_defined") and _semantic_provider(str(r.get("slug") or ""), normalize_provider)
+        == _semantic_provider(current_choice_provider, normalize_provider)
         for r in all_rows
     )
     inventory_rows: list = []
@@ -300,6 +299,8 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     cat.add_inventory_rows(inventory_rows, provider_label)
     cat.add_named_catalogs(named_catalogs, current_choice_provider)
     available_models = cat.models
+    if cat.semantic(cat.current_choice_provider) == "openai-codex":
+        cat.current_choice_provider = "openai-codex"
 
     def empty_applies(provider_id: str) -> bool:
         return _empty_catalog_applies(provider_id, cat.empty_authoritative, normalize_provider)
@@ -311,16 +312,17 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     if current_is_empty:
         available_models = [m for m in available_models if " • current" not in str(m.description or "")]
     current_model_id = "" if current_is_empty else encode_model_choice(cat.current_choice_provider, model)
-    if current_model_id and current_model_id not in {item.model_id for item in available_models}:
+    requires_discovery = cat.current_choice_provider == "openai-codex" and codex_model_requires_account_discovery(model)
+    if current_model_id and not requires_discovery and current_model_id not in {item.model_id for item in available_models}:
         provider_name = provider_label(normalized_provider)
         available_models.insert(0, ModelInfo(
-            model_id=current_model_id, name=model_display_name(current_choice_provider, model, f"{provider_name} · {model}"),
+            model_id=current_model_id, name=f"{provider_name} · {model}",
             description=f"Provider: {provider_name} • current",
         ))
 
     if not available_models and current_is_empty:
         return SessionModelState(available_models=[], current_model_id="")
-    if available_models:
+    if available_models or (current_model_id and requires_discovery):
         return SessionModelState(
             available_models=available_models,
             current_model_id=current_model_id if current_model_id or current_is_empty else available_models[0].model_id,

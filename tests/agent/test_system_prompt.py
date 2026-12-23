@@ -65,7 +65,7 @@ def test_kanban_guidance_requires_worker_task_at_agent_init(monkeypatch, task_id
     """A profile can expose kanban tools without making the session a worker."""
     from agent.agent_init import _load_tools
     from agent.prompt_builder import KANBAN_GUIDANCE
-    import model_tools
+    from tools import schemas as tool_schemas
 
     if task_id is None:
         monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
@@ -73,7 +73,7 @@ def test_kanban_guidance_requires_worker_task_at_agent_init(monkeypatch, task_id
         monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
     monkeypatch.setattr(
-        model_tools,
+        tool_schemas,
         "get_tool_definitions",
         lambda **_kwargs: [{"function": {"name": "kanban_show"}}],
     )
@@ -230,6 +230,26 @@ def _prompt_parts(agent):
         patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
     ):
         return build_system_prompt_parts(agent)
+
+
+class TestSteerChannelNote:
+    """#82877: a cron agent is never reachable by a real steer, so teaching it the trusted marker only
+    hands the model a format it can self-emit and then obey; interactive sessions keep the note."""
+
+    def test_cron_session_is_not_taught_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform="cron"))
+        assert "STEER" not in stable
+
+    def test_interactive_and_subagent_sessions_keep_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        for platform in ("telegram", "subagent", "cli"):
+            stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform=platform))
+            assert "STEER" in stable, platform
 
 
 def _init_code_repo(path):
@@ -499,7 +519,6 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
     monkeypatch.setattr(system_prompt, "DEFAULT_AGENT_IDENTITY", "IDENTITY")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE", "HELP")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS", "HELP")
-    monkeypatch.setattr(system_prompt, "PEOPLE_FACTS_GUIDANCE", "")
     monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
     monkeypatch.setattr(system_prompt, "get_hermes_home", lambda: Path("/hermes"))
 
@@ -575,6 +594,8 @@ class TestTelegramRichMessagesHint:
         assert "lean into it" in stable
         assert "task lists" in stable
         assert "math/formulas" in stable
+        # The base hint's "(no tables)" steer must be explicitly superseded, after it, not left to contradict.
+        assert stable.index("does not apply") > stable.index("(no tables)")
 
     def test_rich_hint_from_top_level_platforms(self):
         """Top-level ``platforms.telegram.extra.rich_messages`` is merged
@@ -667,7 +688,7 @@ def _build(builder, **overrides):
         patch("agent.prompt_builder.load_soul_md", return_value=""),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value=_CONTEXT),
-        patch("model_tools.get_toolset_for_tool", return_value=None),
+        patch("tools.schemas.get_toolset_for_tool", return_value=None),
         patch("agent.prompt_builder.build_skills_system_prompt", return_value=_SKILLS),
     ):
         return builder(agent)
@@ -891,7 +912,6 @@ def test_conversation_start_uses_session_start_not_build_time(monkeypatch):
     monkeypatch.setattr(system_prompt, "DEFAULT_AGENT_IDENTITY", "IDENTITY")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE", "HELP")
     monkeypatch.setattr(system_prompt, "HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS", "HELP")
-    monkeypatch.setattr(system_prompt, "PEOPLE_FACTS_GUIDANCE", "")
     monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
     monkeypatch.setattr(system_prompt, "get_hermes_home", lambda: Path("/hermes"))
 
@@ -960,64 +980,60 @@ class TestConversationStartedTwoLine:
         assert "as of the last context rebuild" not in vol
 
 
-class TestAtumWorkPlatformHint:
-    """``PLATFORM_HINTS['atum_work']`` activates only via ``agent.platform_hint``."""
+class TestSessionReadsThroughTheStorageInterface:
+    """An agent carrying a writer handle reads its session through the handle; the store beside it is never called."""
 
-    def test_atum_work_hint_content_and_budget(self):
-        from agent.prompt_builder import PLATFORM_HINTS
+    @staticmethod
+    def _agent(handle, **fields):
+        from unittest.mock import MagicMock
 
-        hint = PLATFORM_HINTS["atum_work"]
-        assert len(hint) <= 1200
-        assert "Atum Work" in hint
-        assert "right-hand side panel" in hint
-        assert "ATUM_WORK_PYTHON" in hint
-        assert "ATUM_WORK_VALIDATE_PPTX" in hint
-        assert "ATUM_WORK_VALIDATE_XLSX" in hint
-        assert "ATUM_WORK_MEMO_SCRIPT" in hint
-        assert "orchestrator_capabilities" in hint
-        assert "delegate_task" in hint
+        return SimpleNamespace(_session_db=MagicMock(), persistence=handle, **fields)
 
-    def test_platform_hint_key_isolated_to_configured_profile(self):
-        from agent.agent_init import _apply_agent_section
-        from agent.prompt_builder import PLATFORM_HINTS
-        from agent.system_prompt import platform_hint
+    def test_session_start_reads_the_lineage_root(self):
+        from unittest.mock import MagicMock
 
-        work_agent = _make_agent(platform="acp", _platform_hint_overrides={}, run_budget_seconds=None)
-        _apply_agent_section(work_agent, {"agent": {"platform_hint": "atum_work"}})
-        assert work_agent._platform_hint_key == "atum_work"
-        assert platform_hint(work_agent) == PLATFORM_HINTS["atum_work"]
+        from agent.system_prompt import _session_start_like
 
-        # External ACP editors (no agent.platform_hint) stay unchanged.
-        plain_acp = _make_agent(platform="acp", _platform_hint_overrides={}, run_budget_seconds=None)
-        _apply_agent_section(plain_acp, {"agent": {}})
-        assert plain_acp._platform_hint_key == ""
-        assert platform_hint(plain_acp) == ""
+        handle = SimpleNamespace(read_only=False, lineage=MagicMock())
+        handle.lineage.conversation_root.return_value = "20260101_120000_root"
+        agent = self._agent(handle, session_id="20260615_090000_seg9", session_start=datetime(2026, 6, 15, 9, 0))
+        start = _session_start_like(agent, datetime(2026, 6, 16, 9, 0, tzinfo=ZoneInfo("UTC")))
+        assert start.strftime("%Y-%m-%d") == "2026-01-01"
+        handle.lineage.conversation_root.assert_called_once_with("20260615_090000_seg9")
+        assert agent._session_db.method_calls == []
 
-        # Existing core surfaces keep their exact built-in hints.
-        for key in ("cli", "tui", "desktop", "cron", "api_server"):
-            agent = _make_agent(platform=key, _platform_hint_overrides={}, run_budget_seconds=None)
-            _apply_agent_section(agent, {"agent": {}})
-            assert platform_hint(agent) == PLATFORM_HINTS[key]
+    def test_agent_home_is_the_handles_profile(self, tmp_path):
+        from agent.system_prompt import _agent_home
 
-    def test_unknown_platform_hint_key_falls_back_to_platform_default(self):
-        from agent.prompt_builder import PLATFORM_HINTS
-        from agent.system_prompt import platform_hint
+        handle = SimpleNamespace(read_only=False, scope=SimpleNamespace(profile_dir=tmp_path / "bot"))
+        assert _agent_home(self._agent(handle)) == tmp_path / "bot"
 
-        agent = _make_agent(platform="desktop", _platform_hint_key="nonexistent_hint", _platform_hint_overrides={})
-        assert platform_hint(agent) == PLATFORM_HINTS["desktop"]
+    def test_bot_chat_title_is_read_through_the_handle(self, tmp_path):
+        from unittest.mock import MagicMock
 
-    def test_atum_work_hint_lands_in_stable_prompt_and_respects_overrides(self):
-        from agent.prompt_builder import PLATFORM_HINTS
-        from agent.system_prompt import platform_hint
+        from agent.system_prompt import _bot_mode_parts
+        from bots.roster_probe import BOT_CHAT_TITLE
 
-        agent = _make_agent(platform="acp", _platform_hint_key="atum_work", _platform_hint_overrides={})
-        with (
-            patch("agent.prompt_builder.load_soul_md", return_value=""),
-            patch("agent.prompt_builder.build_environment_hints", return_value=""),
-            patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
-        ):
-            stable = build_system_prompt_parts(agent)["stable"]
-        assert PLATFORM_HINTS["atum_work"] in stable
+        handle = SimpleNamespace(read_only=False, sessions=MagicMock(), scope=SimpleNamespace(profile_dir=tmp_path))
+        handle.sessions.get_title.return_value = BOT_CHAT_TITLE
+        agent = self._agent(handle, session_id="sess-1")
+        with patch("bots.roster_probe.get_bot_mode_protocol_section", return_value="BOT PROTOCOL") as section, \
+                patch("bots.roster_probe.epoch_line", return_value="EPOCH"):
+            assert _bot_mode_parts(agent) == ["BOT PROTOCOL", "EPOCH"]
+        section.assert_called_once_with(tmp_path, force_refresh=True)
+        handle.sessions.get_title.assert_called_once_with("sess-1")
+        assert agent._session_db.method_calls == []
 
-        agent._platform_hint_overrides = {"atum_work": {"append": "Extra work note."}}
-        assert platform_hint(agent) == f"{PLATFORM_HINTS['atum_work']}\n\nExtra work note."
+    def test_session_prompt_reads_the_persisted_row_through_the_handle(self, tmp_path):
+        from agent.system_prompt import _session_prompt
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
+
+        handle = open_persistence(profile_scope(home=tmp_path))
+        try:
+            handle.sessions.create(NewSession(session_id="sess-1", source="cli", system_prompt="STORED PROMPT"))
+            agent = self._agent(handle, session_id="sess-1")
+            assert _session_prompt(agent) == "STORED PROMPT"
+            assert agent._session_db.method_calls == []
+        finally:
+            handle.close()

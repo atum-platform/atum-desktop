@@ -29,9 +29,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from agent.codex_runtime import run_codex_app_server_turn
-from agent.transports.codex_event_projector import CodexEventProjector
-from hermes_state import SessionDB
+from persistence.conversation.messages import TranscriptRead, TranscriptView
+from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
+from tests.fixtures.storage_read import transcript_rows
+from tests.fixtures.storage_seed import seed_session
 
 def _make_turn():
     return SimpleNamespace(
@@ -104,15 +106,15 @@ def test_codex_user_interrupt_is_reported_and_cleared():
 
 def test_codex_turn_persists_each_message_exactly_once():
     """The user turn (flushed at turn start) must not be duplicated; the
-    projected assistant message must land once.  Uses a real SessionDB and the
+    projected assistant message must land once.  Uses a real store and the
     real AIAgent._flush_messages_to_session_db to prove no #860/#42039
     duplicate-write regression on the codex path."""
     tmp = tempfile.mkdtemp(prefix="codex_persist_")
     db = None
     try:
-        db = SessionDB(Path(tmp) / "state.db")
+        db = open_persistence(profile_scope(home=Path(tmp)))
         sid = "sess-codex-once"
-        db.create_session(session_id=sid, source="telegram", model="codex")
+        seed_session(db, sid, "telegram", model="codex")
 
         # Real agent bound to this DB/session, minimal construction.
         agent = AIAgent(
@@ -121,35 +123,12 @@ def test_codex_turn_persists_each_message_exactly_once():
             quiet_mode=True,
             skip_context_files=True,
             skip_memory=True,
-            session_db=db,
+            persistence=db,
             session_id=sid,
         )
         agent._session_db_created = True
         agent._codex_session = MagicMock()
-        projector = CodexEventProjector(expected_user_echo="USER_TURN")
-        projected_messages = projector.project({
-            "method": "item/completed",
-            "params": {
-                "item": {
-                    "type": "userMessage",
-                    "id": "user-echo",
-                    "content": [{"type": "text", "text": "USER_TURN"}],
-                }
-            },
-        }).messages
-        projected_messages.extend(projector.project({
-            "method": "item/completed",
-            "params": {
-                "item": {
-                    "type": "agentMessage",
-                    "id": "assistant-1",
-                    "text": "CODEX_ASSISTANT",
-                }
-            },
-        }).messages)
-        turn = _make_turn()
-        turn.projected_messages = projected_messages
-        agent._codex_session.run_turn.return_value = turn
+        agent._codex_session.run_turn.return_value = _make_turn()
         agent.tool_progress_callback = None
 
         # Model the real flow: the inbound user turn is flushed at turn start
@@ -169,7 +148,7 @@ def test_codex_turn_persists_each_message_exactly_once():
         )
         assert result["agent_persisted"] is True
 
-        rows = db.get_messages(sid, include_inactive=True)
+        rows = transcript_rows(db, sid, TranscriptRead(view=TranscriptView.ALL))
         contents = [r["content"] for r in rows]
         # Exactly one user turn, exactly one assistant turn — no duplicates.
         assert contents.count("USER_TURN") == 1, contents
@@ -179,7 +158,7 @@ def test_codex_turn_persists_each_message_exactly_once():
         )
         assert isinstance(assistant_row["timestamp"], float)
         # session_search can now see the codex conversation.
-        hits = {r["session_id"] for r in db.search_messages("CODEX_ASSISTANT")}
+        hits = {hit.session_id for hit in db.search.search_messages("CODEX_ASSISTANT")}
         assert sid in hits
     finally:
         import shutil

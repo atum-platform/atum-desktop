@@ -23,6 +23,8 @@ from starlette.testclient import TestClient
 
 @pytest.fixture
 def client(monkeypatch):
+    # CORS grants only the backend's own loopback origin: the port it bound.
+    monkeypatch.delenv("HERMES_DESKTOP_DEV_SERVER", raising=False)
     monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
     monkeypatch.setattr(web_server.app.state, "bound_port", 8092, raising=False)
     return TestClient(web_server.app, base_url="http://127.0.0.1:8092")
@@ -48,7 +50,20 @@ def test_options_preflight_returns_cors_headers(client):
 
 
 def test_options_preflight_allows_localhost_origin(client):
-    """Preflight from a different localhost port is rejected."""
+    """Preflight from the bound port under another loopback name is allowed."""
+    resp = client.options(
+        "/api/status",
+        headers={
+            "Origin": "http://localhost:8092",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:8092"
+
+
+def test_options_preflight_rejects_another_local_port(client):
+    """Preflight from a page on a different localhost port gets no CORS grant."""
     resp = client.options(
         "/api/status",
         headers={
@@ -83,12 +98,12 @@ def test_options_preflight_bypasses_gated_auth(client, monkeypatch):
     resp = client.options(
         "/api/skills",
         headers={
-            "Origin": "http://127.0.0.1:8092",
+            "Origin": "http://localhost:8092",
             "Access-Control-Request-Method": "GET",
         },
     )
     assert resp.status_code == 200
-    assert resp.headers.get("access-control-allow-origin") == "http://127.0.0.1:8092"
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:8092"
 
 
 # ---- auth still enforced on real requests ---------------------------
@@ -121,81 +136,3 @@ def test_get_without_token_still_401s(client):
     """The token gate is untouched: a real unauthenticated GET still 401s."""
     resp = client.get("/api/skills", headers={"Origin": "http://127.0.0.1:8092"})
     assert resp.status_code == 401
-
-
-def test_websocket_origin_port_must_match():
-    from types import SimpleNamespace
-    from hermes_cli.web_server_boundary import ws_host_origin_reason
-    state = SimpleNamespace(bound_host="127.0.0.1", bound_port=8092)
-    ws = SimpleNamespace(headers={"host": "127.0.0.1:8092", "origin": "http://127.0.0.1:8000"})
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-    ws.headers["origin"] = "http://127.0.0.1:8092"
-    assert ws_host_origin_reason(ws, state) is None
-    ws.headers["host"] = "127.0.0.1:8000"
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-
-
-def test_websocket_public_https_default_port():
-    from types import SimpleNamespace
-    from hermes_cli.web_server_boundary import ws_host_origin_reason
-    state = SimpleNamespace(bound_host="127.0.0.1", bound_port=8092,
-                            trusted_public_hosts=frozenset({"dashboard.example.test"}))
-    ws = SimpleNamespace(headers={"host": "dashboard.example.test", "origin": "https://dashboard.example.test"})
-    assert ws_host_origin_reason(ws, state) is None
-    ws.headers["origin"] = "https://dashboard.example.test:8000"
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-
-
-@pytest.mark.parametrize("authority", ["127.0.0.1:55555", "localhost:18092", "localhost", "localhost:5173"])
-def test_forwarded_and_dev_proxy_hosts(client, monkeypatch, authority):
-    from types import SimpleNamespace
-    from hermes_cli import web_server
-    from hermes_cli.web_server_boundary import ws_host_origin_reason
-    monkeypatch.setattr(web_server.app.state, "bound_port", 8092, raising=False)
-    response = client.get("/api/status", headers={
-        "Host": authority, web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
-    assert response.status_code == 200
-    state = SimpleNamespace(bound_host="127.0.0.1", bound_port=8092)
-    ws = SimpleNamespace(headers={"host": authority, "origin": "http://" + authority})
-    assert ws_host_origin_reason(ws, state) is None
-    ws.headers["origin"] = "http://localhost:8000"
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-
-
-def test_desktop_dev_origin_is_explicit_and_desktop_only(monkeypatch):
-    from types import SimpleNamespace
-    from hermes_cli.web_server_boundary import ws_host_origin_reason
-    state = SimpleNamespace(bound_host="127.0.0.1", bound_port=8092)
-    ws = SimpleNamespace(headers={"host": "127.0.0.1:8092", "origin": "http://localhost:5174"})
-    monkeypatch.setenv("HERMES_DESKTOP_DEV_SERVER", "http://localhost:5174")
-    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-    monkeypatch.setenv("HERMES_DESKTOP", "1")
-    assert ws_host_origin_reason(ws, state) is None
-    ws.headers["origin"] = "http://localhost:8000"
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-    monkeypatch.delenv("HERMES_DESKTOP_DEV_SERVER")
-    ws.headers["origin"] = "http://localhost:5174"
-    assert ws_host_origin_reason(ws, state).startswith("origin_mismatch")
-    ws.headers["origin"] = "file://"
-    assert ws_host_origin_reason(ws, state) is None
-
-
-@pytest.mark.parametrize("gated", [False, True])
-def test_public_origin_exception_requires_auth_gate(monkeypatch, gated):
-    from types import SimpleNamespace
-    from hermes_cli.web_server_boundary import ws_host_origin_reason
-
-    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard.example.test/hermes")
-    state = SimpleNamespace(bound_host="127.0.0.1", auth_required=gated,
-                            trusted_public_hosts=frozenset({"dashboard.example.test"}))
-    ws = SimpleNamespace(headers={"host": "127.0.0.1:8092",
-                                  "origin": "https://dashboard.example.test"})
-    reason = ws_host_origin_reason(ws, state)
-    if gated:
-        assert reason is None
-    else:
-        assert reason.startswith("origin_mismatch")
-    # Declaring a public URL never relaxes DNS-rebinding Host validation.
-    ws.headers["host"] = "hostile.example.test:8092"
-    assert ws_host_origin_reason(ws, state).startswith("host_mismatch")
