@@ -1,6 +1,5 @@
 import { PassThrough } from 'stream'
 
-import type * as HermesInk from '@hermes/ink'
 import { renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
@@ -8,15 +7,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 // Stub useInput so the overlay doesn't enter raw mode under renderSync.
 vi.mock('@hermes/ink', async importOriginal => {
-  const mod = await importOriginal<typeof HermesInk>()
+  const mod = await importOriginal()
 
   return { ...mod, useInput: () => {} }
 })
 
-import type { BillingStateResponse } from '@hermes/shared/gateway-types'
-
 import type { BillingOverlayState } from '../app/interfaces.js'
 import { BillingOverlay } from '../components/billingOverlay.js'
+import type { BillingStateResponse } from '../gatewayTypes.js'
 import { messages } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -45,9 +43,9 @@ function render(overlay: BillingOverlayState): string {
     }),
     {
       patchConsole: false,
-      stderr: stderr as unknown as NodeJS.WriteStream,
-      stdin: stdin as unknown as NodeJS.ReadStream,
-      stdout: stdout as unknown as NodeJS.WriteStream
+      stderr: stderr as NodeJS.WriteStream,
+      stdin: stdin as NodeJS.ReadStream,
+      stdout: stdout as NodeJS.WriteStream
     }
   )
 

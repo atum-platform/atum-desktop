@@ -1,21 +1,18 @@
-import type { InputDetectDropResponse, PromptSubmitResponse, SessionActivateResponse } from '@hermes/shared/gateway-types'
 import { isUndeliveredCorrectionRefusal } from '@hermes/shared/json-rpc-channel'
 
 import type { GatewayClient } from '../gatewayClient.js'
+import type { InputDetectDropResponse, PromptSubmitResponse, SessionActivateResponse } from '../gatewayTypes.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { stageImagePath } from '../lib/imageAttachments.js'
 import { pendingInputOwner, savePendingInput } from '../lib/pendingInputs.js'
-import { markSessionPersisted } from '../lib/programResume.js'
 import type { Msg } from '../types.js'
 
-import { takePastes } from './pasteStore.js'
 import { markBubbleShown } from './pendingBubbles.js'
 import { retireCanonicalControls } from './slash/canonicalSessionControls.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
-import { describeRpcError } from './userMessages.js'
 
 const SESSION_BUSY_RE = /session busy|waiting for model response/i
 
@@ -76,31 +73,18 @@ interface SubmitPromptOpts {
 
 type PendingOwner = ReturnType<typeof pendingInputOwner>
 
-let userImageTurns = 0
-
 function beginOwnedTurn(
   deps: SubmitPromptDeps,
   text: string,
   displayOverride: string | undefined,
   displayText: string,
-  show: boolean,
-  images: string[] = []
+  show: boolean
 ): void {
   turnController.clearStatusTimer()
   deps.setLastUserMsg(text)
 
   if (show) {
-    const shown = displayOverride || displayText
-    const pastes = takePastes(text)
-
-    deps.appendMessage({
-      role: 'user',
-      text: shown,
-      ...(pastes?.display === shown && { pastes: pastes.pastes }),
-      // Each sent turn is its own revision: the legacy attach path keeps the user's own file path,
-      // so a re-attached, overwritten file must not reuse the previous turn's render.
-      ...(images.length && { imageRevision: `turn-${++userImageTurns}`, images })
-    })
+    deps.appendMessage({ role: 'user', text: displayOverride || displayText })
   }
 
   patchUiState({ busy: true, status: 'running…' })
@@ -140,8 +124,7 @@ function submitParams(
   item: QueueItem | undefined,
   submitText: string,
   attachments: SubmitPromptOpts['attachments'],
-  voice: boolean,
-  clarifyBatch: boolean
+  voice: boolean
 ) {
   return {
     session_id: sid,
@@ -150,9 +133,7 @@ function submitParams(
     ...(item?.controlMethod ? { execution_generation: item.executionGeneration } : {}),
     ...(item && !item.controlMethod ? { submission_id: item.submissionId, queued: item.queued !== false } : {}),
     // A busy correction (steer/redirect) is not a turn: it never claims the voice route.
-    ...(!item?.controlMethod && voice && { voice_turn: true }),
-    // Ink renders a whole question set as one form; undeclared, the owner asks one card per question.
-    ...(!item?.controlMethod && clarifyBatch && { clarify_batch: true })
+    ...(!item?.controlMethod && voice && { voice_turn: true })
   }
 }
 
@@ -282,19 +263,9 @@ function refreshExecutionStatus({ deps, focused, owner, sid }: AdmissionContext)
     })
     .catch((error: Error) => {
       if (focused()) {
-        deps.sys(t('canonical.submit.executionUnconfirmed', describeRpcError(error)))
+        deps.sys(t('canonical.submit.executionUnconfirmed', error.message))
       }
     })
-}
-
-// tui_gateway answers an inline turn's prompt.submit `streaming` only after it saved the session row
-// (methods_prompt.py _persist_session_row_for_submit): the TUI's proof that `--resume` finds it. Not proof:
-// an isolated compute-host turn (its child writes the row later), a queued prompt, a shared gateway's
-// admission receipt (no row attestation); those sessions report the bare launch until a resume shows history.
-function markSubmitPersisted(storedSid: null | string | undefined, r: null | PromptSubmitResponse | undefined): void {
-  if (r?.status === 'streaming' && !r.turn_isolation) {
-    markSessionPersisted(storedSid)
-  }
 }
 
 async function submitLegacy(
@@ -302,8 +273,7 @@ async function submitLegacy(
   sid: string,
   submitText: string,
   deps: SubmitPromptDeps,
-  focused: () => boolean,
-  storedSid: null | string | undefined
+  focused: () => boolean
 ): Promise<void> {
   if (focused()) {
     deps.sys(t('canonical.submit.legacyDelivery'))
@@ -324,7 +294,6 @@ async function submitLegacy(
     )
 
     item.settle?.(accepted)
-    markSubmitPersisted(storedSid, r)
 
     if (focused()) {
       if (r?.voice_stopped) {
@@ -338,7 +307,7 @@ async function submitLegacy(
     item.settle?.(false)
 
     if (focused()) {
-      deps.sys(t('canonical.submit.legacyUnconfirmedWith', describeRpcError(error)))
+      deps.sys(t('canonical.submit.legacyUnconfirmedWith', error instanceof Error ? error.message : String(error)))
       patchUiState({ status: t('canonical.submit.statusDeliveryUnconfirmed') })
     }
   }
@@ -403,9 +372,7 @@ export function submitPrompt(
 
   const startSubmit = (displayText: string, submitText: string, show = true) => {
     if (ownsTurn()) {
-      const images = (opts.queueItem?.attachments ?? opts.attachments ?? []).map(attachment => attachment.path)
-
-      beginOwnedTurn(deps, text, displayOverride, displayText, show, images)
+      beginOwnedTurn(deps, text, displayOverride, displayText, show)
     }
 
     const item = opts.queueItem
@@ -428,14 +395,7 @@ export function submitPrompt(
     deps.gw
       .request<PromptSubmitResponse>(
         item?.controlMethod ?? 'prompt.submit',
-        submitParams(
-          sid,
-          item,
-          submitText,
-          opts.attachments,
-          voiceTranscript === submitText.trim(),
-          deps.gw.clarifyBatch === true
-        )
+        submitParams(sid, item, submitText, opts.attachments, voiceTranscript === submitText.trim())
       )
       .then(r => {
         if (item?.controlMethod) {
@@ -471,8 +431,6 @@ export function submitPrompt(
           return
         }
 
-        markSubmitPersisted(destination.storedSid, r)
-
         if (item) {
           settleAdmissionReply(item, r, { deps, destination, focused, owner, sid })
         }
@@ -485,7 +443,7 @@ export function submitPrompt(
         const preAdmissionRefusal = e.code === 4094 || (e.code === 4000 && /submission_id/.test(e.message ?? ''))
 
         if (item && preAdmissionRefusal && !deps.gw.isCanonical && !item.attachments?.length) {
-          await submitLegacy(item, sid, submitText, deps, focused, destination.storedSid)
+          await submitLegacy(item, sid, submitText, deps, focused)
 
           return
         }
@@ -500,7 +458,7 @@ export function submitPrompt(
           item.settle?.(false)
 
           if (focused()) {
-            deps.sys(t('canonical.submit.inputRetained', describeRpcError(e)))
+            deps.sys(t('canonical.submit.inputRetained', e.message))
             patchUiState({ status: t('canonical.submit.statusAdmissionUnconfirmed') })
           }
 
@@ -527,7 +485,7 @@ export function submitPrompt(
           return
         }
 
-        deps.sys(`error: ${describeRpcError(e)}`)
+        deps.sys(`error: ${e.message}`)
         patchUiState({ busy: false, status: 'ready' })
       })
   }
@@ -563,7 +521,7 @@ export function submitPrompt(
           opts.queueItem?.settle?.(false)
 
           if (focused()) {
-            deps.sys(t('canonical.submit.imageNotSubmitted', describeRpcError(error)))
+            deps.sys(t('canonical.submit.imageNotSubmitted', error.message))
 
             if (ownsTurn()) {
               patchUiState({ busy: false, status: t('canonical.submit.statusImageNotSubmitted') })

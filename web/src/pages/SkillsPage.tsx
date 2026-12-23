@@ -30,7 +30,6 @@ import {
   Plus,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { buildLearnNavigationState } from "@/lib/learn-handoff";
 import type {
   SkillInfo,
   ToolsetInfo,
@@ -66,7 +65,6 @@ import { en } from "@/i18n/en";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 import { errorMessage } from "@/lib/api-error";
-import { installedHubEntry } from "@/lib/skill-hub-installed";
 
 /* ------------------------------------------------------------------ */
 /*  Types & helpers                                                    */
@@ -248,14 +246,12 @@ export default function SkillsPage() {
     if (dir) segs.push(`local source: ${dir}`);
     if (url) segs.push(`URL: ${url}`);
     if (text) segs.push(text);
-    const learnState = buildLearnNavigationState(segs.join("; "));
-    if (!learnState) return;
+    // Flatten to a single line — the chat composer submits on the first Enter.
+    const composed = segs.join("; ").replace(/\s*\n\s*/g, " ").trim();
+    if (!composed) return;
     setLearnOpen(false);
-    const target = selectedProfile
-      ? `/chat?profile=${encodeURIComponent(selectedProfile)}`
-      : "/chat";
-    navigate(target, { state: learnState });
-  }, [learnDir, learnUrl, learnText, navigate, selectedProfile]);
+    navigate(`/chat?learn=${encodeURIComponent(composed)}`);
+  }, [learnDir, learnUrl, learnText, navigate]);
   const openEditEditor = useCallback((skillName: string) => {
     setEditorSkill(skillName);
     setEditorOpen(true);
@@ -1028,7 +1024,7 @@ function HubBrowser({
   }, [showToast, profile]);
 
   const isInstalled = useCallback(
-    (hit: SkillHubResult) => Boolean(installedHubEntry(installed, hit)),
+    (identifier: string) => Boolean(installed[identifier]),
     [installed],
   );
 
@@ -1128,7 +1124,7 @@ function HubBrowser({
                 <HubResultCard
                   key={r.identifier}
                   result={r}
-                  installed={isInstalled(r)}
+                  installed={isInstalled(r.identifier)}
                   onOpen={() => setDetail(r)}
                   onInstall={() => void install(r.identifier)}
                 />
@@ -1172,7 +1168,7 @@ function HubBrowser({
               <HubResultCard
                 key={r.identifier}
                 result={r}
-                installed={isInstalled(r)}
+                installed={isInstalled(r.identifier)}
                 onOpen={() => setDetail(r)}
                 onInstall={() => void install(r.identifier)}
               />
@@ -1185,7 +1181,7 @@ function HubBrowser({
       {detail && (
         <SkillDetailDialog
           result={detail}
-          installed={isInstalled(detail)}
+          installed={isInstalled(detail.identifier)}
           onClose={() => setDetail(null)}
           onInstall={() => void install(detail.identifier)}
           showToast={showToast}

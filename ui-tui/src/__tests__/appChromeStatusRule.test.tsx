@@ -5,16 +5,6 @@ import { StatusRule } from '../components/appChrome.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 type ReactNodeLike = React.ReactNode
-type ElementProps = Record<string, unknown> & {
-  backgroundColor?: string
-  children?: ReactNodeLike
-  color?: string
-  endedAt?: number
-  onClick?: (event: { stopImmediatePropagation: () => void }) => void
-}
-type ElementWithProps = React.ReactElement<ElementProps>
-
-const isElement = (node: ReactNodeLike): node is ElementWithProps => React.isValidElement<ElementProps>(node)
 
 const textContent = (node: ReactNodeLike): string => {
   if (node === null || node === undefined || typeof node === 'boolean') {
@@ -29,14 +19,14 @@ const textContent = (node: ReactNodeLike): string => {
     return node.map(textContent).join('')
   }
 
-  if (isElement(node)) {
+  if (React.isValidElement(node)) {
     return textContent(node.props.children)
   }
 
   return ''
 }
 
-const findClickableWithText = (node: ReactNodeLike, needle: string): ElementWithProps | null => {
+const findClickableWithText = (node: ReactNodeLike, needle: string): React.ReactElement | null => {
   if (node === null || node === undefined || typeof node === 'boolean') {
     return null
   }
@@ -53,7 +43,7 @@ const findClickableWithText = (node: ReactNodeLike, needle: string): ElementWith
     return null
   }
 
-  if (!isElement(node)) {
+  if (!React.isValidElement(node)) {
     return null
   }
 
@@ -66,7 +56,7 @@ const findClickableWithText = (node: ReactNodeLike, needle: string): ElementWith
 
 // Find the innermost element whose own (direct) text content includes the
 // needle. Used to assert the colour the session title is rendered with.
-const findElementWithText = (node: ReactNodeLike, needle: string): ElementWithProps | null => {
+const findElementWithText = (node: ReactNodeLike, needle: string): React.ReactElement | null => {
   if (node === null || node === undefined || typeof node === 'boolean') {
     return null
   }
@@ -83,7 +73,7 @@ const findElementWithText = (node: ReactNodeLike, needle: string): ElementWithPr
     return null
   }
 
-  if (!isElement(node)) {
+  if (!React.isValidElement(node)) {
     return null
   }
 
@@ -257,7 +247,7 @@ describe('StatusRule session count click target', () => {
     const clickableSessionCount = findClickableWithText(element, '1 session')
 
     expect(clickableSessionCount).not.toBeNull()
-    clickableSessionCount!.props.onClick!({ stopImmediatePropagation: vi.fn() })
+    clickableSessionCount!.props.onClick({ stopImmediatePropagation: vi.fn() })
     expect(openSwitcher).toHaveBeenCalledOnce()
   })
 
@@ -370,7 +360,7 @@ describe('StatusRule idle-since read-out', () => {
   // The IdleSince component uses hooks, so it can't be invoked outside a
   // renderer — assert on the element tree instead (same reason the duration
   // tests don't check SessionDuration's text).
-  const findComponentByName = (node: ReactNodeLike, name: string): ElementWithProps | null => {
+  const findComponentByName = (node: ReactNodeLike, name: string): React.ReactElement | null => {
     if (node === null || node === undefined || typeof node === 'boolean') {
       return null
     }
@@ -387,7 +377,7 @@ describe('StatusRule idle-since read-out', () => {
       return null
     }
 
-    if (!isElement(node)) {
+    if (!React.isValidElement(node)) {
       return null
     }
 

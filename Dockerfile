@@ -300,19 +300,15 @@ RUN /opt/hermes/.venv/bin/python -I scripts/generate_icons.py --source /opt/herm
 
 # Frontend dependencies never enter the runtime layers.
 FROM runtime_base AS frontend_build
-# pnpm installs the workspaces; nothing in the runtime image runs it, so only
-# the build stages (this one and webapp_build) stage it.
-RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_package; ensure("pnpm", explicit=True); Path("/usr/local/bin/pnpm").symlink_to(installed_package("pnpm").binary)' && \
-    pnpm --version
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+# Atum's root workspace manifest uses npm (package-lock.json), not pnpm.
+COPY package.json package-lock.json ./
 COPY web/package.json web/
 COPY ui-tui/package.json ui-tui/
 COPY ui-tui/packages/hermes-ink/ ui-tui/packages/hermes-ink/
 COPY apps/shared/ apps/shared/
-COPY scripts/build/node-deps*.mjs scripts/build/electron-runtime.mjs scripts/build/pnpm-lock.mjs scripts/build/
-# Root node_modules/typescript is a link into pnpm's virtual store, which never
-# reaches the runtime image: stage a dereferenced copy for it.
-RUN node scripts/build/node-deps.mjs --source /opt/hermes --workspace ui-tui --workspace web && \
+ENV npm_config_install_links=false
+RUN npm ci --no-audit --no-fund --engine-strict --include=dev --include=optional \
+        --include-workspace-root=true --workspace ui-tui --workspace web && \
     mkdir -p /opt/products && \
     cp -RL node_modules/typescript /opt/products/typescript
 

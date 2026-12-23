@@ -239,7 +239,13 @@ describe('createGatewayEventHandler', () => {
 
     onEvent({
       session_id: 'focused',
-      payload: { deadline_at: 11, op_id: 'op-1', owner: { type: 'session', session_id: 'focused' }, seq: 1, settled: false, targets: [{ ...target, state: 'failed' }] },
+      payload: {
+        deadline_at: 11,
+        op_id: 'op-1',
+        seq: 1,
+        settled: false,
+        targets: [{ ...target, state: 'failed' }]
+      },
       type: 'connection.update'
     })
     expect($connectionOperation.get()).toMatchObject({ seq: 2, targets: [target] })
@@ -262,7 +268,13 @@ describe('createGatewayEventHandler', () => {
 
     onEvent({
       session_id: 'focused',
-      payload: { deadline_at: 12, op_id: 'op-1', owner: { type: 'session', session_id: 'focused' }, seq: 3, settled: true, targets: [{ ...target, state: 'connected' }] },
+      payload: {
+        deadline_at: 12,
+        op_id: 'op-1',
+        seq: 3,
+        settled: true,
+        targets: [{ ...target, state: 'connected' }]
+      },
       type: 'connection.update'
     })
     expect(ctx.system.sys.mock.calls.map((call: unknown[]) => call[0])).toEqual(['asana: connected'])
@@ -342,7 +354,7 @@ describe('createGatewayEventHandler', () => {
     const { confirm } = getOverlayState()
 
     confirm!.onConfirm()
-    expect(ctx.submission.submitRef.current).toHaveBeenCalledWith('/billing topup')
+    expect(ctx.submission.submitRef.current).toHaveBeenCalledWith('/topup')
   })
 
   it('deep-links a third-party provider billing page from the confirm dialog', () => {
@@ -1261,8 +1273,7 @@ describe('createGatewayEventHandler', () => {
     const appended: Msg[] = []
     const newSession = vi.fn()
     const resumeById = vi.fn()
-    let resolveResumed!: () => void
-    const resumed = { promise: new Promise<void>(r => { resolveResumed = r }), resolve: () => resolveResumed() }
+    const resumed = Promise.withResolvers<void>()
     const ctx = buildCtx(appended)
 
     ctx.session.newSession = newSession
@@ -1654,7 +1665,7 @@ describe('createGatewayEventHandler', () => {
             })
         )
         const onEvent = createGatewayEventHandler(ctx)
-        const info = { model: 'test', tools: {}, skills: {}, execution_epoch: 'owner', execution_generation: 2, queue_held: false }
+        const info = { model: 'test', tools: {}, skills: {}, execution_epoch: 'owner', execution_generation: 2 }
         patchUiState({ sid: 'sess-1', info })
 
         const emit = (type: string, payload = {}) =>

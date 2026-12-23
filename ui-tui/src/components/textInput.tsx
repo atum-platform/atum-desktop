@@ -2,7 +2,7 @@ import type { InputEvent, Key } from '@hermes/ink'
 import * as Ink from '@hermes/ink'
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 
-import { setInputSelection, takeInputCursor } from '../app/inputSelectionStore.js'
+import { setInputSelection } from '../app/inputSelectionStore.js'
 import { highlightMask, highlightsStable } from '../domain/composerHighlights.js'
 import { readClipboardText, writeClipboardText } from '../lib/clipboard.js'
 import { cursorLayout, offsetFromPosition } from '../lib/inputMetrics.js'
@@ -768,25 +768,7 @@ function useFwdDelete(active: boolean) {
   return ref
 }
 
-type InputHandler = (inp: string, k: Key, event: InputEvent) => void
-
-interface PasteInsert {
-  cursor: number
-  /**
-   * Re-place the insertion on the owner's live value, which can be ahead of
-   * this input's; null when it no longer belongs there. Commit the result at once.
-   */
-  land?: (view: { caret: number; value: string }) => PasteInsert | null
-  value: string
-}
-
-type PasteResult = PasteInsert | null
-
-const syncLiveValue = (target: MutableRefObject<MutableRefObject<string> | undefined>, value: string) => {
-  if (target.current) {
-    target.current.current = value
-  }
-}
+type PasteResult = { cursor: number; value: string } | null
 
 const isPasteResultPromise = (
   value: PasteResult | Promise<PasteResult> | null | undefined
@@ -802,7 +784,6 @@ export function TextInput({
   mouseApiRef,
   cursorSnapshotRef,
   ignoreVerticalArrows = false,
-  liveValueRef,
   voiceRecordKey = DEFAULT_VOICE_RECORD_KEY,
   placeholder = '',
   placeholderColor,
@@ -815,16 +796,6 @@ export function TextInput({
   )
 
   const [sel, setSel] = useState<null | { end: number; start: number }>(null)
-  // Bumped on every submit so the value-sync effect below re-runs even when the parent's value
-  // ends where it started: text + Return in ONE stdin read (`tmux send-keys 'text' Enter`) emits
-  // the text and the submit's clear in the same React batch, so `value` never visibly changes and
-  // the submitted text would stay in the composer.
-  const [submitSeq, setSubmitSeq] = useState(0)
-  // Keys that arrive after a submit, before the parent's response has rendered (a kitty Enter
-  // and the next keystroke share one read). They replay once the value-sync effect has applied
-  // the parent's answer, so they edit the next draft instead of the submitted one.
-  const postSubmitKeys = useRef<null | Parameters<InputHandler>[]>(null)
-  const handleInputRef = useRef<InputHandler>(() => {})
   const fwdDel = useFwdDelete(focus)
   const termFocus = useTerminalFocus()
   const { stdout } = useStdout()
@@ -833,8 +804,6 @@ export function TextInput({
   const curRef = useRef(cur)
   const selRef = useRef<null | { end: number; start: number }>(null)
   const vRef = useRef(value)
-  const liveValueTarget = useRef(liveValueRef)
-  liveValueTarget.current = liveValueRef
   const self = useRef(false)
   // The last value handed to onChange. While a deferred key-burst flush is in
   // flight the user can type past it, so the parent's echo comes back older
@@ -842,8 +811,6 @@ export function TextInput({
   const emittedValueRef = useRef<string | null>(null)
   const keyBurstTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editVersionRef = useRef(0)
-  // Commits of async paste results, so one paste landing does not read as an edit to another.
-  const pasteLandingsRef = useRef(0)
   const parentChangeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingParentValue = useRef<string | null>(null)
   const localRenderTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -971,7 +938,6 @@ export function TextInput({
     self.current = false
 
     if (ownEcho || value === vRef.current) {
-      syncLiveValue(liveValueTarget, vRef.current)
       return
     }
 
@@ -984,24 +950,15 @@ export function TextInput({
     }
 
     pendingParentValue.current = null
-    const at = takeInputCursor(value) ?? value.length
-    setCur(at)
+    setCur(value.length)
     setSel(null)
-    curRef.current = at
+    curRef.current = value.length
     selRef.current = null
     vRef.current = value
-    syncLiveValue(liveValueTarget, value)
     lineWidthRef.current = stringWidth(value.includes('\n') ? value.slice(value.lastIndexOf('\n') + 1) : value)
     undo.current = []
     redo.current = []
-  }, [value, submitSeq])
-
-  // Declared after the value sync so it runs once the parent's answer to a submit is applied.
-  useEffect(() => {
-    const queued = postSubmitKeys.current
-    postSubmitKeys.current = null
-    queued?.forEach(([inp, k, event]) => handleInputRef.current(inp, k, event))
-  }, [submitSeq])
+  }, [value])
 
   // The composer unmounts while full-screen monitors own input. Keep its
   // insertion point with the shell, not with transient steer/secret inputs.
@@ -1068,7 +1025,6 @@ export function TextInput({
           commit(vRef.current.slice(0, current.start) + vRef.current.slice(current.end), current.start)
         })
       },
-      cursor: curRef.current,
       end: selected?.end ?? curRef.current,
       start: selected?.start ?? curRef.current,
       value: vRef.current
@@ -1196,7 +1152,6 @@ export function TextInput({
 
     curRef.current = c
     vRef.current = next
-    syncLiveValue(liveValueTarget, next)
     lineWidthRef.current =
       nextLineWidth ?? stringWidth(next.includes('\n') ? next.slice(next.lastIndexOf('\n') + 1) : next)
 
@@ -1243,10 +1198,7 @@ export function TextInput({
   }
 
   const emitPaste = (e: PasteEvent) => {
-    // Typed keys still waiting on their frame flush belong before the paste.
-    flushKeyBurst()
     const startVersion = editVersionRef.current
-    const startLandings = pasteLandingsRef.current
     const h = cbPaste.current?.(e)
 
     if (isPasteResultPromise(h)) {
@@ -1254,19 +1206,9 @@ export function TextInput({
 
       void h
         .then(result => {
-          if (!result) {
-            return
-          }
-
-          // Only other pastes landing since: this one still belongs in the draft.
-          if (editVersionRef.current - startVersion === pasteLandingsRef.current - startLandings) {
-            const landed = result.land ? result.land({ caret: curRef.current, value: vRef.current }) : result
-
-            if (landed) {
-              pasteLandingsRef.current += 1
-              commit(landed.value, landed.cursor)
-            }
-          } else if (fallbackText && PRINTABLE.test(fallbackText)) {
+          if (result && editVersionRef.current === startVersion) {
+            commit(result.value, result.cursor)
+          } else if (result && fallbackText && PRINTABLE.test(fallbackText)) {
             // User typed while async paste was in-flight — fall back to raw text insert
             // so the pasted content is not silently lost.
             const cur = curRef.current
@@ -1436,20 +1378,8 @@ export function TextInput({
     }
   }
 
-  const submit = (text: string) => {
-    postSubmitKeys.current = []
-    setSubmitSeq(n => n + 1)
-    cbSubmit.current?.(text)
-  }
-
-  // Holds keys while a submit is pending. The replay goes through this gate too, so a replayed
-  // Enter queues the keys after it until its own submit has been answered.
-  const queueAfterSubmit = (handler: InputHandler): InputHandler =>
-    (handleInputRef.current = (inp, k, event) =>
-      postSubmitKeys.current ? void postSubmitKeys.current.push([inp, k, event]) : handler(inp, k, event))
-
   useInput(
-    queueAfterSubmit((inp: string, k: Key, event: InputEvent) => {
+    (inp: string, k: Key, event: InputEvent) => {
       const eventRaw = event.keypress.raw
 
       // Configured voice shortcut wins over composer-level defaults like
@@ -1525,7 +1455,7 @@ export function TextInput({
         if (insertNewline) {
           commit(ins(pending.value, pending.cursor, '\n'), pending.cursor + 1)
         } else {
-          submit(pending.value)
+          cbSubmit.current?.(pending.value)
         }
 
         return
@@ -1790,7 +1720,7 @@ export function TextInput({
       }
 
       commit(v, c)
-    }),
+    },
     { isActive: focus }
   )
 
@@ -1901,12 +1831,12 @@ interface TextInputProps {
   focus?: boolean
   /** Leave ↑/↓ to the owner: a form that moves field focus with them owns the key, not the field. */
   ignoreVerticalArrows?: boolean
-  /** Caller-owned mirror of TextInput's live buffer so global key handlers see mid-burst typing. */
-  liveValueRef?: MutableRefObject<string>
   mask?: string
   mouseApiRef?: MutableRefObject<null | TextInputMouseApi>
   onChange: (v: string) => void
-  onPaste?: (e: PasteEvent) => PasteInsert | Promise<PasteResult> | null
+  onPaste?: (
+    e: PasteEvent
+  ) => { cursor: number; value: string } | Promise<{ cursor: number; value: string } | null> | null
   onSubmit?: (v: string) => void
   placeholder?: string
   /** Hex color for placeholder text (theme muted); SGR dim when omitted. */
@@ -1951,7 +1881,7 @@ export const shouldPassThroughToGlobalHandler = (
   (key.ctrl && input === 'c') ||
   (key.ctrl && input === 'x') ||
   (key.ctrl && input === 'o') ||
-  (key.ctrl && (input === 'p' || input === 'r' || input === 't')) ||
+  (key.ctrl && (input === 'r' || input === 't')) ||
   key.tab ||
   (key.shift && key.tab) ||
   key.pageUp ||

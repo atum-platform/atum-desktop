@@ -1,5 +1,4 @@
-import type { WakeStartResponse, WakeStatusResponse, WakeStopResponse } from '@hermes/shared/gateway-types'
-
+import type { WakeStartResponse, WakeStatusResponse, WakeStopResponse } from '../../../gatewayTypes.js'
 import { t } from '../../../i18n/runtime.js'
 import type { TranslationKey } from '../../../i18n/types.js'
 import { setWakeUserDisabled } from '../../wakeState.js'
@@ -16,7 +15,6 @@ const isWakeSub = (value: string): value is WakeSub => (WAKE_SUBCOMMANDS as read
 // through to the raw reason so new server-side codes stay visible.
 const START_REASON_KEY: Record<string, TranslationKey> = {
   disabled: 'slashCmd.wake.reason.disabled',
-  disabled_elsewhere: 'slashCmd.wake.reason.disabledElsewhere',
   disabled_for_surface: 'slashCmd.wake.reason.disabledForSurface',
   not_owner: 'slashCmd.wake.reason.notOwner',
   owned: 'slashCmd.wake.reason.owned',
@@ -80,12 +78,7 @@ const runOn = (ctx: SlashRunCtx): void => {
           return ctx.transcript.sys(startFailureLine(r))
         }
 
-        // Listening either way; a failed write means for this session only, and says why.
-        const saved = r.persist_error
-          ? ` · ${t('slashCmd.wake.notSavedInConfig', r.persist_error)}`
-          : r.enabled_persisted
-            ? ` · ${t('slashCmd.wake.enabledInConfig')}`
-            : ''
+        const saved = r.enabled_persisted ? ` · ${t('slashCmd.wake.enabledInConfig')}` : ''
 
         ctx.transcript.sys(t('slashCmd.wake.listening', `${detailSuffix(r)}${saved}`))
       })

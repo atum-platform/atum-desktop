@@ -25,7 +25,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
 import {
-  effortOptionsFor,
+  EFFORT_OPTIONS,
   normalizeEffort,
   VALID_EFFORTS,
 } from "@/lib/reasoning-effort";
@@ -38,9 +38,6 @@ interface ReasoningPickerProps {
   profile?: string;
   /** Bumped after the model picker saves, to re-read config in lockstep. */
   refreshKey?: number;
-  /** Backend `persistent_reasoning` for the main model's route (GPT-6.3 Astra);
-   *  gates the Persistent row. */
-  persistentOffered?: boolean;
   /** Called after a successful change so the sidebar can show an "apply on
    *  /new or reload" notice, matching the model-switch UX. */
   onChanged?: (effort: string) => void;
@@ -50,7 +47,6 @@ export function ReasoningPicker({
   currentModel,
   profile,
   refreshKey = 0,
-  persistentOffered = false,
   onChanged,
 }: ReasoningPickerProps) {
   const [effort, setEffort] = useState("medium");
@@ -104,14 +100,13 @@ export function ReasoningPicker({
         <Brain className="h-3.5 w-3.5" />
         <span className="text-display tracking-wider">reasoning</span>
       </div>
-      {effort === "persistent" && !persistentOffered && <span>Persistent (unavailable)</span>}
       <Select
         className="ml-auto min-w-0"
         disabled={!loaded || saving}
         onValueChange={onSelect}
-        value={effort === "persistent" && !persistentOffered ? "" : effort}
+        value={effort}
       >
-        {effortOptionsFor(persistentOffered).map((opt) => (
+        {EFFORT_OPTIONS.map((opt) => (
           <SelectOption key={opt.value} value={opt.value}>
             {opt.label}
           </SelectOption>

@@ -25,7 +25,7 @@ function harness({
   mutate?: () => Promise<unknown>
   observe?: () => Promise<unknown>
 } = {}) {
-  const request = vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+  const request = vi.fn(async (method: string) => {
     if (method === 'command.observe') {
       return observe ? observe() : { queued: true }
     }

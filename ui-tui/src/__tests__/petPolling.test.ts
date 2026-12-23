@@ -41,8 +41,7 @@ describe('requestPetUpdate', () => {
     expect(request).toHaveBeenNthCalledWith(1, 'pet.info.meta')
     expect(request).toHaveBeenNthCalledWith(2, 'pet.cells', {
       graphics: false,
-      state: 'review',
-      terminal: expect.stringMatching(/^(kitty|unicode)$/)
+      state: 'review'
     })
   })
 
@@ -55,7 +54,7 @@ describe('requestPetUpdate', () => {
 
 describe('createPetSingleFlight', () => {
   it('suppresses overlapping polls and permits the next completed poll', async () => {
-    let release: () => void = () => undefined
+    let release = () => undefined
 
     const blocked = new Promise<void>(resolve => {
       release = resolve

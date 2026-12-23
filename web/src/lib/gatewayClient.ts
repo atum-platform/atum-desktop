@@ -16,14 +16,12 @@
 import {
   JsonRpcGatewayClient,
   buildHermesWebSocketUrl,
-  isRelayGatewayCloseCode,
   type ConnectionState,
   type GatewayEvent,
   type GatewayEventName,
 } from "@hermes/shared";
 
 import { HERMES_BASE_PATH, buildWsAuthParam } from "@/lib/api";
-import { SESSION_TOKEN_UNAVAILABLE } from "@/lib/chat-sidebar-banner";
 import { maybeReloadForLoopbackWsAuthFailure } from "@/lib/dashboard-auth-reload";
 
 export type { ConnectionState, GatewayEvent, GatewayEventName };
@@ -34,10 +32,7 @@ export class GatewayClient extends JsonRpcGatewayClient {
       closedErrorMessage: "WebSocket closed",
       connectErrorMessage: "WebSocket connection failed",
       notConnectedErrorMessage: "gateway not connected",
-      onSocketClose: (event) =>
-        isRelayGatewayCloseCode(event.code)
-          ? false
-          : maybeReloadForLoopbackWsAuthFailure(event.code),
+      onSocketClose: (event) => maybeReloadForLoopbackWsAuthFailure(event.code),
       requestIdPrefix: "w",
     });
   }
@@ -53,7 +48,7 @@ export class GatewayClient extends JsonRpcGatewayClient {
     const authParam = token ? (["token", token] as const) : await buildWsAuthParam();
     if (!authParam[1]) {
       throw new Error(
-        `${SESSION_TOKEN_UNAVAILABLE} — page must be served by the Hermes dashboard server`,
+        "Session token not available — page must be served by the Hermes dashboard server",
       );
     }
 

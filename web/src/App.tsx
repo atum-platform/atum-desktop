@@ -63,7 +63,6 @@ import { Typography } from "@nous-research/ui/ui/components/typography/index";
 import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { SidebarFooter } from "@/components/SidebarFooter";
-import { CockpitSidebarSlot } from "@/components/CockpitSidebarSlot";
 import { SidebarStatusStrip, gatewayLine } from "@/components/SidebarStatusStrip";
 import { useBelowBreakpoint } from "@nous-research/ui/hooks/use-below-breakpoint";
 import { useSidebarStatus } from "@/hooks/useSidebarStatus";
@@ -71,7 +70,10 @@ import { AuthWidget } from "@/components/AuthWidget";
 import { PageHeaderProvider } from "@/contexts/PageHeaderProvider";
 import { useProfileScope } from "@/contexts/useProfileScope";
 import { ProfileSwitcher } from "@/components/ProfileSwitcher";
-import { ShellNotices } from "@/components/ShellNotices";
+import { ProfileScopeBanner } from "@/components/ProfileScopeBanner";
+import { MemoryPressureBanner } from "@/components/MemoryPressureBanner";
+import { MultiplexStandaloneBanner } from "@/components/MultiplexStandaloneBanner";
+import { SharedMetricsConsentBanner } from "@/components/SharedMetricsConsentBanner";
 import { useSystemActions } from "@/contexts/useSystemActions";
 import type { SystemAction } from "@/contexts/system-actions-context";
 // Route pages are lazy-loaded so the initial dashboard shell does not pay for
@@ -573,7 +575,10 @@ export default function App() {
           stacked three offsets (NS-656 review P3). One spacer, applied once. */}
       <div aria-hidden className="h-14 shrink-0 lg:hidden" />
       <PluginSlot name="header-banner" />
-      <ShellNotices status={sidebarStatus} />
+      <ProfileScopeBanner />
+      <MemoryPressureBanner status={sidebarStatus} />
+      <MultiplexStandaloneBanner status={sidebarStatus} />
+      <SharedMetricsConsentBanner />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1">
@@ -665,16 +670,38 @@ export default function App() {
                 ))}
               </ul>
 
-              <SidebarPluginNav
-                closeMobile={closeMobile}
-                collapsed={isDesktopCollapsed}
-                items={sidebarNav.pluginItems}
-                t={t}
-                tooltipWarmRef={tooltipWarmRef}
-              />
-            </nav>
+              {sidebarNav.pluginItems.length > 0 && (
+                <div
+                  aria-labelledby="hermes-sidebar-plugin-nav-heading"
+                  className="flex flex-col border-t border-current/10 pb-2"
+                  role="group"
+                >
+                  <span
+                    className={cn(
+                      "px-5 pt-2.5 pb-1",
+                      "font-sans text-display text-xs tracking-[0.12em] text-text-tertiary",
+                      isDesktopCollapsed && "lg:hidden",
+                    )}
+                    id="hermes-sidebar-plugin-nav-heading"
+                  >
+                    {t.app.pluginNavSection}
+                  </span>
 
-            <CockpitSidebarSlot layoutVariant={layoutVariant} />
+                  <ul className="flex flex-col">
+                    {sidebarNav.pluginItems.map((item) => (
+                      <SidebarNavLink
+                        closeMobile={closeMobile}
+                        collapsed={isDesktopCollapsed}
+                        item={item}
+                        key={item.path}
+                        t={t}
+                        tooltipWarmRef={tooltipWarmRef}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </nav>
 
             <SidebarSystemActions
               collapsed={isDesktopCollapsed}
@@ -905,38 +932,6 @@ function SidebarNavLink({
         <SidebarTooltip anchor={tooltipAnchor} label={navLabel} warmRef={tooltipWarmRef} />
       )}
     </li>
-  );
-}
-
-function SidebarPluginNav({
-  items,
-  ...linkProps
-}: Omit<SidebarNavLinkProps, "item"> & { items: NavItem[] }) {
-  if (items.length === 0) return null;
-
-  return (
-    <div
-      aria-labelledby="hermes-sidebar-plugin-nav-heading"
-      className="flex flex-col border-t border-current/10 pb-2"
-      role="group"
-    >
-      <span
-        className={cn(
-          "px-5 pt-2.5 pb-1",
-          "font-sans text-display text-xs tracking-[0.12em] text-text-tertiary",
-          linkProps.collapsed && "lg:hidden",
-        )}
-        id="hermes-sidebar-plugin-nav-heading"
-      >
-        {linkProps.t.app.pluginNavSection}
-      </span>
-
-      <ul className="flex flex-col">
-        {items.map((item) => (
-          <SidebarNavLink {...linkProps} item={item} key={item.path} />
-        ))}
-      </ul>
-    </div>
   );
 }
 

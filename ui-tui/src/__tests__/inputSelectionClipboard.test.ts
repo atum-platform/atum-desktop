@@ -6,7 +6,6 @@ const selection = (start = 1, end = 4) => ({
   clear: vi.fn(),
   collapseToEnd: vi.fn(),
   copy: vi.fn(),
-  cursor: end,
   cut: vi.fn(),
   end,
   start,

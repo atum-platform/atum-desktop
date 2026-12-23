@@ -16,9 +16,7 @@ import { type GaugeStyle, hasUsageGauge, splitUsageGaugeLine } from '../lib/usag
 import type { Theme } from '../theme.js'
 import type { ActiveTool, DetailsMode, Msg, SectionVisibility } from '../types.js'
 
-import { MessageImages } from './inlineImage.js'
 import { Md } from './markdown.js'
-import { PasteSections } from './pasteSections.js'
 import { StreamingMd } from './streamingMarkdown.js'
 import { ToolTrail } from './thinking.js'
 import { TodoPanel } from './todoPanel.js'
@@ -57,7 +55,6 @@ export const MessageLine = memo(function MessageLine({
   prev,
   reasoningActive = false,
   sections,
-  selected = false,
   t,
   timestamps = false,
   tools = []
@@ -79,7 +76,7 @@ export const MessageLine = memo(function MessageLine({
   // One blank line above this block iff it opens a new visual group relative
   // to the block directly above it (`prev`) — the flex-grouping rule. Applied
   // intrinsically on each *rendered* element (not via an outer wrapper) so a
-  // block that renders nothing — e.g. a tool trail hidden by /verbose details — emits
+  // block that renders nothing — e.g. a tool trail hidden by /details — emits
   // no floating gap. Streaming-safe: the gap is derived from the stable
   // predecessor, never this block's own live content. See domain/blockLayout.
   const leadGap = hasLeadGap(prev, msg)
@@ -147,11 +144,6 @@ export const MessageLine = memo(function MessageLine({
         )}
       </Box>
     )
-  }
-
-  // A tool's image, hung under its trail line at the body indent.
-  if (msg.kind === 'image') {
-    return <MessageImages cols={cols} msg={msg} t={t} />
   }
 
   // Timeline events (model switches, delegation completions) render as
@@ -233,7 +225,7 @@ export const MessageLine = memo(function MessageLine({
       const [head, ...rest] = userDisplay(msg.text).split('[long message]')
 
       return (
-        <Text color={body} inverse={selected}>
+        <Text color={body}>
           {head}
           <Text color={t.color.muted} dimColor>
             {T.longMessage}
@@ -250,7 +242,7 @@ export const MessageLine = memo(function MessageLine({
       const segments = splitComposerHighlights(msg.text)
 
       return (
-        <Text {...(body ? { color: body } : {})} inverse={selected}>
+        <Text {...(body ? { color: body } : {})}>
           {segments.map((segment, i) =>
             segment.ref ? (
               <Text color={t.color.accent} key={i}>
@@ -272,7 +264,11 @@ export const MessageLine = memo(function MessageLine({
   // against the prose around it.
   const isDiffSegment = msg.kind === 'diff'
 
-  const stamp = timestamps ? messageStamp(msg) : null
+  // `display.timestamps`: dim [HH:MM] beside the gutter glyph on user and
+  // assistant rows only — event/trail/system chrome stays unstamped, matching
+  // the classic CLI which stamps its user/assistant labels (#41531).
+  const stamp =
+    timestamps && (msg.role === 'user' || msg.role === 'assistant') && !msg.kind ? fmtMsgTimestamp(msg.createdAt) : null
 
   return (
     <Box
@@ -321,21 +317,13 @@ export const MessageLine = memo(function MessageLine({
 
       <Box>
         <NoSelect flexShrink={0} fromLeftEdge width={gutterWidth}>
-          <Text bold={msg.role === 'user'} color={prefix} inverse={selected}>
+          <Text bold={msg.role === 'user'} color={prefix}>
             {glyph}{' '}
           </Text>
         </NoSelect>
 
         <Box width={transcriptBodyWidth(cols, msg.role, t.brand.prompt, TERMUX_TUI_MODE)}>{content}</Box>
       </Box>
-
-      <MessageImages cols={cols} msg={msg} spaced t={t} />
-      <PasteSections
-        marginLeft={gutterWidth}
-        pastes={msg.pastes}
-        t={t}
-        width={transcriptBodyWidth(cols, msg.role, t.brand.prompt, TERMUX_TUI_MODE)}
-      />
     </Box>
   )
 })
@@ -359,12 +347,6 @@ function UsageGaugeRow({ t, text }: { t: Theme; text: string }) {
     </Box>
   )
 }
-
-// `display.timestamps`: dim [HH:MM] beside the gutter glyph on user and
-// assistant rows only — event/trail/system chrome stays unstamped, matching
-// the classic CLI which stamps its user/assistant labels (#41531).
-const messageStamp = (msg: Msg): null | string =>
-  (msg.role === 'user' || msg.role === 'assistant') && !msg.kind ? fmtMsgTimestamp(msg.createdAt) : null
 
 export const shouldShowResponseSeparator = (msg: Msg, showDetails: boolean): boolean =>
   msg.role === 'assistant' && showDetails && /\S/.test(msg.text)
@@ -395,8 +377,6 @@ interface MessageLineProps {
   prev?: Msg
   reasoningActive?: boolean
   sections?: SectionVisibility
-  /** Backtrack browsing has this prompt selected: drawn in reverse video. */
-  selected?: boolean
   t: Theme
   /** `display.timestamps` — dim [HH:MM] label on user/assistant rows. */
   timestamps?: boolean

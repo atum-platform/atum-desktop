@@ -1,8 +1,6 @@
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-
-import { mkdirUnderHome } from './profileHome.js'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 
 export interface SessionExportPayload {
   content: string
@@ -29,7 +27,7 @@ export function writeSessionExport(payload: SessionExportPayload, filename?: str
       : resolve(cwd, filename)
     : join(home, 'sessions', 'saved', basename(payload.filename || defaultSaveName(payload.format)))
 
-  mkdirUnderHome(dirname(path), home)
+  mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(path, payload.content, 'utf8')
 
   return path

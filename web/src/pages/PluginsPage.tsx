@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ExternalLink, RefreshCw, Trash2, Eye, EyeOff } from "lucide-react";
 import type { Translations } from "@/i18n/types";
 import { Link } from "react-router";
-import { externalUrlTarget } from "@hermes/shared";
 import { api } from "@/lib/api";
 import { runDashboardPluginUpdate } from "@/lib/plugin-update";
-import { InstalledPluginsHeader } from "@/pages/PluginsPage_updateAll";
 import { setupHasDetails, setupHasInstallableSteps } from "@/lib/memory-provider-setup";
 import type {
   CatalogEntry,
@@ -402,8 +400,7 @@ export default function PluginsPage() {
         identifier: "",
         catalog_name: entry.name,
         force: entry.installed,
-        // A fresh catalog install turns on right away (as on Desktop); a reinstall keeps the state.
-        enable: !entry.installed,
+        enable: false,
       });
       showToast(`${r.plugin_name ?? entry.name} installed`, "success");
       if ((r.missing_env?.length ?? 0) > 0)
@@ -432,7 +429,7 @@ export default function PluginsPage() {
     }
   }, [loadHub, showToast, t.pluginsPage.refreshDashboard]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     setAfterTitle(
       <Button
         ghost
@@ -908,7 +905,7 @@ export default function PluginsPage() {
               {t.pluginsPage.catalogEmpty ?? "No catalog entries match."}{" "}
               <a
                 className="underline"
-                href="https://hermes-agent.nousresearch.com/docs/user-guide/features/plugin-catalog"
+                href="https://hermes-agent.nousresearch.com/docs/plugins"
                 target="_blank"
                 rel="noreferrer"
               >
@@ -934,7 +931,9 @@ export default function PluginsPage() {
 
         <div className="flex flex-col gap-3">
 
-          <InstalledPluginsHeader pluginCount={rows.length} {...{ loading, loadHub, showToast, t }} />
+          <h3 className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">
+            {t.pluginsPage.pluginListHeading}
+          </h3>
 
           {loading ? (
 
@@ -966,6 +965,8 @@ export default function PluginsPage() {
         </div>
 
         {(hub?.orphan_dashboard_plugins?.length ?? 0) > 0 ? (
+
+
           <div className="flex flex-col gap-3 opacity-95">
 
             <h3 className="font-mondwest text-display text-xs tracking-[0.12em] text-text-secondary">
@@ -1018,7 +1019,7 @@ export default function PluginsPage() {
                   ? `${t.pluginsPage.catalogRequiresEnv ?? "Requires env"}: ${catalogConfirm.capabilities.requires_env.join(", ")}`
                   : "",
                 t.pluginsPage.catalogConfirmInstallNote ??
-                  "The plugin turns on right away after install.",
+                  "Plugins install disabled; enable it after install to activate.",
               ]
                 .filter(Boolean)
                 .join("\n\n")
@@ -1277,12 +1278,6 @@ interface CatalogEntryCardProps {
   t: Translations;
 }
 
-// The backend drops non-https docs_url; gate the href too so no catalog value becomes javascript:.
-function catalogDocsHref(url: string): string | null {
-  const target = externalUrlTarget(url);
-  return target?.kind === "web" ? target.url : null;
-}
-
 function CatalogEntryCard(props: CatalogEntryCardProps) {
   const { busy, entry, onInstall, removed, t } = props;
 
@@ -1295,7 +1290,6 @@ function CatalogEntryCard(props: CatalogEntryCardProps) {
   if (caps.requires_env.length) chips.push(`env: ${caps.requires_env.join(", ")}`);
 
   const isRemoved = removed !== null;
-  const docsHref = catalogDocsHref(entry.docs_url);
 
   return (
     <Card className={cn(busy ? "opacity-70" : undefined)}>
@@ -1375,10 +1369,10 @@ function CatalogEntryCard(props: CatalogEntryCardProps) {
             <ExternalLink className="h-3 w-3 opacity-65" />
           </a>
 
-          {docsHref ? (
+          {entry.docs_url ? (
             <a
               className="inline-flex items-center gap-1 underline"
-              href={docsHref}
+              href={entry.docs_url}
               target="_blank"
               rel="noreferrer"
             >

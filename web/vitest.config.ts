@@ -10,9 +10,7 @@ function compilerPreset() {
 }
 import path from "path";
 
-import { workerSlotLimit } from "../scripts/vitest-worker-slots.mjs";
-
-export default defineConfig(async () => ({
+export default defineConfig({
   plugins: [react(), babel({ presets: [compilerPreset()] })],
   resolve: {
     alias: {
@@ -20,7 +18,6 @@ export default defineConfig(async () => ({
     },
   },
   test: {
-    maxWorkers: await workerSlotLimit(),
     environment: "node",
     include: ["src/**/*.test.{ts,tsx}"],
     // The first test in a file pays env init + full module transform, and page
@@ -41,4 +38,4 @@ export default defineConfig(async () => ({
       NODE_ENV: "development",
     },
   },
-}));
+});

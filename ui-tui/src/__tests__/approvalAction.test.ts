@@ -63,7 +63,6 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
       allowPermanent: true,
       command: 'rm -rf /',
       description: 'blocked',
-      requestId: 'req-1',
       smartDenied: true
     })
 
@@ -78,18 +77,12 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
         allowPermanent: true,
         choices: ['once', 'deny'],
         command: 'rm -rf /',
-        description: 'blocked',
-        requestId: 'req-2'
+        description: 'blocked'
       })
     ).toEqual(['once', 'deny'])
     // Canonical owners send ['once', 'deny', 'session', 'always']: allowed set, not numbering.
     expect(
-      approvalOptions({
-        choices: ['once', 'deny', 'session', 'always'],
-        command: 'rm -rf /',
-        description: 'blocked',
-        requestId: 'req-3'
-      })
+      approvalOptions({ choices: ['once', 'deny', 'session', 'always'], command: 'rm -rf /', description: 'blocked' })
     ).toEqual(['once', 'session', 'always', 'deny'])
   })
 })

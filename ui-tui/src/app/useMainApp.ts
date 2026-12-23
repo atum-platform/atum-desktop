@@ -8,8 +8,20 @@ import {
   useStdout,
   useTerminalTitle
 } from '@hermes/ink'
-import { sharedControlParams } from '@hermes/shared/gateway-canonical'
 import type { SessionControlSnapshot } from '@hermes/shared/gateway-events'
+import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
+import { useStore } from '@nanostores/react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { sharedControlParams } from '../canonicalGateway.js'
+import { DASHBOARD_TUI_MODE, NATIVE_MODE, STARTUP_RESUME_ID } from '../config/env.js'
+import { WHEEL_SCROLL_STEP } from '../config/limits.js'
+import { RESIZE_COALESCE_MS } from '../config/timing.js'
+import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
+import { SECTION_NAMES, sectionMode } from '../domain/details.js'
+import { composeTabTitle, fmtProjectCwdBranch, shortCwd } from '../domain/paths.js'
+import { type GatewayClient } from '../gatewayClient.js'
+import type { SubagentListResponse } from '../gatewayTypes.js'
 import type {
   AnyGatewayEvent,
   ClarifyLockResponse,
@@ -17,21 +29,8 @@ import type {
   SessionActiveListResponse,
   SessionCloseResponse,
   SharedControlRespondResponse,
-  SubagentListResponse,
   TerminalResizeResponse
-} from '@hermes/shared/gateway-types'
-import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
-import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-
-import { DASHBOARD_TUI_MODE, NATIVE_MODE, STARTUP_RESUME_ID } from '../config/env.js'
-import { WHEEL_SCROLL_STEP } from '../config/limits.js'
-import { RESIZE_COALESCE_MS } from '../config/timing.js'
-import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
-import { SECTION_NAMES, sectionMode } from '../domain/details.js'
-import { hasPasteChip } from '../domain/pasteExpand.js'
-import { composeTabTitle, fmtProjectCwdBranch, shortCwd } from '../domain/paths.js'
-import { type GatewayClient } from '../gatewayClient.js'
+} from '../gatewayTypes.js'
 import { useGitBranch } from '../hooks/useGitBranch.js'
 import { pruneVirtualHeightCache, useVirtualHistory } from '../hooks/useVirtualHistory.js'
 import { t } from '../i18n/runtime.js'
@@ -39,7 +38,6 @@ import { useT } from '../i18n/useT.js'
 import { composerPromptWidth } from '../lib/inputMetrics.js'
 import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_VOICE_RECORD_KEY, isMac, type ParsedVoiceRecordKey } from '../lib/platform.js'
-import { markProgramResumeUserQuit } from '../lib/programResume.js'
 import { createResizeCoalescer } from '../lib/resizeCoalescer.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { terminalParityHints } from '../lib/terminalParity.js'
@@ -49,7 +47,6 @@ import { onUserWidgets } from '../sdk/userWidgets.js'
 import type { Msg, PanelSection } from '../types.js'
 
 import { applyAgentSnapshot } from './agentRoster.js'
-import { noteLiveSessions } from './backgroundSessionNotices.js'
 import { clarifySettledRows } from './clarifyTranscript.js'
 import { createGatewayEventHandler } from './createGatewayEventHandler.js'
 import { createServerRequestHandler } from './createServerRequestHandler.js'
@@ -57,7 +54,7 @@ import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import { type GatewayRpc, type SlashHandler, type StateSetter, type TranscriptRow, type UiState } from './interfaces.js'
-import { applyLiveSessionRoster, requestLiveSessions } from './liveSessions.js'
+import { requestLiveSessions } from './liveSessions.js'
 import { applyControlSnapshot } from './loopStatus.js'
 import { $overlayState, capturePromptResponseGuard, hasSensitivePrompt, patchOverlayState } from './overlayStore.js'
 import { $goodVibesTick } from './petFlashStore.js'
@@ -70,14 +67,11 @@ import { captureDestination, isCurrentDestination, type SubmissionDestination } 
 import { turnController } from './turnController.js'
 import { patchTurnState, useTurnSelector } from './turnStore.js'
 import { $uiState, getUiState, patchUiState } from './uiStore.js'
-import { useApprovalAnswers } from './useApprovalAnswers.js'
 import { useBatteryPoll } from './useBatteryPoll.js'
 import { useComposerState } from './useComposerState.js'
 import { useConfigSync } from './useConfigSync.js'
-import { useDrainQueueOnSettle } from './useDrainQueueOnSettle.js'
 import { shouldDetachEditedHistoryInput, useInputHandlers } from './useInputHandlers.js'
 import { useLongRunToolCharms } from './useLongRunToolCharms.js'
-import { usePromptSuggestion } from './usePromptSuggestion.js'
 import {
   backendGaveUp,
   backendGaveUpActivity,
@@ -89,7 +83,6 @@ import {
 } from './userMessages.js'
 import { useSessionLifecycle } from './useSessionLifecycle.js'
 import { useSubmission } from './useSubmission.js'
-import { $voiceOutput, setVoiceEnabled, setVoiceTts } from './voiceReadAloud.js'
 
 const BRACKET_PASTE_ON = '\x1b[?2004h'
 const BRACKET_PASTE_OFF = '\x1b[?2004l'
@@ -121,10 +114,7 @@ function useDie(gw: GatewayClient, exit: () => void) {
     [exit, exitClose, gw]
   )
 
-  const die = useCallback(() => {
-    markProgramResumeUserQuit()
-    dieWithCode(0, 'app.die')
-  }, [dieWithCode])
+  const die = useCallback(() => dieWithCode(0, 'app.die'), [dieWithCode])
 
   return { die, dieWithCode, exitClose }
 }
@@ -231,7 +221,9 @@ export async function startPromptLiveSession({
             danger: true,
             detail: refusal.confirm_message || t('slashCmd.session.model.expensiveDetail'),
             onConfirm: () =>
-              void applyModel(refusal.confirm).catch((error: unknown) => sys(`error: ${rpcErrorMessage(error)}`)),
+              void applyModel(refusal.confirm).catch((error: unknown) =>
+                sys(`error: ${error instanceof Error ? error.message : String(error)}`)
+              ),
             title: t('slashCmd.session.model.confirmTitle', refusal.target_model ?? requestedModel)
           }
         })
@@ -264,32 +256,6 @@ export async function startPromptLiveSession({
   dispatchSubmission(trimmed, destination)
 
   return sid
-}
-
-// One bucket per layout that changes row heights (width, prompt, compact, inline images, details).
-function heightCacheBucket(
-  ui: { compact?: boolean; inlineImages?: boolean; sid?: null | string; theme: { brand: { prompt: string } } },
-  cols: number,
-  detailsLayoutKey: string
-): string {
-  const flags = `${ui.compact ? '1' : '0'}:${ui.inlineImages ? '1' : '0'}`
-
-  return `${ui.sid ?? 'draft'}:${cols}:${composerPromptWidth(ui.theme.brand.prompt)}:${flags}:${detailsLayoutKey}`
-}
-
-// 0 is a real measurement (a row that draws nothing), never a miss.
-function copyMeasuredHeights(
-  heights: ReadonlyMap<string, number>,
-  rows: readonly { key: string }[],
-  cache: Map<string, number>
-): void {
-  for (const row of rows) {
-    const h = heights.get(row.key)
-
-    if (h !== undefined) {
-      cache.set(row.key, h)
-    }
-  }
 }
 
 export function useMainApp(gw: GatewayClient) {
@@ -341,7 +307,8 @@ export function useMainApp(gw: GatewayClient) {
 
   const [lastUserMsg, setLastUserMsg] = useState('')
   const [stickyPrompt, setStickyPrompt] = useState('')
-  const { enabled: voiceEnabled, tts: voiceTts } = useStore($voiceOutput)
+  const [voiceEnabled, setVoiceEnabled] = useState(false)
+  const [voiceTts, setVoiceTts] = useState(false)
   const [voiceRecording, setVoiceRecording] = useState(false)
   const [voiceProcessing, setVoiceProcessing] = useState(false)
   const [voiceRecordKey, setVoiceRecordKey] = useState<ParsedVoiceRecordKey>(DEFAULT_VOICE_RECORD_KEY)
@@ -512,7 +479,8 @@ export function useMainApp(gw: GatewayClient) {
     ui
   )
 
-  const heightCacheKey = heightCacheBucket(ui, cols, detailsLayoutKey)
+  const userPromptWidth = composerPromptWidth(ui.theme.brand.prompt)
+  const heightCacheKey = `${ui.sid ?? 'draft'}:${cols}:${userPromptWidth}:${ui.compact ? '1' : '0'}:${detailsLayoutKey}`
 
   // Build a render-local snapshot. Registering/pruning the shared cache is a
   // post-commit transition below, so an abandoned concurrent render cannot
@@ -539,7 +507,6 @@ export function useMainApp(gw: GatewayClient) {
       estimatedMsgHeight(virtualRows[index]!.msg, cols, {
         compact: ui.compact,
         details: detailsVisible,
-        inlineImages: ui.inlineImages,
         leadGap: hasLeadGap(
           prevRenderedMsg(i => virtualRows[i]?.msg, index, {
             commandOverride: ui.detailsModeCommandOverride,
@@ -562,7 +529,6 @@ export function useMainApp(gw: GatewayClient) {
       thinkingDetailsVisible,
       toolsDetailsVisible,
       ui.compact,
-      ui.inlineImages,
       ui.detailsMode,
       ui.detailsModeCommandOverride,
       ui.sections,
@@ -573,7 +539,13 @@ export function useMainApp(gw: GatewayClient) {
 
   const syncHeightCache = useCallback(
     (heights: ReadonlyMap<string, number>) => {
-      copyMeasuredHeights(heights, virtualRows, activeHeightCache)
+      for (const row of virtualRows) {
+        const h = heights.get(row.key)
+
+        if (h) {
+          activeHeightCache.set(row.key, h)
+        }
+      }
     },
     [activeHeightCache, virtualRows]
   )
@@ -761,8 +733,24 @@ export function useMainApp(gw: GatewayClient) {
           const result = asRpcResult<SessionActiveListResponse>(raw)
 
           if (!stopped && result?.sessions) {
-            noteLiveSessions(gw, result.sessions, sys, () => !stopped)
-            applyLiveSessionRoster(result.sessions)
+            const liveSessionCount = result.sessions.length
+
+            // Surface the current session's (auto-)title for the terminal
+            // titlebar. The active_list poll already carries it, so no extra
+            // round-trip is needed.
+            const currentSid = getUiState().sid
+
+            const sessionTitle = result.sessions.find(s => s.current || s.id === currentSid)?.title?.trim() ?? ''
+
+            // Only patch when something actually changed. patchUiState always
+            // produces a new state object, which notifies every $uiState
+            // subscriber; patching unconditionally on each 1.5s poll re-renders
+            // the whole TUI and causes idle flicker.
+            const prev = getUiState()
+
+            if (prev.liveSessionCount !== liveSessionCount || prev.sessionTitle !== sessionTitle) {
+              patchUiState({ liveSessionCount, sessionTitle })
+            }
           }
         })
         .catch(() => {})
@@ -775,7 +763,7 @@ export function useMainApp(gw: GatewayClient) {
       stopped = true
       clearInterval(timer)
     }
-  }, [gw, sys, ui.sid, ui.gatewayConnected])
+  }, [gw, ui.sid, ui.gatewayConnected])
 
   // Tab title: `⚠` waiting on approval/sudo/secret/clarify, `⏳` busy, `✓` idle.
   // Format: `<marker> <session name> · <model> · <cwd>` — name/cwd omitted when absent.
@@ -919,7 +907,7 @@ export function useMainApp(gw: GatewayClient) {
             patchTurnState({ turnTrail: turnController.turnTools })
             turnController.persistedToolLabels.add(label)
             appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-            appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
+            appendMessage({ role: 'user', text: settled.userText })
             patchUiState({ status: 'running…' })
             patchOverlayState({ clarify: null })
           }
@@ -959,7 +947,7 @@ export function useMainApp(gw: GatewayClient) {
         patchTurnState({ turnTrail: turnController.turnTools })
         turnController.persistedToolLabels.add(label)
         appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-        appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
+        appendMessage({ role: 'user', text: settled.userText })
         patchUiState({ status: 'running…' })
         patchOverlayState({ clarify: null })
       })
@@ -983,23 +971,41 @@ export function useMainApp(gw: GatewayClient) {
 
   submitLiteralRef.current = submitLiteral
 
-  useDrainQueueOnSettle(ui, composerActions, composerRefs, sendQueued)
-  const promptSuggestion = usePromptSuggestion(ui, composerState, voiceRecording || voiceProcessing)
-  const liveInputRef = useRef(composerState.input)
+  // Drain one queued message whenever the session settles (busy → false):
+  // agent turn ends, interrupt, shell.exec finishes, error recovered, or the
+  // session first comes up with pre-queued messages. Without this, shell.exec
+  // and error paths never emit message.complete, so anything enqueued while
+  // `!sleep` / a failed turn was running would stay stuck forever.
+  useEffect(() => {
+    if (
+      !ui.sid ||
+      ui.gatewayConnected === false ||
+      ui.busy ||
+      composerRefs.queueEditRef.current !== null ||
+      composerRefs.queueRef.current.length === 0
+    ) {
+      return
+    }
+
+    const next = composerActions.dequeue()
+
+    if (next) {
+      patchUiState({ busy: true, status: 'running…' })
+      sendQueued(next)
+    }
+  }, [ui.sid, ui.busy, ui.gatewayConnected, composerActions, composerRefs, sendQueued])
 
   const { pagerPageSize } = useInputHandlers({
     actions: {
       appendMessage,
       cancelClarify,
-      countPrompts: () => historyItemsRef.current.filter(msg => msg.role === 'user' && !msg.kind).length,
       die,
       dispatchSubmission,
       guardBusySessionSwitch: session.guardBusySessionSwitch,
       newSession: session.newSession,
-      openBacktrack: () => slashRef.current('/rewind', undefined, false),
       sys
     },
-    composer: { actions: composerActions, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
+    composer: { actions: composerActions, refs: composerRefs, state: composerState },
     gateway,
     terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
@@ -1050,6 +1056,7 @@ export function useMainApp(gw: GatewayClient) {
       session.resetSession,
       session.resumeById,
       setHistoryItems,
+      setVoiceEnabled,
       setVoiceProcessing,
       setVoiceRecording,
       stdout,
@@ -1175,15 +1182,10 @@ export function useMainApp(gw: GatewayClient) {
         composer: {
           attachClipboardImage: composerActions.attachClipboardImage,
           attachImagePath: composerActions.attachImagePath,
-          appendPaste: composerActions.appendPaste,
-          submitAfterPaste: composerActions.submitAfterPaste,
-          appendText: composerActions.appendText,
-          attachImagePaths: composerActions.attachImagePaths,
           enqueue: composerActions.enqueue,
           hasSelection,
           openEditor: composerActions.openEditor,
           queueRef: composerRefs.queueRef,
-          restoreDraft: composerActions.restoreDraft,
           selection,
           setInput: composerActions.setInput
         },
@@ -1238,7 +1240,39 @@ export function useMainApp(gw: GatewayClient) {
     done()
   }, [])
 
-  const approvalAnswers = useApprovalAnswers(overlay.approval, gw.isCanonical, composerActions.enqueue, respondWith, rpc, sys)
+  const answerApproval = useCallback(
+    (choice: string) => {
+      const fresh = capturePromptResponseGuard('approval', overlay.approval)
+
+      if (!fresh() || !overlay.approval) {
+        return
+      }
+
+      const settle = () => {
+        if (!fresh()) {
+          return
+        }
+
+        patchOverlayState({ approval: null })
+        patchTurnState({
+          outcome: choice === 'deny' ? t('session.approval.denied') : t('session.approval.approved', choice)
+        })
+        patchUiState({ status: 'running…' })
+      }
+
+      // Canonical shared controls answer through the generation-bound RPC; a
+      // legacy server→client request resolves its response frame locally.
+      if (overlay.approval.sharedControl) {
+        return rpc<SharedControlRespondResponse>('approval.respond', {
+          choice,
+          ...sharedControlParams(overlay.approval)
+        }).then(r => r && settle())
+      }
+
+      respondWith(overlay.approval.requestId, { choice }, settle)
+    },
+    [overlay.approval, respondWith, rpc]
+  )
 
   const answerSudo = useCallback(
     (pw: string) => {
@@ -1383,7 +1417,8 @@ export function useMainApp(gw: GatewayClient) {
 
         return result
       } catch (e: unknown) {
-        sys(`error: ${rpcErrorMessage(e)}`)
+        const message = e instanceof Error ? e.message : String(e)
+        sys(`error: ${message}`)
         patchUiState({ status: 'ready' })
 
         throw e
@@ -1472,7 +1507,7 @@ export function useMainApp(gw: GatewayClient) {
     () => ({
       activateLiveSession: session.activateLiveSession,
       closeLiveSession,
-      ...approvalAnswers,
+      answerApproval,
       answerClarifyQuestion,
       answerSecret,
       answerSudo,
@@ -1498,7 +1533,7 @@ export function useMainApp(gw: GatewayClient) {
       setStickyPrompt
     }),
     [
-      approvalAnswers,
+      answerApproval,
       answerClarifyQuestion,
       answerSecret,
       answerSudo,
@@ -1546,21 +1581,14 @@ export function useMainApp(gw: GatewayClient) {
       handleTextPaste: composerActions.handleTextPaste,
       input: composerState.input,
       inputBuf: composerState.inputBuf,
-      liveInputRef,
       pagerPageSize,
-      pasteHint: composerState.pasteExpanded
-        ? ('collapse' as const)
-        : hasPasteChip(composerState.input, composerState.tokens)
-          ? ('expand' as const)
-          : null,
       queueEditIdx: composerState.queueEditIdx,
       queuedDisplay: composerState.queuedDisplay,
       submit,
-      suggestion: promptSuggestion,
       updateInput,
       voiceRecordKey
     }),
-    [cols, composerActions, composerState, empty, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
+    [cols, composerActions, composerState, empty, pagerPageSize, submit, updateInput, voiceRecordKey]
   )
 
   // Pass current progress through unfrozen — streaming update throttling

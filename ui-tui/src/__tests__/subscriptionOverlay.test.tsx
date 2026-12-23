@@ -1,6 +1,5 @@
 import { PassThrough } from 'stream'
 
-import type * as HermesInk from '@hermes/ink'
 import { renderSync } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
@@ -13,7 +12,7 @@ const inputHarness = vi.hoisted(() => ({
 // Stub useInput so the overlay doesn't try to enter raw mode under renderSync
 // (PassThrough stdin doesn't support it). Box/Text pass through to real Ink.
 vi.mock('@hermes/ink', async importOriginal => {
-  const mod = await importOriginal<typeof HermesInk>()
+  const mod = await importOriginal()
 
   return {
     ...mod,
@@ -23,10 +22,9 @@ vi.mock('@hermes/ink', async importOriginal => {
   }
 })
 
-import type { SubscriptionStateResponse } from '@hermes/shared/gateway-types'
-
 import type { SubscriptionOverlayState } from '../app/interfaces.js'
 import { SubscriptionOverlay } from '../components/subscriptionOverlay.js'
+import type { SubscriptionStateResponse } from '../gatewayTypes.js'
 import { applyLocale, messages, resetLocale } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -55,9 +53,9 @@ function mount(
 
   const instance = renderSync(element, {
     patchConsole: false,
-    stderr: stderr as unknown as NodeJS.WriteStream,
-    stdin: stdin as unknown as NodeJS.ReadStream,
-    stdout: stdout as unknown as NodeJS.WriteStream
+    stderr: stderr as NodeJS.WriteStream,
+    stdin: stdin as NodeJS.ReadStream,
+    stdout: stdout as NodeJS.WriteStream
   })
 
   return {
@@ -109,29 +107,11 @@ const TIERS = [
   }
 ]
 
-type SubscriptionCurrent = NonNullable<SubscriptionStateResponse['current']>
-
-const currentSub = (overrides: Partial<SubscriptionCurrent> = {}): SubscriptionCurrent => ({
-  tier_id: 'pro',
-  tier_name: 'Pro',
-  monthly_credits: '1000',
-  credits_remaining: '500',
-  cycle_ends_at: '2026-07-01',
-  pending_downgrade_tier_name: null,
-  pending_downgrade_at: null,
-  pending_downgrade_display: null,
-  cancel_at_period_end: false,
-  cancellation_effective_at: null,
-  cancellation_effective_display: null,
-  ...overrides
-})
-
 const state = (overrides: Partial<SubscriptionStateResponse> = {}): SubscriptionStateResponse => ({
   ok: true,
   logged_in: true,
   is_admin: true,
   can_change_plan: true,
-  context: 'personal',
   org_name: 'Acme',
   org_id: 'org_acme',
   role: 'OWNER',
@@ -198,7 +178,15 @@ describe('SubscriptionOverlay — overview', () => {
     const out = render(
       overlay(
         state({
-          current: currentSub({ credits_remaining: '700' }),
+          current: {
+            tier_id: 'pro',
+            tier_name: 'Pro',
+            monthly_credits: '1000',
+            credits_remaining: '700',
+            cycle_ends_at: '2026-07-01',
+            pending_downgrade_tier_name: null,
+            pending_downgrade_at: null
+          },
           usage: {
             available: true,
             status: 'healthy',
@@ -239,7 +227,15 @@ describe('SubscriptionOverlay — overview', () => {
     const out = render(
       overlay(
         state({
-          current: currentSub({ credits_remaining: '170' }),
+          current: {
+            tier_id: 'pro',
+            tier_name: 'Pro',
+            monthly_credits: '1000',
+            credits_remaining: '170',
+            cycle_ends_at: '2026-07-01',
+            pending_downgrade_tier_name: null,
+            pending_downgrade_at: null
+          },
           usage: {
             available: true,
             status: 'low',
@@ -269,7 +265,15 @@ describe('SubscriptionOverlay — overview', () => {
           is_admin: false,
           can_change_plan: false,
           role: 'MEMBER',
-          current: currentSub(),
+          current: {
+            tier_id: 'pro',
+            tier_name: 'Pro',
+            monthly_credits: '1000',
+            credits_remaining: '500',
+            cycle_ends_at: '2026-07-01',
+            pending_downgrade_tier_name: null,
+            pending_downgrade_at: null
+          },
           usage: { available: true, status: 'healthy', plan_name: 'Pro' }
         })
       )
@@ -283,11 +287,16 @@ describe('SubscriptionOverlay — overview', () => {
     const out = render(
       overlay(
         state({
-          current: currentSub({
+          current: {
+            tier_id: 'pro',
+            tier_name: 'Pro',
+            monthly_credits: '1000',
+            credits_remaining: '500',
+            cycle_ends_at: '2026-07-01',
             pending_downgrade_tier_name: 'Free',
             pending_downgrade_at: '2026-07-15',
             pending_downgrade_display: 'Jul 15, 2026'
-          }),
+          },
           usage: { available: true, status: 'healthy', plan_name: 'Pro' }
         })
       )
@@ -300,11 +309,11 @@ describe('SubscriptionOverlay — overview', () => {
     expect(out).toContain('Plan: Pro → Free')
   })
 
-  it('team context: redirects to /billing topup, no tier picker', () => {
+  it('team context: redirects to /topup, no tier picker', () => {
     const out = render(overlay(state({ context: 'team', current: null })))
 
     expect(out).toContain('shared balance')
-    expect(out).toContain('/billing topup')
+    expect(out).toContain('/topup')
   })
 })
 
@@ -313,7 +322,15 @@ describe('SubscriptionOverlay — overview', () => {
 
 const subscriber = (overrides: Partial<SubscriptionStateResponse> = {}): SubscriptionStateResponse =>
   state({
-    current: currentSub({ tier_id: 'plus', tier_name: 'Plus' }),
+    current: {
+      tier_id: 'plus',
+      tier_name: 'Plus',
+      monthly_credits: '1000',
+      credits_remaining: '500',
+      cycle_ends_at: '2026-07-01',
+      pending_downgrade_tier_name: null,
+      pending_downgrade_at: null
+    },
     tiers: TIERS,
     usage: { available: true, status: 'healthy', plan_name: 'Plus' },
     ...overrides
@@ -345,12 +362,17 @@ describe('SubscriptionOverlay — overview actions', () => {
     const out = render(
       overlay(
         subscriber({
-          current: currentSub({
+          current: {
             tier_id: 'plus',
             tier_name: 'Plus',
+            monthly_credits: '1000',
+            credits_remaining: '500',
+            cycle_ends_at: '2026-07-01',
             cancel_at_period_end: true,
-            cancellation_effective_at: '2026-07-01'
-          })
+            cancellation_effective_at: '2026-07-01',
+            pending_downgrade_tier_name: null,
+            pending_downgrade_at: null
+          }
         })
       )
     )
@@ -573,13 +595,15 @@ describe('SubscriptionOverlay — upgrade response mapping', () => {
       const refreshState = vi.fn(() =>
         Promise.resolve(
           subscriber({
-            current: currentSub({
+            current: {
               tier_id: 'ultra',
               tier_name: 'Ultra',
               monthly_credits: '3000',
               credits_remaining: '3000',
-              cycle_ends_at: '2026-08-01'
-            })
+              cycle_ends_at: '2026-08-01',
+              pending_downgrade_tier_name: null,
+              pending_downgrade_at: null
+            }
           })
         )
       )
