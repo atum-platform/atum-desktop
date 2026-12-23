@@ -121,6 +121,7 @@ import { runChannelCommand } from './team-space/commands'
 import { useCompanyAvatarUrls } from './team-space/company-avatar'
 import { CompanyAvatarSettings } from './team-space/company-avatar-settings'
 import { companyBadge, companyUnread } from './team-space/company-badge'
+import { CompanyBaseMacSection } from './team-space/company-base-mac-section'
 import { openCompanyBotProfile } from './team-space/company-bot-profile-sheet'
 import { CompanyBotSettings } from './team-space/company-bot-settings'
 import { useCompanyBotName } from './team-space/company-bot-store'
@@ -2267,6 +2268,9 @@ export function MatrixCompanyWorkspace({
                       <CompanyAIStatus accountKey={accountKey} companyId={visibleSnapshot.company.id} manage />
                       {showingOverview && !hiringAvailable && <p className="text-sm text-(--atum-ink-muted)" data-matrix-company-hiring-preparing>{revampCopy.hiringPreparing}</p>}
                     </div>
+                  )}
+                  {settingsShows('ai') && window.atumMatrix?.companyBaseMac && (
+                    <CompanyBaseMacSection accountKey={accountKey} companyId={visibleSnapshot.company.id} companyName={visibleSnapshot.company.displayName} />
                   )}
                   {projectsEnabled && settingsShows('workspace') && (
                     <div className="grid gap-2 border-t border-(--atum-line) pt-5">

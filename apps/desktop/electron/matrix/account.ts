@@ -68,6 +68,16 @@ import type {
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
 import type { MatrixCompanyIntentJournal, MatrixCompanyNativeContext } from '../../shared/matrix-company-ai'
 import { MatrixCompanyNativeError, parseMatrixCompanyAIRequest } from '../../shared/matrix-company-ai'
+import {
+  type CompanyBaseMacClearInput,
+  type CompanyBaseMacClearResult,
+  type CompanyBaseMacGetResult,
+  type CompanyBaseMacSetInput,
+  type CompanyBaseMacSetResult,
+  isValidCompanyBaseMacUuid,
+  parseCompanyBaseMacClearInput,
+  parseCompanyBaseMacSetInput
+} from '../../shared/matrix-company-base-mac'
 import { parseMatrixCompanyBoardNegotiatedRequest } from '../../shared/matrix-company-board-negotiated'
 import {
   companyBotHomeserver,
@@ -176,6 +186,12 @@ import {
 } from './chat-memory'
 import { isMatrixCompanyMutation, MatrixCompanyError, parseMatrixCompanyRequest, requestMatrixCompany } from './company'
 import { requestMatrixCompanyAI } from './company-ai'
+import {
+  clearCompanyBaseMac,
+  type CompanyBaseMacLocalProvider,
+  getCompanyBaseMacStatus,
+  setCompanyBaseMac
+} from './company-base-mac'
 import { requestMatrixCompanyBoard } from './company-board'
 import { requestTeamSpaceBoardWaveA } from './company-board-wave-a'
 import {
@@ -5035,6 +5051,87 @@ export class MatrixAccount {
 
     return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant) =>
       requestCompanyBotHandleSet(resource, grant, parsed, signal))
+  }
+
+  /** Reuse account/device/session fences for `atum.company-base-mac/1`. Only GET retries on 401. */
+  private async companyBaseMacRequest<T extends { readonly ok: boolean; readonly error?: string }>(
+    signal: AbortSignal,
+    expectedIdentity: MatrixIdentity | undefined,
+    read: boolean,
+    send: (resource: string, grant: NativeGrant) => Promise<T>
+  ): Promise<T | { readonly ok: false; readonly error: 'unauthenticated' | 'unavailable' }> {
+    const authentication = () => new MatrixCompanyError('authentication')
+    const isAuthentication = (error: unknown) => error instanceof MatrixCompanyError && error.code === 'authentication'
+
+    try {
+      return await this.runBotCommsDomain(signal, expectedIdentity, {
+        authentication,
+        cancelled: () => new MatrixCompanyError('cancelled'),
+        isAuthentication
+      }, async (resource, grant) => {
+        const result = await send(resource, grant)
+
+        if (read && !result.ok && result.error === 'unauthenticated') {
+          throw authentication()
+        }
+
+        return result
+      })
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          isAuthentication(error) || (error instanceof Error && error.message === 'matrix_domain_signed_out')
+            ? 'unauthenticated'
+            : 'unavailable'
+      }
+    }
+  }
+
+  async companyBaseMacGet(
+    companyId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity,
+    localProvider?: CompanyBaseMacLocalProvider
+  ): Promise<CompanyBaseMacGetResult> {
+    if (!isValidCompanyBaseMacUuid(companyId)) {
+      return { ok: false, error: 'invalid' }
+    }
+
+    return this.companyBaseMacRequest(signal, expectedIdentity, true, (resource, grant) =>
+      getCompanyBaseMacStatus(resource, grant, companyId, { signal, localProvider }))
+  }
+
+  async companyBaseMacSet(
+    input: CompanyBaseMacSetInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity,
+    localProvider?: CompanyBaseMacLocalProvider
+  ): Promise<CompanyBaseMacSetResult> {
+    const parsed = parseCompanyBaseMacSetInput(input)
+
+    if (!parsed) {
+      return { ok: false, error: 'invalid' }
+    }
+
+    return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
+      setCompanyBaseMac(resource, grant, parsed, { signal, localProvider }))
+  }
+
+  async companyBaseMacClear(
+    input: CompanyBaseMacClearInput,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity,
+    localProvider?: CompanyBaseMacLocalProvider
+  ): Promise<CompanyBaseMacClearResult> {
+    const parsed = parseCompanyBaseMacClearInput(input)
+
+    if (!parsed) {
+      return { ok: false, error: 'invalid' }
+    }
+
+    return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
+      clearCompanyBaseMac(resource, grant, parsed, { signal, localProvider }))
   }
 
   private companyFileJournalKey(): string {

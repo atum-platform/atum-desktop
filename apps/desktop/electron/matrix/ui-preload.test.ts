@@ -1240,3 +1240,33 @@ it('carries the cloud assistant reply target alongside the composer transaction'
     kind: 'sendAssistant', roomId: '!room:test', body: 'answer', locale: 'en', transactionId, replyTo: '$question'
   })
 })
+
+describe('Matrix UI preload companyBaseMac bridge', () => {
+  it('forwards only closed companyBaseMac get/set/clear fields and strips renderer-supplied authority', async () => {
+    electron.invoke.mockClear()
+    const companyId = '06760000-0000-4000-8000-00000000c001'
+    const identity = { userId: '@owner:test', deviceId: 'DEV1' }
+
+    await bridge().companyBaseMac!.get(companyId, { ...identity, extra: 'drop' } as never)
+    await bridge().companyBaseMac!.set(
+      companyId,
+      {
+        expectedEpoch: 0,
+        expirySeconds: 86_400,
+        endpoint: 'https://evil.example.com',
+        deviceServiceId: 'forged',
+        proof: { signature: 'forged' }
+      } as never,
+      identity
+    )
+    await bridge().companyBaseMac!.clear(companyId, { expectedEpoch: 1, reason: 'manual_clear' } as never, identity)
+    await bridge().companyBaseMac!.clear(companyId)
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:ui', { kind: 'companyBaseMacGet', companyId, identity }],
+      ['matrix:ui', { kind: 'companyBaseMacSet', companyId, expectedEpoch: 0, expirySeconds: 86_400, identity }],
+      ['matrix:ui', { kind: 'companyBaseMacClear', companyId, expectedEpoch: 1, identity }],
+      ['matrix:ui', { kind: 'companyBaseMacClear', companyId }]
+    ])
+  })
+})

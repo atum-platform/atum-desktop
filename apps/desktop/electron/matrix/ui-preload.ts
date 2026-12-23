@@ -684,6 +684,33 @@ const bridge: MatrixUiBridge = {
         ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
       })
   },
+  companyBaseMac: {
+    get: (companyId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'companyBaseMacGet',
+        companyId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    set: (companyId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'companyBaseMacSet',
+        companyId,
+        expectedEpoch: input && typeof input === 'object' ? input.expectedEpoch : undefined,
+        ...(input && typeof input === 'object' && input.expirySeconds !== undefined
+          ? { expirySeconds: input.expirySeconds }
+          : {}),
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    clear: (companyId, input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'companyBaseMacClear',
+        companyId,
+        ...(input && typeof input === 'object' && input.expectedEpoch !== undefined
+          ? { expectedEpoch: input.expectedEpoch }
+          : {}),
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   googleConnections: {
     status: context => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'status', ...(context ? { context } : {}) }),
     connect: (grant, context) =>

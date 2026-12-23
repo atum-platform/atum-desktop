@@ -424,6 +424,12 @@ import {
   requestMatrixCloudModelChoice
 } from './cloud-model-choice'
 import { matrixSharedCodexHere } from './codex-accounts'
+import {
+  type CompanyBaseMacLocalProvider,
+  handleCompanyBaseMacClear,
+  handleCompanyBaseMacGet,
+  handleCompanyBaseMacSet
+} from './company-base-mac'
 import { openMatrixCompanyBoardAttachment } from './company-board-attachment'
 import { handleTeamSpaceBoardWaveA } from './company-board-wave-a'
 import { readCompanyBotPresetPhoto } from './company-bot-presets'
@@ -16509,6 +16515,9 @@ async function start() {
         companyScheduled?: unknown
         companyBoardWaveA?: unknown
         companyDesktop?: unknown
+        companyId?: unknown
+        expectedEpoch?: unknown
+        expirySeconds?: unknown
         aliasRequest?: unknown
         mxids?: unknown
         result?: unknown
@@ -16807,6 +16816,73 @@ async function start() {
         return handleMatrixCompanyBotAvatarFileUpload(request, {
           ...companyContext(false),
           uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
+        })
+      }
+
+      const companyBaseMacLocalProvider = (): CompanyBaseMacLocalProvider => ({
+        deviceIdentity: () => {
+          const enrollment = deviceIdentity?.enrollment()
+
+          if (!enrollment || enrollment.state !== 'active') {
+            return null
+          }
+
+          return {
+            deviceServiceId: enrollment.deviceServiceId,
+            enrollmentEpoch: enrollment.enrollmentEpoch,
+            enrollmentId: `device:${enrollment.deviceServiceId}:${enrollment.enrollmentEpoch}`
+          }
+        },
+        deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
+        // Isolated Company Base Mac Work runtime attaches here in the Work slice (strictly separate from 0592/0646).
+        resolveEnvironment: async () => null,
+        ownerMacDisplayName: async deviceServiceId => {
+          try {
+            const macs = await executionDeviceNames.read()
+
+            return macs[deviceServiceId]?.displayName ?? null
+          } catch {
+            return null
+          }
+        }
+      })
+
+      if (request?.kind === 'companyBaseMacGet') {
+        return handleCompanyBaseMacGet(request, {
+          ...companyContext(),
+          get: (companyId, expectedIdentity) =>
+            account.companyBaseMacGet(
+              companyId,
+              AbortSignal.timeout(15_000),
+              expectedIdentity,
+              companyBaseMacLocalProvider()
+            )
+        })
+      }
+
+      if (request?.kind === 'companyBaseMacSet') {
+        return handleCompanyBaseMacSet(request, {
+          ...companyContext(),
+          set: (input, expectedIdentity) =>
+            account.companyBaseMacSet(
+              input,
+              AbortSignal.timeout(30_000),
+              expectedIdentity,
+              companyBaseMacLocalProvider()
+            )
+        })
+      }
+
+      if (request?.kind === 'companyBaseMacClear') {
+        return handleCompanyBaseMacClear(request, {
+          ...companyContext(),
+          clear: (input, expectedIdentity) =>
+            account.companyBaseMacClear(
+              input,
+              AbortSignal.timeout(15_000),
+              expectedIdentity,
+              companyBaseMacLocalProvider()
+            )
         })
       }
 
