@@ -7,7 +7,7 @@ import { I18nProvider } from '@/i18n'
 import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
 
 import { AccountConnectProgress, AccountConnectSheet } from './connect-sheet'
-import { $accountConnectProgress, openAccountConnect, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
+import { $accountConnect, $accountConnectProgress, openAccountConnect, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
 
 const port = () => ({
   readConnections: vi.fn(async () => null),
@@ -48,6 +48,24 @@ describe('AccountConnectSheet: Ask', () => {
     expect(dialog.textContent).not.toMatch(/through this Mac|provider|consent/iu)
     expect(dialog.querySelector('[role="checkbox"], input[type="checkbox"]')).toBeNull()
     expect(dialog.textContent).not.toMatch(/Protons|price|\$/u)
+  })
+
+  it('asks to sign in again for a plan whose sign-in expired; the steps stay the same', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    const bridge = port()
+    show(<AccountConnectSheet bridge={bridge} />)
+    act(() => openAccountConnect('claude', 'connect', { reconnect: true }))
+
+    expect(screen.getByRole('dialog', { name: 'Sign in again with Claude' }).dataset.atumConnectMode).toBe('connect')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    })
+    expect(bridge.openPlanConnect).toHaveBeenCalledWith('claude')
+
+    // A first connection keeps its own title, and the request carries nothing extra.
+    act(() => openAccountConnect('claude', 'connect', { reconnect: false }))
+    expect(screen.getByRole('dialog', { name: 'Connect Claude' })).toBeTruthy()
+    expect($accountConnect.get()).toEqual({ plan: 'claude', mode: 'connect' })
   })
 
   it('Continue closes what covers Work and opens the plan’s own sign-in there', async () => {
@@ -110,6 +128,20 @@ describe('AccountConnectSheet: once and done (REQ-WORK-CONSENT-UX-01)', () => {
     expect(leave).toHaveBeenCalledOnce()
     expect(bridge.openPlanConnect).toHaveBeenCalledWith('claude')
     expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'signing_in' })
+  })
+
+  it('keeps reconnect on a skipped sheet and through a retry, ignoring the existing login', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    syncWorkAccountConsentRecord(allowed)
+    const bridge = { ...port(), readConnections: vi.fn(async () => ACCOUNT_CONNECTIONS_FIXTURE) }
+    bridge.openPlanConnect.mockRejectedValueOnce(new Error('unavailable'))
+    show(<><AccountConnectSheet bridge={bridge} /><AccountConnectProgress /></>)
+    await act(async () => openAccountConnect('codex', 'connect', { reconnect: true }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })))
+    expect(bridge.openPlanConnect).toHaveBeenCalledTimes(2)
+    expect(bridge.readConnections).toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('Finish signing in to ChatGPT')
+    expect(bridge.setPlanConsent).not.toHaveBeenCalled()
   })
 
   it.each([

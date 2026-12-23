@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
-import { AccountPlanConnectState } from '@/app/connections/connect-sheet'
 import { ACCOUNT_PLAN_NAMES, connectionsCopy } from '@/app/connections/copy'
 import { noteManualModelPick } from '@/app/connections/first-run-store'
 import {
@@ -13,7 +12,14 @@ import {
   loadAccountConnections,
   openAccountConnect
 } from '@/app/connections/store'
-import { ACCOUNT_PLAN_PICKER_PROVIDER, accountPickerPlans, accountPlanOfPickerProvider, accountPlanRows } from '@/app/connections/view'
+import {
+  ACCOUNT_PLAN_PICKER_PROVIDER,
+  accountPickerPlans,
+  accountPlanOfPickerProvider,
+  accountPlanRow,
+  accountPlanRows
+} from '@/app/connections/view'
+import { workCopy } from '@/app/work/copy'
 import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
 import {
@@ -31,6 +37,7 @@ import {
   setWorkActive,
   useWorkPlanAvailabilitySettled,
   useWorkPlansSettled,
+  WORK_PLAN_AVAILABILITY_WAIT_MS,
   WORK_PLANS_GRACE_MS
 } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
@@ -138,6 +145,7 @@ import {
 } from './model-names'
 import { useModelPickerCopy } from './model-picker-copy'
 import { pickerEffortChoice } from './model-picker-effort-column'
+import { type PickerEffortReason, resolveEffortColumnState } from './model-picker-effort-state'
 import { type PickerFilterSource } from './model-picker-filter'
 import { PickerRouteMark, shelfPrice } from './model-picker-list'
 import { MODEL_PICKER_CARD, MODEL_PICKER_CARD_COMPACT } from './model-picker-panel'
@@ -150,16 +158,36 @@ import {
   writeMatrixModelPickerPreferences
 } from './model-picker-preferences'
 import {
+  type PickerProviderFacts,
+  pickerRailStatus,
+  resolveProviderTabState
+} from './model-picker-provider-state'
+import { ModelPickerProviderStateCard } from './model-picker-provider-state-card'
+import {
   type PickerFilter,
   type PickerProvider,
   type PickerRoute,
   pickerSections
 } from './model-picker-sections'
-import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW } from './model-picker-style'
-import { pickerDisplayLabel, SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
+import { MODEL_PICKER_VARS, PICKER_ROW } from './model-picker-style'
+import {
+  pickerDisplayLabel,
+  SharedAgentModelEffort,
+  SharedAgentModelEffortEmpty,
+  SharedAgentModelPicker
+} from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
-import { SubscriptionConnectFlow } from './subscriptions'
+import { SubscriptionConnectDialog, SubscriptionConnectFlow } from './subscriptions'
 import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-card'
+
+/** The line in the thinking column for each reason it has no levels to show. */
+const EFFORT_REASON_WORDS = {
+  choose_model: 'chooseModel',
+  sign_in: 'signIn',
+  reconnect: 'reconnect',
+  loading: 'loading',
+  none: 'none'
+} as const satisfies Record<PickerEffortReason, string>
 
 type SubscriptionCatalog =
   | { status: 'idle' | 'loading' | 'failed' }
@@ -472,12 +500,13 @@ export function MatrixModelPicker({
 
   // Bound true first-ever cold loading (no durable cached face and no plans yet) to 4 s:
   // if the read stalls past WORK_PLANS_GRACE_MS, exit the pulsing skeleton into an explicit
-  // retryable error state while preserving any cached face on subsequent refresh failures.
+  // retryable error state while preserving any cached face on subsequent refresh failures. The same bound ends the
+  // open card's "Loading" state, with or without a face.
   const [coldPlansTimedOut, setColdPlansTimedOut] = useState(false)
   const [coldRetryNonce, setColdRetryNonce] = useState(0)
 
   useEffect(() => {
-    if (!readAgentPlans || !plansKey || agentPlans !== undefined || hasDurableFace) {
+    if (!readAgentPlans || !plansKey || agentPlans !== undefined) {
       setColdPlansTimedOut(false)
 
       return
@@ -489,7 +518,7 @@ export function MatrixModelPicker({
     }, WORK_PLANS_GRACE_MS)
 
     return () => clearTimeout(timer)
-  }, [agentPlans, coldRetryNonce, hasDurableFace, plansKey, readAgentPlans])
+  }, [agentPlans, coldRetryNonce, plansKey, readAgentPlans])
 
   const refreshPlans = (force = false) => {
     if (!readAgentPlans || !agentPrincipal || !plansKey) {return}
@@ -618,8 +647,11 @@ export function MatrixModelPicker({
               : { status: 'saved' }
           },
           fix: () => plan === 'opencode-go'
-            ? window.atumMatrix.work?.openPlanConnect(plan)
-            : openAccountConnect(plan, 'connect', { origin: accountConnectOrigin(null) })
+            ? connectWorkGo()
+            : openAccountConnect(plan, 'connect', {
+                origin: accountConnectOrigin(null),
+                reconnect: accountPlanRow(accountConnections, plan).state === 'needs_attention'
+              })
         }))
       : undefined
   )
@@ -735,6 +767,24 @@ export function MatrixModelPicker({
   const [connecting, setConnecting] = useState<{ providers?: readonly MatrixSubscriptionProviderStatus[] } | null>(
     null
   )
+
+  // OpenCode Go's own sign-in, opened from its tab once the card has closed.
+  const [connectingOpenCode, setConnectingOpenCode] = useState(false)
+  // Turning Work on or reconnecting it from the card, which stays open to show the result.
+  const [workAction, setWorkAction] = useState<'running' | 'failed' | undefined>()
+  const workAttempt = useRef(0)
+
+  useEffect(() => {
+    if (workAction !== 'running') {return}
+    const timer = setTimeout(() => {
+      workAttempt.current++
+      setWorkAction('failed')
+    }, WORK_PLAN_AVAILABILITY_WAIT_MS)
+
+    return () => clearTimeout(timer)
+  }, [workAction])
+  // This opening of the card has shown the thinking column, so it keeps the column's width until it closes.
+  const [effortLatched, setEffortLatched] = useState(false)
 
   const [problem, setProblem] = useState<MatrixConnectedModelProblem>()
 
@@ -1120,8 +1170,8 @@ export function MatrixModelPicker({
   // Direct T3 plans use the native catalog and let the plan choose its thinking level.
   const relays = cloudSubscriptions ? (workRelay ?? []).filter(each => each.view.rows !== 'hidden') : []
 
-  const relay = relays.find(each => WORK_RELAY_PROVIDER[each.view.plan].picker === filter.source) ??
-    relays.find(each => each.view.currentModel) ?? relays[0]
+  const relayOf = (provider: string | undefined) =>
+    relays.find(each => WORK_RELAY_PROVIDER[each.view.plan].picker === provider)
 
   const selectedRelay = workRelay?.find(each => each.view.currentModel)
   const hasCodexRelay = relays.some(each => each.view.plan === 'codex')
@@ -1149,18 +1199,13 @@ export function MatrixModelPicker({
 
   const modelsFor = (each: MatrixModelPickerRelay): readonly WorkPlanModel[] => each.models ??
     (each.view.plan === 'codex' && !readAgentPlans ? chatgptModels : accountPickerPlans(accountConnections).flatMap(
-      pick => pick.plan === each.view.plan && pick.kind !== 'connect' ? pick.models : []
+      pick => pick.plan === each.view.plan && 'models' in pick ? pick.models : []
     ))
 
   const relayCurrentName = relayCurrent
     ? ((selectedRelay ? modelsFor(selectedRelay) : []).find(model => model.id === relayCurrent)?.displayName ??
       matrixModelDisplayName(relayCurrent))
     : undefined
-
-  const relayNote =
-    relay?.view.rows === 'greyed' && relay.view.greyed
-      ? { provider: WORK_RELAY_PROVIDER[relay.view.plan].picker, text: relayWords.greyed[relay.view.greyed](WORK_RELAY_PLAN_NAMES[relay.view.plan]) }
-      : undefined
 
   const relayRoutes: PickerRoute[] = relays.flatMap(each => {
     const plan = each.view.plan
@@ -1233,7 +1278,7 @@ export function MatrixModelPicker({
         subscription: true,
         disabled: !freeEligible,
         reason: !freeEligible ? 'Atum Free works only on accounts without Google connected.'
-          : free.state === 'disconnected' ? 'Connect OpenRouter' : 'Uses your OpenRouter account'
+          : free.state === 'disconnected' ? words.freeAuth.connectCta : 'Uses your OpenRouter account'
       }))
     : []
 
@@ -1307,21 +1352,17 @@ export function MatrixModelPicker({
     ? chatgptProvider?.needsSignIn === true && !chatgptLinked
     : chatgptNeedsSignIn
 
-  // One short note in a subscription's own list when it has nothing choosable; the fix is the
-  // rail's Connect, never a row here.
-  const subscriptionNote: { provider: string; text: string } | undefined =
+  // One short note under a subscription's own greyed rows; with no rows at all its tab says it instead (see `tabState`).
+  const accountNote: { provider: 'openai-codex' | 'opencode-go'; text: string } | undefined =
     subscriptionListable && subscriptions.status === 'failed'
       ? { provider: 'openai-codex', text: words.modelsFailed }
-      : relayNote
-        ? relayNote
-        : chatgptSignedOut && !hasCodexRelay
+      : chatgptSignedOut && !hasCodexRelay
         ? { provider: 'openai-codex', text: words.chatgptSignedOut }
         : cloudChatGptPending && !hasCodexRelay
           ? { provider: 'openai-codex', text: chatgptReason }
           : cloudSubscriptions && cloudSubscriptionRevoked && cloudSubscription?.source === 'opencode_go'
             ? { provider: 'opencode-go', text: words.modelsSignedOut }
             : undefined
-
 
   // The account's plans (`atum.account-connections/1`): every plan has a rail entry, connected or not. ChatGPT's rows come from the
   // direct catalog above when available. The registry can still label disabled rows while the catalog loads.
@@ -1331,7 +1372,7 @@ export function MatrixModelPicker({
   const accountPlanRoutes: PickerRoute[] = accountPicks.flatMap(pick => {
     const provider = ACCOUNT_PLAN_PICKER_PROVIDER[pick.plan]
 
-    if (pick.kind === 'connect' || listedPlanProviders.has(provider) || (pick.kind === 'relay' && relays.some(each => each.view.plan === pick.plan))) {
+    if (!('models' in pick) || listedPlanProviders.has(provider) || (pick.kind === 'relay' && relays.some(each => each.view.plan === pick.plan))) {
       return []
     }
 
@@ -1376,7 +1417,7 @@ export function MatrixModelPicker({
 
   const railPicks = accountPicks.filter(
     pick =>
-      pick.kind !== 'connect' ||
+      'models' in pick ||
       linkedPlans.has(pick.plan) ||
       selectedPlanProviders.has(ACCOUNT_PLAN_PICKER_PROVIDER[pick.plan])
   )
@@ -1384,7 +1425,7 @@ export function MatrixModelPicker({
   const accountPlanSources: PickerFilterSource[] = railPicks.map(pick => ({
     id: ACCOUNT_PLAN_PICKER_PROVIDER[pick.plan],
     label: ACCOUNT_PLAN_NAMES[pick.plan],
-    ready: pick.kind !== 'connect'
+    ready: 'models' in pick
   }))
 
   // Favorites first in the rail, then Atum's line-up and every current-home provider (including
@@ -1396,13 +1437,78 @@ export function MatrixModelPicker({
       label: route.providerLabel
     })),
     // A provider with a note (signed out, not ready) keeps its rail entry; one never linked has none.
-    ...(subscriptionNote
-      ? [{ id: subscriptionNote.provider, label: matrixSubscriptionProviderLabel(subscriptionNote.provider === 'openai-codex' ? 'openai-codex' : 'opencode-go') }]
-      : [])
+    ...(accountNote ? [{ id: accountNote.provider, label: matrixSubscriptionProviderLabel(accountNote.provider) }] : [])
   ]
     .filter((provider, index, providers) => providers.findIndex(candidate => candidate.id === provider.id) === index)
 
-  const filterSources: PickerFilterSource[] = [
+  const coldPlansFailed = Boolean(
+    readAgentPlans &&
+      !hasDurableFace &&
+      ((agentPlans === undefined && coldPlansTimedOut) ||
+        (agentPlans == null && agentPlansEntry?.status === 'error'))
+  )
+
+  const plansReadProblem = Boolean(
+    readAgentPlans &&
+      (coldPlansFailed ||
+        (agentPlansEntry &&
+          (agentPlansEntry.status === 'error' ||
+            (agentPlansEntry.status === 'stale_cached' && Boolean(agentPlansEntry.errorCode)))))
+  )
+
+  // What is known about one rail provider, for its tab's state and its rail tooltip.
+  const providerFacts = (id: string): PickerProviderFacts => {
+    const view = relayOf(id)?.view
+    const greyed = view?.rows === 'greyed' ? view.greyed : undefined
+    const plan = cloudSubscriptions ? accountPlanOfPickerProvider(id) : undefined
+    // Main reports 'starting' for the lazy, unopened Work window too. Its providers
+    // may already be ready. A genuinely stalled startup gets the existing retry action.
+    const workView = work?.view === 'starting' && workPlanAvailabilitySettled
+      ? work.plansReady ? 'ready' : 'unavailable'
+      : work?.view
+
+    if (plan) {
+      const planState = agentPlans?.plans[plan]?.state
+      const accountUnread = accountConnections === undefined && Boolean(window.atumMatrix.work?.readConnections)
+
+      return {
+        service: 'plan',
+        plan,
+        ...(workView ? { workView } : {}),
+        ...(accountUnread ? {} : { account: accountPlanRow(accountConnections, plan).state }),
+        ...(planState ? { planState } : {}),
+        ...(greyed ? { greyed } : {}),
+        // A plan read before Work's first publication on this Mac says "unpublished", which is not "offline" yet.
+        pending: Boolean(readAgentPlans) && (
+          (agentPlans === undefined && !coldPlansTimedOut) ||
+          (greyed === 'unavailable' && planState !== 'disconnected' && !workPlanAvailabilitySettled)
+        ),
+        problem: plansReadProblem || (Boolean(readAgentPlans) && agentPlans === undefined && coldPlansTimedOut),
+        unreachable: plan === 'codex' && cloudChatGptPending && !hasCodexRelay,
+        usedBefore: selectedPlanProviders.has(id) || linkedPlans.has(plan) || (plan === 'codex' && chatgptSignedOut)
+      }
+    }
+
+    if (id === 'opencode-go' && cloudSubscriptions) {
+      return {
+        service: 'opencode-go',
+        connected: opencodeConnected,
+        revoked: cloudSubscriptionRevoked && cloudSubscription?.source === 'opencode_go',
+        ...(workView ? { workView } : {}),
+        ...(greyed ? { greyed } : {})
+      }
+    }
+
+    if (id === 'openai-codex' && subscriptionListable) {
+      return { service: 'chatgpt-local', catalog: subscriptions.status, signedOut: chatgptSignedOut }
+    }
+
+    return { service: 'other', pending: choiceReadsPending, problem: plansReadProblem || cloudChoiceFailed === true }
+  }
+
+  const shownSubscriptionRoutes = cloudSubscriptions ? [...cloudSubscriptionRoutes, ...accountPlanRoutes] : subscriptionRoutes
+
+  const railSources: PickerFilterSource[] = [
     ...(atumRoutes.length ? [{ id: 'atum', label: atumProvider, ready: true, atum: true }] : []),
     ...(shelfRoutes.length
       ? [{ ...MATRIX_SHELF_PROVIDER, ready: shelfRoutes.some(({ route }) => route.ready) }]
@@ -1418,6 +1524,22 @@ export function MatrixModelPicker({
     ...accountPlanSources.filter(source => source.ready),
     ...accountPlanSources.filter(source => !source.ready)
   ].filter((source, index, sources) => sources.findIndex(candidate => candidate.id === source.id) === index)
+
+  // A plan or subscription that is not ready says why in its rail tooltip, from the same state its tab shows.
+  const filterSources = railSources.map((source): PickerFilterSource => {
+    const facts = source.ready ? undefined : providerFacts(source.id)
+
+    if (!facts || facts.service === 'other') {
+      return source
+    }
+
+    const { status, reason } = pickerRailStatus(
+      resolveProviderTabState({ query: '', favoritesOnly: false, visibleRowCount: 0, provider: source, facts }),
+      shownSubscriptionRoutes.some(({ route }) => route.provider === source.id)
+    )
+
+    return { ...source, status, ...(reason ? { message: words.railStatus[reason] } : {}) }
+  })
 
   // Exactly one route is current: the current home's projection, or the one legacy destination
   // this picker exposes. Models for another place never enter these arrays. On a cloud agent the
@@ -1446,46 +1568,57 @@ export function MatrixModelPicker({
             ? false
             : route.current
 
-  const shownSubscriptionRoutes = cloudSubscriptions ? [...cloudSubscriptionRoutes, ...accountPlanRoutes] : subscriptionRoutes
-
   // Never a mixed list: with no (or a vanished) provider chosen, the first provider in the rail.
   const shownFilter: PickerFilter =
     filter.favoritesOnly || (filter.source !== undefined && filterSources.some(source => source.id === filter.source))
       ? filter
       : { favoritesOnly: false, ...(filterSources[0] ? { source: filterSources[0].id } : {}) }
 
+  // The viewed tab's own plan, and why its rows are greyed, with the one action that fixes it.
+  const viewedRelay = shownFilter.favoritesOnly ? undefined : relayOf(shownFilter.source)
+
+  const relayNote =
+    viewedRelay?.view.rows === 'greyed' && viewedRelay.view.greyed
+      ? {
+          provider: WORK_RELAY_PROVIDER[viewedRelay.view.plan].picker,
+          text: relayWords.greyed[viewedRelay.view.greyed](WORK_RELAY_PLAN_NAMES[viewedRelay.view.plan])
+        }
+      : undefined
+
+  const subscriptionNote = relayNote ?? accountNote
+
+  const subscriptionNoteAction = (() => {
+    const fix = viewedRelay?.view.fix
+
+    if (relayNote && fix && viewedRelay.fix) {
+      return {
+        label: relayWords.fix[fix],
+        run: () => {
+          if (providedWorkRelay || viewedRelay.view.plan !== 'opencode-go') {changeOpen(false)}
+          viewedRelay.fix?.(fix)
+        }
+      }
+    }
+
+    if (relayNote && viewedRelay?.view.greyed === 'unavailable') {
+      return work?.view === 'off'
+        ? { label: words.providerState.workOffCta, run: turnOnWork }
+        : work?.view === 'unavailable'
+          ? { label: words.providerState.workOfflineCta, run: reconnectWork }
+          : undefined
+    }
+
+    return !relayNote && accountNote?.provider === 'openai-codex' && cloudChatGptPending && workHere
+      ? { label: words.openWork, run: openWork }
+      : undefined
+  })()
+
   const sections = pickerSections({
     atum: atumRoutes,
     connected: [...shelfRoutes, ...connectedRoutes],
     subscriptions: shownSubscriptionRoutes,
     ...(subscriptionNote ? { subscriptionNote: subscriptionNote.text, subscriptionNoteFor: subscriptionNote.provider } : {}),
-    ...(relayNote && relay?.view.fix && relay.fix
-      ? {
-          subscriptionNoteAction: {
-            label: relayWords.fix[relay.view.fix],
-            run: () => {
-              const fix = relay.view.fix
-
-              changeOpen(false)
-
-              if (fix) {
-                relay.fix?.(fix)
-              }
-            }
-          }
-        }
-      : {}),
-    ...(!relay && subscriptionNote?.provider === 'openai-codex' && cloudChatGptPending && workHere
-      ? {
-          subscriptionNoteAction: {
-            label: words.openWork,
-            run: () => {
-              changeOpen(false)
-              setWorkActive(true)
-            }
-          }
-        }
-      : {}),
+    ...(subscriptionNoteAction ? { subscriptionNoteAction } : {}),
     providers: [...(shelfRoutes.length ? [{ ...MATRIX_SHELF_PROVIDER }] : []), ...sectionProviders],
     favorites: preferences.favorites,
     query,
@@ -1493,18 +1626,18 @@ export function MatrixModelPicker({
     isCurrent
   })
 
-  // A plan connected nowhere, chosen in the rail, with nothing of its own to list: one Connect state instead of the list.
-  const railPlan = shownFilter.favoritesOnly ? undefined : accountPlanOfPickerProvider(shownFilter.source)
+  const viewedSource = shownFilter.favoritesOnly
+    ? undefined
+    : filterSources.find(source => source.id === shownFilter.source)
 
-  const connectPlan =
-    railPlan &&
-    filterTouched &&
-    !query.trim() &&
-    accountPicks.some(pick => pick.plan === railPlan && pick.kind === 'connect') &&
-    !sections.some(section => section.rows.some(({ route }) => route.provider === shownFilter.source)) &&
-    (!readAgentPlans || agentPlans?.plans[railPlan]?.state !== 'connected')
-      ? railPlan
-      : undefined
+  // The list, or the one state that says why this tab has none (never a blank pane).
+  const tabState = resolveProviderTabState({
+    query,
+    favoritesOnly: shownFilter.favoritesOnly,
+    visibleRowCount: sections.reduce((count, section) => count + section.rows.length, 0),
+    provider: viewedSource ?? { id: 'atum', label: atumProvider },
+    facts: providerFacts(viewedSource?.id ?? 'atum')
+  })
 
   // Preserve user-visible identity, state and recovery behavior across connection changes.
   // answers now (Atum's by default) and lists only that provider's models until the rail changes.
@@ -1602,6 +1735,24 @@ export function MatrixModelPicker({
           ? { model: homeOptionName(currentHomeOption), provider: currentProvider, choice: homeEffortChoice, home: true as const }
           : undefined
 
+  const effortState = resolveEffortColumnState({
+    hasLevels: Boolean(effortColumn),
+    latched: effortLatched,
+    activeProvider: effortColumn?.provider ?? currentProvider,
+    activeModel: currentRoute ? pickerDisplayLabel(currentRoute.name, currentRoute.provider) : undefined,
+    activeListed: filterSources.some(source => source.id === (effortColumn?.provider ?? currentProvider)),
+    tabChosen: filterTouched,
+    viewed: { ...shownFilter, label: viewedSource?.label },
+    query,
+    tab: tabState
+  })
+
+  const effortShown = effortState.kind !== 'hidden'
+
+  useEffect(() => {
+    setEffortLatched(open && effortShown)
+  }, [effortShown, open])
+
   const homeDisplayRoute = homeMode
     ? (pendingHome?.route ?? [...atumRoutes, ...shelfRoutes, ...connectedRoutes].find(({ route }) => isCurrent(route))?.route)
     : undefined
@@ -1672,6 +1823,8 @@ export function MatrixModelPicker({
         void loadSubscriptions()
       }
     } else {
+      workAttempt.current++
+      setWorkAction(undefined)
       subscriptionRead.current += 1
       setSubscriptions({ status: 'idle' })
       setAccountSubscriptions(null)
@@ -1692,6 +1845,89 @@ export function MatrixModelPicker({
       setRetryPick(null)
       setQuery('')
       setFilter({ favoritesOnly: false, source: initialSource })
+    }
+  }
+
+  /** Runs one of Work's own actions with the card open: Work's state arrives by itself and moves the card on. */
+  function runWorkAction(
+    action: (bridge: NonNullable<typeof window.atumMatrix.work>, current: () => boolean) => Promise<void>,
+    onSuccess?: () => void
+  ) {
+    const bridge = window.atumMatrix.work
+
+    // The button that ran it goes away with the state it fixed: keep the keyboard in the card.
+    content.current?.focus()
+
+    if (!bridge) {
+      setWorkAction('failed')
+      retryReads()
+
+      return
+    }
+
+    const id = ++workAttempt.current
+    setWorkAction('running')
+    void action(bridge, () => id === workAttempt.current).then(
+      () => {
+        if (id !== workAttempt.current) {return}
+        setWorkAction(undefined)
+        onSuccess?.()
+      },
+      () => { if (id === workAttempt.current) {setWorkAction('failed')} }
+    )
+  }
+
+  // Turning Work on lets it start; opening it starts it now, so this tab's models follow.
+  function turnOnWork() {
+    runWorkAction(async (bridge, current) => {
+      await bridge.setWork(true)
+      if (current()) {await bridge.open()}
+    })
+  }
+
+  function reconnectWork() {
+    runWorkAction(async bridge => bridge.retry(), () => refreshPlans(true))
+  }
+
+  function connectWorkGo() {
+    // The native bridge queues the provider page. Showing Work is what takes the user there.
+    runWorkAction(async bridge => bridge.openPlanConnect('opencode-go'), openWork)
+  }
+
+  function openWork() {
+    changeOpen(false)
+    setWorkActive(true)
+  }
+
+  /** Every read this card's list comes from, again. */
+  function retryReads() {
+    refreshPlans(true)
+    void loadAccountConnections()
+    void (cloudSubscriptions ? loadAccountSubscriptions() : loadSubscriptions())
+  }
+
+  /** The viewed tab's sign-in, on the path every Connect in Atum already takes. */
+  function signInToTab() {
+    const plan = 'plan' in tabState ? tabState.plan : undefined
+    // A screen, not a Settings section: Back returns to it (S3). Read before the card closes.
+    const origin = accountConnectOrigin(null)
+
+    if (plan === 'opencode-go' && !providedWorkRelay && viewedRelay?.fix) {
+      connectWorkGo()
+
+      return
+    }
+
+    changeOpen(false)
+
+    if (plan && plan !== 'opencode-go') {
+      openAccountConnect(plan, 'connect', { origin, reconnect: tabState.kind !== 'not_signed_in' })
+    } else if (plan && viewedRelay?.fix) {
+      viewedRelay.fix('connect')
+    } else if (subscriptionsService) {
+      setConnectingOpenCode(true)
+    } else {
+      onSubscriptions?.()
     }
   }
 
@@ -2531,22 +2767,15 @@ export function MatrixModelPicker({
     }
   }, [open])
 
-  const emptyState = (() => {
-    if (query.trim()) {
-      return <p className={PICKER_NOTE}>{words.noMatches}</p>
-    }
-
-    if (filter.favoritesOnly) {
-      return <p className={PICKER_NOTE}>{words.favoritesEmpty}</p>
-    }
-
-    return <p className={PICKER_NOTE}>{words.noModels}</p>
-  })()
-
   const choosesModel = managed || homeMode
   const backToAtum = !managed && onBackToAtum
   const named = choosesModel || Boolean(connected) || Boolean(homeDisplayRoute)
   const targetName = words.thisAssistant
+
+  // With no provider to list at all, the card still names what answers now.
+  const showsCurrentOnly =
+    tabState.kind !== 'rows' && !choosesModel && !atumRoutes.length && !viewedSource && !query.trim() &&
+    !shownFilter.favoritesOnly && Boolean(displayName)
 
   // The chip's name and full durable SWR face once this cloud agent's real model is known, kept for 0 ms cold paint.
   const shownChipLabel = useRef<string | undefined>(undefined)
@@ -2596,13 +2825,6 @@ export function MatrixModelPicker({
               ))
         )
 
-  const coldPlansFailed = Boolean(
-    readAgentPlans &&
-      !hasDurableFace &&
-      ((agentPlans === undefined && coldPlansTimedOut) ||
-        (agentPlans == null && agentPlansEntry?.status === 'error'))
-  )
-
   // Until this Mac's Work has finished its first relay publication attempt and a plan read begun after it has landed, an
   // unavailable plan is not known yet: it is held in the neutral face (the cached face or the pulse), never shown as an
   // error (owner P0 2026-12-10). A cached snapshot is held the same way until a live read replaces it. Bounded by
@@ -2641,14 +2863,6 @@ export function MatrixModelPicker({
     !hasDurableFace &&
     !chipColdFailed &&
     ((!workPlansReady && needsThisMacWork) || agentPlans === undefined || relayGreyedPending)
-
-  const plansReadProblem = Boolean(
-    readAgentPlans &&
-      (coldPlansFailed ||
-        (agentPlansEntry &&
-          (agentPlansEntry.status === 'error' ||
-            (agentPlansEntry.status === 'stale_cached' && Boolean(agentPlansEntry.errorCode)))))
-  )
 
   // The saved plan cannot answer now: the chip carries one danger glyph and says why. The account
   // read (while the card is open) is fresher than the snapshot; both go through the adapter.
@@ -2901,10 +3115,10 @@ export function MatrixModelPicker({
       <PopoverContent
         align="end"
         aria-label={copy.modelPicker}
-        className={cn(effortColumn ? MODEL_PICKER_CARD : MODEL_PICKER_CARD_COMPACT, contentClassName)}
+        className={cn(effortShown ? MODEL_PICKER_CARD : MODEL_PICKER_CARD_COMPACT, contentClassName)}
         onKeyDown={event => {
           if (!event.defaultPrevented && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
-              /^[1-9]$/u.test(event.key) && !confirming && !freeSignIn && !connectPlan) {
+              /^[1-9]$/u.test(event.key) && !confirming && !freeSignIn) {
             // Only visible rows carry jump labels. A folded route must never receive a shortcut.
             const visible = event.currentTarget.querySelectorAll<HTMLElement>('[data-matrix-model-route]')
             const id = visible[Number(event.key) - 1]?.dataset.matrixModelRoute
@@ -2934,7 +3148,12 @@ export function MatrixModelPicker({
       >
         <SharedAgentModelPicker
           aside={
-            effortColumn ? (
+            effortState.kind === 'contextual' ? (
+              <SharedAgentModelEffortEmpty
+                label={effortState.label}
+                message={words.effortState[EFFORT_REASON_WORDS[effortState.reason]]}
+              />
+            ) : effortState.kind === 'active' && effortColumn ? (
               <SharedAgentModelEffort
                 choice={effortColumn.choice}
                 // A plan model that cannot answer now (its Mac is offline) shows its levels, read only.
@@ -2967,7 +3186,8 @@ export function MatrixModelPicker({
                 machines={agentPlans?.machines}
                 selection={shownPlanSelection}
               />
-              {currentPlan?.relayPlan && relayEffort && (
+              {/* The selected model's level: beside its own levels only, never under another provider's tab. */}
+              {effortState.kind !== 'contextual' && currentPlan?.relayPlan && relayEffort && (
                 <div className="shrink-0 border-t border-(--atum-line) px-2 py-1.5" data-matrix-relay-effort-override>
                   {unsupportedRelayEffort && (
                     <p className="text-xs text-(--atum-ink-muted)" role="status">
@@ -2980,7 +3200,8 @@ export function MatrixModelPicker({
                   </Button>
                 </div>
               )}
-              {plansReadProblem && (
+              {/* A tab whose whole state is this failure says it itself, with the same Try again. */}
+              {plansReadProblem && tabState.kind !== 'error' && (
                 <p
                   className="shrink-0 border-t border-(--atum-line) px-2 py-1.5 text-xs leading-snug text-(--atum-danger)"
                   data-matrix-plans-error={agentPlansEntry?.status ?? 'timeout'}
@@ -2994,6 +3215,15 @@ export function MatrixModelPicker({
                   >
                     {words.modelsRetry}
                   </button>
+                </p>
+              )}
+              {workAction === 'failed' && (
+                <p
+                  className="shrink-0 px-2 py-1 text-xs leading-snug text-(--atum-danger)"
+                  data-matrix-work-action-failed
+                  role="alert"
+                >
+                  {workCopy(locale).settings.failed}
                 </p>
               )}
               {problem && (
@@ -3042,36 +3272,57 @@ export function MatrixModelPicker({
           onConnect={showConnections ? openConnections : undefined}
           onFilterChange={next => {
             setFilterTouched(true)
+            setQuery('')
             setFilter(next)
             setConfirming(null)
           }}
           onQueryChange={setQuery}
           onToggleFavorite={toggleFavorite}
+          providerState={
+            tabState.kind === 'rows' || showsCurrentOnly ? undefined : (
+              <ModelPickerProviderStateCard
+                actions={{
+                  signIn: signInToTab,
+                  turnOnWork,
+                  reconnect: reconnectWork,
+                  retry: retryReads,
+                  clearSearch: () => {
+                    setQuery('')
+                    search.current?.focus()
+                  },
+                  ...(workHere ? { openWork } : {}),
+                  ...(showConnections ? { openConnections } : {})
+                }}
+                pending={workAction === 'running'}
+                state={tabState}
+              />
+            )
+          }
           query={query}
           searchRef={search}
-          sections={connectPlan ? [] : sections}
+          sections={sections}
           sources={filterSources}
           takeover={
             freeSignIn ? (
               <div className="space-y-3 p-3" data-atum-free-auth>
-                <p>Atum never pays and only uses OpenRouter's free models. Atum creates this key with a 1-cent spending cap.</p>
-                <p>Your cloud agent sends messages to OpenRouter. Some free providers may store or train on them.</p>
+                <p>{words.freeAuth.capNote}</p>
+                <p>{words.freeAuth.privacyNote}</p>
                 <button className="ak-btn ak-btn--sm ak-btn--plain"
                   onClick={() => void window.atumMatrix.openLink('https://openrouter.ai/settings/privacy')}
                   type="button">
-                  OpenRouter privacy settings
+                  {words.freeAuth.privacyLink}
                 </button>
-                {freeError && <p role="alert">OpenRouter sign-in could not finish. Try again.</p>}
+                {freeError && <p role="alert">{words.freeAuth.failed}</p>}
                 <div className="flex gap-2">
                   <button className="ak-btn ak-btn--sm" disabled={freeConnecting}
                     onClick={() => void connectFree(freeSignIn)} type="button">
-                    {freeConnecting ? 'Waiting for OpenRouter…' : 'Connect OpenRouter'}
+                    {freeConnecting ? words.freeAuth.connecting : words.freeAuth.connectCta}
                   </button>
                   <button className="ak-btn ak-btn--sm ak-btn--plain" onClick={() => {
                     selection.current += 1
                     void subscriptionsService?.cancelAtumFree?.()
                     setFreeSignIn(null)
-                  }} type="button">Cancel</button>
+                  }} type="button">{words.freeAuth.cancelCta}</button>
                 </div>
               </div>
             ) : confirming && subscriptionsService ? (
@@ -3090,23 +3341,7 @@ export function MatrixModelPicker({
           }
           tooltip={rowTooltip}
         >
-          {connectPlan ? (
-            <AccountPlanConnectState
-              onConnect={() => {
-                // A screen, not a Settings section: Back returns to it (S3). Read before the picker closes.
-                const origin = accountConnectOrigin(null)
-                changeOpen(false)
-                openAccountConnect(connectPlan, 'connect', { origin })
-              }}
-              plan={connectPlan}
-            />
-          ) : managed || listable || atumRoutes.length ? (
-            <>
-              {sections.length === 0 && emptyState && (
-                <div className="px-2 py-3">{emptyState}</div>
-              )}
-            </>
-          ) : displayName ? (
+          {showsCurrentOnly && (
             <div
               aria-current="true"
               className={cn(PICKER_ROW, 'bg-(--atum-hover)')}
@@ -3120,7 +3355,7 @@ export function MatrixModelPicker({
                 </span>
               </span>
             </div>
-          ) : null}
+          )}
         </SharedAgentModelPicker>
       </PopoverContent>
       {connecting && (
@@ -3129,6 +3364,15 @@ export function MatrixModelPicker({
           onClose={() => setConnecting(null)}
           onConnected={() => undefined}
           providers={connecting.providers}
+        />
+      )}
+      {connectingOpenCode && (
+        <SubscriptionConnectDialog
+          bridge={subscriptionsService}
+          onClose={() => setConnectingOpenCode(false)}
+          onConnected={() => undefined}
+          open
+          provider="opencode-go"
         />
       )}
     </Popover>

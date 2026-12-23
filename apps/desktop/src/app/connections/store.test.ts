@@ -180,6 +180,37 @@ describe('the one connect flow', () => {
     expect(port.setPlanConsent).toHaveBeenCalledWith({ agents: [RIN, LUNA], macs: [THIS_MAC], alsoWhenScheduled: true }, 'claude')
   })
 
+  it('reconnect waits for this plan’s catalog to recover before granting consent', async () => {
+    const empty: AccountConnectionsView = {
+      ...ACCOUNT_CONNECTIONS_FIXTURE,
+      connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.map(row =>
+        row.kind === 'plan' && row.id === 'codex' ? { ...row, models: [] } : row)
+    }
+    $accountConnections.set(empty)
+    const port = bridge([empty, NOTHING, empty, ACCOUNT_CONNECTIONS_FIXTURE])
+    await continueAccountConnect({ plan: 'codex', reconnect: true }, port)
+    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS * 2)
+    expect($accountConnectProgress.get()?.phase).toBe('signing_in')
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS)
+    expect($accountConnectProgress.get()?.phase).toBe('done')
+    expect(port.setPlanConsent).toHaveBeenCalledOnce()
+  })
+
+  it('bounds a stalled reconnect read and ignores a connection that arrives after timeout', async () => {
+    const pending = deferred<AccountConnectionsView>()
+    const port = bridge([])
+    $accountConnections.set(NOTHING)
+    port.readConnections.mockReturnValueOnce(pending.promise)
+    await continueAccountConnect({ plan: 'codex', reconnect: true }, port)
+    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_WAIT_MS)
+    pending.resolve(ACCOUNT_CONNECTIONS_FIXTURE)
+    await vi.advanceTimersByTimeAsync(0)
+    expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'failed', reconnect: true })
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+  })
+
   it('a sign-in that never lands says so once, after the wait', async () => {
     const port = bridge([NOTHING])
 

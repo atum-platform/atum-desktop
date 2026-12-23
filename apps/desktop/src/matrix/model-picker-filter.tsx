@@ -12,6 +12,9 @@ import { type PickerFilter, type PickerProvider } from './model-picker-sections'
 export interface PickerFilterSource extends PickerProvider {
   /** Signed in and usable. Signed-out connections stay visible and lead to their recovery state. */
   ready: boolean
+  /** Why it is not ready, for the rail's tooltip (T3's status and message). Without one it reads as limited. */
+  status?: 'warning' | 'error'
+  message?: string
   /** Atum's own line-up, drawn with Atum's mark. */
   atum?: boolean
 }

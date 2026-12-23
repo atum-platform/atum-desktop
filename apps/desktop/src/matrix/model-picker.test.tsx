@@ -692,7 +692,9 @@ describe('the T3-layout conversation model picker', () => {
     expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
     fireEvent.change(search(card), { target: { value: 'khong co' } })
     expect(rows(card)).toHaveLength(0)
-    expect(within(card).getByText('No models match this search.')).toBeTruthy()
+    expect(within(card).getByText('No matching models')).toBeTruthy()
+    fireEvent.click(within(card).getByRole('button', { name: 'Clear search' }))
+    expect(rows(card)).toHaveLength(3)
   })
 
   it('uses Command+1…9 to choose the corresponding visible row', async () => {
@@ -1497,7 +1499,7 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(model).toHaveBeenCalledWith('agent-mac', expect.objectContaining({ model: 'gpt-6-sol' })))
   })
 
-  it('says in ChatGPT’s own list that it needs a new sign-in, with no Reconnect row; the rail’s Connect is the fix', async () => {
+  it('says in ChatGPT’s own tab that it needs a new sign-in, with the one click that does it', async () => {
     const subscriptions = subscriptionsBridge({ chatgptSignedOut: true })
     const onSubscriptions = vi.fn()
 
@@ -1512,11 +1514,17 @@ describe('account subscriptions in the model picker', () => {
     expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
 
     fireEvent.click(rail(card, 'openai-codex'))
-    expect(card.querySelector('[data-matrix-model-note]')!.textContent).toBe('ChatGPT needs you to sign in again.')
-    expect(within(card).queryByText('Reconnect ChatGPT')).toBeNull()
+    const state = card.querySelector<HTMLElement>('[data-matrix-model-provider-state="needs_sign_in"]')!
+    expect(state.textContent).toContain('ChatGPT needs you to sign in again')
+    fireEvent.click(within(state).getByRole('button', { name: 'Sign in again with ChatGPT' }))
+    expect($accountConnect.get()).toEqual({
+      plan: 'codex', mode: 'connect', reconnect: true, origin: { returnTo: { pane: null }, workBefore: false }
+    })
+    $accountConnect.set(null)
+    await open('Model: GPT-6 Luna')
 
-    // Connect opens the service chooser in place; ChatGPT there opens the one account connect sheet, never a device code.
-    fireEvent.click(card.querySelector<HTMLButtonElement>('[data-matrix-model-rail] [data-matrix-model-connect]')!)
+    // The rail's Connect still opens the service chooser in place; ChatGPT there opens the one account connect sheet, never a device code.
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-matrix-model-rail] [data-matrix-model-connect]')!)
     const chooser = await screen.findByRole('dialog', { name: 'Subscriptions' })
     fireEvent.click(chooser.querySelector<HTMLButtonElement>('[data-matrix-subscription-choice="codex"]')!)
     // A screen, not a Settings section: the opener's origin says Back returns to it (S3).
@@ -2463,8 +2471,8 @@ describe('account subscriptions in the model picker', () => {
 
     const card = await open('Model: GPT-6 Luna')
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
-    // The stale home model is ChatGPT's, so the card opens on ChatGPT: one note, no fake model.
-    await waitFor(() => expect(within(card).getByText('Your plan works in Work on your Mac')).toBeTruthy())
+    // The stale home model is ChatGPT's, so the card opens on ChatGPT: one state, no fake model.
+    await waitFor(() => expect(within(card).getByText('ChatGPT is currently offline')).toBeTruthy())
     expect(rowIds(card)).toEqual([])
     fireEvent.click(rail(card, 'atum'))
     expect(card.querySelector('[data-matrix-model-route*="gpt-5.6-luna"]')).toBeNull()
@@ -2542,7 +2550,7 @@ describe('account subscriptions in the model picker', () => {
     )
   })
 
-  it('notes a revoked OpenCode Go cloud choice in its own list, with no Reconnect row, and never marks Atum current', async () => {
+  it('asks for a new sign-in in a revoked OpenCode Go choice’s own tab, and never marks Atum current', async () => {
     const subscriptions = cloudSubscriptions(false)
     const onSubscriptions = vi.fn()
 
@@ -2570,9 +2578,13 @@ describe('account subscriptions in the model picker', () => {
 
     fireEvent.click(rail(card, 'opencode-go'))
     expect(rowIds(card)).not.toContain(GLM_CLOUD_ROUTE)
-    expect(card.querySelector('[data-matrix-model-note]')!.textContent).toBe('This connection needs you to sign in again.')
-    expect(within(card).queryByText('Reconnect OpenCode Go', { selector: '[data-matrix-model-list] *' })).toBeNull()
+    expect(within(card).getByText('OpenCode Go needs you to sign in again')).toBeTruthy()
     expect(card.querySelector('[data-matrix-model-route][aria-current="true"]')).toBeNull()
+
+    // The key is entered in OpenCode Go's own dialog, straight from the tab.
+    fireEvent.click(within(card).getByRole('button', { name: 'Sign in again with OpenCode Go' }))
+    expect(await screen.findByRole('dialog', { name: /OpenCode Go/ })).toBeTruthy()
+    expect(onSubscriptions).not.toHaveBeenCalled()
   })
 
   it('finds subscription models by their display name and their id within their provider', async () => {
@@ -2630,16 +2642,16 @@ describe('account subscriptions in the model picker', () => {
     } })
     const card = await open(/^Model: GPT-6 Sol/)
     await waitFor(() => expect(row(card, SOL_ROUTE)).toBeTruthy())
-    fireEvent.click(rail(card, 'atum'))
     const levels = within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })
 
     fireEvent.click(within(levels).getByRole('radio', { name: /High/ }))
     expect(writeSubscription).toHaveBeenCalledOnce()
+    fireEvent.click(rail(card, 'atum'))
     fireEvent.keyDown(card, { key: '1', metaKey: true })
     fireEvent.click(row(card, NGUYET_THUC_ROUTE))
     expect(command).not.toHaveBeenCalled()
     write.resolve({ status: 'saved' })
-    await waitFor(() => expect(within(levels).getByRole('radio', { name: /High/ }).hasAttribute('disabled')).toBe(false))
+    await waitFor(() => expect(disabledRow(row(card, NGUYET_THUC_ROUTE))).toBe(false))
     fireEvent.click(row(card, NGUYET_THUC_ROUTE))
     await waitFor(() => expect(command).toHaveBeenCalledTimes(1))
   })
@@ -2672,10 +2684,11 @@ describe('account subscriptions in the model picker', () => {
       expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('High')
     )
 
-    // The column belongs to the selected model, whatever list is showing (T3's docked column): Atum's list keeps
-    // GPT-6 Sol's levels, so the card never changes size between rail tabs.
+    // The column follows the tab: Atum's list never sits beside GPT-6 Sol's levels, and the column stays, so the card
+    // never changes size between rail tabs.
     fireEvent.click(rail(card, 'atum'))
-    expect(within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })).toBeTruthy()
+    expect(within(card).queryByRole('radiogroup')).toBeNull()
+    expect(card.querySelector('[data-matrix-model-effort-column]')!.textContent).toBe('ThinkingAtumChoose a model to set thinking.')
     fireEvent.click(rail(card, 'openai-codex'))
     expect(within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' })).toBeTruthy()
   })
@@ -4181,5 +4194,277 @@ describe('REQ-COLD-BOOT-RELAY-MODEL-ERROR-P0: a relay plan is never an error bef
 
     await waitFor(() => expect(chip().getAttribute('aria-label')).toMatch(/^Model: Claude Sonnet 5\.5/u))
     expectNoWarning()
+  })
+})
+
+describe('REQ-MODEL-PICKER-REUSE-T3-01: every provider tab says what to do, and the thinking column follows it', () => {
+  const AGENT = '00000000-0000-4000-8000-bd7662a5ee21'
+  const LUNA = { id: 'gpt-6-luna', displayName: 'GPT-6 Luna', efforts: ['low', 'medium', 'high'] as const, defaultEffort: 'medium' as const }
+  const SONNET = { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['low', 'high', 'max'] as const, defaultEffort: 'high' as const }
+  type Account = 'connected' | 'needs_attention' | 'not_connected'
+  let scopes = 0
+
+  const plansFor = (claude: 'connected' | 'disconnected' | undefined, models: readonly (typeof SONNET)[] = [], published = true) => ({
+    published,
+    plans: {
+      codex: { state: 'connected', models: [LUNA] },
+      ...(claude ? { claude: { state: claude, models } } : {})
+    },
+    // Another Mac keeps ChatGPT answering whatever this Mac's Work does.
+    efforts: ['low', 'medium', 'high', 'max'],
+    selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-luna', effort: 'medium', revision: 2 },
+    status: 'ok'
+  }) as unknown as WorkAgentPlans
+
+  const mount = async (input: {
+    plans: WorkAgentPlans
+    account?: Account
+    work?: Partial<NonNullable<ReturnType<typeof $work.get>>>
+    locale?: 'en' | 'vi'
+  }) => {
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok', ...input.work })
+    const connections = {
+      ...ACCOUNT_CONNECTIONS_FIXTURE,
+      connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.map(each =>
+        each.id === 'claude' && input.account && input.account !== 'connected'
+          ? { ...each, status: input.account, ...(input.account === 'not_connected' ? { devices: [] } : {}) }
+          : each
+      )
+    } as typeof ACCOUNT_CONNECTIONS_FIXTURE
+    $accountConnections.set(connections)
+
+    const work = {
+      readAgentPlans: vi.fn(async () => input.plans),
+      readConnections: vi.fn(async () => connections),
+      selectRelay: vi.fn(async (_agent: string, model: string, plan: string) =>
+        ({ provider: 'atum-work', plan, model, revision: 3 }) as unknown as WorkRelaySelectionForTest),
+      setWork: vi.fn(async () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      openPlanConnect: vi.fn(async () => {})
+    }
+
+    const { command } = picker(ROOM, {
+      agentPrincipal: AGENT,
+      cloud: true,
+      here: 'cloud',
+      locale: input.locale,
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      preferenceScope: `account:t3-tabs-${++scopes}`,
+      bridge: { work: work as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+    // While Work first publishes, the chip has no model to name yet.
+    const chip = input.work?.publicationPending ? /^Model$/ : /GPT-6 Luna/
+    await screen.findByRole('button', { name: chip })
+    const card = await open(chip)
+    await waitFor(() => expect(rail(card, 'claude-plan')).toBeTruthy())
+
+    return { card, command, work }
+  }
+
+  const list = (card: HTMLElement) => card.querySelector<HTMLElement>('[data-matrix-model-list]')!
+  const column = (card: HTMLElement) => card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
+  const effortModel = (card: HTMLElement) => card.querySelector('[data-matrix-model-effort-model]')?.textContent
+
+  /** The tab's state is the list pane's only content, so nothing can push it out of sight. */
+  const shownState = (card: HTMLElement, kind: string) => {
+    const pane = list(card)
+    expect(pane.children).toHaveLength(1)
+    expect(pane.firstElementChild!.hasAttribute('data-matrix-model-state')).toBe(true)
+    expect(pane.querySelector('[data-slot="combobox-list"], [data-slot="scroll-area-viewport"]')).toBeNull()
+    const state = pane.querySelector<HTMLElement>('[data-matrix-model-provider-state]')!
+    expect(state.dataset.matrixModelProviderState).toBe(kind)
+    expect(state.textContent!.trim()).not.toBe('')
+
+    return state
+  }
+
+  const claudeTab = (card: HTMLElement) => {
+    // The report's starting point: GPT-6 Luna answers ("6 Luna" by ChatGPT's mark), with its own levels beside it.
+    expect(effortModel(card)).toBe('6 Luna')
+    expect(within(column(card)).getByRole('radio', { checked: true }).textContent).toContain('Medium')
+    const width = card.className
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(effortModel(card)).toBe('Claude')
+    expect(column(card).textContent).not.toContain('Luna')
+    expect(within(column(card)).queryByRole('radio')).toBeNull()
+    // Nor does that model's own "use default" action stay under Claude's tab.
+    expect(card.querySelector('[data-matrix-relay-effort-override]')).toBeNull()
+    // The card keeps its own size, so the rail never moves under the pointer.
+    expect(card.className).toBe(width)
+  }
+
+  const SIGN_IN_ORIGIN = { returnTo: { pane: null }, workBefore: false }
+
+  it('never connected: Sign in with Claude opens the one connect sheet', async () => {
+    const { card } = await mount({ plans: plansFor('disconnected'), account: 'not_connected' })
+    claudeTab(card)
+    const state = shownState(card, 'not_signed_in')
+    expect(state.textContent).toContain('Connect your Claude plan to use its models here.')
+    expect(column(card).textContent).toContain('Sign in to choose thinking.')
+    expect(rail(card, 'claude-plan').getAttribute('aria-label')).toContain('Not signed in')
+
+    fireEvent.click(within(state).getByRole('button', { name: 'Sign in with Claude' }))
+    expect($accountConnect.get()).toEqual({ plan: 'claude', mode: 'connect', origin: SIGN_IN_ORIGIN })
+  })
+
+  it('expired: Sign in again with Claude opens the same sheet as a new sign-in', async () => {
+    const { card } = await mount({ plans: plansFor('disconnected'), account: 'needs_attention' })
+    claudeTab(card)
+    const state = shownState(card, 'needs_sign_in')
+    expect(state.textContent).toContain('Claude needs you to sign in again')
+    expect(state.textContent).toContain('Your Claude session expired or was signed out.')
+    expect(rail(card, 'claude-plan').getAttribute('aria-label')).toContain('Sign in again')
+
+    fireEvent.click(within(state).getByRole('button', { name: 'Sign in again with Claude' }))
+    expect($accountConnect.get()).toEqual({ plan: 'claude', mode: 'connect', reconnect: true, origin: SIGN_IN_ORIGIN })
+  })
+
+  it('connected with no models (the reported blank pane): sign in again, or try the reads again', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected'), account: 'connected' })
+    claudeTab(card)
+    const state = shownState(card, 'no_models_connected')
+    expect(state.textContent).toContain('No Claude models available right now')
+
+    const reads = work.readAgentPlans.mock.calls.length
+    fireEvent.click(within(state).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(work.readAgentPlans.mock.calls.length).toBeGreaterThan(reads))
+
+    fireEvent.click(within(list(card)).getByRole('button', { name: 'Sign in again with Claude' }))
+    expect($accountConnect.get()).toMatchObject({ plan: 'claude', reconnect: true })
+  })
+
+  it('Work off: Turn on Work turns it on and starts it, with the card still open', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected'), account: 'connected', work: { view: 'off' } })
+    claudeTab(card)
+    const state = shownState(card, 'work_off')
+    expect(state.textContent).toContain('Turn on Work to use your Claude models here.')
+    expect(column(card).textContent).toContain('Reconnect to choose thinking.')
+
+    fireEvent.click(within(state).getByRole('button', { name: 'Turn on Work' }))
+    await waitFor(() => expect(work.open).toHaveBeenCalledOnce())
+    expect(work.setWork).toHaveBeenCalledExactlyOnceWith(true)
+
+    act(() => $work.set({ view: 'starting', protons: 'ok' }))
+    expect(shownState(card, 'work_starting').textContent).toContain('Your Claude models will appear as soon as Work is ready.')
+    expect(column(card).textContent).toContain('Loading thinking levels…')
+
+    // Work's lazy view stays 'starting' after its providers have already answered.
+    act(() => $work.set({ view: 'starting', plansReady: true, protons: 'ok' }))
+    expect(shownState(card, 'no_models_connected').textContent).toContain('Sign in again with Claude')
+  })
+
+  it('says so when Work could not be turned on, and leaves the action there', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected'), account: 'connected', work: { view: 'off' } })
+    claudeTab(card)
+    work.setWork.mockRejectedValueOnce(new Error('refused'))
+    fireEvent.click(within(list(card)).getByRole('button', { name: 'Turn on Work' }))
+    expect((await within(card).findByRole('alert')).textContent).toBe('Could not change Work just now.')
+    expect(work.open).not.toHaveBeenCalled()
+    expect(within(list(card)).getByRole<HTMLButtonElement>('button', { name: 'Turn on Work' }).disabled).toBe(false)
+  })
+
+  it('Work offline: Reconnect retries Work', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected'), account: 'connected', work: { view: 'unavailable' } })
+    claudeTab(card)
+    const state = shownState(card, 'work_offline')
+    expect(state.textContent).toContain('Claude is currently offline')
+    expect(rail(card, 'claude-plan').getAttribute('aria-label')).toContain('Offline')
+    expect(within(state).getByRole('button', { name: 'Open Work' })).toBeTruthy()
+
+    fireEvent.click(within(state).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() => expect(work.retry).toHaveBeenCalledOnce())
+    expect(work.setWork).not.toHaveBeenCalled()
+  })
+
+  it('restores the action after a hung Work retry and ignores a late completion', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected'), work: { view: 'unavailable' } })
+    claudeTab(card)
+    const retry = within(list(card)).getByRole<HTMLButtonElement>('button', { name: 'Reconnect' })
+    let resolve!: () => void
+    work.retry.mockReturnValueOnce(new Promise<void>(done => { resolve = done }))
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(retry)
+      expect(retry.disabled).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(WORK_PLAN_AVAILABILITY_WAIT_MS) })
+      expect(retry.disabled).toBe(false)
+      await act(async () => resolve())
+      expect(within(card).getByRole('alert').textContent).toBe('Could not change Work just now.')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('loading: says so instead of a blank pane or a sign-in nobody needs', async () => {
+    const { card } = await mount({
+      plans: plansFor('connected', [], false),
+      account: 'connected',
+      work: { view: 'ready', publicationPending: true }
+    })
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(shownState(card, 'loading').textContent).toContain('Loading Claude models…')
+    expect(list(card).querySelector('button')).toBeNull()
+  })
+
+  it('connected: lists Claude’s models beside a quiet column, and a pick shows its own levels at once', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected', [SONNET]), account: 'connected' })
+    claudeTab(card)
+    expect(column(card).textContent).toContain('Choose a model to set thinking.')
+    expect(rowIds(card)).toEqual(['claude-plan:claude-sonnet-5-5'])
+    expect(list(card).querySelector('[data-matrix-model-state]')).toBeNull()
+
+    fireEvent.click(row(card, 'claude-plan:claude-sonnet-5-5'))
+    await waitFor(() => expect(effortModel(card)).toBe('Sonnet 5.5'))
+    expect(within(column(card)).getAllByRole('radio').map(each => each.dataset.effortLevel)).toEqual(['Low', 'High', 'Max'])
+    expect(work.selectRelay).toHaveBeenCalled()
+  })
+
+  it('keeps the selected model’s levels in search and Favorites, which belong to no one provider', async () => {
+    const { card } = await mount({ plans: plansFor('connected', [SONNET]), account: 'connected' })
+    claudeTab(card)
+    fireEvent.change(search(card), { target: { value: 'sonnet' } })
+    expect(effortModel(card)).toBe('6 Luna')
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect((search(card) as HTMLInputElement).value).toBe('')
+    expect(effortModel(card)).toBe('Claude')
+    fireEvent.click(rail(card, 'favorites'))
+    expect(effortModel(card)).toBe('6 Luna')
+    expect(shownState(card, 'favorites_empty').textContent).toContain('No favorite models yet.')
+  })
+
+  it('offers Turn on Work beside rows greyed because Work is off', async () => {
+    const { card, work } = await mount({
+      plans: plansFor('connected', [SONNET], false), account: 'connected', work: { view: 'off' }
+    })
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(disabledRow(row(card, 'claude-plan:claude-sonnet-5-5'))).toBe(true)
+    fireEvent.click(card.querySelector<HTMLButtonElement>('[data-matrix-model-note-action]')!)
+    await waitFor(() => expect(work.setWork).toHaveBeenCalledWith(true))
+  })
+
+  it('opens Work for a native OpenCode Go sign-in, keeping a refused request retryable', async () => {
+    const plans = plansFor('connected')
+    const { card, work } = await mount({
+      plans: { ...plans, plans: { ...plans.plans, 'opencode-go': { state: 'disconnected', models: [SONNET] } } }
+    })
+    fireEvent.click(rail(card, 'opencode-go'))
+    expect(column(card).textContent).not.toContain('Luna')
+    const connect = card.querySelector<HTMLButtonElement>('[data-matrix-model-note-action]')!
+    work.openPlanConnect.mockRejectedValueOnce(new Error('unavailable'))
+    fireEvent.click(connect)
+    expect((await within(card).findByRole('alert')).textContent).toBe('Could not change Work just now.')
+    expect($workActive.get()).toBe(false)
+    fireEvent.click(connect)
+    await waitFor(() => expect($workActive.get()).toBe(true))
+    expect(work.openPlanConnect).toHaveBeenCalledWith('opencode-go')
+  })
+
+  it('reads in Vietnamese too', async () => {
+    const { card } = await mount({ plans: plansFor('disconnected'), account: 'needs_attention', locale: 'vi' })
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(shownState(card, 'needs_sign_in').textContent).toContain('Claude cần bạn đăng nhập lại')
+    expect(within(list(card)).getByRole('button', { name: 'Đăng nhập lại với Claude' })).toBeTruthy()
+    expect(column(card).textContent).toBe('Mức suy nghĩClaudeĐăng nhập để chọn mức suy nghĩ.')
   })
 })

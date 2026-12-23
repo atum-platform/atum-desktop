@@ -66,6 +66,8 @@ export const $accountConnections = atom<AccountConnectionsView | null | undefine
 export interface AccountConnectRequest {
   plan: AccountPlan
   mode?: 'connect' | 'allow'
+  /** The plan was connected before and its sign-in expired: the sheet says "Sign in again with {Plan}". The steps are the same. */
+  reconnect?: true
   /**
    * True when signing in should NOT grant or modify account-level Work consent (e.g., an already-on
    * skipped sheet or an undisclosed onboarding plan row).
@@ -83,6 +85,7 @@ export const $accountConnect = atom<AccountConnectRequest | null>(null)
 export interface AccountConnectProgress {
   plan: AccountPlan
   phase: 'signing_in' | 'done' | 'failed'
+  reconnect?: true
 }
 
 export const $accountConnectProgress = atom<AccountConnectProgress | null>(null)
@@ -147,11 +150,12 @@ export function accountConnectOrigin(pane: MatrixSettingsPane | null): WorkSetti
 export function openAccountConnect(
   plan: AccountPlan,
   mode: AccountConnectRequest['mode'] = 'connect',
-  options?: { skipConsentGrant?: boolean; origin?: WorkSettingsOrigin }
+  options?: { skipConsentGrant?: boolean; reconnect?: boolean; origin?: WorkSettingsOrigin }
 ): void {
   $accountConnect.set({
     plan,
     mode,
+    ...(options?.reconnect ? { reconnect: true } : {}),
     ...(options?.skipConsentGrant ? { skipConsentGrant: true } : {}),
     ...(options?.origin ? { origin: options.origin } : {})
   })
@@ -245,14 +249,21 @@ export const ACCOUNT_CONNECT_DONE_MS = 2_500
 
 let attempt = 0
 let progressTimer: ReturnType<typeof setTimeout> | undefined
+let attemptDeadline: ReturnType<typeof setTimeout> | undefined
 
 function cancelAttempt(): void {
   attempt++
   clearTimeout(progressTimer)
+  clearTimeout(attemptDeadline)
 }
 
-function connectedHere(view: AccountConnectionsView | null | undefined, plan: AccountPlan): boolean {
-  return accountPlanRow(view, plan).here
+/** A poll re-stamps this Mac's observedAt even for cached data. Only the plan itself can prove recovery. */
+function connectionState(view: AccountConnectionsView, plan: AccountPlan) {
+  const row = accountPlanRow(view, plan)
+
+  if (!row.here || row.state !== 'connected') {return 'disconnected'}
+
+  return row.models.length ? 'ready' : 'empty'
 }
 
 export interface ContinueAccountConnectOptions {
@@ -276,9 +287,14 @@ export interface ContinueAccountConnectOptions {
 export function completeAccountSignInOnly(
   plan: AccountPlan,
   bridge: ConnectionsBridge | undefined = workBridge(),
-  origin?: WorkSettingsOrigin
+  origin?: WorkSettingsOrigin,
+  reconnect?: boolean
 ): Promise<void> {
-  return continueAccountConnect({ plan, mode: 'connect', ...(origin ? { origin } : {}) }, bridge, { skipConsentGrant: true })
+  return continueAccountConnect(
+    { plan, mode: 'connect', ...(origin ? { origin } : {}), ...(reconnect ? { reconnect: true } : {}) },
+    bridge,
+    { skipConsentGrant: true }
+  )
 }
 
 /**
@@ -481,7 +497,16 @@ export async function continueAccountConnect(
     return
   }
 
-  $accountConnectProgress.set({ plan: request.plan, phase: 'signing_in' })
+  const initial = $accountConnections.get()
+  let previous = initial ? connectionState(initial, request.plan) : undefined
+
+  $accountConnectProgress.set({ plan: request.plan, phase: 'signing_in', ...(request.reconnect ? { reconnect: true } : {}) })
+  // Bound navigation, a stalled bridge read and the consent step as well as the time between polls.
+  attemptDeadline = setTimeout(() => {
+    if (!current()) {return}
+    cancelAttempt()
+    finish(request.plan, 'failed')
+  }, ACCOUNT_CONNECT_WAIT_MS)
   setWorkActive(true)
   // A trip only when the opener gave its origin, so the picker, onboarding and Work's title bar never "return" to a Settings
   // section the person did not come from.
@@ -496,24 +521,27 @@ export async function continueAccountConnect(
   }
 
   if (!current()) {return}
-  const started = Date.now()
   const check = async () => {
+    const cached = $accountConnections.get()
     const view = await loadAccountConnections(bridge)
 
     if (!current()) {
       return
     }
 
-    if (connectedHere(view, request.plan)) {
-      await finishGrant()
+    // Failed reads retain the previous object. A reconnect needs a new local connection or
+    // an empty catalog becoming usable, never another copy of the pre-click connected row.
+    if (view && view !== cached) {
+      const state = connectionState(view, request.plan)
+      const recovered = state === 'ready' && (previous === 'disconnected' || previous === 'empty')
 
-      return
-    }
+      if (request.reconnect ? recovered : state !== 'disconnected') {
+        await finishGrant()
 
-    if (Date.now() - started >= ACCOUNT_CONNECT_WAIT_MS) {
-      finish(request.plan, 'failed')
+        return
+      }
 
-      return
+      previous = state
     }
 
     progressTimer = setTimeout(() => void check(), ACCOUNT_CONNECT_POLL_MS)
@@ -523,7 +551,9 @@ export async function continueAccountConnect(
 }
 
 function finish(plan: AccountPlan, phase: 'done' | 'failed'): void {
-  $accountConnectProgress.set({ plan, phase })
+  clearTimeout(attemptDeadline)
+  const retry = phase === 'failed' && $accountConnectProgress.get()?.reconnect
+  $accountConnectProgress.set({ plan, phase, ...(retry ? { reconnect: true } : {}) })
 
   if (phase === 'done') {
     progressTimer = setTimeout(() => {

@@ -81,6 +81,9 @@ interface SharedAgentModelPickerProps {
   busy: boolean
   onChoose: (row: PickerRoute) => void
   onToggleFavorite: (id: string) => void
+  /** The viewed tab has no model to list: what to show instead of the list. */
+  providerState?: ReactNode
+  /** Shown when there are neither rows nor a provider state. */
   children?: ReactNode
   footer?: ReactNode
   aside?: ReactNode
@@ -90,7 +93,7 @@ interface SharedAgentModelPickerProps {
 /** Atum supplies routes, consent, pricing and writes. Work's kit supplies the rail, search and options. */
 export function SharedAgentModelPicker({
   filter, sources, onFilterChange, onConnect, query, onQueryChange, searchRef, sections,
-  favorites, isCurrent, tooltip, busy, onChoose, onToggleFavorite, children, footer, aside, takeover
+  favorites, isCurrent, tooltip, busy, onChoose, onToggleFavorite, providerState, children, footer, aside, takeover
 }: SharedAgentModelPickerProps) {
   const { locale, t } = useI18n()
   const words = useModelPickerCopy()
@@ -110,7 +113,7 @@ export function SharedAgentModelPicker({
   })
 
   const shownSections = fold.sections
-  const rows = shownSections.flatMap(section => section.rows)
+  const rows = providerState ? [] : shownSections.flatMap(section => section.rows)
   // Route ids include the destination/connection when the same slug appears twice.
   const keyFor = ({ route }: PickerRoute) => modelPickerModelKey(route.provider, route.id)
   const byKey = new Map(rows.map(row => [keyFor(row), row]))
@@ -122,7 +125,8 @@ export function SharedAgentModelPicker({
     instanceId: source.id,
     driver: driverFor(source.id),
     displayName: source.label,
-    status: source.ready ? 'ready' : 'warning',
+    status: source.ready ? 'ready' : (source.status ?? 'warning'),
+    ...(!source.ready && source.message ? { message: source.message } : {}),
     signedIn: source.ready,
     models: rows.filter(({ route }) => route.provider === source.id).map(({ route }) => ({
       slug: route.id, name: route.name
@@ -209,6 +213,16 @@ export function SharedAgentModelPicker({
 
   }
 
+  const note = (section: PickerSection) => section.note && (
+    <div className="flex items-center gap-2 px-2 py-1 text-xs text-(--atum-ink-muted)" data-matrix-model-note key={section.id}>
+      <span className="min-w-0 flex-1">{section.note}</span>
+      {section.noteAction && (
+        <button className="font-medium hover:underline" data-matrix-model-note-action
+          onClick={() => section.noteAction?.run()} type="button">{section.noteAction.label}</button>
+      )}
+    </div>
+  )
+
   let index = 0
 
   return (
@@ -240,84 +254,83 @@ export function SharedAgentModelPicker({
                   <ComboboxSearchInput aria-label={words.searchPlaceholder} onChange={event => onQueryChange(event.target.value)}
                     onKeyDown={searchKeyDown} placeholder={words.searchPlaceholder} ref={searchRef} value={query} />
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto" data-matrix-model-list>
-                  <ComboboxList className="px-2 py-1.5">
-                    {shownSections.map(section => (
-                      <div key={section.id}>
-                        {section.heading && <div className="px-2 py-1 text-xs">{section.heading}</div>}
-                        {section.rows.map(picked => {
-                          const { route, shelf, machines } = picked
-                          const order = index++
-                          const reason = picked.hint ?? picked.reason ?? tooltip(route)
-                          const price = shelf ? shelfPrice(shelf, locale, words.shelfPrice) : undefined
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-matrix-model-list>
+                  {/* The kit's list fills its parent's height even when it is empty, so it mounts only with something to
+                      list: anything after it would start below the card's visible edge. */}
+                  {!providerState && (rows.length > 0 || fold.toggle) ? (
+                    <ComboboxList className="px-2 py-1.5">
+                      {shownSections.map(section => (
+                        <div key={section.id}>
+                          {section.heading && <div className="px-2 py-1 text-xs">{section.heading}</div>}
+                          {section.rows.map(picked => {
+                            const { route, shelf, machines } = picked
+                            const order = index++
+                            const reason = picked.hint ?? picked.reason ?? tooltip(route)
+                            const price = shelf ? shelfPrice(shelf, locale, words.shelfPrice) : undefined
 
-                          const meta = [
-                            picked.badges?.includes('default') || picked.note === 'default' ? t.matrixShell.modelRecommended : undefined,
-                            picked.tagline ? words.taglines[picked.tagline] : undefined,
-                            picked.note === 'soon' ? t.surfaces.comingSoon : undefined
-                          ].filter(Boolean).join(' · ')
+                            const meta = [
+                              picked.badges?.includes('default') || picked.note === 'default' ? t.matrixShell.modelRecommended : undefined,
+                              picked.tagline ? words.taglines[picked.tagline] : undefined,
+                              picked.note === 'soon' ? t.surfaces.comingSoon : undefined
+                            ].filter(Boolean).join(' · ')
 
-                          return (
-                            <div aria-current={isCurrent(route) || undefined} data-matrix-model-route={route.id} key={route.id}
-                              title={machines?.length ? [reason, pickerMachinesLine(machines, words)].filter(Boolean).join(' · ') : reason}>
-                              <ModelListRow
-                                disabledReason={picked.disabled || !route.ready ? reason : busy ? words.modelLoading : null}
-                                driverKind={driverFor(shelf?.maker.id ?? route.provider)}
-                                index={order}
-                                instanceId={route.provider}
-                                isFavorite={favorites.includes(route.id)}
-                                isSelected={isCurrent(route)}
-                                jumpLabel={order < 9 && route.ready && !picked.disabled ? `⌘${order + 1}` : null}
-                                name={pickerDisplayLabel(route.name, shelf?.maker.id ?? route.provider)}
-                                onToggleFavorite={() => onToggleFavorite(route.id)}
-                                providerDisplayName={shelf?.maker.label ?? route.providerLabel}
-                                showInstanceBadge={false}
-                                slug={route.id}
-                                subtitle={picked.reason || meta || price ? (
-                                  <span data-matrix-model-reason={picked.reason ? true : undefined}>
-                                    {picked.reason || meta || <span data-matrix-model-shelf-price>{price}</span>}
-                                    {shelf?.costly && <span className="ms-2" data-matrix-model-shelf-costly>{words.shelfCostly}</span>}
-                                  </span>
-                                ) : undefined}
-                                trailing={machines?.length ? (
-                                  <>
-                                    <MachineIcons machines={machines} />
-                                    <span className="sr-only">{pickerMachinesLine(machines, words)}</span>
-                                  </>
-                                ) : undefined}
-                              />
-                            </div>
-                          )
-                        })}
-                        {section.note && (
-                          <div className="flex items-center gap-2 px-2 py-1 text-xs text-(--atum-ink-muted)" data-matrix-model-note>
-                            <span className="min-w-0 flex-1">{section.note}</span>
-                            {section.noteAction && (
-                              <button className="font-medium hover:underline" data-matrix-model-note-action
-                                onClick={() => section.noteAction?.run()} type="button">{section.noteAction.label}</button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                    {fold.toggle && (
-                      // T3's legacy row trails the list, so unfolding reveals the older models above it.
-                      <button aria-expanded={fold.toggle.expanded}
-                        className="flex min-h-7 w-full items-center rounded-sm px-2 py-1 text-left text-sm text-(--atum-ink-muted) outline-none hover:bg-foreground/[0.09] hover:text-(--atum-ink) focus-visible:bg-foreground/[0.09] focus-visible:text-(--atum-ink)"
-                        data-matrix-model-legacy-toggle
-                        onClick={() => setUnfolded(previous => {
-                          const next = new Set(previous)
+                            return (
+                              <div aria-current={isCurrent(route) || undefined} data-matrix-model-route={route.id} key={route.id}
+                                title={machines?.length ? [reason, pickerMachinesLine(machines, words)].filter(Boolean).join(' · ') : reason}>
+                                <ModelListRow
+                                  disabledReason={picked.disabled || !route.ready ? reason : busy ? words.modelLoading : null}
+                                  driverKind={driverFor(shelf?.maker.id ?? route.provider)}
+                                  index={order}
+                                  instanceId={route.provider}
+                                  isFavorite={favorites.includes(route.id)}
+                                  isSelected={isCurrent(route)}
+                                  jumpLabel={order < 9 && route.ready && !picked.disabled ? `⌘${order + 1}` : null}
+                                  name={pickerDisplayLabel(route.name, shelf?.maker.id ?? route.provider)}
+                                  onToggleFavorite={() => onToggleFavorite(route.id)}
+                                  providerDisplayName={shelf?.maker.label ?? route.providerLabel}
+                                  showInstanceBadge={false}
+                                  slug={route.id}
+                                  subtitle={picked.reason || meta || price ? (
+                                    <span data-matrix-model-reason={picked.reason ? true : undefined}>
+                                      {picked.reason || meta || <span data-matrix-model-shelf-price>{price}</span>}
+                                      {shelf?.costly && <span className="ms-2" data-matrix-model-shelf-costly>{words.shelfCostly}</span>}
+                                    </span>
+                                  ) : undefined}
+                                  trailing={machines?.length ? (
+                                    <>
+                                      <MachineIcons machines={machines} />
+                                      <span className="sr-only">{pickerMachinesLine(machines, words)}</span>
+                                    </>
+                                  ) : undefined}
+                                />
+                              </div>
+                            )
+                          })}
+                          {note(section)}
+                        </div>
+                      ))}
+                      {fold.toggle && (
+                        // T3's legacy row trails the list, so unfolding reveals the older models above it.
+                        <button aria-expanded={fold.toggle.expanded}
+                          className="flex min-h-7 w-full items-center rounded-sm px-2 py-1 text-left text-sm text-(--atum-ink-muted) outline-none hover:bg-foreground/[0.09] hover:text-(--atum-ink) focus-visible:bg-foreground/[0.09] focus-visible:text-(--atum-ink)"
+                          data-matrix-model-legacy-toggle
+                          onClick={() => setUnfolded(previous => {
+                            const next = new Set(previous)
 
-                          if (!next.delete(railKey)) {next.add(railKey)}
+                            if (!next.delete(railKey)) {next.add(railKey)}
 
-                          return next
-                        })}
-                        type="button">
-                        {fold.toggle.expanded ? words.hideOlderModels : words.showOlderModels}
-                      </button>
-                    )}
-                  </ComboboxList>
-                  {children}
+                            return next
+                          })}
+                          type="button">
+                          {fold.toggle.expanded ? words.hideOlderModels : words.showOlderModels}
+                        </button>
+                      )}
+                    </ComboboxList>
+                  ) : (
+                    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4" data-matrix-model-state>
+                      {providerState ?? (shownSections.some(section => section.note) ? shownSections.map(note) : children)}
+                    </div>
+                  )}
                 </div>
                 {footer}
               </div>
@@ -327,6 +340,31 @@ export function SharedAgentModelPicker({
         )}
       </div>
     </PickerKitI18nProvider>
+  )
+}
+
+/** The column's fixed frame, one width whatever it shows. */
+function EffortColumnFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex w-(--mp-effort-w) shrink-0 flex-col border-l border-(--atum-line)" data-matrix-model-effort-column>
+      {children}
+    </div>
+  )
+}
+
+/** The same column with no levels to choose: the viewed provider's name under the heading, and one quiet line. */
+export function SharedAgentModelEffortEmpty({ label, message }: { label: string; message: string }) {
+  const words = useModelPickerCopy()
+
+  return (
+    <EffortColumnFrame>
+      <ComposerEffortColumnView
+        heading={words.effort}
+        modelLabel={<span data-matrix-model-effort-model>{label}</span>}
+      >
+        <p className="px-2 py-1 text-xs leading-snug text-(--atum-ink-muted)" data-matrix-model-effort-empty>{message}</p>
+      </ComposerEffortColumnView>
+    </EffortColumnFrame>
   )
 }
 
@@ -355,7 +393,7 @@ export function SharedAgentModelEffort({
   })
 
   return (
-    <div className="flex w-(--mp-effort-w) shrink-0 flex-col border-l border-(--atum-line)" data-matrix-model-effort-column>
+    <EffortColumnFrame>
       <ComposerEffortColumnView
         heading={words.effort}
         levels={levels}
@@ -369,6 +407,6 @@ export function SharedAgentModelEffort({
         }}
         selectedId={choice.selected}
       />
-    </div>
+    </EffortColumnFrame>
   )
 }

@@ -14,7 +14,7 @@ import { taglines } from './model-picker-labels.json'
  * cloud. A connection the person made never mentions Protons. An OpenRouter shelf model is paid
  * in Protons, so its row shows its price, and only its tooltip names the unit (a million tokens).
  */
-interface ModelPickerCopy {
+export interface ModelPickerCopy {
   /** The three Atum lineup descriptors shown beneath their model names. */
   taglines: Record<'everyday' | 'hard' | 'flagship', string>
   effort: string
@@ -137,6 +137,60 @@ interface ModelPickerCopy {
   shelfCostlyDetail: string
   /** What the provider keeps, in the tooltip. Training is never allowed. */
   shelfRetention: Record<MatrixShelfRetention, string>
+  /** The middle pane when the viewed provider has no model to list: what is wrong, and its one action. `p` is the provider's name. */
+  providerState: {
+    notSignedInTitle(p: string): string
+    notSignedInBody(p: string): string
+    notSignedInCta(p: string): string
+    needsSignInTitle(p: string): string
+    needsSignInBody(p: string): string
+    needsSignInCta(p: string): string
+    noModelsConnectedTitle(p: string): string
+    noModelsConnectedBody(p: string): string
+    noModelsConnectedCta(p: string): string
+    workOffTitle: string
+    workOffBody(p: string): string
+    workOffCta: string
+    workOfflineTitle(p: string): string
+    workOfflineBody(p: string): string
+    workOfflineCta: string
+    workStartingTitle: string
+    workStartingBody(p: string): string
+    loadingModels(p: string): string
+    errorTitle(p: string): string
+    errorBody: string
+    retryCta: string
+    openConnectionsCta: string
+    openWorkCta: string
+    noMatchesTitle: string
+    clearSearchCta: string
+    favoritesEmptyBody: string
+  }
+  /** The thinking column while the viewed provider has no selected model of its own. */
+  effortState: {
+    chooseModel: string
+    signIn: string
+    reconnect: string
+    loading: string
+    none: string
+  }
+  /** Why a rail provider is not ready, in its tooltip. */
+  railStatus: {
+    notSignedIn: string
+    needsSignIn: string
+    offline: string
+    loading: string
+  }
+  /** The OpenRouter sign-in Atum Free opens in place of the list. */
+  freeAuth: {
+    capNote: string
+    privacyNote: string
+    privacyLink: string
+    failed: string
+    connecting: string
+    connectCta: string
+    cancelCta: string
+  }
 }
 
 /**
@@ -284,6 +338,56 @@ const en: ModelPickerCopy = {
     zero_data_retention: 'Not stored and never used for training.',
     safety_retention: 'Never used for training; kept briefly for safety checks.',
     provider_policy: 'Never used for training.'
+  },
+  providerState: {
+    notSignedInTitle: p => `Sign in with ${p}`,
+    notSignedInBody: p => `Connect your ${p} plan to use its models here.`,
+    notSignedInCta: p => `Sign in with ${p}`,
+    needsSignInTitle: p => `${p} needs you to sign in again`,
+    needsSignInBody: p => `Your ${p} session expired or was signed out.`,
+    needsSignInCta: p => `Sign in again with ${p}`,
+    noModelsConnectedTitle: p => `No ${p} models available right now`,
+    noModelsConnectedBody: p => `Your ${p} sign-in may need a quick refresh.`,
+    noModelsConnectedCta: p => `Sign in again with ${p}`,
+    workOffTitle: 'Work is turned off on this Mac',
+    workOffBody: p => `Turn on Work to use your ${p} models here.`,
+    workOffCta: 'Turn on Work',
+    workOfflineTitle: p => `${p} is currently offline`,
+    workOfflineBody: p => `Reconnect Work on your Mac to use ${p} models here.`,
+    workOfflineCta: 'Reconnect',
+    workStartingTitle: 'Starting Work on this Mac',
+    workStartingBody: p => `Your ${p} models will appear as soon as Work is ready.`,
+    loadingModels: p => `Loading ${p} models…`,
+    errorTitle: p => `Couldn’t load ${p} models`,
+    errorBody: 'Check your connection and try again.',
+    retryCta: 'Try again',
+    openConnectionsCta: 'Open Connections',
+    openWorkCta: 'Open Work',
+    noMatchesTitle: 'No matching models',
+    clearSearchCta: 'Clear search',
+    favoritesEmptyBody: 'No favorite models yet. Star a model to keep it here.'
+  },
+  effortState: {
+    chooseModel: 'Choose a model to set thinking.',
+    signIn: 'Sign in to choose thinking.',
+    reconnect: 'Reconnect to choose thinking.',
+    loading: 'Loading thinking levels…',
+    none: 'No thinking levels.'
+  },
+  railStatus: {
+    notSignedIn: 'Not signed in',
+    needsSignIn: 'Sign in again',
+    offline: 'Offline',
+    loading: 'Loading…'
+  },
+  freeAuth: {
+    capNote: 'Atum never pays and only uses OpenRouter’s free models, with a 1-cent spending cap.',
+    privacyNote: 'Your cloud assistant sends messages to OpenRouter. Some free models may store or train on them.',
+    privacyLink: 'OpenRouter privacy settings',
+    failed: 'OpenRouter sign-in couldn’t finish. Try again.',
+    connecting: 'Waiting for OpenRouter…',
+    connectCta: 'Connect OpenRouter',
+    cancelCta: 'Cancel'
   }
 }
 
@@ -393,6 +497,56 @@ const vi: ModelPickerCopy = {
     zero_data_retention: 'Không lưu lại và không dùng để huấn luyện.',
     safety_retention: 'Không dùng để huấn luyện; lưu ngắn hạn để kiểm tra an toàn.',
     provider_policy: 'Không dùng để huấn luyện.'
+  },
+  providerState: {
+    notSignedInTitle: p => `Đăng nhập với ${p}`,
+    notSignedInBody: p => `Kết nối gói ${p} để dùng các mô hình của gói này tại đây.`,
+    notSignedInCta: p => `Đăng nhập với ${p}`,
+    needsSignInTitle: p => `${p} cần bạn đăng nhập lại`,
+    needsSignInBody: p => `Phiên ${p} của bạn đã hết hạn hoặc đã đăng xuất.`,
+    needsSignInCta: p => `Đăng nhập lại với ${p}`,
+    noModelsConnectedTitle: p => `Hiện chưa có mô hình ${p} khả dụng`,
+    noModelsConnectedBody: p => `Phiên đăng nhập ${p} của bạn có thể cần làm mới lại.`,
+    noModelsConnectedCta: p => `Đăng nhập lại với ${p}`,
+    workOffTitle: 'Work đang tắt trên máy Mac này',
+    workOffBody: p => `Bật Work để dùng các mô hình ${p} của bạn tại đây.`,
+    workOffCta: 'Bật Work',
+    workOfflineTitle: p => `${p} hiện đang ngoại tuyến`,
+    workOfflineBody: p => `Kết nối lại Work trên máy Mac để dùng các mô hình ${p} tại đây.`,
+    workOfflineCta: 'Kết nối lại',
+    workStartingTitle: 'Đang khởi động Work trên máy Mac này',
+    workStartingBody: p => `Các mô hình ${p} sẽ hiện ra ngay khi Work sẵn sàng.`,
+    loadingModels: p => `Đang tải mô hình ${p}…`,
+    errorTitle: p => `Chưa tải được danh sách mô hình ${p}`,
+    errorBody: 'Kiểm tra kết nối của bạn rồi thử lại.',
+    retryCta: 'Thử lại',
+    openConnectionsCta: 'Mở Kết nối',
+    openWorkCta: 'Mở Work',
+    noMatchesTitle: 'Không tìm thấy mô hình phù hợp',
+    clearSearchCta: 'Xóa tìm kiếm',
+    favoritesEmptyBody: 'Chưa có mô hình yêu thích. Đánh dấu sao một mô hình để tìm nhanh ở đây.'
+  },
+  effortState: {
+    chooseModel: 'Chọn một mô hình để đặt mức suy nghĩ.',
+    signIn: 'Đăng nhập để chọn mức suy nghĩ.',
+    reconnect: 'Kết nối lại để chọn mức suy nghĩ.',
+    loading: 'Đang tải các mức suy nghĩ…',
+    none: 'Không có mức suy nghĩ.'
+  },
+  railStatus: {
+    notSignedIn: 'Chưa đăng nhập',
+    needsSignIn: 'Đăng nhập lại',
+    offline: 'Ngoại tuyến',
+    loading: 'Đang tải…'
+  },
+  freeAuth: {
+    capNote: 'Atum không thu phí và chỉ dùng các mô hình miễn phí trên OpenRouter, với hạn mức tối đa 1 xu.',
+    privacyNote: 'Trợ lý đám mây của bạn sẽ gửi tin nhắn qua OpenRouter. Một số mô hình miễn phí có thể lưu hoặc dùng dữ liệu để huấn luyện.',
+    privacyLink: 'Cài đặt quyền riêng tư của OpenRouter',
+    failed: 'Chưa hoàn tất đăng nhập OpenRouter. Hãy thử lại.',
+    connecting: 'Đang chờ OpenRouter…',
+    connectCta: 'Kết nối OpenRouter',
+    cancelCta: 'Hủy'
   }
 }
 
@@ -503,6 +657,56 @@ const ja: ModelPickerCopy = {
     zero_data_retention: '保存されず、学習にも使われません。',
     safety_retention: '学習には使われません。安全確認のため短期間だけ保存されます。',
     provider_policy: '学習には使われません。'
+  },
+  providerState: {
+    notSignedInTitle: p => `${p} でサインイン`,
+    notSignedInBody: p => `${p} プランを接続すると、ここでモデルを使えます。`,
+    notSignedInCta: p => `${p} でサインイン`,
+    needsSignInTitle: p => `${p} への再サインインが必要です`,
+    needsSignInBody: p => `${p} のセッションが期限切れか、サインアウトされています。`,
+    needsSignInCta: p => `${p} でサインインし直す`,
+    noModelsConnectedTitle: p => `現在利用できる ${p} のモデルがありません`,
+    noModelsConnectedBody: p => `${p} のサインインを更新すると解決することがあります。`,
+    noModelsConnectedCta: p => `${p} でサインインし直す`,
+    workOffTitle: 'この Mac で Work がオフになっています',
+    workOffBody: p => `ここで ${p} のモデルを使うには、Work をオンにします。`,
+    workOffCta: 'Work をオンにする',
+    workOfflineTitle: p => `${p} は現在オフラインです`,
+    workOfflineBody: p => `Mac で Work に再接続すると、ここで ${p} のモデルを使えます。`,
+    workOfflineCta: '再接続',
+    workStartingTitle: 'この Mac で Work を起動しています',
+    workStartingBody: p => `Work の準備が整い次第、${p} のモデルが表示されます。`,
+    loadingModels: p => `${p} のモデルを読み込んでいます…`,
+    errorTitle: p => `${p} のモデルを読み込めませんでした`,
+    errorBody: '接続を確認してもう一度お試しください。',
+    retryCta: 'もう一度試す',
+    openConnectionsCta: '接続を開く',
+    openWorkCta: 'Work を開く',
+    noMatchesTitle: '一致するモデルがありません',
+    clearSearchCta: '検索をクリア',
+    favoritesEmptyBody: 'お気に入りのモデルはまだありません。星を付けるとここに表示されます。'
+  },
+  effortState: {
+    chooseModel: 'モデルを選ぶと、思考の深さを設定できます。',
+    signIn: 'サインインすると、思考の深さを選べます。',
+    reconnect: '再接続すると、思考の深さを選べます。',
+    loading: '思考の深さを読み込んでいます…',
+    none: '設定できる思考の深さはありません。'
+  },
+  railStatus: {
+    notSignedIn: '未サインイン',
+    needsSignIn: '再サインインが必要',
+    offline: 'オフライン',
+    loading: '読み込み中…'
+  },
+  freeAuth: {
+    capNote: 'Atum が課金することはなく、上限 1 セントで OpenRouter の無料モデルのみを使います。',
+    privacyNote: 'クラウド上のアシスタントが OpenRouter にメッセージを送信します。一部の無料モデルは保存や学習に使う場合があります。',
+    privacyLink: 'OpenRouter のプライバシー設定',
+    failed: 'OpenRouter へのサインインを完了できませんでした。もう一度お試しください。',
+    connecting: 'OpenRouter を待っています…',
+    connectCta: 'OpenRouter を接続',
+    cancelCta: 'キャンセル'
   }
 }
 
@@ -611,6 +815,56 @@ const zh: ModelPickerCopy = {
     zero_data_retention: '不保存，也绝不用于训练。',
     safety_retention: '绝不用于训练；为安全检查短期保存。',
     provider_policy: '绝不用于训练。'
+  },
+  providerState: {
+    notSignedInTitle: p => `登录 ${p}`,
+    notSignedInBody: p => `连接你的 ${p} 方案，即可在这里使用其模型。`,
+    notSignedInCta: p => `登录 ${p}`,
+    needsSignInTitle: p => `${p} 需要重新登录`,
+    needsSignInBody: p => `你的 ${p} 会话已过期或已退出登录。`,
+    needsSignInCta: p => `重新登录 ${p}`,
+    noModelsConnectedTitle: p => `当前没有可用的 ${p} 模型`,
+    noModelsConnectedBody: p => `你的 ${p} 登录状态可能需要重新验证。`,
+    noModelsConnectedCta: p => `重新登录 ${p}`,
+    workOffTitle: '这台 Mac 上的 Work 已关闭',
+    workOffBody: p => `开启 Work 后即可在这里使用你的 ${p} 模型。`,
+    workOffCta: '开启 Work',
+    workOfflineTitle: p => `${p} 当前处于离线状态`,
+    workOfflineBody: p => `重新连接 Mac 上的 Work 后即可在这里使用 ${p} 模型。`,
+    workOfflineCta: '重新连接',
+    workStartingTitle: '正在这台 Mac 上启动 Work',
+    workStartingBody: p => `Work 准备就绪后，你的 ${p} 模型就会显示在这里。`,
+    loadingModels: p => `正在加载 ${p} 模型…`,
+    errorTitle: p => `无法加载 ${p} 模型`,
+    errorBody: '检查网络连接后再试一次。',
+    retryCta: '重试',
+    openConnectionsCta: '打开连接',
+    openWorkCta: '打开 Work',
+    noMatchesTitle: '没有匹配的模型',
+    clearSearchCta: '清除搜索',
+    favoritesEmptyBody: '还没有收藏的模型。点亮星标即可保存在这里。'
+  },
+  effortState: {
+    chooseModel: '选择一个模型以设置思考深度。',
+    signIn: '登录后即可选择思考深度。',
+    reconnect: '重新连接后即可选择思考深度。',
+    loading: '正在加载思考深度…',
+    none: '没有可设置的思考深度。'
+  },
+  railStatus: {
+    notSignedIn: '未登录',
+    needsSignIn: '需要重新登录',
+    offline: '离线',
+    loading: '正在加载…'
+  },
+  freeAuth: {
+    capNote: 'Atum 不会产生额外费用，仅使用 OpenRouter 的免费模型，并设有 1 美分消费上限。',
+    privacyNote: '你的云端助理会将消息发送到 OpenRouter。部分免费模型可能会保存或用于训练。',
+    privacyLink: 'OpenRouter 隐私设置',
+    failed: '未能完成 OpenRouter 登录。再试一次。',
+    connecting: '正在等待 OpenRouter…',
+    connectCta: '连接 OpenRouter',
+    cancelCta: '取消'
   }
 }
 
@@ -719,10 +973,63 @@ const zhHant: ModelPickerCopy = {
     zero_data_retention: '不保存，也絕不用於訓練。',
     safety_retention: '絕不用於訓練；為安全檢查短期保存。',
     provider_policy: '絕不用於訓練。'
+  },
+  providerState: {
+    notSignedInTitle: p => `登入 ${p}`,
+    notSignedInBody: p => `連線你的 ${p} 方案，即可在這裡使用其模型。`,
+    notSignedInCta: p => `登入 ${p}`,
+    needsSignInTitle: p => `${p} 需要重新登入`,
+    needsSignInBody: p => `你的 ${p} 工作階段已過期或已登出。`,
+    needsSignInCta: p => `重新登入 ${p}`,
+    noModelsConnectedTitle: p => `目前沒有可用的 ${p} 模型`,
+    noModelsConnectedBody: p => `你的 ${p} 登入狀態可能需要重新驗證。`,
+    noModelsConnectedCta: p => `重新登入 ${p}`,
+    workOffTitle: '這台 Mac 上的 Work 已關閉',
+    workOffBody: p => `開啟 Work 後即可在這裡使用你的 ${p} 模型。`,
+    workOffCta: '開啟 Work',
+    workOfflineTitle: p => `${p} 目前處於離線狀態`,
+    workOfflineBody: p => `重新連線 Mac 上的 Work 後即可在這裡使用 ${p} 模型。`,
+    workOfflineCta: '重新連線',
+    workStartingTitle: '正在這台 Mac 上啟動 Work',
+    workStartingBody: p => `Work 準備就緒後，你的 ${p} 模型就會顯示在這裡。`,
+    loadingModels: p => `正在載入 ${p} 模型…`,
+    errorTitle: p => `無法載入 ${p} 模型`,
+    errorBody: '檢查網路連線後再試一次。',
+    retryCta: '重試',
+    openConnectionsCta: '開啟連線',
+    openWorkCta: '開啟 Work',
+    noMatchesTitle: '沒有符合的模型',
+    clearSearchCta: '清除搜尋',
+    favoritesEmptyBody: '還沒有收藏的模型。點亮星號即可儲存在這裡。'
+  },
+  effortState: {
+    chooseModel: '選擇一個模型以設定思考深度。',
+    signIn: '登入後即可選擇思考深度。',
+    reconnect: '重新連線後即可選擇思考深度。',
+    loading: '正在載入思考深度…',
+    none: '沒有可設定的思考深度。'
+  },
+  railStatus: {
+    notSignedIn: '未登入',
+    needsSignIn: '需要重新登入',
+    offline: '離線',
+    loading: '正在載入…'
+  },
+  freeAuth: {
+    capNote: 'Atum 不會產生額外費用，僅使用 OpenRouter 的免費模型，並設有 1 美分消費上限。',
+    privacyNote: '你的雲端助理會將訊息傳送到 OpenRouter。部分免費模型可能會保存或用於訓練。',
+    privacyLink: 'OpenRouter 隱私設定',
+    failed: '未能完成 OpenRouter 登入。再試一次。',
+    connecting: '正在等待 OpenRouter…',
+    connectCta: '連線 OpenRouter',
+    cancelCta: '取消'
   }
 }
 
 const COPY: Record<Locale, ModelPickerCopy> = { en, vi, ja, zh, 'zh-hant': zhHant }
+
+/** For tests. The table keeps the name `COPY`: the phone's copy export looks its strings up by it. */
+export { COPY as MODEL_PICKER_COPY }
 
 export function useModelPickerCopy(): ModelPickerCopy {
   return COPY[useI18n().locale]

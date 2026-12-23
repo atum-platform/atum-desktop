@@ -31,6 +31,8 @@ export interface ConnectionsWords {
   /** The connect sheet: Ask, then the Work title band's Finish / Done. */
   sheet: {
     title(plan: AccountPlan): string
+    /** The same sheet for a plan whose sign-in expired. */
+    reconnectTitle(plan: AccountPlan): string
     line(plan: AccountPlan): string
     /** Q1: the one account-level sentence that is the consent (every plan, Mac and routine). No checkbox. */
     consent: string
@@ -88,6 +90,7 @@ const en: ConnectionsWords = {
   homeTools: { line: 'Every assistant can use it.' },
   sheet: {
     title: plan => `Connect ${ACCOUNT_PLAN_NAMES[plan]}`,
+    reconnectTitle: plan => `Sign in again with ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `Sign in with ${MAKERS[plan]}. Atum never sees your login.`,
     consent: 'Once connected, your assistants can use your AI plans on all your Macs, including scheduled routines.',
     continue: 'Continue',
@@ -146,6 +149,7 @@ const vi: ConnectionsWords = {
   homeTools: { line: 'Mọi trợ lý đều dùng được.' },
   sheet: {
     title: plan => `Kết nối ${ACCOUNT_PLAN_NAMES[plan]}`,
+    reconnectTitle: plan => `Đăng nhập lại với ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `Đăng nhập bằng ${MAKERS[plan]}. Atum không bao giờ thấy thông tin đăng nhập của bạn.`,
     consent: 'Sau khi kết nối, trợ lý của bạn dùng được các gói AI trên mọi máy Mac, kể cả tác vụ định kỳ.',
     continue: 'Tiếp tục',
@@ -204,6 +208,7 @@ const ja: ConnectionsWords = {
   homeTools: { line: 'すべてのアシスタントが使えます。' },
   sheet: {
     title: plan => `${ACCOUNT_PLAN_NAMES[plan]}を接続`,
+    reconnectTitle: plan => `${ACCOUNT_PLAN_NAMES[plan]} でサインインし直す`,
     line: plan => `${MAKERS[plan]}でサインインします。Atum にログイン情報は見えません。`,
     consent: '接続すると、アシスタントはすべての Mac で AI プランを使えます。定期ルーティンも含みます。',
     continue: '続ける',
@@ -262,6 +267,7 @@ const zh: ConnectionsWords = {
   homeTools: { line: '所有助理都可以使用。' },
   sheet: {
     title: plan => `连接 ${ACCOUNT_PLAN_NAMES[plan]}`,
+    reconnectTitle: plan => `重新登录 ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `使用 ${MAKERS[plan]} 登录。Atum 不会看到你的登录凭据。`,
     consent: '连接后，你的助理可以在你所有的 Mac 上使用你的 AI 方案，包括定时任务。',
     continue: '继续',
@@ -320,6 +326,7 @@ const zhHant: ConnectionsWords = {
   homeTools: { line: '所有助理都可以使用。' },
   sheet: {
     title: plan => `連線 ${ACCOUNT_PLAN_NAMES[plan]}`,
+    reconnectTitle: plan => `重新登入 ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `使用 ${MAKERS[plan]} 登入。Atum 不會看到你的登入憑證。`,
     consent: '連線後，你的助理可以在你所有的 Mac 上使用你的 AI 方案，包括定時任務。',
     continue: '繼續',
