@@ -141,7 +141,7 @@ function stubBridge(state: ProviderTabState, levels: boolean) {
   resetAccountConnections()
   $work.set({
     view: WORK_VIEW[state] ?? 'ready',
-    plansReady: true,
+    plansReady: state !== 'tab-work-starting',
     protons: 'ok',
     ...(state === 'tab-loading' ? { publicationPending: true } : {})
   })

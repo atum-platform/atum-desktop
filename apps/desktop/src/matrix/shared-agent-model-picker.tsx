@@ -113,7 +113,7 @@ export function SharedAgentModelPicker({
   })
 
   const shownSections = fold.sections
-  const rows = shownSections.flatMap(section => section.rows)
+  const rows = providerState ? [] : shownSections.flatMap(section => section.rows)
   // Route ids include the destination/connection when the same slug appears twice.
   const keyFor = ({ route }: PickerRoute) => modelPickerModelKey(route.provider, route.id)
   const byKey = new Map(rows.map(row => [keyFor(row), row]))
@@ -213,6 +213,16 @@ export function SharedAgentModelPicker({
 
   }
 
+  const note = (section: PickerSection) => section.note && (
+    <div className="flex items-center gap-2 px-2 py-1 text-xs text-(--atum-ink-muted)" data-matrix-model-note key={section.id}>
+      <span className="min-w-0 flex-1">{section.note}</span>
+      {section.noteAction && (
+        <button className="font-medium hover:underline" data-matrix-model-note-action
+          onClick={() => section.noteAction?.run()} type="button">{section.noteAction.label}</button>
+      )}
+    </div>
+  )
+
   let index = 0
 
   return (
@@ -247,7 +257,7 @@ export function SharedAgentModelPicker({
                 <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-matrix-model-list>
                   {/* The kit's list fills its parent's height even when it is empty, so it mounts only with something to
                       list: anything after it would start below the card's visible edge. */}
-                  {!providerState && (shownSections.length > 0 || fold.toggle) ? (
+                  {!providerState && (rows.length > 0 || fold.toggle) ? (
                     <ComboboxList className="px-2 py-1.5">
                       {shownSections.map(section => (
                         <div key={section.id}>
@@ -296,15 +306,7 @@ export function SharedAgentModelPicker({
                               </div>
                             )
                           })}
-                          {section.note && (
-                            <div className="flex items-center gap-2 px-2 py-1 text-xs text-(--atum-ink-muted)" data-matrix-model-note>
-                              <span className="min-w-0 flex-1">{section.note}</span>
-                              {section.noteAction && (
-                                <button className="font-medium hover:underline" data-matrix-model-note-action
-                                  onClick={() => section.noteAction?.run()} type="button">{section.noteAction.label}</button>
-                              )}
-                            </div>
-                          )}
+                          {note(section)}
                         </div>
                       ))}
                       {fold.toggle && (
@@ -326,7 +328,7 @@ export function SharedAgentModelPicker({
                     </ComboboxList>
                   ) : (
                     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-4" data-matrix-model-state>
-                      {providerState ?? children}
+                      {providerState ?? (shownSections.some(section => section.note) ? shownSections.map(note) : children)}
                     </div>
                   )}
                 </div>

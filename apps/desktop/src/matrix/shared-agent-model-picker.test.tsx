@@ -210,6 +210,11 @@ describe('the list pane with nothing to list (REQ-MODEL-PICKER-REUSE-T3-01)', ()
       cleanup()
     }
 
+    const note = mount({ children: false, sections: [{ id: 'subscriptions', current: false, rows: [], note: 'Assistant unavailable' }] })
+    expect(fullHeight(note)).toEqual([])
+    expect(note.textContent).toBe('Assistant unavailable')
+    cleanup()
+
     const fallback = mount({ sections: [], children: <p>Cloud</p> })
     expect(fullHeight(fallback)).toEqual([])
     expect(fallback.textContent).toBe('Cloud')

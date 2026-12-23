@@ -20,11 +20,15 @@ empty pane, with the thinking levels of an unrelated ChatGPT model beside it.
 - `model-picker-provider-state.ts` is a pure function from what the app already knows about a
   provider to one state: rows, loading, sign in, sign in again, no models, Work off, Work
   offline, or read failed. `model-picker-provider-state-card.tsx` draws it in the list pane.
-- The list is mounted only when it has rows. The vendored kit is unchanged.
+- Notes without rows use the same scrollable pane as setup. Choosing a tab exits global
+  search. Favorites and global search keep the current model's levels. The kit is unchanged.
 - Each action calls something that already exists: the account connect sheet, Work's
   `setWork` / `open` / `retry`, the plan reads, and the OpenCode Go dialog. There is no new IPC.
-- `src/app/connections/` separates `reconnect` from `connect`. A reconnect opens the same
-  sheet with its own title.
+- `src/app/connections/` keeps reconnect intent through the consent shortcut and retry.
+  Opening Work only starts the attempt. Before success or a consent grant, a reconnect
+  needs this Mac's plan to go from disconnected or empty to connected with models.
+  A repeated timestamp or cached read cannot confirm success. The ten-minute deadline
+  also covers a stalled navigation or read.
 - `model-picker-effort-state.ts` makes the right column follow the viewed tab. With no levels
   to show it keeps its 192px column and says why, so switching tabs never moves the card.
 - Rail entries that need attention carry a status and reason in the kit's own tooltip.
@@ -40,6 +44,9 @@ strings by that name, so renaming it removes them from the phone.
   existing one-line note. The approved copy does not cover them.
 - A plan connected natively is never described as signed out because the registry lags.
 - "Turn on Work" also opens Work. The setting alone does not start it.
+- The Work window can stay idle after the providers answer. The picker uses provider
+  readiness and the existing availability deadline to stop waiting. A native OpenCode Go
+  request shows Work after the provider page is queued. A refusal leaves the picker open.
 - If turning on or reconnecting Work fails, the picker shows Work settings' existing failure
   text, which exists in English and Vietnamese only.
 - "Use model default" is hidden while the right column is explaining a provider state.
@@ -49,8 +56,8 @@ strings by that name, so renaming it removes them from the phone.
 - Reconnect reloads Work's view when Work is already running and only the plan is missing.
 - An older host that cannot read plans can show a linked ChatGPT with no known models as
   offline. Without Work on that device, Reconnect only reads again.
-- When a plan has no models but the registry still says connected, the connect sheet can report
-  success before the browser sign-in finishes.
+- The bridge reports plan facts, not a browser completion event. If a reconnect never
+  produces an observable change, the title band offers another attempt after the deadline.
 - The kit's tooltip frame has English, Vietnamese and Traditional Chinese words only. Japanese
   and Simplified Chinese show the translated reason inside an English frame.
 - An assistant with no provider to list at all (for example one answering on this Mac before any
@@ -65,6 +72,8 @@ Not done here: Stage 2, the wider consolidation onto the kit.
 
 ## Verification
 
+- Connection tests cover stale status, consent, retry and late replies. Picker tests cover
+  the lazy Work window, rejected navigation, timeouts and note-only sections.
 - State tables: `model-picker-provider-state.test.ts`, `model-picker-effort-state.test.ts`.
 - Copy parity and tone: `model-picker-copy.test.ts`, `vietnamese-copy-guard.test.tsx`.
 - Behaviour and layout: `model-picker.test.tsx` and `shared-agent-model-picker.test.tsx`. With the

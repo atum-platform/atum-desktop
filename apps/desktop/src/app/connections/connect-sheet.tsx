@@ -77,7 +77,7 @@ export function AccountConnectSheet({
     }
 
     onLeave?.()
-    void completeAccountSignInOnly(request.plan, bridge, request.origin)
+    void completeAccountSignInOnly(request.plan, bridge, request.origin, request.reconnect)
   }, [bridge, onLeave, request, skip])
 
   if (!request || skip) {
@@ -166,7 +166,7 @@ export function AccountConnectProgress() {
           className="ak-btn ak-btn--sm ak-btn--plain"
           onClick={() => {
             dismissAccountConnectProgress()
-            openAccountConnect(plan)
+            openAccountConnect(plan, 'connect', { reconnect: progress.reconnect })
           }}
           type="button"
         >

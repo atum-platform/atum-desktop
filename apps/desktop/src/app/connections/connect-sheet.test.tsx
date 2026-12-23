@@ -130,6 +130,20 @@ describe('AccountConnectSheet: once and done (REQ-WORK-CONSENT-UX-01)', () => {
     expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'signing_in' })
   })
 
+  it('keeps reconnect on a skipped sheet and through a retry, ignoring the existing login', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    syncWorkAccountConsentRecord(allowed)
+    const bridge = { ...port(), readConnections: vi.fn(async () => ACCOUNT_CONNECTIONS_FIXTURE) }
+    bridge.openPlanConnect.mockRejectedValueOnce(new Error('unavailable'))
+    show(<><AccountConnectSheet bridge={bridge} /><AccountConnectProgress /></>)
+    await act(async () => openAccountConnect('codex', 'connect', { reconnect: true }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })))
+    expect(bridge.openPlanConnect).toHaveBeenCalledTimes(2)
+    expect(bridge.readConnections).toHaveBeenCalled()
+    expect(screen.getByRole('status').textContent).toBe('Finish signing in to ChatGPT')
+    expect(bridge.setPlanConsent).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['on everywhere', allowed],
     ['on for chats only', { ...allowed, alsoWhenScheduled: false }]

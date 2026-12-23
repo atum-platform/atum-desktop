@@ -37,6 +37,7 @@ import {
   setWorkActive,
   useWorkPlanAvailabilitySettled,
   useWorkPlansSettled,
+  WORK_PLAN_AVAILABILITY_WAIT_MS,
   WORK_PLANS_GRACE_MS
 } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
@@ -646,7 +647,7 @@ export function MatrixModelPicker({
               : { status: 'saved' }
           },
           fix: () => plan === 'opencode-go'
-            ? window.atumMatrix.work?.openPlanConnect(plan)
+            ? connectWorkGo()
             : openAccountConnect(plan, 'connect', {
                 origin: accountConnectOrigin(null),
                 reconnect: accountPlanRow(accountConnections, plan).state === 'needs_attention'
@@ -771,6 +772,17 @@ export function MatrixModelPicker({
   const [connectingOpenCode, setConnectingOpenCode] = useState(false)
   // Turning Work on or reconnecting it from the card, which stays open to show the result.
   const [workAction, setWorkAction] = useState<'running' | 'failed' | undefined>()
+  const workAttempt = useRef(0)
+
+  useEffect(() => {
+    if (workAction !== 'running') {return}
+    const timer = setTimeout(() => {
+      workAttempt.current++
+      setWorkAction('failed')
+    }, WORK_PLAN_AVAILABILITY_WAIT_MS)
+
+    return () => clearTimeout(timer)
+  }, [workAction])
   // This opening of the card has shown the thinking column, so it keeps the column's width until it closes.
   const [effortLatched, setEffortLatched] = useState(false)
 
@@ -1449,7 +1461,11 @@ export function MatrixModelPicker({
     const view = relayOf(id)?.view
     const greyed = view?.rows === 'greyed' ? view.greyed : undefined
     const plan = cloudSubscriptions ? accountPlanOfPickerProvider(id) : undefined
-    const workView = work?.view
+    // Main reports 'starting' for the lazy, unopened Work window too. Its providers
+    // may already be ready. A genuinely stalled startup gets the existing retry action.
+    const workView = work?.view === 'starting' && workPlanAvailabilitySettled
+      ? work.plansReady ? 'ready' : 'unavailable'
+      : work?.view
 
     if (plan) {
       const planState = agentPlans?.plans[plan]?.state
@@ -1578,7 +1594,7 @@ export function MatrixModelPicker({
       return {
         label: relayWords.fix[fix],
         run: () => {
-          changeOpen(false)
+          if (providedWorkRelay || viewedRelay.view.plan !== 'opencode-go') {changeOpen(false)}
           viewedRelay.fix?.(fix)
         }
       }
@@ -1807,6 +1823,7 @@ export function MatrixModelPicker({
         void loadSubscriptions()
       }
     } else {
+      workAttempt.current++
       setWorkAction(undefined)
       subscriptionRead.current += 1
       setSubscriptions({ status: 'idle' })
@@ -1832,38 +1849,49 @@ export function MatrixModelPicker({
   }
 
   /** Runs one of Work's own actions with the card open: Work's state arrives by itself and moves the card on. */
-  function runWorkAction(action: (bridge: NonNullable<typeof window.atumMatrix.work>) => Promise<void>) {
+  function runWorkAction(
+    action: (bridge: NonNullable<typeof window.atumMatrix.work>, current: () => boolean) => Promise<void>,
+    onSuccess?: () => void
+  ) {
     const bridge = window.atumMatrix.work
 
     // The button that ran it goes away with the state it fixed: keep the keyboard in the card.
     content.current?.focus()
 
     if (!bridge) {
+      setWorkAction('failed')
       retryReads()
 
       return
     }
 
+    const id = ++workAttempt.current
     setWorkAction('running')
-    void action(bridge).then(
-      () => setWorkAction(undefined),
-      () => setWorkAction('failed')
+    void action(bridge, () => id === workAttempt.current).then(
+      () => {
+        if (id !== workAttempt.current) {return}
+        setWorkAction(undefined)
+        onSuccess?.()
+      },
+      () => { if (id === workAttempt.current) {setWorkAction('failed')} }
     )
   }
 
   // Turning Work on lets it start; opening it starts it now, so this tab's models follow.
   function turnOnWork() {
-    runWorkAction(async bridge => {
+    runWorkAction(async (bridge, current) => {
       await bridge.setWork(true)
-      await bridge.open()
+      if (current()) {await bridge.open()}
     })
   }
 
   function reconnectWork() {
-    runWorkAction(async bridge => {
-      await bridge.retry()
-      refreshPlans(true)
-    })
+    runWorkAction(async bridge => bridge.retry(), () => refreshPlans(true))
+  }
+
+  function connectWorkGo() {
+    // The native bridge queues the provider page. Showing Work is what takes the user there.
+    runWorkAction(async bridge => bridge.openPlanConnect('opencode-go'), openWork)
   }
 
   function openWork() {
@@ -1883,6 +1911,12 @@ export function MatrixModelPicker({
     const plan = 'plan' in tabState ? tabState.plan : undefined
     // A screen, not a Settings section: Back returns to it (S3). Read before the card closes.
     const origin = accountConnectOrigin(null)
+
+    if (plan === 'opencode-go' && !providedWorkRelay && viewedRelay?.fix) {
+      connectWorkGo()
+
+      return
+    }
 
     changeOpen(false)
 
@@ -3238,6 +3272,7 @@ export function MatrixModelPicker({
           onConnect={showConnections ? openConnections : undefined}
           onFilterChange={next => {
             setFilterTouched(true)
+            setQuery('')
             setFilter(next)
             setConfirming(null)
           }}

@@ -4348,6 +4348,10 @@ describe('REQ-MODEL-PICKER-REUSE-T3-01: every provider tab says what to do, and 
     act(() => $work.set({ view: 'starting', protons: 'ok' }))
     expect(shownState(card, 'work_starting').textContent).toContain('Your Claude models will appear as soon as Work is ready.')
     expect(column(card).textContent).toContain('Loading thinking levels…')
+
+    // Work's lazy view stays 'starting' after its providers have already answered.
+    act(() => $work.set({ view: 'starting', plansReady: true, protons: 'ok' }))
+    expect(shownState(card, 'no_models_connected').textContent).toContain('Sign in again with Claude')
   })
 
   it('says so when Work could not be turned on, and leaves the action there', async () => {
@@ -4371,6 +4375,25 @@ describe('REQ-MODEL-PICKER-REUSE-T3-01: every provider tab says what to do, and 
     fireEvent.click(within(state).getByRole('button', { name: 'Reconnect' }))
     await waitFor(() => expect(work.retry).toHaveBeenCalledOnce())
     expect(work.setWork).not.toHaveBeenCalled()
+  })
+
+  it('restores the action after a hung Work retry and ignores a late completion', async () => {
+    const { card, work } = await mount({ plans: plansFor('connected'), work: { view: 'unavailable' } })
+    claudeTab(card)
+    const retry = within(list(card)).getByRole<HTMLButtonElement>('button', { name: 'Reconnect' })
+    let resolve!: () => void
+    work.retry.mockReturnValueOnce(new Promise<void>(done => { resolve = done }))
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(retry)
+      expect(retry.disabled).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(WORK_PLAN_AVAILABILITY_WAIT_MS) })
+      expect(retry.disabled).toBe(false)
+      await act(async () => resolve())
+      expect(within(card).getByRole('alert').textContent).toBe('Could not change Work just now.')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('loading: says so instead of a blank pane or a sign-in nobody needs', async () => {
@@ -4402,7 +4425,8 @@ describe('REQ-MODEL-PICKER-REUSE-T3-01: every provider tab says what to do, and 
     claudeTab(card)
     fireEvent.change(search(card), { target: { value: 'sonnet' } })
     expect(effortModel(card)).toBe('6 Luna')
-    fireEvent.change(search(card), { target: { value: '' } })
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect((search(card) as HTMLInputElement).value).toBe('')
     expect(effortModel(card)).toBe('Claude')
     fireEvent.click(rail(card, 'favorites'))
     expect(effortModel(card)).toBe('6 Luna')
@@ -4417,6 +4441,23 @@ describe('REQ-MODEL-PICKER-REUSE-T3-01: every provider tab says what to do, and 
     expect(disabledRow(row(card, 'claude-plan:claude-sonnet-5-5'))).toBe(true)
     fireEvent.click(card.querySelector<HTMLButtonElement>('[data-matrix-model-note-action]')!)
     await waitFor(() => expect(work.setWork).toHaveBeenCalledWith(true))
+  })
+
+  it('opens Work for a native OpenCode Go sign-in, keeping a refused request retryable', async () => {
+    const plans = plansFor('connected')
+    const { card, work } = await mount({
+      plans: { ...plans, plans: { ...plans.plans, 'opencode-go': { state: 'disconnected', models: [SONNET] } } }
+    })
+    fireEvent.click(rail(card, 'opencode-go'))
+    expect(column(card).textContent).not.toContain('Luna')
+    const connect = card.querySelector<HTMLButtonElement>('[data-matrix-model-note-action]')!
+    work.openPlanConnect.mockRejectedValueOnce(new Error('unavailable'))
+    fireEvent.click(connect)
+    expect((await within(card).findByRole('alert')).textContent).toBe('Could not change Work just now.')
+    expect($workActive.get()).toBe(false)
+    fireEvent.click(connect)
+    await waitFor(() => expect($workActive.get()).toBe(true))
+    expect(work.openPlanConnect).toHaveBeenCalledWith('opencode-go')
   })
 
   it('reads in Vietnamese too', async () => {
