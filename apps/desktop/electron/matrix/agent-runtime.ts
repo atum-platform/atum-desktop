@@ -9,6 +9,7 @@ import type { MatrixConnectedModel, MatrixEffort, MatrixModelId } from '../../sh
 import type { EncryptedStore } from '../encrypted-store'
 
 import type { MatrixAgentHire } from './agent-definition'
+import type { MatrixAssistantSetupRetryCode } from './assistant-setup'
 import type { MatrixReadinessMonitor } from './readiness'
 import type { MatrixHostRole } from './sdk-host'
 import { MatrixHermesTurnLock } from './turn-lock'
@@ -48,6 +49,7 @@ export class MatrixAgentRuntime {
   setup?: Promise<void>
   setupState?: MatrixSnapshot['assistantSetup']
   setupRetryAt?: number
+  setupRetryCode?: MatrixAssistantSetupRetryCode
   reenrolling?: Promise<unknown>
   planSignIn = false
   signIns = 0

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  matrixAssistantSetupRetryCheck,
   matrixAssistantSetupRosterRetry,
   matrixAssistantSetupRunsLocally,
   matrixLocalExecutorRequired
@@ -75,4 +76,31 @@ describe('localExecutorRequired for an enrollment target', () => {
 
 it('does not enroll the default before its placement is known', () => {
   expect(matrixLocalExecutorRequired({ principal: undefined, defaultCloudOnly: undefined, namedCloudOnly: () => undefined })).toBe(false)
+})
+
+describe('matrixAssistantSetupRetryCheck', () => {
+  it('returns agent_roster_unavailable when retry was scheduled by roster discovery backoff', () => {
+    expect(
+      matrixAssistantSetupRetryCheck({
+        retryAt: 15_000,
+        code: 'agent_roster_unavailable',
+        now: 10_000
+      })
+    ).toEqual({ ok: false, code: 'agent_roster_unavailable', retryAt: 15_000 })
+  })
+
+  it('keeps rate_limited for true 429 enrollment rate limits', () => {
+    expect(
+      matrixAssistantSetupRetryCheck({
+        retryAt: 60_000,
+        code: 'rate_limited',
+        now: 10_000
+      })
+    ).toEqual({ ok: false, code: 'rate_limited', retryAt: 60_000 })
+  })
+
+  it('returns undefined when no future retry deadline is active', () => {
+    expect(matrixAssistantSetupRetryCheck({ retryAt: undefined, code: 'agent_roster_unavailable', now: 10_000 })).toBeUndefined()
+    expect(matrixAssistantSetupRetryCheck({ retryAt: 10_000, code: 'rate_limited', now: 10_000 })).toBeUndefined()
+  })
 })

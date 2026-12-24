@@ -235,6 +235,7 @@ import { createNativeAppInventory } from '../native-app-inventory'
 import { createNativeAppWindows, nativeAppPresentation } from '../native-app-window'
 import { NativeAppsController } from '../native-apps'
 import { quickenNativeTooltips } from '../native-tooltip-delay'
+import { configureHighRttNetworkDefaults } from '../network-family-timeout'
 import { ownedBackgroundChildren } from '../owned-background-children'
 import { createAtumKeepAwake, createKeepAwake } from '../power-save'
 import { reportBackendExit, reportChildProcessGone, reportRendererGone } from '../process-exit-reports'
@@ -273,6 +274,11 @@ import {
 } from './account-subscriptions'
 import { MatrixAgentActionsLog } from './agent-actions-log'
 import { MatrixAgentAvatarProjection } from './agent-avatar'
+import {
+  decodeCachedMatrixAvatar,
+  MatrixAgentBootstrapCache,
+  type MatrixAgentCacheScope
+} from './agent-bootstrap-cache'
 import { registerMatrixAgentComputerIpc } from './agent-computer'
 import { MatrixAgentContent } from './agent-content'
 import {
@@ -378,6 +384,8 @@ import {
 } from './assistant-policy'
 import { sendAssistantMessage } from './assistant-send'
 import {
+  matrixAssistantSetupRetryCheck,
+  type MatrixAssistantSetupRetryCode,
   matrixAssistantSetupRosterRetry,
   matrixAssistantSetupRunsLocally,
   matrixLocalExecutorRequired
@@ -905,6 +913,10 @@ import { workDesignRenderer, workDesignThumbnail } from './work-design-preview'
 import { MatrixWebPreviewOffers } from './workbench-preview'
 import { readMatrixWorkspaceDriveRoots } from './workspace-root-facts'
 import { MatrixWorkspaceStartup } from './workspace-startup'
+
+// Raise Node's Happy Eyeballs per-attempt timeout (default 250 ms -> 5000 ms) before any
+// outbound fetch/socket opens so high-RTT IPv4-only mobile hotspots do not abort in ~500 ms.
+configureHighRttNetworkDefaults()
 
 // A shipped build takes only its own switches (app-menu.ts `matrixRemoteControlSwitches`): never
 // another program's remote control (remote debugging, the Node inspector) or another program in
@@ -4972,10 +4984,39 @@ function readinessOf(agentRuntime: MatrixAgentRuntime) {
  * ( §2.1). The default agent is never in it. */
 const agents = new Map<string, MatrixAgentRuntime>()
 
+const agentAvatarSources = new WeakMap<MatrixAgentRuntime, { assistantId: string; source: string }>()
+
 const agentAvatars = new MatrixAgentAvatarProjection<MatrixAgentRuntime>({
   allowLocal: !app.isPackaged,
-  changed: () => publish(state)
+  changed: target => {
+    const ref = agentAvatarSources.get(target)
+
+    if (ref && target.avatarUrl) {
+      agentBootstrapCache?.saveAvatar(currentAgentCacheScope(), ref.assistantId, ref.source, target.avatarUrl)
+    }
+
+    publish(state)
+  }
 })
+
+function projectAgentAvatar(
+  target: MatrixAgentRuntime,
+  assistantId: string,
+  source: string | null,
+  uploaded?: Parameters<MatrixAgentAvatarProjection<MatrixAgentRuntime>['project']>[3]
+): void {
+  if (source) {
+    agentAvatarSources.set(target, { assistantId, source })
+  } else {
+    agentAvatarSources.delete(target)
+  }
+
+  agentAvatars.project(target, assistantId, source, uploaded)
+
+  if (uploaded && source && target.avatarUrl) {
+    agentBootstrapCache?.saveAvatar(currentAgentCacheScope(), assistantId, source, target.avatarUrl)
+  }
+}
 
 /** Every agent runtime, the default first. */
 function allAgents(): MatrixAgentRuntime[] {
@@ -5513,7 +5554,173 @@ let agentCleanupRequired = false
 let orphanedEnrollmentsTried = false
 let state: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], roomId: null, messages: [], error: null }
 let rosterSnapshotCache: MatrixRosterSnapshotCache | undefined
+let agentBootstrapCache: MatrixAgentBootstrapCache | undefined
+let hydratedRosterScopeKey: string | undefined
+let hydratedModelScopeKey: string | undefined
 let cachedRoster: MatrixSnapshot['cachedRoster']
+
+function currentAgentCacheScope(
+  identity: MatrixIdentity | null | undefined = state.identity ?? account?.identity(),
+  scope: { accountKey: string; generation: number } | null | undefined = account?.appScope()
+): MatrixAgentCacheScope | undefined {
+  const homeserver = state.homeserver ?? config?.server
+
+  if (!homeserver || !scope?.accountKey || !identity?.userId) {
+    return undefined
+  }
+
+  return { homeserver, accountKey: scope.accountKey, userId: identity.userId }
+}
+
+function clearAgentBootstrapCache(): void {
+  hydratedRosterScopeKey = undefined
+  hydratedModelScopeKey = undefined
+  agentBootstrapCache?.clear()
+}
+
+function hydrateCachedAgentAvatar(
+  target: MatrixAgentRuntime,
+  assistantId: string,
+  source: string | null,
+  cachedAvatar: { source: string; dataUrl: string } | undefined
+): void {
+  if (!source) {
+    return
+  }
+
+  const decoded = cachedAvatar?.source === source ? decodeCachedMatrixAvatar(cachedAvatar.dataUrl) : undefined
+
+  if (decoded) {
+    projectAgentAvatar(target, assistantId, source, decoded)
+  }
+}
+
+/**
+ * Hydrate persisted last-known-good personal assistants (names, avatars, placement, Matrix
+ * users) and model bootstrap (offers & destinations) before live network sync finishes.
+ * Never sets `hireRoster`, so local executor enrollment and retirement remain gated on live
+ * authoritative platform reads while transient high-RTT/network failures never degrade
+ * assistants into generic `Chats` rows or wipe models back to defaults.
+ */
+function hydrateCachedAgentsAndModels(
+  scope: { accountKey: string; generation: number } | null | undefined,
+  identity: MatrixIdentity | null | undefined
+): void {
+  if (closing || !config?.domain || !scope || !identity || !agentBootstrapCache) {
+    return
+  }
+
+  const cacheScope = currentAgentCacheScope(identity, scope)
+
+  if (!cacheScope) {
+    return
+  }
+
+  const hydrationKey = `${cacheScope.homeserver}\n${cacheScope.accountKey}\n${cacheScope.userId}\n${scope.generation}`
+
+  if (hydratedRosterScopeKey === hydrationKey && hydratedModelScopeKey === hydrationKey) {
+    return
+  }
+
+  const cached = agentBootstrapCache.load(cacheScope)
+
+  if (!cached) {
+    hydratedRosterScopeKey = hydrationKey
+    hydratedModelScopeKey = hydrationKey
+
+    return
+  }
+
+  const hasLiveRoster = Boolean(
+    hireRoster &&
+    hireRoster.scope.accountKey === scope.accountKey &&
+    hireRoster.scope.generation === scope.generation
+  )
+
+  if (hydratedRosterScopeKey !== hydrationKey) {
+    hydratedRosterScopeKey = hydrationKey
+
+    if (!hasLiveRoster && cached.roster?.length) {
+      const active = cached.roster.filter(agent => agent.status === 'active')
+
+      for (const agent of active) {
+        if (agent.runtime === 'hermes') {
+          hostRuntimeAgents.add(agent.principal)
+        }
+
+        if (matrixRosterAgentAnswersInCloud(agent)) {
+          cloudAgents.add(agent.principal)
+        }
+      }
+
+      const own = account.retainedAgentPrincipal()
+      const primary = matrixDefaultAgent(cached.roster)
+
+      const rootPrincipal = matrixRootEnrollmentPrincipal(
+        own,
+        primary.principal,
+        new Set([...agents.keys(), ...account.agentEnrollments()])
+      )
+
+      const mine = cached.roster.find(agent => agent.principal === rootPrincipal)
+
+      if (primary.principal) {
+        productDefaultPrincipal = primary.principal
+      }
+
+      if (primary.matrixUser) {
+        agentCreation = true
+      }
+
+      if (mine) {
+        defaultAgent.agentPrincipal = mine.principal
+        defaultAgent.matrixUser = mine.matrixUser
+        defaultAgent.assistantId = mine.id
+        defaultAgent.name = mine.displayName
+        defaultAgent.title = mine.title
+        defaultAgent.mark = mine.mark
+        defaultAgent.hire = mine.hire
+        hydrateCachedAgentAvatar(defaultAgent, mine.id, mine.avatarUrl, cached.avatars[mine.id])
+      }
+
+      const { active: others } = matrixRosterChanges({
+        roster: cached.roster,
+        defaultPrincipal: own,
+        known: [...agents.keys(), ...account.agentEnrollments()],
+        keep: new Set()
+      })
+
+      for (const record of others) {
+        const agentRuntime = agentRuntimeFor(record.principal)
+        agentRuntime.assistantId = record.id
+        agentRuntime.name = record.displayName
+        agentRuntime.title = record.title
+        agentRuntime.mark = record.mark
+        agentRuntime.hire = record.hire
+        agentRuntime.matrixUser = record.matrixUser
+        hydrateCachedAgentAvatar(agentRuntime, record.id, record.avatarUrl, cached.avatars[record.id])
+      }
+    }
+  }
+
+  if (hydratedModelScopeKey !== hydrationKey) {
+    if (!cached.modelBootstrap) {
+      hydratedModelScopeKey = hydrationKey
+    } else if (cloudModelChoices || modelDestinations || modelBootstrap) {
+      cloudModelChoices?.activate(scope)
+      modelDestinations?.activate(scope)
+      modelBootstrap?.activate(scope)
+
+      for (const entry of cached.modelBootstrap.agents) {
+        cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })
+        modelDestinations?.seedCachedSnapshot(entry.agentPrincipal, entry.destinations)
+      }
+
+      modelBootstrap?.seedCached(scope, cached.modelBootstrap)
+      hydratedModelScopeKey = hydrationKey
+    }
+  }
+}
 
 type RetainedAgentParticipants = {
   userId: string
@@ -5782,6 +5989,7 @@ function cachedRosterView(snapshot: MatrixSnapshot, domainRevoked = false): Matr
     )
   ) {
     rosterSnapshotCache?.clear()
+    clearAgentBootstrapCache()
 
     return undefined
   }
@@ -6926,6 +7134,13 @@ function publish(next: MatrixSnapshot) {
     videoConsent?.activate(activeScope)
     modelDestinations?.activate(activeScope)
     modelBootstrap?.activate(activeScope)
+
+    if (activeScope && next.identity) {
+      hydrateCachedAgentsAndModels(activeScope, next.identity)
+    } else if (!next.identity) {
+      hydratedRosterScopeKey = undefined
+      hydratedModelScopeKey = undefined
+    }
   }
 
   if (effectPlan.activateReady && next.identity) {
@@ -6989,6 +7204,7 @@ function publish(next: MatrixSnapshot) {
       next.error === 'matrix_account_mismatch'
     ) {
       rosterSnapshotCache?.clear()
+      if (typeof clearAgentBootstrapCache === 'function') { clearAgentBootstrapCache() }
     }
   }
 
@@ -9400,6 +9616,8 @@ function forgetSubscriptionKey(accountKey: string | undefined) {
 
 async function forgetAgents() {
   // Not in the sign-out handler: main's tests run that callback alone, with only its own globals.
+  hydratedRosterScopeKey = undefined
+  hydratedModelScopeKey = undefined
   hostRuntimeAgents.clear()
   productDefaultPrincipal = undefined
   agentCreation = false
@@ -9566,7 +9784,24 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         defaultAgent.title = mine.title
         defaultAgent.mark = mine.mark
         defaultAgent.hire = mine.hire
-        agentAvatars.project(defaultAgent, mine.id, mine.avatarUrl)
+        if (typeof projectAgentAvatar === 'function') {
+          projectAgentAvatar(defaultAgent, mine.id, mine.avatarUrl)
+        } else {
+          agentAvatars.project(defaultAgent, mine.id, mine.avatarUrl)
+        }
+      } else if (!own) {
+        defaultAgent.agentPrincipal = undefined
+        defaultAgent.matrixUser = undefined
+        defaultAgent.assistantId = undefined
+        defaultAgent.name = undefined
+        defaultAgent.title = undefined
+        defaultAgent.mark = undefined
+        defaultAgent.hire = undefined
+        if (typeof projectAgentAvatar === 'function') {
+          projectAgentAvatar(defaultAgent, '', null)
+        } else {
+          agentAvatars.project(defaultAgent, '', null)
+        }
       }
 
       // Only a platform with several agents per person (0146) names the agents' Matrix users.
@@ -9618,7 +9853,11 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         agentRuntime.title = record.title
         agentRuntime.mark = record.mark
         agentRuntime.hire = record.hire
-        agentAvatars.project(agentRuntime, record.id, record.avatarUrl)
+        if (typeof projectAgentAvatar === 'function') {
+          projectAgentAvatar(agentRuntime, record.id, record.avatarUrl)
+        } else {
+          agentAvatars.project(agentRuntime, record.id, record.avatarUrl)
+        }
         agentRuntime.matrixUser = record.matrixUser
 
         if (!known && !lifecycle.creating().has(record.principal)) {
@@ -9691,6 +9930,11 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       }
 
       console.warn(`[Matrix] agents synced: ${others.length} other agent${others.length === 1 ? '' : 's'}`)
+
+      if (typeof agentBootstrapCache !== 'undefined' && typeof currentAgentCacheScope === 'function') {
+        agentBootstrapCache?.saveRoster(currentAgentCacheScope(account.identity(), result.scope), roster)
+      }
+
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
@@ -10063,8 +10307,10 @@ async function reconcileOrphanedEnrollments(): Promise<void> {
 // setup step. Runs after sign-in (may open the browser once for the domain grant) and
 // at launch (only with an existing grant). The manual controls stay for retry.
 let assistantSetup: Promise<void> | undefined
-/** Set when the platform asked the assistant's enrollment to wait (0150's Retry-After). */
+/** Set when the platform asked the assistant's enrollment to wait (0150's Retry-After), or when
+ * cold setup is waiting to retry an unavailable roster read. */
 let assistantSetupRetryAt: number | undefined
+let assistantSetupRetryCode: MatrixAssistantSetupRetryCode | undefined
 
 function setUpAssistant(interactive: boolean): Promise<void> {
   if (defaultAgent.closed) {
@@ -10076,6 +10322,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
   if (isCloudOnlyAgent(defaultAgent) || isMovingAgent(defaultAgent)) {
     assistantSetupState = undefined
     assistantSetupRetryAt = undefined
+    assistantSetupRetryCode = undefined
     startupState = undefined
     publish(state)
 
@@ -10085,6 +10332,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
   if (!matrixEnrollmentAuthority(account.enrollment()).ok) {
     assistantSetupState = undefined
     assistantSetupRetryAt = undefined
+    assistantSetupRetryCode = undefined
     startupState = undefined
     publish(state)
 
@@ -10121,6 +10369,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
   assistantSetup ??= (async () => {
     let step: 'assistant' | 'model' = 'assistant'
     assistantSetupRetryAt = undefined
+    assistantSetupRetryCode = undefined
 
     try {
       // Roster only reads role/slot metadata. It never awaits setup, so this
@@ -10146,6 +10395,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
         if (retry !== undefined) {
           assistantSetupState = undefined
           assistantSetupRetryAt = Date.now() + retry
+          assistantSetupRetryCode = 'agent_roster_unavailable'
           startupState = undefined
           publish(state)
 
@@ -10166,6 +10416,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
       if (!matrixAssistantSetupRunsLocally({ cloudOnly: isCloudOnlyAgent(defaultAgent) })) {
         assistantSetupState = undefined
         assistantSetupRetryAt = undefined
+        assistantSetupRetryCode = undefined
         startupState = undefined
         publish(state)
 
@@ -10257,6 +10508,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
       if (!matrixEnrollmentAuthority(account.enrollment()).ok) {
         assistantSetupState = undefined
         assistantSetupRetryAt = undefined
+        assistantSetupRetryCode = undefined
         startupState = undefined
 
         return
@@ -10267,6 +10519,7 @@ function setUpAssistant(interactive: boolean): Promise<void> {
       if (error instanceof MatrixEnrollmentRateLimited) {
         assistantSetupState = undefined
         assistantSetupRetryAt = Date.now() + error.retryAfterMs
+        assistantSetupRetryCode = 'rate_limited'
         console.warn(
           `[Matrix] assistant setup waits ${Math.round(error.retryAfterMs / 1000)} s: the platform asked to wait`
         )
@@ -10325,6 +10578,7 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
   if (!agentPlacementKnown(agentRuntime)) {
     agentRuntime.setupState = undefined
     agentRuntime.setupRetryAt = Date.now() + MATRIX_READINESS_TIMINGS.backoffMs[0]
+    agentRuntime.setupRetryCode = 'agent_roster_unavailable'
 
     return Promise.resolve()
   }
@@ -10334,6 +10588,7 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
   if (isCloudOnlyAgent(agentRuntime) || isMovingAgent(agentRuntime)) {
     agentRuntime.setupState = undefined
     agentRuntime.setupRetryAt = undefined
+    agentRuntime.setupRetryCode = undefined
 
     return Promise.resolve()
   }
@@ -10341,6 +10596,7 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
   if (!matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
     agentRuntime.setupState = undefined
     agentRuntime.setupRetryAt = undefined
+    agentRuntime.setupRetryCode = undefined
     publish(state)
 
     return Promise.resolve()
@@ -10370,6 +10626,7 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
   agentRuntime.setup ??= (async () => {
     let step: 'assistant' | 'model' = 'assistant'
     agentRuntime.setupRetryAt = undefined
+    agentRuntime.setupRetryCode = undefined
 
     try {
       const enrollment = enrollmentOf(agentRuntime)
@@ -10422,6 +10679,7 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
       if (!matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok) {
         agentRuntime.setupState = undefined
         agentRuntime.setupRetryAt = undefined
+        agentRuntime.setupRetryCode = undefined
 
         return
       }
@@ -10431,6 +10689,7 @@ function setUpAgent(agentRuntime: MatrixAgentRuntime): Promise<void> {
       if (error instanceof MatrixEnrollmentRateLimited) {
         agentRuntime.setupState = undefined
         agentRuntime.setupRetryAt = Date.now() + error.retryAfterMs
+        agentRuntime.setupRetryCode = 'rate_limited'
         console.warn(
           `[Matrix] agent ${principal.slice(0, 8)} setup waits ${Math.round(error.retryAfterMs / 1000)} s: the platform asked to wait`
         )
@@ -10929,7 +11188,7 @@ async function writeCanonicalAgentAvatar(
 
   const runtime = allAgents().find(each => !each.closed && each.agentPrincipal === target.principal)
 
-  if (runtime) {agentAvatars.project(runtime, target.id, saved.assistant.avatarUrl, avatar ?? undefined)}
+  if (runtime) {projectAgentAvatar(runtime, target.id, saved.assistant.avatarUrl, avatar ?? undefined)}
   agentRoster.request()
   publish(state)
   void syncAgents()
@@ -11322,11 +11581,15 @@ function createReadiness(agentRuntime: MatrixAgentRuntime = defaultAgent): Matri
 
           void reconcileOrphanedEnrollments()
 
-          // Asked to wait (a 429 on enrollment): the gate stays on this step until then.
-          const retryAt = agentRuntime === defaultAgent ? assistantSetupRetryAt : agentRuntime.setupRetryAt
+          // Asked to wait (either a 429 enrollment Retry-After or roster discovery backoff):
+          // the gate stays on this step until then, preserving the honest retry code.
+          const retry = matrixAssistantSetupRetryCheck({
+            retryAt: agentRuntime === defaultAgent ? assistantSetupRetryAt : agentRuntime.setupRetryAt,
+            code: agentRuntime === defaultAgent ? assistantSetupRetryCode : agentRuntime.setupRetryCode
+          })
 
-          if (retryAt !== undefined && retryAt > Date.now()) {
-            return { ok: false, code: 'rate_limited', retryAt }
+          if (retry) {
+            return retry
           }
 
           const setup = agentRuntime === defaultAgent ? assistantSetupState : agentRuntime.setupState
@@ -11643,8 +11906,14 @@ async function startSdk() {
   }
 
   // On an existing account the root slot may no longer be the product default.
-  // Read the authoritative role even if that slot cannot start its SDK.
+  // Hydrate persisted roster/model metadata before the first live fetch so transient high-RTT
+  // failures keep known assistants, avatars, and models intact until live sync succeeds.
   const earlyScope = config.domain && human && live() ? account.appScope() : null
+
+  if (earlyScope && typeof hydrateCachedAgentsAndModels === 'function') {
+    hydrateCachedAgentsAndModels(earlyScope, account.identity())
+  }
+
   const earlyRoster = earlyScope ? await readRoster() : undefined
 
   if (earlyRoster?.ok && live() && agentRosterReadiness?.state === 'ready' && controllerHubRequired() === false) {
@@ -12311,6 +12580,9 @@ async function start() {
   if (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text') {
     rosterSnapshotCache = new MatrixRosterSnapshotCache(
       new EncryptedStore(path.join(app.getPath('userData'), 'device', 'matrix-roster.json'), safeStorage)
+    )
+    agentBootstrapCache = new MatrixAgentBootstrapCache(
+      new EncryptedStore(path.join(app.getPath('userData'), 'device', 'matrix-agent-cache.json'), safeStorage)
     )
   }
 
@@ -13163,6 +13435,14 @@ async function start() {
             if (!meta.isCurrent()) {
               return
             }
+          }
+
+          if (meta.isCurrent()) {
+            agentBootstrapCache?.saveModelBootstrap(
+              currentAgentCacheScope(account.identity(), meta.scope),
+              bootstrap,
+              { targeted: meta.targeted === true }
+            )
           }
 
           if (changed && meta.isCurrent()) {
@@ -16322,6 +16602,7 @@ async function start() {
 
         if (domainRevoked && typeof rosterSnapshotCache !== 'undefined') {
           rosterSnapshotCache?.clear()
+          if (typeof clearAgentBootstrapCache === 'function') { clearAgentBootstrapCache() }
         } else if (snapshot.departedRoomIds?.length && typeof rosterSnapshotCache !== 'undefined') {
           rosterSnapshotCache?.evictRooms?.(snapshot.departedRoomIds, {
             identity: host.identity,
@@ -20845,6 +21126,7 @@ async function start() {
             securitySheet?.cancel('sign_out')
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
+            clearAgentBootstrapCache()
             ownerDeviceRepair = undefined
             resetDeviceControlReadyChecks()
             deviceControlOwner = undefined
@@ -21028,6 +21310,7 @@ async function start() {
           // access still closes; never let its next snapshot undo pending logout.
           const fallbackWorkDevice = deviceIdentity?.enrollment()?.deviceServiceId
           rosterSnapshotCache?.clear()
+          clearAgentBootstrapCache()
           await retireWork(fallbackWorkDevice)
           await stopSdk()
           await forgetAgents()
@@ -21254,6 +21537,7 @@ if (stagedRecovery === 'exiting') {
     securitySheet?.dispose()
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
+    agentBootstrapCache?.flush()
     retireAppleMacRuntime()
   })
   app.on(

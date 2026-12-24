@@ -13,6 +13,8 @@ export function matrixAssistantSetupRunsLocally(input: { cloudOnly: boolean }): 
   return !input.cloudOnly
 }
 
+export type MatrixAssistantSetupRetryCode = 'rate_limited' | 'agent_roster_unavailable'
+
 /**
  * How long a cold setup waits before asking for the roster again.
  *
@@ -23,6 +25,27 @@ export function matrixAssistantSetupRunsLocally(input: { cloudOnly: boolean }): 
  */
 export function matrixAssistantSetupRosterRetry(input: { placementKnown: boolean }): number | undefined {
   return input.placementKnown ? undefined : MATRIX_READINESS_TIMINGS.backoffMs[0]
+}
+
+/**
+ * Translate a scheduled setup retry deadline into the readiness gate's check result.
+ *
+ * True enrollment 429s keep `code: 'rate_limited'` so the UI can show the cooldown timestamp,
+ * whereas a roster-discovery retry reports `code: 'agent_roster_unavailable'` so logs and UI
+ * stay honest instead of falsely claiming the user is rate-limited.
+ */
+export function matrixAssistantSetupRetryCheck(input: {
+  retryAt: number | undefined
+  code?: MatrixAssistantSetupRetryCode
+  now?: number
+}): { ok: false; code: MatrixAssistantSetupRetryCode; retryAt: number } | undefined {
+  const now = input.now ?? Date.now()
+
+  if (input.retryAt !== undefined && input.retryAt > now) {
+    return { ok: false, code: input.code ?? 'rate_limited', retryAt: input.retryAt }
+  }
+
+  return undefined
 }
 
 /**

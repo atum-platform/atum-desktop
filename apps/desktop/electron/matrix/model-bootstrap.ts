@@ -254,6 +254,7 @@ export interface MatrixModelBootstrapOptions {
       bearer: string
       resource: string
       etag?: string
+      targeted?: boolean
       scope: ModelBootstrapScope
       isCurrent(): boolean
     }
@@ -341,6 +342,28 @@ export class MatrixModelBootstrapCoordinator {
     this.targetedErrors.clear()
     this.fallbackAt.clear()
     this.fallbackInflight.clear()
+  }
+
+  /**
+   * Hydrate last-known-good persisted bootstrap state for `scope` before the first live
+   * network fetch completes. Leaves `lastSuccessAt = 0` and `etag = undefined` so the first
+   * live `refresh()` still hits the server while transient failures preserve cached models.
+   */
+  seedCached(scope: ModelBootstrapScope, bootstrap: AgentModelBootstrap): boolean {
+    if (!sameScope(scope, this.owner) || !sameScope(scope, this.options.scope()) || this.snapshot) {
+      return false
+    }
+
+    this.snapshot = {
+      owner: scope,
+      epoch: this.invalidationEpoch,
+      bootstrap,
+      bearer: '',
+      resource: '',
+      adopted: true
+    }
+
+    return true
   }
 
   status(): { lastError?: string; etag?: string } {
@@ -539,6 +562,7 @@ export class MatrixModelBootstrapCoordinator {
               bearer: result.bearer,
               resource: result.resource,
               etag: result.etag,
+              targeted: true,
               scope,
               isCurrent: current
             })
