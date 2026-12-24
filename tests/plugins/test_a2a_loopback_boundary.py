@@ -106,8 +106,8 @@ def _raw_post(port, headers, body=None):
     ("rebound host", {"Content-Type": "application/json", "Host": "rebind.evil.example:9900"}, 403),
     ("rebound host text/plain", {"Content-Type": "text/plain", "Host": "rebind.evil.example"}, 403),
     # No Origin, loopback Host, but a CORS-simple content type: refused before any parse.
-    ("simple content type", {"Content-Type": "text/plain"}, 415),
-    ("no content type", {}, 415),
+    ("simple content type", {"Content-Type": "text/plain"}, 403),
+    ("no content type", {}, 403),
 ])
 def test_live_server_refuses_browser_delivered_posts(monkeypatch, label, headers, expected):
     adapter, port, delivered = _live_no_token_adapter(monkeypatch)

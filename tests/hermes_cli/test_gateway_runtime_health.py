@@ -25,6 +25,7 @@ def test_runtime_health_lines_flags_stale_running_with_dead_pid(monkeypatch):
             "gateway_state": "running",
             "pid": 4242,
             "start_time": 111,
+            "boot_epoch": status_mod.get_process_epoch(),
             "updated_at": _iso_age(600),  # well past the 120s TTL -> stale
             "active_agents": 0,
         },
@@ -71,6 +72,7 @@ def test_runtime_health_lines_flag_stale_heartbeat_with_live_pid(monkeypatch):
     from gateway import status as status_mod
 
     record = {"gateway_state": "running", "pid": 4242, "start_time": 111,
+              "boot_epoch": status_mod.get_process_epoch(),
               "updated_at": _iso_age(900), "active_agents": 0, "platforms": {}}
     monkeypatch.setattr("gateway.status.read_runtime_status", lambda: record)
     monkeypatch.setattr(status_mod, "_pid_exists", lambda pid: True)
@@ -109,6 +111,7 @@ def test_runtime_status_running_pid_validates_live_gateway_record(monkeypatch):
         "kind": "hermes-gateway",
         "argv": ["/opt/hermes/hermes_cli/main.py", "gateway", "run", "--replace"],
         "start_time": 1000.0,
+        "boot_epoch": status_mod.get_process_epoch(),
         "gateway_state": "running",
     }
     monkeypatch.setattr(status_mod, "_pid_exists", lambda pid: pid == 12345)

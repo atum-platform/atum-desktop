@@ -13,6 +13,7 @@ import re
 import textwrap
 from pathlib import Path
 
+import pytest
 from markdown_it import MarkdownIt
 
 from hermes_cli.plugin_validate_private_imports import (

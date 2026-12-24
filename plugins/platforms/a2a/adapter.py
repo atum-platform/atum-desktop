@@ -233,12 +233,17 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         adapter = self.adapter
+        if adapter._security_context.localhost_only():
+            hosts = self.headers.get_all("Host", [])
+            if len(hosts) != 1 or not security.is_loopback_host_header(hosts[0], getattr(adapter, "_public_url", "")):
+                return self._error(403, None, protocol.ERR_UNAUTHORIZED,
+                                   "Host must be a loopback name or the A2A_PUBLIC_URL host (no A2A token configured)")
+            if refusal := security.browser_post_refusal(self.headers):
+                return self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
         # Identity comes from the credential (or the socket in localhost-only mode) — never the body.
         identity = adapter._security_context.authenticate(self.headers.get("Authorization"), self._client_ip())
         if identity is None:
             return self._error(401, None, protocol.ERR_UNAUTHORIZED, "unauthorized")
-        if adapter._security_context.localhost_only() and (refusal := security.browser_post_refusal(self.headers)):
-            return self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
         try:
             length = int(self.headers.get("Content-Length", 0))
             if length < 0:  # rfile.read(-1) reads to EOF, skipping the _MAX_BODY cap

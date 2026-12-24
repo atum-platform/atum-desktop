@@ -192,8 +192,10 @@ def test_live_owner_files_cannot_starve_dead_ledgers(real_relay, monkeypatch):
     _ensure_runtime()
     monkeypatch.setattr(tasks, "MAX_FILES_INSPECTED_PER_START", 2)
     monkeypatch.setattr(tasks, "MAX_LEDGERS_PER_START", 1)
+    from gateway.status import get_process_epoch
+
     directory = ledger_dir(real_relay)
-    live = {"pid": os.getppid(), "start_time": None, "state": "running", "open": {"api|api": 1}}
+    live = {"pid": os.getppid(), "start_time": None, "boot_epoch": get_process_epoch(), "state": "running", "open": {"api|api": 1}}
     for name in ("1.json", "2.json", "3.json"):
         (directory / name).write_text(json.dumps(live))
     dead = _write_dead(real_relay, {"api|api": 1}, name="9.json")

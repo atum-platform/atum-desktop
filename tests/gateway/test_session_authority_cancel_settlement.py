@@ -108,6 +108,8 @@ async def test_hosted_head_cancelled_during_preclaim_does_not_let_successor_skip
 
     db, authority = _authority(tmp_path, monkeypatch, platform=Platform.LOCAL)
     monkeypatch.setattr(session_local_recovery, 'restore_local_session', lambda authority, sid: None)
+    monkeypatch.setattr(session_local_recovery, 'prepare_local_session', lambda authority, sid: None)
+    monkeypatch.setattr(session_local_recovery, 'publish_local_session', lambda authority, sid, prepared: None)
     validated, executed = [], []
     head_checking, release_head = threading.Event(), threading.Event()
 
@@ -157,6 +159,8 @@ async def test_head_cancelled_after_its_last_preclaim_check_does_not_hand_the_cl
 
     db, authority = _authority(tmp_path, monkeypatch, platform=Platform.LOCAL)
     monkeypatch.setattr(session_local_recovery, 'restore_local_session', lambda authority, sid: None)
+    monkeypatch.setattr(session_local_recovery, 'prepare_local_session', lambda authority, sid: None)
+    monkeypatch.setattr(session_local_recovery, 'publish_local_session', lambda authority, sid, prepared: None)
     monkeypatch.setattr(session_local_recovery, 'reopen_local_session', lambda authority, ref: None)
     validated, executed = [], []
     claim_waiting, head_cancelled = threading.Event(), threading.Event()

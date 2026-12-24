@@ -548,7 +548,7 @@ def test_error_dumps_and_api_request_error_hook_never_see_facts(
 
     home, db, _ = isolated_home
     monkeypatch.setattr("agent.relay_llm.execute", lambda req, cb, **_kw: cb(req))
-    monkeypatch.setattr("agent.turn_recovery.time.sleep", lambda *_a, **_kw: None)
+    monkeypatch.setattr("agent.turn_api_error.interruptible_backoff_sleep", lambda *_a, **_kw: None)
 
     agent = _make_full_agent(home, db, streaming=False)
     agent._api_max_retries = 2

@@ -291,7 +291,13 @@ def start(tmp_path, monkeypatch):
             import sys
             if sys.platform == "darwin":
                 subprocess.run(["codesign", "-f", "-s", "-", str(folder / exe)], check=True, capture_output=True)
-        procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
+        procs.append(
+            subprocess.Popen(
+                ["sleep", str(seconds)],
+                executable=str(folder / exe),
+                stdin=subprocess.DEVNULL,
+            )
+        )
         return procs[-1]
 
     yield _start

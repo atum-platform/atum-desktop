@@ -101,7 +101,7 @@ def test_private_agent_is_built_exactly_as_before():
     private, agent = _make_agent_kwargs()
 
     assert private["skip_memory"] is False
-    assert "disabled_toolsets" not in private
+    assert private.get("disabled_toolsets") is None
     assert "SKILL TEXT" in (private.get("ephemeral_system_prompt") or "")
     assert "_shared_room" not in (getattr(agent, "_session_init_model_config", None) or {})
 

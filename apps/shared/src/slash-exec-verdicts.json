@@ -3,6 +3,7 @@
   "/approvals": true,
   "/approve": true,
   "/autoprune": true,
+  "/background": false,
   "/backup": false,
   "/bg": false,
   "/billing": true,

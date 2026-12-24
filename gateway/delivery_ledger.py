@@ -382,7 +382,8 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
                         conn.execute(
                             "UPDATE delivery_obligations SET owner_boot_epoch=?, source_event_id=? WHERE obligation_id=?",
                             (epoch, source_event_id, obligation_id))
-                    store._bound_store().holder()._execute_write(_stamp_extra)
+                    bound = store._bound_store() if hasattr(store, "_bound_store") else store
+                    bound.holder()._execute_write(_stamp_extra)
     hit("H8")
 
 

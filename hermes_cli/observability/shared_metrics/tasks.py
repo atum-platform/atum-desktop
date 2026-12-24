@@ -111,9 +111,17 @@ class TaskLedger:
                     from gateway.status import get_process_start_time
 
                     self._start_time = get_process_start_time(os.getpid())
+                from gateway.status import get_process_epoch
+
                 path = self._path()
                 path.parent.mkdir(parents=True, exist_ok=True)
-                record = {"pid": os.getpid(), "start_time": self._start_time, "state": "running", "open": Counter(self._open.values())}
+                record = {
+                    "pid": os.getpid(),
+                    "start_time": self._start_time,
+                    "boot_epoch": get_process_epoch(),
+                    "state": "running",
+                    "open": Counter(self._open.values()),
+                }
                 tmp = path.with_name(f".{path.name}.tmp")
                 tmp.write_text(json.dumps(record), encoding="utf-8")
                 os.replace(tmp, path)

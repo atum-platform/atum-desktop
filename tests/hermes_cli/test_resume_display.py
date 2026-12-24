@@ -289,6 +289,7 @@ class TestPreloadResumedSession:
         cli = _make_cli(resume="reopen_session")
         messages = [{"role": "user", "content": "hi"}]
         mock_db = MagicMock()
+        mock_db._store = None
         mock_db.messages = None
         mock_db.get_session.return_value = {"id": "reopen_session", "title": None}
         mock_db.get_resume_conversations.return_value = (messages, messages)
@@ -340,6 +341,7 @@ class TestHandleResumeCommandRecap:
         messages = _simple_history()
 
         mock_db = MagicMock()
+        mock_db._store = None
         mock_db.messages = None
         mock_db.get_session.return_value = {"id": "target_session", "title": "Test Session"}
         mock_db.get_resume_conversations.return_value = (messages, messages)
@@ -374,6 +376,7 @@ class TestHandleResumeCommandRecap:
 
         messages_b = [{"role": "user", "content": "from session B"}]
         mock_db = MagicMock()
+        mock_db._store = None
         mock_db.messages = None
         mock_db.get_session.return_value = {"id": "session_b", "title": "Session B"}
         mock_db.get_resume_conversations.return_value = (messages_b, messages_b)
