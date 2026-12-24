@@ -11,6 +11,7 @@ export interface EventLoopStallSample {
 }
 
 export interface EventLoopWatchdogOptions {
+  powerMonitor?: Pick<NodeJS.EventEmitter, 'on' | 'removeListener'>
   resolutionMs?: number
   intervalMs?: number
   thresholdMs?: number
@@ -44,6 +45,19 @@ export function startEventLoopWatchdog(options: EventLoopWatchdogOptions): Event
 
   let stopped = false
 
+  // Darwin libuv measures elapsed time through sleep. Stop sampling before sleep
+  // because overdue timers can run before Electron delivers the resume event.
+  const suspend = () => histogram.disable()
+  const resume = () => {
+    if (!stopped) {
+      histogram.reset()
+      histogram.enable()
+    }
+  }
+
+  options.powerMonitor?.on('suspend', suspend)
+  options.powerMonitor?.on('resume', resume)
+
   const timer = setInterval(() => {
     if (stopped) {
       return
@@ -72,6 +86,8 @@ export function startEventLoopWatchdog(options: EventLoopWatchdogOptions): Event
       }
 
       stopped = true
+      options.powerMonitor?.removeListener('suspend', suspend)
+      options.powerMonitor?.removeListener('resume', resume)
       clearInterval(timer)
       histogram.disable()
     }

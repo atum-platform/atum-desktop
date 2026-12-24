@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -48,6 +49,36 @@ describe('startEventLoopWatchdog', () => {
     const countAfterStall = samples.length
     await delay(180)
     expect(samples.length).toBe(countAfterStall)
+  })
+
+  it('excludes sleep even when overdue timers run before resume, then detects awake stalls', async () => {
+    const powerMonitor = new EventEmitter()
+    const onStall = vi.fn()
+    const watchdog = startEventLoopWatchdog({
+      powerMonitor,
+      resolutionMs: 10,
+      intervalMs: 80,
+      thresholdMs: 70,
+      onStall
+    })
+
+    active.push(watchdog)
+    await delay(35)
+    powerMonitor.emit('suspend')
+    busyWait(150)
+    await delay(100)
+    powerMonitor.emit('resume')
+    await delay(100)
+    expect(onStall).not.toHaveBeenCalled()
+
+    busyWait(150)
+    await delay(120)
+    expect(onStall).toHaveBeenCalled()
+
+    powerMonitor.emit('suspend')
+    watchdog.stop()
+    expect(powerMonitor.listenerCount('suspend')).toBe(0)
+    expect(powerMonitor.listenerCount('resume')).toBe(0)
   })
 
   it('does not emit when event-loop delay stays below threshold', async () => {

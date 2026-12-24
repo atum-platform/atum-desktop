@@ -12142,6 +12142,7 @@ async function start() {
   mirrorTaggedConsole(app.getPath('logs'))
   eventLoopWatchdog?.stop()
   eventLoopWatchdog = startEventLoopWatchdog({
+    powerMonitor,
     onStall: sample => {
       console.warn(
         `[Matrix] main_event_loop_stall max_ms=${sample.maxDelayMs} p99_ms=${sample.p99DelayMs} mean_ms=${sample.meanDelayMs}`
