@@ -1648,4 +1648,89 @@ describe('MatrixModelBootstrapCoordinator', () => {
     expect(seenEtags).toEqual([null, '"mb1-1"', null])
     expect(onBootstrap).toHaveBeenCalledTimes(2)
   })
+
+  it('preserves seeded cached models and destinations across transient matrix_domain_unavailable failures and still refreshes live once reachable', async () => {
+    const scope = { accountKey: 'acct-cold-cache', generation: 1 }
+    const publish = vi.fn()
+    const cachedEntry = sampleAgentEntry(AGENT_1, { cloudModel: 'nhat-thuc' })
+    const cachedBootstrap = AgentModelBootstrapSchema.parse(sampleBootstrap(4, { agents: [cachedEntry], includeAccount: true }))
+    const liveBase = sampleAgentEntry(AGENT_1, { cloudModel: 'nguyet-thuc' })
+    const liveEntry = {
+      ...liveBase,
+      cloudOffer: { ...liveBase.cloudOffer, revision: 5 },
+      destinations: { ...liveBase.destinations, revision: 5 }
+    }
+    const liveBootstrap = AgentModelBootstrapSchema.parse(sampleBootstrap(5, { agents: [liveEntry], includeAccount: true }))
+
+    let online = false
+    const onFallback = vi.fn()
+    const choices = new MatrixCloudModelChoices({
+      scope: () => scope,
+      call: vi.fn(async () => ({ status: 503, value: undefined })),
+      changed: publish
+    })
+    const destinations = new MatrixModelDestinations({
+      scope: () => scope,
+      call: vi.fn(async () => ({ status: 503, value: undefined })),
+      deviceNames: async () => ({}),
+      offer: principal => choices.view(principal),
+      here: () => 'cloud',
+      thisDevice: () => DEVICE_1,
+      changed: publish
+    })
+
+    choices.activate(scope)
+    destinations.activate(scope)
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => scope,
+      call: async () => {
+        if (!online) {
+          throw new Error('matrix_domain_unavailable')
+        }
+
+        return {
+          status: 200 as const,
+          bootstrap: liveBootstrap,
+          etag: '"mb-live"',
+          bearer: 'tok',
+          resource: 'https://api.example.test/api/matrix/v1'
+        }
+      },
+      onBootstrap: async bootstrap => {
+        for (const entry of bootstrap.agents) {
+          choices.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })
+          await destinations.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations, { notify: false })
+        }
+      },
+      onFallback
+    })
+    coordinator.activate(scope)
+
+    // Hydrate from persisted cache before live bootstrap fetch runs.
+    expect(choices.adoptBootstrapOffer(AGENT_1, cachedEntry.cloudOffer, { notify: false })).toBe(true)
+    expect(destinations.seedCachedSnapshot(AGENT_1, cachedEntry.destinations)).toBe(true)
+    expect(coordinator.seedCached(scope, cachedBootstrap)).toBe(true)
+
+    expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
+    expect(destinations.view(AGENT_1)?.here).toBe('nhat-thuc')
+
+    // Cold-start live fetch fails transiently with matrix_domain_unavailable: cached models stay intact!
+    await coordinator.refreshAgent(AGENT_1)
+    expect(coordinator.status().lastError).toBe('matrix_domain_unavailable')
+    expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
+    expect(destinations.view(AGENT_1)?.here).toBe('nhat-thuc')
+    expect(onFallback).not.toHaveBeenCalled()
+
+    const relayResult = await coordinator.readForRelay(false, AGENT_1)
+    expect(relayResult.status).toBe('stale_cached')
+
+    // Once network recovers, a forced refresh supersedes the cached selection with live state.
+    online = true
+    await coordinator.refresh(true)
+    expect(coordinator.seedCached(scope, cachedBootstrap)).toBe(false)
+    expect(destinations.seedCachedSnapshot(AGENT_1, cachedEntry.destinations)).toBe(false)
+    expect(choices.view(AGENT_1)?.current).toBe('nguyet-thuc')
+    expect(destinations.view(AGENT_1)?.here).toBe('nguyet-thuc')
+  })
 })

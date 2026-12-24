@@ -937,6 +937,34 @@ export class MatrixModelDestinations {
     return this.entries.get(agentPrincipal)?.snapshot
   }
 
+  /**
+   * Synchronously hydrate a persisted last-known-good snapshot before live network sync
+   * completes (avoiding a blocking `deviceNames()` lookup while offline/high-RTT). Never
+   * overwrites an already-loaded live entry.
+   */
+  seedCachedSnapshot(agentPrincipal: string, raw: unknown): boolean {
+    if (!sameScope(this.owner, this.options.scope()) || this.entries.has(agentPrincipal)) {
+      return false
+    }
+
+    const snapshot = parseMatrixModelDestinationSnapshot(raw, agentPrincipal)
+
+    if (!snapshot) {
+      return false
+    }
+
+    const view = matrixModelDestinationsView(snapshot, {
+      ...(this.options.supersededDeviceIds ? { supersededDeviceIds: this.options.supersededDeviceIds() } : {}),
+      ...(this.options.offer(agentPrincipal) ? { offer: this.options.offer(agentPrincipal) } : {}),
+      here: this.options.here(agentPrincipal),
+      ...(this.options.thisDevice() ? { thisDevice: this.options.thisDevice() } : {})
+    })
+
+    this.entries.set(agentPrincipal, { snapshot, view })
+
+    return true
+  }
+
   /** Adopt one snapshot delivered by the consolidated `GET /agents/model-bootstrap` response. */
   async adoptBootstrapSnapshot(
     agentPrincipal: string,

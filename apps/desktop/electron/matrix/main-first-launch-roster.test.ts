@@ -4,8 +4,17 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
+import { AGENT_MODEL_BOOTSTRAP_PROFILE } from '../work/surface/plan-contract'
+
+import { MatrixAgentBootstrapCache } from './agent-bootstrap-cache'
+import { matrixDefaultAgent } from './agent-routing'
+import { projectAssistantRooms } from './assistant-policy'
 import { matrixAssistantSetupRosterRetry, matrixAssistantSetupRunsLocally } from './assistant-setup'
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
+import { MatrixCloudModelChoices } from './cloud-model-choice'
+import { MatrixModelBootstrapCoordinator } from './model-bootstrap'
+import { MatrixModelDestinations } from './model-destinations'
 
 // Run main's real setup ordering with only account/host I/O replaced.
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
@@ -30,7 +39,7 @@ function setupFixture() {
     isCloudOnlyAgent: () => false, isMovingAgent: () => false,
     matrixEnrollmentAuthority: () => ({ ok: true }), unusedRoot: () => false,
     agentPlacementKnown: () => false, agentRoster: { request: vi.fn() },
-    assistantSetup: undefined, assistantSetupState: undefined, assistantSetupRetryAt: undefined, startupState: undefined,
+    assistantSetup: undefined, assistantSetupState: undefined, assistantSetupRetryAt: undefined, assistantSetupRetryCode: undefined, startupState: undefined,
     matrixAssistantSetupRosterRetry, matrixAssistantSetupRunsLocally, publish: vi.fn(), state: {},
     startHost, Date, console,
     syncAgents: vi.fn(async () => {
@@ -64,6 +73,37 @@ describe('cold-start placement before local enrollment', () => {
     expect(f.enroll).not.toHaveBeenCalled()
     expect(f.context.assistantSetupState).toBeUndefined()
     expect(f.context.assistantSetupRetryAt).toBeGreaterThan(Date.now())
+    expect(f.context.assistantSetupRetryCode).toBe('agent_roster_unavailable')
+  })
+
+  it('keeps rate_limited distinctly for true 429 enrollment rate limits', async () => {
+    class MatrixEnrollmentRateLimited extends Error {
+      constructor(readonly retryAfterMs: number) {
+        super('matrix_enrollment_rate_limited')
+      }
+    }
+
+    const f = setupFixture()
+    f.context.MatrixEnrollmentRateLimited = MatrixEnrollmentRateLimited
+    f.context.agentPlacementKnown = () => true
+    f.context.isCloudOnlyAgent = () => false
+    f.context.operation = false
+    f.context.domainOperation = false
+    f.context.stopHost = vi.fn(async () => {})
+    f.context.account = {
+      enrollment: () => ({ state: 'absent' }),
+      appScope: () => ({}),
+      identity: () => ({ userId: '@owner:test', deviceId: 'DEV1' }),
+      readDomain: vi.fn(async () => {}),
+      enrollHermes: vi.fn(async () => {
+        throw new MatrixEnrollmentRateLimited(60_000)
+      })
+    }
+
+    await mainFunction('setUpAssistant', f.context)(false)
+    expect(f.context.assistantSetupState).toBeUndefined()
+    expect(f.context.assistantSetupRetryAt).toBeGreaterThan(Date.now() + 30_000)
+    expect(f.context.assistantSetupRetryCode).toBe('rate_limited')
   })
 })
 
@@ -338,4 +378,215 @@ it('fences the hub before SSH cleanup settles and rechecks placement only after 
   expect(context.nativeMacSsh.start).toHaveBeenCalledWith(true)
   expect(connection.start).toHaveBeenCalledOnce()
   expect(enabled()).toBe(true)
+})
+
+it('hydrates cached assistants, avatars, cloud placement, and models on cold start and preserves them across transient sync failure', async () => {
+  const PRINCIPAL_1 = '11111111-1111-4111-8111-11111111a001'
+  const PRINCIPAL_2 = '22222222-2222-4222-8222-22222222b002'
+  const ASSISTANT_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const ASSISTANT_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const AVATAR_1 = `https://public-config.example.invalid/storage/v1/object/public/atum-avatars-v1/assistants/principals/${PRINCIPAL_1}/${ASSISTANT_1}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.png`
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const DIGEST = 'a'.repeat(64)
+
+  const disk = new Map<string, string>()
+  const store = {
+    getItem: (key: string) => disk.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      disk.set(key, value)
+    },
+    removeItem: (key: string) => {
+      disk.delete(key)
+    }
+  }
+  const cacheScope = { homeserver: 'https://matrix.test', accountKey: 'owner', userId: '@owner:test' }
+  const writer = new MatrixAgentBootstrapCache(store, 0)
+  writer.saveRoster(cacheScope, [
+    {
+      id: ASSISTANT_1,
+      identityId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      principal: PRINCIPAL_1,
+      isDefault: true,
+      lifecycleRevision: 1,
+      status: 'active',
+      identityRevision: 2,
+      definitionRevision: 3,
+      displayName: 'Atum Moon',
+      avatar: '',
+      title: 'Chief of Staff',
+      avatarUrl: AVATAR_1,
+      matrixUser: '@moon:test',
+      answering: 'cloud',
+      runtime: 'hermes'
+    },
+    {
+      id: ASSISTANT_2,
+      identityId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      principal: PRINCIPAL_2,
+      isDefault: false,
+      lifecycleRevision: 1,
+      status: 'active',
+      identityRevision: 1,
+      definitionRevision: 1,
+      displayName: 'Raymond',
+      avatar: '',
+      title: 'Researcher',
+      avatarUrl: null,
+      matrixUser: '@raymond:test',
+      answering: 'cloud',
+      runtime: 'hermes'
+    }
+  ])
+  writer.saveAvatar(cacheScope, ASSISTANT_1, AVATAR_1, PNG)
+  writer.saveModelBootstrap(cacheScope, {
+    profile: AGENT_MODEL_BOOTSTRAP_PROFILE,
+    issuedAt: 1_700_000_000_000,
+    snapshotRevision: 9,
+    agents: [
+      {
+        agentPrincipal: PRINCIPAL_1,
+        cloudOffer: {
+          profile: 'atum.model-choice/1.1',
+          agentPrincipal: PRINCIPAL_1,
+          revision: 4,
+          policyDigest: DIGEST,
+          choice: { v: 2, source: 'atum', model: 'nhat-thuc', effort: 'high' },
+          models: [
+            {
+              alias: 'nhat-thuc',
+              providerModel: 'openai/gpt-5.4',
+              efforts: ['medium', 'high'],
+              defaultEffort: 'medium',
+              eligibility: { state: 'ready' }
+            }
+          ]
+        },
+        destinations: {
+          profile: 'atum.model-choice/1.3',
+          agentPrincipal: PRINCIPAL_1,
+          revision: 3,
+          policyDigest: DIGEST,
+          recommended: { source: 'atum', model: 'nguyet-thuc', effort: 'medium' },
+          choices: [{ destination: 'cloud', source: 'atum', model: 'nhat-thuc', effort: 'high' }],
+          dailyCap: { dailyProtons: 0, timeZone: 'Asia/Ho_Chi_Minh', warningPercent: 80, counts: 'atum_billed_only' },
+          spend: { day: '2026-12-06', usedProtons: 0, state: 'normal', notice: 'none' }
+        },
+        workSelection: {
+          revision: 1,
+          selection: null,
+          efforts: ['low', 'medium', 'high']
+        },
+        planEligibility: { plans: [] },
+        homePlacementSummary: null
+      }
+    ]
+  })
+
+  const scope = { accountKey: 'owner', generation: 1 }
+  const identity = { userId: '@owner:test', deviceId: 'DEV1' }
+  const choices = new MatrixCloudModelChoices({
+    scope: () => scope,
+    call: vi.fn(async () => ({ status: 503, value: undefined })),
+    changed: vi.fn()
+  })
+  const destinations = new MatrixModelDestinations({
+    scope: () => scope,
+    call: vi.fn(async () => ({ status: 503, value: undefined })),
+    deviceNames: async () => ({}),
+    offer: principal => choices.view(principal),
+    here: () => 'cloud',
+    thisDevice: () => undefined,
+    changed: vi.fn()
+  })
+  const bootstrap = new MatrixModelBootstrapCoordinator({
+    scope: () => scope,
+    call: async () => {
+      throw new Error('matrix_domain_unavailable')
+    },
+    onBootstrap: vi.fn()
+  })
+
+  const context: Record<string, unknown> = {
+    closing: false,
+    config: { domain: {}, server: 'https://matrix.test' },
+    state: { homeserver: 'https://matrix.test' },
+    account: {
+      appScope: () => scope,
+      identity: () => identity,
+      retainedAgentPrincipal: () => undefined,
+      agentEnrollments: () => []
+    },
+    agentBootstrapCache: new MatrixAgentBootstrapCache(store, 0),
+    activeAgentCache: undefined,
+    hireRoster: undefined,
+    managedModel: true,
+    agentRuntimeFor: vi.fn(),
+    productDefaultPrincipal: undefined,
+    agentCreation: false,
+    cloudModelView: (principal: string) => choices.view(principal),
+    matrixRosterAgentAnswersInCloud,
+    cloudModelChoices: choices,
+    modelDestinations: destinations,
+    modelBootstrap: bootstrap,
+    agentsSync: undefined,
+    agentRosterReadiness: { state: 'loading' },
+    agentRoster: {
+      sync: vi.fn(async () => ({ state: 'failed' })),
+      isCurrent: () => true,
+      request: vi.fn()
+    },
+    publish: vi.fn(),
+    setAgentRosterReadiness: vi.fn(),
+    readinessFail: (code: string) => ({ ok: false, code }),
+    setupFailureDetail: () => 'matrix_agent_roster_unavailable',
+    reconcileMacSourceGates: vi.fn(),
+    executionPolicies: undefined,
+    matrixDefaultAgent,
+    console
+  }
+
+  const hydrate = mainFunction('hydrateCachedAgentsAndModels', context)
+  const sync = mainFunction('syncAgents', context)
+  const view = mainFunction('agentViews', context)
+  hydrate(scope, identity)
+  expect(await sync()).toEqual({ ok: false, code: 'agent_roster_unavailable' })
+  await bootstrap.refreshAgent(PRINCIPAL_1)
+  expect(bootstrap.status().lastError).toBe('matrix_domain_unavailable')
+  expect(context.hireRoster).toBeUndefined()
+  expect(context.productDefaultPrincipal).toBeUndefined()
+  expect(context.agentRuntimeFor).not.toHaveBeenCalled()
+
+  const rows = view(identity.userId)
+  expect(rows[0]).toMatchObject({
+    name: 'Atum Moon', userId: '@moon:test', avatarUrl: PNG, answering: 'cloud', isDefault: true,
+    cloudModel: { current: 'nhat-thuc' }, modelDestinations: { here: 'nhat-thuc' }
+  })
+  expect(rows[1]).toMatchObject({ name: 'Raymond', userId: '@raymond:test', answering: 'cloud' })
+  const rooms = rows.map((row: { userId: string }) => ({
+    id: '!' + row.userId, name: 'Chat · Oct 11', membership: 'join', roomType: MATRIX_ASSISTANT_ROOM_TYPE, plainAgent: true, encrypted: false,
+    participants: [identity.userId, row.userId].map(userId => ({ userId, membership: 'join' }))
+  }))
+  const projected = projectAssistantRooms(rooms, null, undefined, rows, identity.userId)
+  expect(projected.rooms.map(room => room.agentPrincipal)).toEqual([PRINCIPAL_1, PRINCIPAL_2])
+  expect(projected.rooms.every(room => room.assistant)).toBe(true)
+
+  // Simulate a late hydration after a live bootstrap has already updated the same revision.
+  const live = writer.load(cacheScope)!.modelBootstrap!
+  expect(choices.adoptBootstrapOffer(PRINCIPAL_1, {
+    ...live.agents[0]!.cloudOffer, choice: { v: 2, source: 'atum', model: 'nguyet-thuc' }
+  })).toBe(true)
+  const current = choices.view(PRINCIPAL_1)
+  expect(current?.current).toBe('nguyet-thuc')
+  context.activeAgentCache = undefined
+  hydrate(scope, identity)
+  expect(choices.view(PRINCIPAL_1)).toBe(current)
+
+  // An authoritative empty response must never fall through matrixDefaultAgent or retire local custody.
+  context.agentRoster = { sync: async () => ({ state: 'synced', scope, roster: [] }), isCurrent: () => true, request: vi.fn() }
+  await sync()
+  expect(view(identity.userId)).toEqual([])
+  expect(new MatrixAgentBootstrapCache(store).load(cacheScope)).toEqual({ roster: [], avatars: {} })
+  context.activeAgentCache = undefined
+  hydrate(scope, identity)
+  expect(view(identity.userId)).toEqual([])
 })
