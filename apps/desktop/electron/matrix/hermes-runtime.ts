@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { load } from 'js-yaml'
+
 import { JsonRpcGatewayClient } from '../../../shared/src/json-rpc-gateway'
 import { buildHermesWebSocketUrl } from '../../../shared/src/websocket-url'
 import { serveBackendArgs } from '../backend-command'
@@ -274,14 +276,18 @@ function awaitAbortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T>
   })
 }
 
-/**
- * A Mac-home Atum agent gets the same fixed Atum base layer as a cloud-home agent.
- * Use Hermes's own round-trip YAML writer so comments, quotes and unrelated settings survive.
- */
-function currentAuxPython(config: MatrixHermesRuntimeConfig, home: string): string | null {
+// Keep the synchronous start path for prepared homes. Hermes reads the timeout only
+// from config, and a profile .env can override the launch-time lazy-install opt-out.
+function launchSettings(config: MatrixHermesRuntimeConfig, home: string) {
   try {
-    return restoredAuxPython(readFileSync(path.join(home, 'config.yaml'), 'utf8'), config.python, existsSync)
-  } catch { return null }
+    const raw = readFileSync(path.join(home, 'config.yaml'), 'utf8')
+    const value = load(raw) as { plugins?: { load_timeout_seconds?: unknown }; security?: { allow_lazy_installs?: unknown } } | undefined
+
+    return {
+      ready: value?.plugins?.load_timeout_seconds === 120 && value.security?.allow_lazy_installs === false,
+      auxPython: restoredAuxPython(raw, config.python, existsSync)
+    }
+  } catch { return { ready: false, auxPython: null } }
 }
 
 const auxDependencyWarnings = new Set<string>()
@@ -290,9 +296,10 @@ export function ensureMatrixAtumInstructions(
   config: MatrixHermesRuntimeConfig,
   home: string,
   signal: AbortSignal,
-  atumInstructions = true
+  atumInstructions = true,
+  auxPython = launchSettings(config, home).auxPython,
+  env = matrixHermesEnvironment(config, home, matrixHermesWorkspace())
 ): Promise<void> {
-  const auxPython = currentAuxPython(config, home)
   return new Promise((resolve, reject) => {
     const child = execFile(
       config.python,
@@ -303,10 +310,16 @@ export function ensureMatrixAtumInstructions(
         '-c',
         [
           'import sys',
-          'from utils import atomic_roundtrip_yaml_update',
-          'if sys.argv[2] == "1": atomic_roundtrip_yaml_update(sys.argv[1], "agent.atum_instructions", True)',
+          'from hermes_cli.config_backend_selection import selected_backend_name',
+          'from hermes_cli.config_store import ConfigStore',
+          'from hermes_cli.managed_scope import managed_config_keys',
+          'if selected_backend_name() != "file": sys.exit(0)',
+          'updates = {"plugins.load_timeout_seconds": 120, "security.allow_lazy_installs": False}',
+          'if sys.argv[2] == "1": updates["agent.atum_instructions"] = True',
+          'if len(sys.argv) > 3: updates["mcp_servers.atum-aux.command"] = sys.argv[3]',
+          'locked = managed_config_keys()',
+          'ConfigStore.for_path(sys.argv[1]).patch_keys(set_keys={k: v for k, v in updates.items() if k not in locked})',
           'if len(sys.argv) > 3:',
-          '    atomic_roundtrip_yaml_update(sys.argv[1], "mcp_servers.atum-aux.command", sys.argv[3])',
           '    try: import mcp',
           '    except Exception: print("atum_aux_dependencies_unavailable")'
         ].join('\n'),
@@ -316,7 +329,7 @@ export function ensureMatrixAtumInstructions(
       ],
       {
         cwd: config.source,
-        env: matrixHermesEnvironment(config, home, matrixHermesWorkspace()),
+        env,
         timeout: 30_000,
         maxBuffer: 1_048_576,
         signal
@@ -693,16 +706,28 @@ export async function openMatrixHermes(
 
   mkdirSync(home, { recursive: true, mode: 0o700 })
 
-  if (input.atumInstructions || currentAuxPython(config, home)) {
-    await ensureMatrixAtumInstructions(config, home, input.signal, Boolean(input.atumInstructions))
-    input.signal.throwIfAborted()
-  }
-
+  // An occurrence's config helper has the same private home and restricted environment as its backend.
+  const occurrenceEnv = input.occurrence ? {
+    ...matrixHermesEnvironment(config, home, workspace, { PATH: process.env.PATH, HOME: home, LANG: process.env.LANG }),
+    HERMES_SHARED_AUTH_DIR: path.join(home, 'auth')
+  } : undefined
   const token = randomBytes(32).toString('hex')
   const gateway = new JsonRpcGatewayClient()
   const ended = new AbortController()
   const startPermit = matrixHermesStarts.acquire(input.signal)
   const releaseStart = typeof startPermit === 'function' ? startPermit : await startPermit
+
+  try {
+    const settings = launchSettings(config, home)
+
+    if (!settings.ready || input.atumInstructions || settings.auxPython) {
+      await ensureMatrixAtumInstructions(config, home, input.signal, Boolean(input.atumInstructions), settings.auxPython, occurrenceEnv)
+    }
+    input.signal.throwIfAborted()
+  } catch (error) {
+    releaseStart()
+    throw error
+  }
 
   const spawnedAt = Date.now()
 
@@ -716,24 +741,20 @@ export async function openMatrixHermes(
         env: {
           // The old app's backend environment (matrixHermesEnvironment): the person's own,
           // this account's Hermes home and its .env, the desktop flags and bundled helpers.
-          ...matrixHermesEnvironment(
-            config,
-            home,
-            workspace,
-            input.occurrence ? { PATH: process.env.PATH, HOME: home, LANG: process.env.LANG } : process.env,
-            input.occurrence ? homeCodexScope(home) : input.sharedCodex ? null : matrixAccountCodexScope(config, input.owner)
-          ),
+          ...(occurrenceEnv ?? matrixHermesEnvironment(
+            config, home, workspace, process.env, input.sharedCodex ? null : matrixAccountCodexScope(config, input.owner)
+          )),
           ...matrixHermesJobsEnvironment(input),
           ...(input.occurrence ? {} : input.google),
           ...(input.sourcePolicy ? { ATUM_SOURCE_POLICY_FILE: input.sourcePolicy } : {}),
           ...(input.occurrence ? {
             HERMES_DESKTOP_CRON: '0',
             HERMES_DESKTOP_CRON_HOLD: '',
-            HERMES_SHARED_AUTH_DIR: path.join(home, 'auth'),
             ATUM_DESKTOP_JOB_EXECUTION: input.occurrence.executionId,
             ATUM_MANAGED_MODEL_BASE_URL: input.occurrence.modelBaseUrl,
             ATUM_MODEL_KEY: input.occurrence.modelKey
           } : subscriptionEnvironment(config)),
+          HERMES_DISABLE_LAZY_INSTALLS: '1',
           HERMES_DASHBOARD_SESSION_TOKEN: token
         },
         stdio: ['pipe', 'pipe', 'pipe']

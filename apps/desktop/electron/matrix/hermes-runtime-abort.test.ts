@@ -14,7 +14,8 @@ const mocks = vi.hoisted(() => ({ spawn: vi.fn(), connect: vi.fn() }))
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn, execFile: vi.fn() }))
 vi.mock('node:fs', () => ({
-  readFileSync: vi.fn(),
+  existsSync: vi.fn(() => false),
+  readFileSync: vi.fn(() => 'plugins: {load_timeout_seconds: 120}\nsecurity: {allow_lazy_installs: false}'),
   mkdirSync: vi.fn(),
   statSync: vi.fn(() => ({ isDirectory: () => true }))
 }))
