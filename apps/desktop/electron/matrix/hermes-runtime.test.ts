@@ -68,7 +68,7 @@ it('repairs the imported aux interpreter via the native atomic YAML writer, with
   const [python, args] = mocks.execFile.mock.calls[0]!
   expect(python).toBe(config.python)
   expect(args.slice(-3)).toEqual(['/fixture/home/config.yaml', '0', config.python])
-  expect(args[4]).toContain('atomic_roundtrip_yaml_update')
+  expect(args[4]).toContain('ConfigStore.for_path(sys.argv[1]).patch_keys')
   expect(args[4]).toContain('mcp_servers.atum-aux.command')
 })
 
@@ -89,6 +89,13 @@ it.each([undefined, 'off', 'reply'])('keeps the unconnected pet surface off desp
   expect(
     matrixHermesEnvironment(config, '/fixture/home', '/fixture/work', { ATUM_PET_INTENTS: inherited }).ATUM_PET_INTENTS
   ).toBe('off')
+})
+
+it.each([undefined, '0', 'false', '1'])('pins HERMES_DISABLE_LAZY_INSTALLS=1 despite inherited %s', inherited => {
+  expect(
+    matrixHermesEnvironment(config, '/fixture/home', '/fixture/work', { HERMES_DISABLE_LAZY_INSTALLS: inherited })
+      .HERMES_DISABLE_LAZY_INSTALLS
+  ).toBe('1')
 })
 const controller = () => new AbortController()
 
@@ -121,7 +128,7 @@ function childFixture(exitOnTerm = true) {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  mocks.read.mockReturnValue('model: fixture')
+  mocks.read.mockReturnValue('model: fixture\nplugins: {load_timeout_seconds: 120}\nsecurity: {allow_lazy_installs: false}')
   mocks.ready.mockResolvedValue(12345)
   mocks.connect.mockResolvedValue(undefined)
   mocks.onState.mockImplementation(handler => {
@@ -139,6 +146,65 @@ afterEach(() => {
 })
 
 describe('main-owned Hermes process', () => {
+  it.each(['', 'plugins: {load_timeout_seconds: 10}', 'plugins: {load_timeout_seconds: 120}\nsecurity: {allow_lazy_installs: true}'])(
+    'prepares plugin settings before starting a fresh or imported home (%s)', async raw => {
+      mocks.read.mockReturnValue(raw)
+      mocks.execFile.mockImplementation((_python, _args, _options, done) => {
+        expect(mocks.spawn).not.toHaveBeenCalled()
+        done(null)
+
+        return {}
+      })
+
+      childFixture()
+
+      const connection = await openMatrixHermes({
+        ...config, subscriptionEnv: () => ({ HERMES_DISABLE_LAZY_INSTALLS: '0' })
+      }, input(controller()))
+      const [, args, options] = mocks.execFile.mock.calls[0]!
+      const home = matrixHermesHome(config, 'owner', 'executor')
+
+      expect(args.slice(-2)).toEqual([`${home}/config.yaml`, '0'])
+      expect(args[4]).toContain('"plugins.load_timeout_seconds": 120')
+      expect(args[4]).toContain('"security.allow_lazy_installs": False')
+      expect(options.env.HERMES_HOME).toBe(home)
+      expect(mocks.spawn.mock.calls[0]![2].env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+      await connection.close()
+    }
+  )
+  it('prepares a private occurrence without shell or account credentials', async () => {
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'shell-fixture')
+    mocks.read.mockReturnValue('model: fixture')
+    mocks.execFile.mockImplementation((_python, _args, _options, done) => { done(null); return {} })
+    childFixture()
+
+    const connection = await openMatrixHermes({ ...config, subscriptionEnv: () => ({ SECRET: 'account-fixture' }) }, {
+      ...input(controller()),
+      occurrence: {
+        executionId: '00000000-0000-4000-8000-4dbb758e437f',
+        modelBaseUrl: 'http://127.0.0.1:12345/v1',
+        modelKey: 'g'.repeat(43)
+      }
+    })
+    const env = mocks.execFile.mock.calls[0]![2].env
+    const home = mocks.spawn.mock.calls[0]![2].env.HERMES_HOME
+
+    expect(env).toMatchObject({ HOME: home, HERMES_HOME: home, HERMES_SHARED_AUTH_DIR: `${home}/auth` })
+    expect(env.OPENCODE_GO_API_KEY).toBeUndefined()
+    expect(env.SECRET).toBeUndefined()
+    expect(env.ATUM_MODEL_KEY).toBeUndefined()
+    await connection.close()
+  })
+  it('does not boot with stale plugin settings if the config update fails', async () => {
+    mocks.read.mockReturnValue('plugins: {load_timeout_seconds: 10}')
+    mocks.execFile.mockImplementation((_python, _args, _options, done) => {
+      done(new Error('private config'))
+
+      return {}
+    })
+    await expect(openMatrixHermes(config, input(controller()))).rejects.toThrow('matrix_atum_instructions_unavailable')
+    expect(mocks.spawn).not.toHaveBeenCalled()
+  })
   it('keeps management REST native, authenticated and attached to runtime lifetime', async () => {
     childFixture()
 
@@ -299,6 +365,7 @@ describe('main-owned Hermes process', () => {
   })
   it('starts setup without a config and keeps native HTTP tokens private with redirects denied', async () => {
     const child = childFixture()
+    mocks.execFile.mockImplementation((_python, _args, _options, done) => { done(null); return {} })
     const cancel = vi.fn(async () => {})
     const fetch = vi.fn(async () => ({ ok: true, body: { cancel } }))
     vi.stubGlobal('fetch', fetch)
@@ -306,6 +373,7 @@ describe('main-owned Hermes process', () => {
       throw new Error('no config')
     })
     await withMatrixHermes(config, input(controller()), async connection => {
+      expect(mocks.execFile).toHaveBeenCalledOnce()
       expect(child.kill).not.toHaveBeenCalled()
       await connection.api('/api/config', { config: {} })
     })
@@ -411,11 +479,13 @@ describe('main-owned Hermes process', () => {
     childFixture()
     vi.stubEnv('HERMES_CODEX_SHARED_AUTH_DIR', '/stale/codex-shared')
     vi.stubEnv('HERMES_SHARED_AUTH_DIR', '/stale/shared')
+    vi.stubEnv('HERMES_DISABLE_LAZY_INSTALLS', '0')
     const connection = await openMatrixHermes(config, { ...input(controller()), sharedCodex: true })
     const env = mocks.spawn.mock.calls.at(-1)![2].env as NodeJS.ProcessEnv
     // No override for the one account, and nothing the shell said: Hermes's own shared folder.
     expect(env.HERMES_CODEX_SHARED_AUTH_DIR).toBeUndefined()
     expect(env.HERMES_SHARED_AUTH_DIR).toBeUndefined()
+    expect(env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
     await connection.close()
     vi.unstubAllEnvs()
   })

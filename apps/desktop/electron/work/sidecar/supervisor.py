@@ -414,9 +414,21 @@ def main():
 
             profile_source = Path(spec["profileSource"])
             owner = yaml.safe_load((profile_source / "self-work.yaml").read_text())
+            if not isinstance(owner, dict):
+                owner = {}
             owner["model"] = {"provider": spec["managedProvider"], "default": spec["managedModelAlias"]}
             owner["gateway"] = {"standalone": True}
-            owner["plugins"] = {"auto_update_check_hours": 0}
+            plugins = owner.get("plugins")
+            owner["plugins"] = {
+                **(plugins if isinstance(plugins, dict) else {}),
+                "auto_update_check_hours": 0,
+                "load_timeout_seconds": 120,
+            }
+            security = owner.get("security")
+            owner["security"] = {
+                **(security if isinstance(security, dict) else {}),
+                "allow_lazy_installs": False,
+            }
             path = Path(spec["gateway"]["HERMES_HOME"]) / "config.yaml"
             path.write_text(yaml.safe_dump(owner), encoding="utf-8")
             path.chmod(0o600)

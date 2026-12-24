@@ -240,6 +240,103 @@ print("ok")
   expect(result.trim()).toBe('ok')
 })
 
+it.skipIf(!python)('writes v1.0.8 plugin and lazy-install safeguards while preserving existing plugins/security keys', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ws-owner-cfg-'))
+  dirs.push(dir)
+  const profilesDir = join(dir, 'profiles')
+  const hermesHome = join(dir, 'owner-home')
+  const userdataDir = join(dir, 'userdata')
+  mkdirSync(profilesDir, { recursive: true })
+  mkdirSync(hermesHome, { recursive: true })
+  mkdirSync(userdataDir, { recursive: true })
+
+  // Pure-Python yaml shim backed by JSON so this test does not depend on system PyYAML.
+  writeFileSync(
+    join(dir, 'yaml.py'),
+    `import json
+def safe_load(text):
+    return json.loads(text)
+def safe_dump(value):
+    return json.dumps(value)
+`
+  )
+  writeFileSync(
+    join(profilesDir, 'self-work.yaml'),
+    JSON.stringify({
+      plugins: { auto_update_check_hours: 24, load_timeout_seconds: 10, extra_flag: true },
+      security: { allow_lazy_installs: true, custom_policy: 'strict' }
+    })
+  )
+
+  const script = join(dir, 'drive.py')
+  writeFileSync(
+    script,
+    `
+import importlib.util, io, json, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[2])
+module = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(module)
+module.loader.exec_module(sup)
+
+spec = {
+    "lock": str(Path(sys.argv[2]) / "sidecar.lock"),
+    "profileSource": str(Path(sys.argv[2]) / "profiles"),
+    "settingsPath": str(Path(sys.argv[2]) / "userdata" / "settings.json"),
+    "settings": {"providerInstances": {"atum-managed": {"driver": "acpRegistry"}}},
+    "planProviderDefaults": {},
+    "companyMode": {"enabled": True},
+    "managedProvider": "atum-managed",
+    "managedModelAlias": "nguyet-thuc",
+    "gateway": {"HERMES_HOME": str(Path(sys.argv[2]) / "owner-home")},
+    "executable": str(Path(sys.argv[2]) / "t3"),
+    "environment": {},
+    "cwd": sys.argv[2],
+}
+
+sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8")))
+sup.run = lambda *args, **kw: None
+sup.Children.stop = lambda self: None
+sup.main()
+
+written = json.loads((Path(sys.argv[2]) / "owner-home" / "config.yaml").read_text(encoding="utf-8"))
+assert written["plugins"] == {
+    "auto_update_check_hours": 0,
+    "load_timeout_seconds": 120,
+    "extra_flag": True,
+}, written
+assert written["security"] == {
+    "allow_lazy_installs": False,
+    "custom_policy": "strict",
+}, written
+
+# Non-dict plugins/security in self-work.yaml are safely replaced with dicts.
+(Path(sys.argv[2]) / "profiles" / "self-work.yaml").write_text(
+    json.dumps({"plugins": "invalid", "security": None}),
+    encoding="utf-8",
+)
+sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8")))
+sup.main()
+
+written_nondict = json.loads((Path(sys.argv[2]) / "owner-home" / "config.yaml").read_text(encoding="utf-8"))
+assert written_nondict["plugins"] == {
+    "auto_update_check_hours": 0,
+    "load_timeout_seconds": 120,
+}, written_nondict
+assert written_nondict["security"] == {
+    "allow_lazy_installs": False,
+}, written_nondict
+print("OWNER_CONFIG_OK")
+`
+  )
+
+  const result = spawnSync(python!, ['-I', script, supervisor, dir], { encoding: 'utf8', timeout: 30_000 })
+  expect(result.stderr).toBe('')
+  expect(result.status).toBe(0)
+  expect(result.stdout.trim()).toBe('OWNER_CONFIG_OK')
+})
+
 describe.skipIf(!python || process.platform !== 'darwin')('supervisor stable loopback port and fallback', () => {
   it('reuses a free preferredPort and falls back to port 0 with zero connections when a dummy server holds preferredPort', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ws-port-'))

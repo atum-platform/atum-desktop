@@ -42,6 +42,7 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
       current: () => true,
       gatewayEnvironment: () => ({
         ATUM_MANAGED_MODEL_DEFAULT: 'old-default',
+        HERMES_DISABLE_LAZY_INSTALLS: '0',
         ATUM_WORK_CONNECTOR_URL: 'http://127.0.0.1:43210/ask',
         ATUM_WORK_CONNECTOR_TOKEN: 'fixture-connector-token',
         ATUM_WORK_FORWARD_GRANTS_FILE: grantsFile,
@@ -85,6 +86,9 @@ def run(spec, children, channel):
     authoring_keys = ("ATUM_WORK_PYTHON", "ATUM_WORK_VALIDATE_PPTX", "ATUM_WORK_VALIDATE_XLSX")
     Path(${JSON.stringify(observed)}).write_text(json.dumps({
         "gatewayProfile": [env["ATUM_MANAGED_MODEL_DEFAULT"], owner_config["model"], env["HOME"]],
+        "ownerPlugins": owner_config.get("plugins"),
+        "ownerSecurity": owner_config.get("security"),
+        "gatewayDisableLazyInstalls": env.get("HERMES_DISABLE_LAZY_INSTALLS"),
         "ownerToolsets": owner_config.get("platform_toolsets"),
         "ownerPlatformHint": (owner_config.get("agent") or {}).get("platform_hint"),
         "workAuthoringEnv": {k: spec["environment"].get(k) for k in authoring_keys},
@@ -136,6 +140,9 @@ actual.main()
 
       expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual({
         gatewayProfile: [...defaultProfile, homedir()],
+        ownerPlugins: { auto_update_check_hours: 0, load_timeout_seconds: 120 },
+        ownerSecurity: { allow_lazy_installs: false },
+        gatewayDisableLazyInstalls: '1',
         ownerToolsets: { acp: ['hermes-work'] },
         ownerPlatformHint: 'atum_work',
         workAuthoringEnv: expectedAuthoring,
@@ -172,6 +179,11 @@ actual.main()
       expect(settings.providerInstances['atum-managed-delegated']).toBeUndefined()
       expect(settings.providerInstances['atum-relay-codex']).toBeUndefined()
       expect(settings.providerInstances['atum-managed'].environment.some((entry: { name: string }) => entry.name === 'HOME')).toBe(false)
+      expect(settings.providerInstances['atum-managed'].environment).toContainEqual({
+        name: 'HERMES_DISABLE_LAZY_INSTALLS',
+        value: '1',
+        sensitive: false
+      })
 
       await sidecar.stop()
 

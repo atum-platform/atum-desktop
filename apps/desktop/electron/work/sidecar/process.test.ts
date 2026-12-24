@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { HIGH_RTT_NODE_OPTION } from '../../network-family-timeout'
 
 import {
+  buildCompanyWorkStartConfig,
   companyWorkRuntimeEnvironment,
   workAuthoringEnvironment,
   workPairingOrigin,
@@ -63,9 +64,43 @@ describe('Work thread MCP environment', () => {
 })
 
 
-it('starts the owner provider with the managed gateway wait enabled', () => {
+it('starts the owner provider with the managed gateway wait and lazy-install opt-out enabled', () => {
   const provider = workProvider('/python', '/account/work/owner')
   expect(provider.config.commandArgs.slice(-3)).toEqual(['-m', 'acp_adapter.managed', '--wait-for-gateway'])
+  expect(provider.environment).toEqual([
+    { name: 'HERMES_HOME', value: '/account/work/owner', sensitive: false },
+    { name: 'HERMES_DISABLE_LAZY_INSTALLS', value: '1', sensitive: false }
+  ])
+})
+
+describe('Work Hermes lazy-install safeguard', () => {
+  it('sets HERMES_DISABLE_LAZY_INSTALLS=1 for personal and company sidecar and gateway environments', () => {
+    expect(workRuntimeEnvironment('/account/work', '/resources').HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+    expect(companyWorkRuntimeEnvironment('/company/work', '/resources').HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+
+    const companyConfig = buildCompanyWorkStartConfig({
+      companyHomeRoot: '/company/work',
+      resources: '/resources',
+      companyId: 'company-1',
+      companyProjectId: 'proj-1',
+      workProjectId: 'work-proj-1',
+      designationId: 'desig-1',
+      designationEpoch: 1,
+      homeId: 'home-1',
+      companyProfile: {},
+      companyProfileDigest: 'a'.repeat(64),
+      companyProxyBaseUrl: 'http://127.0.0.1:49000/v1',
+      companyProxyKey: 'company-key',
+      companyConnectorUrl: 'http://127.0.0.1:49001',
+      companyConnectorToken: 'company-token',
+      mountDoor: false
+    })
+
+    const gateway = companyConfig.gateway as Record<string, string>
+    expect(gateway.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+    const launchEnv = JSON.parse((companyConfig.environment as Record<string, string>).ATUM_COMPANY_LAUNCH_ENV_JSON) as Record<string, string>
+    expect(launchEnv.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+  })
 })
 
 describe('Work authoring environment', () => {

@@ -73,6 +73,7 @@ test('bundled runtime is the packaged macOS backend when its real launch seam va
     hermesHome: '/home/example/.hermes',
     currentEnv: {
       PATH: '/usr/bin:/bin',
+      HERMES_DISABLE_LAZY_INSTALLS: '0',
       AGENT_BROWSER_PROVIDER: 'browserbase',
       AGENT_BROWSER_AUTO_CONNECT: '1',
       AGENT_BROWSER_ARGS: '--remote-debugging-port=9222',
@@ -119,7 +120,9 @@ test('bundled runtime is the packaged macOS backend when its real launch seam va
   assert.equal(Object.hasOwn(probes[0].env, 'AGENT_BROWSER_AUTO_CONNECT'), true)
   assert.equal(Object.hasOwn(probes[0].env, 'AGENT_BROWSER_ARGS'), true)
   assert.equal(Object.hasOwn(probes[0].env, 'AGENT_BROWSER_CONFIG'), true)
+  assert.equal(probes[0].env.HERMES_DISABLE_LAZY_INSTALLS, '1')
   assert.equal(probes[0].env.HERMES_LAZY_INSTALL_TARGET, '/home/example/.hermes/desktop-runtime/lazy-packages')
+  assert.equal(backend?.env.HERMES_DISABLE_LAZY_INSTALLS, '1')
 })
 
 test('development and excluded artifacts remain separate from the immutable packaged runtime', () => {
@@ -159,6 +162,7 @@ test('packaged macOS x64 preserves its historical bundled-runtime preference wit
   })
 
   assert.equal(backend?.bundled, true)
+  assert.equal(backend?.env.HERMES_DISABLE_LAZY_INSTALLS, '1')
   assert.equal(backend?.env.AGENT_BROWSER_EXECUTABLE_PATH, undefined)
   assert.equal(backend?.env.PLAYWRIGHT_BROWSERS_PATH, undefined)
   assert.notEqual(backend?.env.PATH?.split(':')[0], layout.browserBin)

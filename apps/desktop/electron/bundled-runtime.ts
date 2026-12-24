@@ -368,9 +368,10 @@ function resolveBundledHermesRuntime(options: ResolveBundledRuntimeOptions) {
           PLAYWRIGHT_BROWSERS_PATH: path.join(hermesHome, 'desktop-runtime', 'browser-cache')
         }
       : {}),
-    // The app bundle is immutable once signed. Hermes' existing durable-target
-    // mode keeps optional/lazy plugin dependencies writable without allowing
-    // them to shadow the pinned core runtime.
+    // The app bundle is immutable once signed. Disable upstream boot-time
+    // lazy default-plugin installs and keep optional/lazy plugin targets
+    // writable under the profile home without shadowing the pinned runtime.
+    HERMES_DISABLE_LAZY_INSTALLS: '1',
     HERMES_LAZY_INSTALL_TARGET: lazyInstallTarget
   }
 
@@ -402,7 +403,7 @@ function cleanupVerifiedBundledRuntime(python: string, source: string, home: str
   spawnSync(python, ['-I', '-B', '-c',
     'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from pm.desktop_runtime import cleanup_desktop_installs; cleanup_desktop_installs(Path(sys.argv[1]), verified_bundle=True)',
     source], {
-    env: { ...process.env, HERMES_HOME: home, PYTHON_DOTENV_DISABLED: '1' },
+    env: { ...process.env, HERMES_HOME: home, HERMES_DISABLE_LAZY_INSTALLS: '1', PYTHON_DOTENV_DISABLED: '1' },
     timeout: 5_000,
     stdio: 'ignore'
   })
