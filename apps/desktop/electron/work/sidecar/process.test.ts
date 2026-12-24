@@ -4,7 +4,16 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { workAuthoringEnvironment, workPairingOrigin, workProvider, workThreadMcpEnvironment } from './process'
+import { HIGH_RTT_NODE_OPTION } from '../../network-family-timeout'
+
+import {
+  companyWorkRuntimeEnvironment,
+  workAuthoringEnvironment,
+  workPairingOrigin,
+  workProvider,
+  workRuntimeEnvironment,
+  workThreadMcpEnvironment
+} from './process'
 
 describe('Work pairing handoff', () => {
   it('accepts the pinned loopback form and returns only the origin', () => {
@@ -86,6 +95,24 @@ describe('Work authoring environment', () => {
       })
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Work high-RTT Node options', () => {
+  it('sets the Happy Eyeballs timeout flag on personal and company sidecar environments without inheriting process NODE_OPTIONS', () => {
+    const previous = process.env.NODE_OPTIONS
+    process.env.NODE_OPTIONS = '--inspect=9229'
+
+    try {
+      expect(workRuntimeEnvironment('/account/work', '/resources').NODE_OPTIONS).toBe(HIGH_RTT_NODE_OPTION)
+      expect(companyWorkRuntimeEnvironment('/company/work', '/resources').NODE_OPTIONS).toBe(HIGH_RTT_NODE_OPTION)
+    } finally {
+      if (previous === undefined) {
+        delete process.env.NODE_OPTIONS
+      } else {
+        process.env.NODE_OPTIONS = previous
+      }
     }
   })
 })

@@ -458,6 +458,7 @@ describe('main app chat open, while its room is on its way', () => {
       forgetAgents: vi.fn(async () => {}),
       outcomeStore: { clear: vi.fn() },
       rosterSnapshotCache: { clear: vi.fn() },
+      clearAgentBootstrapCache: vi.fn(),
       resetOwnerUnlockRetry: vi.fn(),
       signedOutNotice: () => null,
       deviceIdentity: undefined,
@@ -616,6 +617,7 @@ describe('main app chat open, while its room is on its way', () => {
       f.context.rosterSnapshotCache.clear.mock.invocationCallOrder[0]
     )
     expect(f.context.rosterSnapshotCache.clear).toHaveBeenCalledOnce()
+    expect(f.context.clearAgentBootstrapCache).toHaveBeenCalledOnce()
     // A pending silent-unlock retry is cancelled with the sign-out (M-C2).
     expect(f.context.resetOwnerUnlockRetry).toHaveBeenCalledOnce()
     expect(f.context.account.signOut).toHaveBeenCalledOnce()

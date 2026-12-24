@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 import { MATRIX_DEFAULT_MODEL } from '../../../shared/matrix-models'
+import { withHighRttNodeOptions } from '../../network-family-timeout'
 import { LOCAL_PLAN_PROVIDER_DEFAULTS, PLAN_PROVIDER_DEFAULTS } from '../plan-providers'
 import { workSessionPaths } from '../session/paths'
 import { portFromLoopbackOrigin, readWorkPort, recordWorkPort } from '../session/port-store'
@@ -108,6 +109,7 @@ export function workRuntimeEnvironment(root: string, resources: string, shellPat
     PYTHONPATH: join(resources, 'runtime', 'hermes-agent'),
     LANG: 'en_US.UTF-8',
     NO_PROXY: 'localhost,127.0.0.1,::1',
+    NODE_OPTIONS: withHighRttNodeOptions(),
     T3CODE_HOME: join(root, 'server'),
     ATUM_WORK_KIRO_SETUP: '1',
     T3CODE_TELEMETRY_ENABLED: 'false',
@@ -133,6 +135,7 @@ export function companyWorkRuntimeEnvironment(companyHomeRoot: string, resources
     PYTHONPATH: join(resources, 'runtime', 'hermes-agent'),
     LANG: 'en_US.UTF-8',
     NO_PROXY: 'localhost,127.0.0.1,::1',
+    NODE_OPTIONS: withHighRttNodeOptions(),
     T3CODE_HOME: join(companyHomeRoot, 'server'),
     T3CODE_TELEMETRY_ENABLED: 'false',
     OTEL_SDK_DISABLED: 'true'
