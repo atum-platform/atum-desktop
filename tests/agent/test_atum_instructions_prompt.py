@@ -192,18 +192,19 @@ class TestLabelAndBaseLayer:
         # controller reads the edit back), not a file under the working directory.
         import re
 
-        from tools.file_tools import patch_tool, read_file_tool, write_file_tool
+        from tools.builtin.files.tool import patch_tool, read_file_tool, write_file_tool
 
         _soul(ALFRED, revision=3)
         named = re.search(r"SOUL\.md file, (\S+SOUL\.md)\.", self._stable(managed=True))
         assert named, "the prompt names the SOUL.md path"
         path = named.group(1)
         read_file_tool(path, task_id="soul-path")
-        if tool == "write_file":
-            result = json.loads(write_file_tool(path, f"{ALFRED_EDITED}\n", task_id="soul-path"))
-        else:
-            result = json.loads(patch_tool(mode="replace", path=path, old_string="Keep answers short.",
-                                           new_string="Never mention the old bridge.", task_id="soul-path"))
+        with patch("tools.builtin.files.guards._request_protected_instruction_approval", return_value=None):
+            if tool == "write_file":
+                result = json.loads(write_file_tool(path, f"{ALFRED_EDITED}\n", task_id="soul-path"))
+            else:
+                result = json.loads(patch_tool(mode="replace", path=path, old_string="Keep answers short.",
+                                               new_string="Never mention the old bridge.", task_id="soul-path"))
         assert not result.get("error"), result
         assert load_soul_md() == ALFRED_EDITED
 

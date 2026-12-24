@@ -180,7 +180,7 @@ class TestProfileScopedHubActions:
         assert calls == [
             (
                 ["-p", "worker_alpha", "skills", "install", "official/demo", "--yes"],
-                _web_server_profiles._hub_action_name("install", "official/demo"),
+                _web_server_profiles._hub_action_name("install", "official/demo", "worker_alpha"),
             )
         ]
 

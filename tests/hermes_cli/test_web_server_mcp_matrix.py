@@ -48,9 +48,9 @@ def client(homes, monkeypatch):
 
 @pytest.fixture
 def connector(monkeypatch):
-    from tools import mcp_tool
-    from tools import mcp_tool_discovery
-    from tools import mcp_tool_lifecycle
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as mcp_tool_discovery
+    from tools.mcp import runtime as mcp_tool_lifecycle
     from hermes_constants import get_hermes_home
 
     seen = []
@@ -117,37 +117,20 @@ def test_actual_probe_resolves_selected_home_secret_not_process_default(client, 
     assert cfg(homes["owned"])["mcp_servers"]["demo"]["env"]["API_KEY"] == "${MCP_MATRIX_KEY}"
 
 
-def test_catalog_install_uses_real_selected_config_secret_and_probe(client, homes, connector, tmp_path, monkeypatch):
-    catalog_root = tmp_path / "catalog"
-    entry_dir = catalog_root / "catalog-demo"
-    entry_dir.mkdir(parents=True)
-    (entry_dir / "manifest.yaml").write_text(yaml.safe_dump({
-        "manifest_version": 1, "name": "catalog-demo", "description": "Disposable example", "source": "https://example.com",
-        "transport": {"type": "stdio", "command": "example-mcp", "args": [], "env": {"API_KEY": "${MCP_MATRIX_KEY}"}},
-        "auth": {"type": "api_key", "env": [{"name": "MCP_MATRIX_KEY", "prompt": "Example key", "required": True}]},
-    }), encoding="utf-8")
-    monkeypatch.setenv("HERMES_OPTIONAL_MCPS", str(catalog_root))
-    monkeypatch.setenv("MCP_MATRIX_KEY", "process-default")
+def test_removed_catalog_routes_return_empty_and_410(client):
     listing = client.get("/api/mcp/catalog", params={"profile": "owned"})
     assert listing.status_code == 200
-    assert listing.json()["entries"][0]["installed"] is False
-    installed = client.post("/api/mcp/catalog/install", params={"profile": "owned"}, json={"name": "catalog-demo", "env": {"MCP_MATRIX_KEY": "catalog-owned"}, "enable": True})
-    assert installed.status_code == 200
-    assert installed.json()["background"] is False
-    assert connector[0][1] == str(homes["owned"])
-    assert connector[0][2]["env"]["API_KEY"] == "catalog-owned"
-    assert "catalog-owned" in (homes["owned"] / ".env").read_text()
-    assert "catalog-demo" in cfg(homes["owned"])["mcp_servers"]
-    assert "catalog-demo" not in cfg(homes["default"]).get("mcp_servers", {})
-    assert client.get("/api/mcp/catalog", params={"profile": "owned"}).json()["entries"][0]["installed"] is True
+    assert listing.json()["entries"] == []
+    installed = client.post("/api/mcp/catalog/install", params={"profile": "owned"}, json={"name": "catalog-demo"})
+    assert installed.status_code == 410
 
 
 def test_real_oauth_worker_callback_and_tokens_remain_in_original_home(client, homes, monkeypatch):
-    from tools import mcp_tool
-    from tools import mcp_tool_discovery
-    from tools import mcp_tool_lifecycle
-    from tools.mcp_dashboard_oauth import get_dashboard_oauth_flow
-    from tools.mcp_oauth import HermesTokenStorage, _sdk_class
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as mcp_tool_discovery
+    from tools.mcp import runtime as mcp_tool_lifecycle
+    from tools.mcp.auth.flows import get_dashboard_oauth_flow
+    from tools.mcp.auth.storage import HermesTokenStorage, _sdk_class
     from hermes_cli import web_server_mcp
     from hermes_constants import get_hermes_home
 
@@ -186,10 +169,10 @@ def test_real_oauth_worker_callback_and_tokens_remain_in_original_home(client, h
     assert client.get("/api/mcp/oauth/callback/demo?code=wrong&state=wrong").status_code == 404
     assert client.get("/api/mcp/oauth/callback/demo?code=disposable-code&state=disposable-state").status_code == 200
     assert flow._worker_done.wait(5)
-    status = client.get(f"/api/mcp/oauth/flows/{flow.flow_id}", params={"profile": "other"})
+    assert client.get(f"/api/mcp/oauth/flows/{flow.flow_id}", params={"profile": "other"}).status_code == 404
+    status = client.get(f"/api/mcp/oauth/flows/{flow.flow_id}", params={"profile": "owned"})
+    assert status.status_code == 200
     assert status.json()["status"] == "approved", status.json()
-    # The upstream status endpoint ignores profile: the native adapter must
-    # retain the exact flow identity, and it cannot retarget this worker.
     assert seen == [("demo", str(homes["owned"]), str(homes["owned"]), "https://mcp.example/owned-file?missing=${MCP_MATRIX_DEFAULT_ONLY}")]
     assert (homes["owned"] / "mcp-tokens" / "demo.json").exists()
     assert not (homes["other"] / "mcp-tokens").exists()
@@ -219,7 +202,8 @@ def test_current_process_probe_keeps_deployment_environment_compatibility(client
 
 def test_bare_native_reload_rpc_refreshes_all_profile_overlays_after_confirm(homes, monkeypatch):
     import tui_gateway.server as server
-    from tools import mcp_tool_agent, mcp_tool_discovery, mcp_tool_lifecycle
+    from agent import tool_snapshot as mcp_tool_agent
+    from tools.mcp import manager as mcp_tool_discovery, runtime as mcp_tool_lifecycle
     from hermes_cli import web_server_profiles
     from hermes_constants import get_hermes_home
 
@@ -233,8 +217,11 @@ def test_bare_native_reload_rpc_refreshes_all_profile_overlays_after_confirm(hom
     monkeypatch.setitem(bound, "_mcp_reload_loaded_rev", "")
     monkeypatch.setitem(bound, "_compute_mcp_rev", lambda: "scoped-revision")
     calls = []
-    monkeypatch.setattr(mcp_tool_lifecycle, "shutdown_mcp_servers", lambda: calls.append(("shutdown", get_hermes_home())))
-    monkeypatch.setattr(mcp_tool_discovery, "discover_mcp_tools", lambda: calls.append(("discover", get_hermes_home())))
+    monkeypatch.setattr(mcp_tool_discovery, "retry_mcp_connections_now", lambda: calls.append(("retry", get_hermes_home())))
+    monkeypatch.setattr(mcp_tool_discovery, "reconcile_mcp_servers_with_config", lambda: calls.append(("reconcile", get_hermes_home())))
+    monkeypatch.setattr(mcp_tool_lifecycle, "wake_disconnected_mcp_servers", lambda: calls.append(("wake", get_hermes_home())))
+    monkeypatch.setattr(mcp_tool_lifecycle, "refresh_live_mcp_server_tools", lambda: calls.append(("refresh_tools", get_hermes_home())))
+    monkeypatch.setattr(mcp_tool_agent, "reprobe_tool_availability", lambda: calls.append(("reprobe", get_hermes_home())))
 
     refreshes = []
 
@@ -244,12 +231,14 @@ def test_bare_native_reload_rpc_refreshes_all_profile_overlays_after_confirm(hom
 
     monkeypatch.setattr(mcp_tool_agent, "refresh_agent_mcp_tools", record_session_refresh)
     with web_server_profiles._config_profile_scope("owned"):
-        response = server._methods["reload.mcp"](1, {"confirm": True})
+        response = server._methods["reload.mcp"](1, {"session_id": "active-session", "confirm": True})
     assert response["result"]["status"] == "reloaded"
     assert calls == [
-        ("shutdown", homes["default"]),
-        ("discover", homes["default"]),
-        ("discover", homes["owned"]),
+        ("retry", homes["owned"]),
+        ("reconcile", homes["owned"]),
+        ("wake", homes["owned"]),
+        ("refresh_tools", homes["owned"]),
+        ("reprobe", homes["owned"]),
     ]
     assert len(refreshes) == 1
     assert agent.system_prompt == "retained-prefix" and agent.tools == ["retained-tool"]

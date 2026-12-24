@@ -160,11 +160,12 @@ def test_sticky_native_lineage_retirement_and_search(tmp_path, monkeypatch):
     receipt = lifecycle.retire(root)
     assert set(receipt['retiredSessions']) == {root, 'compressed', 'branch', 'child'}
     assert receipt['complete'] is False and receipt['physicalPurge'] == 'not_proven'
+    from persistence.core.errors import PermanentStoreError
     for sid in receipt['retiredSessions']:
         with pytest.raises(AwarenessSessionError): db.get_messages_as_conversation(sid)
-        with pytest.raises(AwarenessSessionError): db.assert_resume_safe(sid, max_messages=0)
-        with pytest.raises(sqlite3.IntegrityError): db.append_message(sid, 'user', 'reseed')
-    with pytest.raises(sqlite3.IntegrityError): db.create_session('new-child', 'subagent', parent_session_id=root)
+        with pytest.raises(AwarenessSessionError): db._store.messages.assert_resume_safe(sid, max_messages=0)
+        with pytest.raises((sqlite3.IntegrityError, PermanentStoreError)): db.append_message(sid, 'user', 'reseed')
+    with pytest.raises((sqlite3.IntegrityError, PermanentStoreError)): db.create_session('new-child', 'subagent', parent_session_id=root)
     assert all(r['session_id'] == 'sibling' for r in db.search_messages('launchcanary'))
     assert all('derived' not in r.get('snippet', '') for r in db.search_messages('launchcanary', fields=['snippet']))
     db.close()
@@ -176,7 +177,7 @@ def test_sticky_native_lineage_retirement_and_search(tmp_path, monkeypatch):
     db = SessionDB(db_path=path)
     try:
         with pytest.raises(AwarenessSessionError): db.get_messages_as_conversation('child')
-        with pytest.raises(sqlite3.IntegrityError): db.create_session(root, 'cli')
+        with pytest.raises((sqlite3.IntegrityError, PermanentStoreError)): db.create_session(root, 'cli')
         assert db.get_messages_as_conversation('sibling')[0]['content'] == 'launchcanary unrelated'
     finally:
         db.close()

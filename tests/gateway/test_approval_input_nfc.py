@@ -29,7 +29,7 @@ def vietnamese(monkeypatch):
 ])
 def test_busy_reply_routes_nfd_whole_message(monkeypatch, reply, verb, args):
     runner = GatewayBusySessionMixin()
-    monkeypatch.setattr("tools.approval.has_blocking_approval", lambda _: True)
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: True)
     runner._handle_approve_command = AsyncMock(return_value=None)
     runner._handle_deny_command = AsyncMock(return_value=None)
     runner._delivery_adapter_for = lambda _: None
@@ -43,7 +43,7 @@ def test_busy_reply_routes_nfd_whole_message(monkeypatch, reply, verb, args):
 
 def test_busy_sentence_does_not_act(monkeypatch):
     runner = GatewayBusySessionMixin()
-    monkeypatch.setattr("tools.approval.has_blocking_approval", lambda _: True)
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: True)
     event = MessageEvent(text=unicodedata.normalize("NFD", "tôi không đồng ý"))
     assert not asyncio.run(runner._route_plaintext_approval_while_busy(event, "session"))
     assert event.text == unicodedata.normalize("NFD", "tôi không đồng ý")
@@ -56,10 +56,10 @@ def test_busy_sentence_does_not_act(monkeypatch):
     ("tôi không đồng ý", None), ("/ đồng ý", None),
 ])
 def test_slash_confirm_nfd_reply(monkeypatch, reply, choice):
-    from tools import slash_confirm
+    from approval import slash_confirm
 
-    monkeypatch.setattr(slash_confirm, "get_pending", lambda _: {"confirm_id": "id"})
-    monkeypatch.setattr("tools.approval.has_blocking_approval", lambda _: False)
+    monkeypatch.setattr(slash_confirm, "get_pending", lambda _: {"confirm_id": "id", "command": "reset", "created_at": 0.0})
+    monkeypatch.setattr("approval.gate.has_blocking_approval", lambda _: False)
     resolve = AsyncMock(return_value="resolved")
     monkeypatch.setattr(slash_confirm, "resolve", resolve)
     monkeypatch.setattr(slash_confirm, "clear_if_stale", lambda _: None)
@@ -76,5 +76,5 @@ def test_slash_confirm_nfd_reply(monkeypatch, reply, choice):
 def test_catalog_words_are_normalized_and_deduplicated(monkeypatch):
     reply = "đồng ý"
     decomposed = unicodedata.normalize("NFD", reply.upper())
-    monkeypatch.setattr("gateway.run_busy.t", lambda *a, **kw: f" {decomposed} ,{reply}")
+    monkeypatch.setattr("approval.slash_confirm.t", lambda *a, **kw: f" {decomposed} ,{reply}")
     assert approval_input_words("approve") == (reply,)

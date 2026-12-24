@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from typing import Protocol
+from typing import Any, Protocol
 
 VERSION = 1
 MAX_CHECKPOINT_BYTES = 16 * 1024 * 1024
@@ -48,8 +48,38 @@ def checkpoint_key(execution_id: str) -> str:
     return "execution.request.v1:" + hashlib.sha256(execution_id.encode()).hexdigest()
 
 
+def _get_meta(db: Any, key: str) -> str | None:
+    if hasattr(db, "state_meta"):
+        return db.state_meta.get(key)
+    if hasattr(db, "_bound_store"):
+        return db._bound_store().holder().get_meta(key)
+    if hasattr(db, "holder"):
+        return db.holder().get_meta(key)
+    return db.get_meta(key)
+
+
+def _claim_meta(db: Any, key: str, value: str) -> tuple[bool, str]:
+    if hasattr(db, "state_meta"):
+        return db.state_meta.claim(key, value)
+    if hasattr(db, "_bound_store"):
+        return db._bound_store().holder().claim_meta(key, value)
+    if hasattr(db, "holder"):
+        return db.holder().claim_meta(key, value)
+    return db.claim_meta(key, value)
+
+
+def _compare_meta(db: Any, key: str, expected: str, value: str) -> bool:
+    if hasattr(db, "state_meta"):
+        return db.state_meta.replace(key, expected, value)
+    if hasattr(db, "_bound_store"):
+        return db._bound_store().holder().replace_meta(key, expected, value)
+    if hasattr(db, "holder"):
+        return db.holder().replace_meta(key, expected, value)
+    return db.compare_meta(key, expected, value)
+
+
 def read_checkpoint(db: AtomicMetadata, execution_id: str) -> dict | None:
-    raw = db.get_meta(checkpoint_key(execution_id))
+    raw = _get_meta(db, checkpoint_key(execution_id))
     if raw is None:
         return None
     try:
@@ -83,17 +113,17 @@ class RequestCheckpoint:
             # The returned payload is frozen JSON, never a shared runtime object.
             self.value = {**previous, "owner": self.value["owner"], "recoveries": previous.get("recoveries", 0) + 1}
             self.raw = _encode(self.value)
-            if not db.compare_meta(self.key, _encode(previous), self.raw):
+            if not _compare_meta(db, self.key, _encode(previous), self.raw):
                 raise CheckpointSuperseded("task_checkpoint_superseded")
         else:
             self.raw = _encode(self.value)
-            claimed, _ = db.claim_meta(self.key, self.raw)
+            claimed, _ = _claim_meta(db, self.key, self.raw)
             if not claimed:
                 raise CheckpointUnavailable("task_checkpoint_already_exists")
 
     def _replace(self, value: dict) -> None:
         raw = _encode(value)
-        if not self.db.compare_meta(self.key, self.raw, raw):
+        if not _compare_meta(self.db, self.key, self.raw, raw):
             raise CheckpointSuperseded("task_checkpoint_superseded")
         self.value, self.raw = json.loads(raw), raw
 
@@ -123,7 +153,7 @@ class RequestCheckpoint:
         }.items() if key != "payload"})
 
     def assert_current(self) -> None:
-        if self.db.get_meta(self.key) != self.raw:
+        if _get_meta(self.db, self.key) != self.raw:
             raise CheckpointSuperseded("task_checkpoint_superseded")
 
 
@@ -133,5 +163,5 @@ def cancel_checkpoint(db: AtomicMetadata, execution_id: str) -> None:
     if previous is None or previous["phase"] in {"completed", "paused", "cancelled"}:
         return
     value = {key: item for key, item in {**previous, "phase": "cancelled"}.items() if key != "payload"}
-    if not db.compare_meta(checkpoint_key(execution_id), _encode(previous), _encode(value)):
+    if not _compare_meta(db, checkpoint_key(execution_id), _encode(previous), _encode(value)):
         raise CheckpointSuperseded("task_checkpoint_superseded")

@@ -25,8 +25,10 @@ def command_client(monkeypatch,_isolate_hermes_home):
     monkeypatch.setattr(web_server,"_GATEWAY_HEALTH_URL","")
     db=hermes_state.SessionDB(db_path=home/"state.db")
     db.create_session("fixture-command-center","cli",model="fixture-model")
-    db._conn.execute("UPDATE sessions SET input_tokens=17, output_tokens=4, api_call_count=2 WHERE id='fixture-command-center'")
-    db._conn.commit();db.close()
+    db._store._bound_store().holder()._execute_write(
+        lambda conn: conn.execute("UPDATE sessions SET input_tokens=17, output_tokens=4, api_call_count=2 WHERE id='fixture-command-center'")
+    )
+    db.close()
     client=TestClient(web_server.app)
     client.headers[web_server._SESSION_HEADER_NAME]=web_server._SESSION_TOKEN
     return client,home,other

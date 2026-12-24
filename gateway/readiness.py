@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from hermes_constants import get_hermes_home
-from utils import load_yaml_file_readonly
 
 
 _DISK_DEGRADED_PERCENT = 90.0
@@ -37,58 +36,47 @@ def _is_wal_generation_lost(home: Path, session_db: Any = None) -> bool:
         except OSError:
             pass
     try:
-        from hermes_state_registry import live_shared_session_dbs
-        for db in live_shared_session_dbs():
-            if not bool(getattr(db, "_db_wal_generation_lost", False)):
-                continue
-            db_path = getattr(db, "db_path", None)
-            if db_path is None:
-                continue
-            if Path(db_path).expanduser().resolve(strict=False) == target:
-                return True
+        from persistence.sqlite import _registry
+        with _registry.borrow_live_shared_session_dbs() as holders:
+            for holder in holders:
+                if not bool(getattr(holder, "_db_wal_generation_lost", False)):
+                    continue
+                db_path = getattr(holder, "db_path", None)
+                if db_path is None:
+                    continue
+                if Path(db_path).expanduser().resolve(strict=False) == target:
+                    return True
     except Exception:
         pass
     return False
 
 
 def _probe_state_db(home: Path, *, wal_generation_lost: bool = False) -> dict[str, Any]:
-    """Read-only schema probe plus the process-wide corruption latch (``hermes_state_health``)
+    """Read-only schema probe plus the process-wide corruption latch (the store's ``StorageHealth``)
     and sticky WAL-generation-loss latch (``SessionDB._db_wal_generation_lost``).
 
     The schema read only catches an unreadable header or schema; damage deeper in the file
     surfaces when a reader or writer touches it, and those publish into the latch. Reporting
     the latch here is what makes readiness and ``/api/status`` agree with the session list
     (#72046). ``detail="corrupt"`` is the one reason string consumers key off."""
-    from hermes_state_health import STORAGE_CORRUPT, note_storage_error, storage_state
+    from persistence_assembly import profile_scope, storage_health
 
-    path = home / "state.db"
-    if storage_state(path) == STORAGE_CORRUPT:
-        return _check("degraded", STORAGE_CORRUPT)
     if wal_generation_lost:
         return _check("degraded", _WAL_GENERATION_LOST_CODE)
-    if not path.exists():
-        return _check("ok", "not initialized")
-    try:
-        # Read-only schema query: catches unreadable/corrupt DBs without competing with
-        # writers. ``closing`` is required — sqlite3's context manager only commits/rolls
-        # back, never closes, so a bare ``with connect()`` leaks a connection per poll.
-        with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=1.0)) as conn:
-            # A readiness probe must never compete with normal state writers. See #69567, #69678.
-            conn.execute("PRAGMA query_only = ON")
-            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
-        return _check("ok")
-    except Exception as exc:
-        if note_storage_error(path, exc):
-            return _check("degraded", STORAGE_CORRUPT)
-        return _check("degraded", type(exc).__name__)
+    probe = storage_health(profile_scope(home=home)).probe()
+    return _check(probe.status, probe.detail)
 
 
 def _probe_config(home: Path) -> dict[str, Any]:
+    from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists, read_config_doc_readonly
     path = home / "config.yaml"
-    if not path.exists():
-        return _check("ok", "using defaults")
     try:
-        raw = load_yaml_file_readonly(path)
+        if not config_exists(path):
+            return _check("ok", "using defaults")
+        raw = read_config_doc_readonly(path)
+    except ConfigBackendUnavailable:
+        # A SystemExit on purpose (readers must not serve defaults); this probe exists to report it.
+        return _check("degraded", "config backend unavailable")
     except Exception as exc:
         return _check("degraded", f"invalid config ({type(exc).__name__})")
     return _check("ok") if raw is None or isinstance(raw, dict) else _check("degraded", "top level is not a mapping")

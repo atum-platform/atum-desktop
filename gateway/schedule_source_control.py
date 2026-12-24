@@ -6,9 +6,11 @@ from pathlib import Path
 
 
 async def stop_schedule(authority, params):
+    from gateway.session_authority import admission_row
     from gateway.session_cron import operation
-    from hermes_state_keys import CRON_PRINCIPAL_ID, cron_request_id
-    from hermes_state_runtime import get_session_admission
+    from gateway.session_persistence import authority_persistence
+    from persistence.authority.bindings import cron_request_id
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
     from utils import atomic_json_write
 
     job, execution = params['job'], params['execution']
@@ -35,11 +37,10 @@ async def stop_schedule(authority, params):
         await asyncio.to_thread(atomic_json_write, path, receipt, mode=0o600, fsync_dir=True)
         return receipt
 
-    rows = await asyncio.to_thread(authority.db._read_all,
-        'SELECT admission_id FROM session_admissions WHERE principal_id=? AND request_id=?',
-        (CRON_PRINCIPAL_ID, cron_request_id(job, execution)))
-    row = (await asyncio.to_thread(get_session_admission, authority.db,
-                                  admission_id=rows[0]['admission_id'])) if rows else None
+    store = authority_persistence(authority)
+    matches = await store.aio.admissions.match(
+        principal_id=CRON_PRINCIPAL_ID, request_id=cron_request_id(job, execution))
+    row = admission_row(matches[0]) if matches else None
     if row is None:
         from cron.executions import get_execution
         record = await asyncio.to_thread(get_execution, execution)
@@ -60,8 +61,7 @@ async def stop_schedule(authority, params):
                 if asyncio.get_running_loop().time() >= deadline:
                     return dict(accepted=False, state='pending', receipt=None)
                 await asyncio.sleep(.025)
-                row = await asyncio.to_thread(get_session_admission, authority.db,
-                                               admission_id=row['admission_id'])
+                row = admission_row(await store.aio.admissions.get(admission_id=row['admission_id']))
             if row['status'] != 'terminal':
                 return unknown
         state = 'interrupted' if row.get('outcome') in {'cancelled', 'interrupted'} else 'finished'

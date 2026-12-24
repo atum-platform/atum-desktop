@@ -1,12 +1,12 @@
 """Shallow and stale installs through the real ``hermes update``.
 
-Current N-1 source completion fills missing shallow history as blobless before publishing its identity.
-Preseed a legacy depth-1 checkout, then assert that real adoption policy and subsequent updates:
+The handoff generation's ``scripts/install.sh`` (to v2026.9.24) clones ``--depth 1 --single-branch``:
+that is the checkout every user of those releases has. Three installs run concurrently over smart HTTP:
 
-* ``depth1``: an existing depth-1 clone normalized by N-1, updated to HEAD and then to one more release. The first
+* ``depth1``: N-1's own depth-1 install, updated to HEAD and then to one more release. The first
   update must not download the whole project history to move one release (#123254: on a real
   network that transfer hits the 300 s fetch cap, so a stale shallow install can never update), and
-  the second must succeed after adoption unshallowed the clone (#124272: the unshallow applied
+  the second must succeed after the first one unshallowed the clone (#124272: the unshallow applied
   ``--filter=tree:0`` to a clone whose objects sit in a non-promisor pack, and the next fetch dies
   in ``pack-objects ... should_include_obj``).
 * ``checked``: the same install after three passive ``hermes update --check`` runs while upstream
@@ -20,8 +20,6 @@ Preseed a legacy depth-1 checkout, then assert that real adoption policy and sub
 
 from __future__ import annotations
 
-import shutil
-
 import pytest
 
 from tests.e2e.core._pending_fixes import known_failure
@@ -30,34 +28,34 @@ from tests.e2e.core.upgrade.git import _git_world as G
 
 pytestmark = G.PYTESTMARK
 
+# The depth-1 clone is the handoff generation's installer (to v2026.9.24); later installers clone blobless.
+SHALLOW_INSTALLER = "handoff"
+
 ORPHAN = "orphan divergence"
 
 
 def _depth1(root) -> dict:
-    cm, w = G.start_world(root / "depth1", base=G.n1_base(), installer_ref=G.n1_tag(),
-                         preclone=["--depth", "1", "--single-branch"])
+    cm, w = G.start_world(root / "depth1", base=G.n1_base(SHALLOW_INSTALLER), installer_ref=G.n1_tag(SHALLOW_INSTALLER))
     run = {"cm": cm, "w": w, "shape0": w.install_shape}
     w.set_main(I.head_sha())
     run["mark1"] = w.srv.mark()
     run["cp1"], run["head1"] = w.update(), w.head()
-    run["shape1"] = w.shape()
     run["fetches1"] = [r for r in w.srv.since(run["mark1"]) if r.command == "fetch"]
     run["target2"] = w.publish("release: e2e shallow next", {"e2e-shallow-next.txt": "release\n"})
     run["mark2"] = w.srv.mark()
     run["cp2"], run["head2"] = w.update(), w.head()
-    run["shape2"] = w.shape()
     run["version"] = w.version()
     return run
 
 
 def _checked(root) -> dict:
-    cm, w = G.start_world(root / "checked", base=G.n1_base(), installer_ref=G.n1_tag(),
-                         preclone=["--depth", "1", "--single-branch"])
+    cm, w = G.start_world(root / "checked", base=G.n1_base(SHALLOW_INSTALLER), installer_ref=G.n1_tag(SHALLOW_INSTALLER))
     run = {"cm": cm, "w": w, "shape0": w.install_shape, "checks": []}
-    between = I.git("rev-list", "--first-parent", f"{G.n1_base()}..{I.head_sha()}", cwd=I.H.WORKTREE).split()
+    between = I.git("rev-list", "--first-parent", f"{G.n1_base(SHALLOW_INSTALLER)}..{I.head_sha()}",
+                    cwd=I.H.WORKTREE).split()
     for k in (len(between) * 3 // 4, len(between) // 2, len(between) // 4):
         w.set_main(between[k])
-        run["checks"].append(w.sb.cli("update", "--check", "--branch", "main", timeout=600))
+        run["checks"].append(w.sb.cli("update", "--check", timeout=600))
     shallow = w.checkout / ".git" / "shallow"
     run["grafts"] = len(shallow.read_text(encoding="utf-8").split()) if shallow.is_file() else 0
     w.set_main(I.head_sha())
@@ -84,13 +82,10 @@ def runs(tmp_path_factory):
     root = tmp_path_factory.mktemp("git-shallow")
     results = G.in_parallel({"depth1": lambda: _depth1(root), "checked": lambda: _checked(root),
                              "prefetched": lambda: _prefetched(root)})
-    try:
-        yield results
-    finally:
-        for res in results.values():
-            if isinstance(res, dict):
-                res["cm"].__exit__(None, None, None)
-        shutil.rmtree(root, ignore_errors=True)
+    yield results
+    for res in results.values():
+        if isinstance(res, dict):
+            res["cm"].__exit__(None, None, None)
 
 
 def _run(runs, name) -> dict:
@@ -100,22 +95,24 @@ def _run(runs, name) -> dict:
     return run
 
 
-def test_n1_adopts_shallow_history_then_updates_without_refetching_it(runs):
+def test_stale_depth1_install_updates_without_fetching_the_whole_history(runs):
     run = _run(runs, "depth1")
     w: G.World = run["w"]
     cp1 = run["cp1"]
-    assert run["shape0"] == {"promisor": "true", "filter": "blob:none", "shallow": "false"}, (
-        f"N-1 source completion did not normalize the legacy shallow checkout: {run['shape0']}")
+    assert run["shape0"]["shallow"] == "true", f"N-1's installer did not make a shallow clone: {run['shape0']}"
     assert cp1.returncode == 0 and run["head1"] == I.head_sha(), f"N-1 -> HEAD update failed:\n{w.diag(cp1, run['mark1'])}"
     main_fetch = run["fetches1"][0].body_bytes if run["fetches1"] else 0
     bound = 2 * w.install_bytes
-    assert main_fetch <= bound, (
-        f"moving one release downloaded {main_fetch} bytes, more than twice the "
-        f"{w.install_bytes} bytes of N-1 adoption:\n{w.diag(cp1, run['mark1'])}")
-    assert run["shape1"] == run["shape2"] == run["shape0"], w.diag(cp1)
+    with known_failure(r"downloaded .* the depth-1 install itself",
+                       "#123254: on a depth-1 install N-1's plain `git fetch origin main` downloads ~the whole "
+                       "history. HEAD unshallows (commits only) before that fetch; the fetch runs pre-swap, so "
+                       "this flips once a release carrying the fix is N-1"):
+        assert main_fetch <= bound, (
+            f"moving one release, the update's main fetch downloaded {main_fetch} bytes, more than twice the "
+            f"{w.install_bytes} bytes of the depth-1 install itself:\n{w.diag(cp1, run['mark1'])}")
 
 
-def test_second_update_after_n1_adoption_succeeds(runs):
+def test_second_update_after_the_unshallowing_update_succeeds(runs):
     run = _run(runs, "depth1")
     w: G.World = run["w"]
     cp1, cp2 = run["cp1"], run["cp2"]

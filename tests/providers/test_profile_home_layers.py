@@ -42,8 +42,10 @@ def homes(tmp_path, monkeypatch):
     launch.mkdir()
     secondary.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(launch))
+    providers.list_providers()
     monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
     monkeypatch.setattr(providers, "_ALIASES", dict(providers._ALIASES))
+    monkeypatch.setattr(providers, "_discovered", providers._discovered)
     monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
     monkeypatch.setattr(providers, "_HOME_LAYERS", {}, raising=False)
     yield launch, secondary

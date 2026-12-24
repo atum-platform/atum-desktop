@@ -55,7 +55,7 @@ async def test_connect_backlog_has_15_linked_finals_and_no_error_notices(tmp_pat
     expected_sid = runner.session_store.peek_session_id(key)
     assert (expected_sid != old.session_id) is bool(reset)
     a._intake.close()
-    authority.db.close()
+    authority.persistence.close()
 
     # A fresh runner/authority/adapter with only persisted routing and intake state.
     a = adapter(tmp_path)
@@ -105,13 +105,13 @@ async def test_connect_backlog_has_15_linked_finals_and_no_error_notices(tmp_pat
         assert publications == [(eid, eid) for eid in ids]
         assert runner.session_store.peek_session_id(key) == expected_sid
         assert expected_sid in authority.sessions
-        assert authority.db.get_session(expected_sid) is not None
+        assert authority.persistence.sessions.get(expected_sid) is not None
         await a._dispatch_sync(backlog)  # replay owes no duplicate final or notice
         assert publications == [(eid, eid) for eid in ids]
     finally:
         await a.cancel_background_tasks()
         a._intake.close()
-        authority.db.close()
+        authority.persistence.close()
 
 
 @pytest.mark.asyncio

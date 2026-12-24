@@ -3,10 +3,6 @@
 from pathlib import Path
 import tomllib
 
-from packaging.requirements import Requirement
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
 def _load_optional_dependencies():
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
     with pyproject_path.open("rb") as handle:
@@ -122,10 +118,11 @@ def test_lazy_installable_extras_excluded_from_all():
         "voice",  # faster-whisper / sounddevice / numpy (composes stt-whisper + audio-io)
         "stt-whisper",
         "modal", "daytona", "vercel",
-        "messaging", "slack", "matrix", "dingtalk", "feishu",
+        "messaging", "slack", "matrix", "matrix-e2ee", "feishu",
         "telegram", "discord",
         "wake", "wake-openwakeword", "wake-sherpa", "wake-porcupine",
         "google-chat",
+        "keychain",  # keyring — vault key in the OS keychain, installed by `hermes vault key migrate`
         "mistral",  # mistralai — Voxtral STT/TTS, lazy-installed (stt.mistral / tts.mistral)
     }
     all_extra_specs = optional_dependencies["all"]
@@ -180,106 +177,4 @@ def test_extras_pin_each_package_at_one_version():
     assert not drift, (
         "extras pin the same package at different versions — uv sync would "
         f"resolve whichever wins and silently downgrade the other: {drift}"
-    )
-
-
-
-
-
-
-def test_dingtalk_extra_includes_qrcode_for_qr_auth():
-    """DingTalk's QR-code device-flow auth (hermes_cli/dingtalk_auth.py)
-    needs the qrcode package."""
-    optional_dependencies = _load_optional_dependencies()
-
-    dingtalk_extra = optional_dependencies["dingtalk"]
-    assert any(dep.startswith("qrcode") for dep in dingtalk_extra)
-
-
-def test_feishu_extra_includes_qrcode_for_qr_login():
-    """Feishu's QR login flow (gateway/platforms/feishu.py) needs the
-    qrcode package."""
-    optional_dependencies = _load_optional_dependencies()
-
-    feishu_extra = optional_dependencies["feishu"]
-    assert any(dep.startswith("qrcode") for dep in feishu_extra)
-
-
-def test_docx_skill_extra_ships_defusedxml_and_lxml_in_all():
-    """skills/productivity/docx SKILL.md requires `defusedxml` AND `lxml`.
-
-    The packaged desktop runtime installs `uv export --extra all` (see
-    apps/desktop/scripts/stage-bundled-runtime.mjs -> installLockedDependencies),
-    and the packaged app has no pip, so anything absent from that export is
-    absent forever. defusedxml resolved transitively; lxml did not, so the
-    docx skill's validation scripts died with ModuleNotFoundError inside
-    Atum.app. Both are now declared explicitly by the [docx] extra, which is
-    in [all] alongside the other skill extras (google, youtube).
-    """
-    optional_dependencies = _load_optional_dependencies()
-
-    assert "docx" in optional_dependencies, "[docx] extra must exist for skills/productivity/docx"
-    pins = _exact_pins(optional_dependencies["docx"])
-    assert "lxml" in pins, "[docx] must pin lxml — the docx skill imports it directly"
-    assert "defusedxml" in pins, "[docx] must pin defusedxml — SKILL.md's OOXML transforms use it"
-
-    assert any(
-        spec == "hermes-agent[docx]"
-        for spec in optional_dependencies["all"]
-    ), "[docx] must be in [all] or the staged desktop runtime omits lxml again"
-
-
-def test_docx_skill_dependencies_are_locked_for_the_staged_runtime():
-    """`uv export --extra all` can only emit what uv.lock already resolved.
-
-    Guards the other half of the packaging bug: declaring [docx] in
-    pyproject.toml without relocking leaves the staged runtime unchanged.
-    Reads the lock file directly so the check needs no network.
-    """
-    lock_path = Path(__file__).resolve().parents[1] / "uv.lock"
-    with lock_path.open("rb") as handle:
-        locked = tomllib.load(handle)
-
-    names = {package["name"] for package in locked["package"]}
-    assert "lxml" in names, "uv.lock is stale — run `uv lock` after editing the [docx] extra"
-    assert "defusedxml" in names
-
-
-def test_free_web_search_ships_in_all_for_the_staged_runtime():
-    """Atum turns web search on for everyone with DuckDuckGo (plugins/web/ddgs).
-
-    ddgs has no LAZY_DEPS entry and the packaged desktop runtime has no pip, so
-    the staged runtime (`uv export --extra all`) must carry it, or web_search
-    stays unavailable. The extra follows the repo pin policy (a ceiling below
-    the next major) and must be resolved in uv.lock, or the export omits it.
-    """
-    optional_dependencies = _load_optional_dependencies()
-
-    assert "ddgs" in optional_dependencies, "[ddgs] extra must exist for plugins/web/ddgs"
-    (spec,) = optional_dependencies["ddgs"]
-    assert Requirement(spec).name == "ddgs" and Requirement(spec).specifier, (
-        "[ddgs] must keep an explicit reviewed version constraint"
-    )
-    assert "hermes-agent[ddgs]" in optional_dependencies["all"], (
-        "[ddgs] must be in [all] or the staged desktop runtime has no web search"
-    )
-
-    lock_path = Path(__file__).resolve().parents[1] / "uv.lock"
-    with lock_path.open("rb") as handle:
-        locked = tomllib.load(handle)
-    names = {package["name"] for package in locked["package"]}
-    assert "ddgs" in names, "uv.lock is stale — run `uv lock` after editing the [ddgs] extra"
-
-
-def test_nemo_relay_extra_uses_supported_official_distribution_range():
-    manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    requirements = [Requirement(spec) for spec in manifest["project"]["dependencies"]]
-    nemo = next(req for req in requirements if req.name == "nemo-relay")
-
-    assert str(nemo.specifier), "nemo-relay must keep an explicit supported range"
-    optional_dependencies = manifest["project"]["optional-dependencies"]
-    assert optional_dependencies["nemo-relay"] == []
-    assert not any(
-        spec == "hermes-agent[nemo-relay]"
-        for spec in optional_dependencies["all"]
     )

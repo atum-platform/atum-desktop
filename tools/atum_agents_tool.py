@@ -156,7 +156,7 @@ def atum_agents(
 ATUM_AGENTS_SCHEMA = {
     "name": "atum_agents",
     "description": (
-        "List the owner's Atum agents, read your own profile, or update an authorized profile. "
+        "List Atum agents, read your profile, or update an authorized profile. "
         "Every agent may edit its own name, SOUL, and avatar. The current Main agent may also edit "
         "owned sibling agents; the host checks Main on every call. Read before update and pass both "
         "revisions. Use avatar only when the owner explicitly asks to publish or remove that photo. "

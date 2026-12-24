@@ -897,7 +897,19 @@ function probeStagedRuntime({ pythonRoot, sourceRoot, expectedArch }) {
     python,
     sourceRoot,
     expectedPythonRoot: pythonRoot,
-    inside: ['hermes_cli', 'hermes_cli.config', 'tui_gateway', 'tui_gateway.server', 'acp_adapter.managed'],
+    inside: [
+      'hermes_cli',
+      'hermes_cli.config',
+      'tui_gateway',
+      'tui_gateway.server',
+      'acp_adapter.managed',
+      'persistence',
+      'bots',
+      'terminal_backends',
+      'speech',
+      'approval',
+      'browser'
+    ],
     other: ['yaml', 'dotenv', 'acp', 'mcp', 'docx'],
     methods: requiredSetupMethods()
   })

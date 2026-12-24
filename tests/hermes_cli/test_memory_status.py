@@ -28,7 +28,7 @@ def _run_cmd_status(capfd, mem_config=None, memory_tools=None):
     with patch("hermes_cli.config.load_config", return_value=config):
         with patch("hermes_cli.memory_setup._get_available_providers", return_value=[]):
             with patch(
-                "hermes_cli.tools_config._get_platform_tools",
+                "tools.toolsets._get_platform_tools",
                 return_value=memory_tools,
             ):
                 cmd_status(args=None)

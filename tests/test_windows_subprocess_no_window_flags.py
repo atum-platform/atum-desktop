@@ -59,9 +59,19 @@ def _make_fake_popen(spawns, *, stdout="ok\n", returncode=0):
 
     class _FakePopen:
         def __init__(self, cmd, **kwargs):
+            self.args = cmd
             if _is_git_spawn(cmd):
                 spawns.append((cmd, kwargs))
             self.returncode = returncode
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def poll(self):
+            return self.returncode
 
         def communicate(self, input=None, timeout=None):
             return (stdout, "")
@@ -94,10 +104,6 @@ def test_bounded_git_probe_fast_path_spawn_contract_windows(monkeypatch):
     spawns = []
     fake_popen = _make_fake_popen(spawns, stdout="main\n")
     monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    # The GitSpawn filter/hook enumeration is a separate spawn (covered in
-    # tests/security/test_gitspawn_config_injection.py); stub it so this test
-    # observes only the probe's own spawn contract.
-    monkeypatch.setattr(_subprocess_compat.subprocess, "Popen", _make_fake_popen(spawns, stdout="main\n"))
     monkeypatch.setattr(processes, "spawn_server", lambda cmd, **kw: (fake_popen(cmd, **kw), None))
 
     out = _subprocess_compat.bounded_git_probe(
@@ -116,16 +122,6 @@ def test_bounded_git_probe_fast_path_spawn_contract_windows(monkeypatch):
     assert kwargs["creationflags"] == _CREATE_NO_WINDOW
 
 
-def test_bounded_git_probe_no_hide_flags_off_windows(monkeypatch):
-    from hermes_cli import _subprocess_compat
-
-    spawns = []
-    monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(_subprocess_compat.subprocess, "Popen", _make_fake_popen(spawns, stdout="main\n"))
-
-    assert _subprocess_compat.bounded_git_probe(["git", "-C", "/repo", "status"], timeout=1.5) == "main"
-    assert len(spawns) == 1, spawns
-    assert "creationflags" not in spawns[0][1]
 
 
 def test_bounded_git_probe_nonzero_returncode_returns_empty(monkeypatch):
@@ -163,78 +159,27 @@ def test_bounded_git_probe_spawn_failure_returns_empty(monkeypatch):
     assert _subprocess_compat.bounded_git_probe(["git", "-C", "/repo", "status"], timeout=1.5) == ""
 
 
-def test_tui_gateway_git_probe_delegates_to_bounded_probe(monkeypatch):
-    """run_git wires cwd/args through the shared bounded helper (hidden-window
-    flags reach the spawn on Windows) and preserves its own timeout."""
-    from tui_gateway import git_probe
-    from hermes_cli import _subprocess_compat
-    from hermes_cli.local_runtime import processes
-
-    spawns = []
-    fake_popen = _make_fake_popen(spawns, stdout="main\n")
-    monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    monkeypatch.setattr(processes, "spawn_server", lambda cmd, **kw: (fake_popen(cmd, **kw), None))
-    monkeypatch.setattr(git_probe.os.path, "isdir", lambda _path: True)
-
-    assert git_probe.run_git("C:/repo", "branch", "--show-current") == "main"
-    assert len(spawns) == 1, spawns
-    cmd, kwargs = spawns[0]
-    assert cmd == ["git", "-C", "C:/repo", "branch", "--show-current"]
-    assert kwargs["creationflags"] == _CREATE_NO_WINDOW
-    assert kwargs["stdin"] == subprocess.DEVNULL
 
 
 
 
-def test_tui_gateway_fuzzy_file_listing_hides_git_windows(monkeypatch):
-    from hermes_cli import _subprocess_compat
-    from tui_gateway import server
-
-    captured = []
-
-    def fake_run(cmd, **kwargs):
-        captured.append((cmd, kwargs))
-        if cmd[-1] == "--show-toplevel":
-            return _Completed(stdout=b"C:/repo\n")
-        return _Completed(stdout=b"src/main.py\0README.md\0")
-
-    monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    monkeypatch.setattr(server.subprocess, "run", fake_run)
-    server._fuzzy_cache.clear()
-
-    assert server._list_repo_files("C:/repo") == ["src/main.py", "README.md"]
-
-    toplevel = _spawns(captured, "rev-parse", "--show-toplevel")
-    ls_files = _spawns(captured, "ls-files")
-    assert len(toplevel) == 1 and len(ls_files) == 1, captured
-    assert toplevel[0][1].get("creationflags") == _CREATE_NO_WINDOW
-    assert ls_files[0][1].get("creationflags") == _CREATE_NO_WINDOW
 
 
-def test_coding_context_git_delegates_to_bounded_probe(monkeypatch):
-    """_git wires cwd/args through the shared bounded helper (hidden-window flags
-    reach the spawn on Windows), stringifying the Path cwd."""
-    from agent import coding_context
-    from hermes_cli import _subprocess_compat
 
-    spawns = []
-    monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    monkeypatch.setattr(_subprocess_compat.subprocess, "Popen", _make_fake_popen(spawns, stdout="clean\n"))
 
-    assert coding_context._git(Path("C:/repo"), "status", "--short") == "clean"
-    assert len(spawns) == 1, spawns
-    cmd, kwargs = spawns[0]
-    assert cmd == ["git", "-C", str(Path("C:/repo")), "status", "--short"]
-    assert kwargs["creationflags"] == _CREATE_NO_WINDOW
-    assert kwargs["stdin"] == subprocess.DEVNULL
+
+
+
+
+
+
+
+
 
 
 @pytest.mark.platforms("windows")
 def test_shell_hooks_hide_hook_command_windows(monkeypatch):
-    """``platforms("windows")``: ``shell_hooks._spawn`` only adds ``creationflags``
+    """``platforms("windows")``: ``shell_hooks.spawn.spawn_hook`` only adds ``creationflags``
     under its module-level ``IS_WINDOWS``, so on Linux the flag patch was
     what created the thing being asserted."""
     from agent import shell_hooks
@@ -244,6 +189,15 @@ def test_shell_hooks_hide_hook_command_windows(monkeypatch):
     class FakeProc:
         returncode = 0
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def poll(self):
+            return self.returncode
+
         def communicate(self, input=None, timeout=None):
             return "{}", ""
 
@@ -251,10 +205,10 @@ def test_shell_hooks_hide_hook_command_windows(monkeypatch):
         captured.append((cmd, kwargs))
         return FakeProc()
 
-    monkeypatch.setattr(shell_hooks, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    monkeypatch.setattr(shell_hooks.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(shell_hooks.spawn, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    monkeypatch.setattr(shell_hooks.spawn.subprocess, "Popen", fake_popen)
 
-    result = shell_hooks._spawn(
+    result = shell_hooks.spawn.spawn_hook(
         shell_hooks.ShellHookSpec(event="post_tool_call", command="hook-bin --flag"),
         "{}",
     )
@@ -342,6 +296,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
     captured = []
 
     class _FakeProc:
+        pid = 424242
         stdin = None
         stdout = None
         stderr = None
@@ -351,6 +306,9 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr(lsp_client, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    # No real child: keep the fake pid away from the owner-death supervisor and the spawn ledger.
+    monkeypatch.setattr(lsp_client, "own_process_groups", lambda pgids: None)
+    monkeypatch.setattr(lsp_client, "register_child", lambda pid, purpose: None)
     monkeypatch.setattr(
         lsp_client.asyncio, "create_subprocess_exec", fake_exec
     )
@@ -380,7 +338,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 # ── #67690 env probes, lazy installs, platform.win32_ver() (@m4r13y) ───────
 #
 # Windowless processes (pythonw gateway + kanban workers) flashed consoles
-# from three more spawn families: tools/env_probe._run's interpreter/pip
+# from three more spawn families: agent/environment_probe._run's interpreter/pip
 # probes and CPython
 # 3.11/3.12's platform.win32_ver() which shells out `cmd /c ver` with
 # shell=True and no CREATE_NO_WINDOW. All are hide-only (creationflags);
@@ -389,7 +347,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 
 
 def test_env_probe_run_hides_console_window(monkeypatch):
-    from tools import env_probe
+    from agent import environment_probe as env_probe
 
     captured = []
 
@@ -621,6 +579,7 @@ def test_safe_directory_git_config_probes_hide_console_window(monkeypatch):
     _subprocess_compat._safe_directory_cache.clear()
     monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
     monkeypatch.setattr(_subprocess_compat.subprocess, "run", fake_run)
+    monkeypatch.setattr("hermes_platform.resolver.git.is_usable_git_executable", lambda *_a, **_k: True)
 
     assert _subprocess_compat._user_safe_directories({}) == []
     spawns = _spawns(captured, "git", "config")

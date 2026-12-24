@@ -82,6 +82,7 @@ def _minimal_registered_agent(transport, *, reasoning_config, session_id):
     agent._resolved_api_call_timeout = lambda: 30.0
     agent._max_tokens_param = lambda value: {"max_tokens": value}
     agent._supports_reasoning_extra_body = lambda: False
+    agent._use_prompt_caching = False
     return agent
 
 

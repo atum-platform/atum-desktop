@@ -98,7 +98,7 @@ def test_topup_second_retry_same_request_billed_once(status, mode):
     with patch.object(agent, '_interruptible_api_call', side_effect=call), \
          patch('agent.turn_api_call._should_stream', return_value=False), \
          patch('agent.turn_api_error.time', SimpleNamespace(monotonic=clock.monotonic)), \
-         patch('agent.turn_recovery.time', SimpleNamespace(time=clock.monotonic, sleep=clock.sleep)):
+         patch('agent.turn_interrupt_exit.time', SimpleNamespace(time=clock.monotonic, sleep=clock.sleep)):
         result = agent.run_conversation('hello')
     assert result['completed'] and result['final_response'] == 'Done'
     assert result['api_calls'] == 1
@@ -130,7 +130,7 @@ def test_persistent_and_stop_on_shared_handler(mode):
             max_compression_attempts=2, api_call_count=1, api_request_id='test',
             api_start_time=0, effective_task_id='test', turn_id='test')
     with patch('agent.turn_api_error.time', SimpleNamespace(monotonic=clock.monotonic)), \
-         patch('agent.turn_recovery.time', SimpleNamespace(time=clock.monotonic, sleep=clock.sleep)):
+         patch('agent.turn_interrupt_exit.time', SimpleNamespace(time=clock.monotonic, sleep=clock.sleep)):
         for _ in range(100):
             verdict = attempt()
             if verdict.action == 'return':
@@ -152,7 +152,7 @@ def test_persistent_and_stop_on_shared_handler(mode):
         clock.sleep(seconds)
         agent._interrupt_requested = True
     with patch('agent.turn_api_error.time', SimpleNamespace(monotonic=clock.monotonic)), \
-         patch('agent.turn_recovery.time', SimpleNamespace(time=clock.monotonic, sleep=stop)):
+         patch('agent.turn_interrupt_exit.time', SimpleNamespace(time=clock.monotonic, sleep=stop)):
         verdict = attempt()
     assert verdict.result['interrupted']
 

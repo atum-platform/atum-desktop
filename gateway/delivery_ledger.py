@@ -1,6 +1,6 @@
-"""Durable delivery-obligation ledger for gateway final responses (rows in the shared ``state.db``;
-WAL, owner pid + process-start liveness, bounded retention) so a crash between finalize and
-platform ACK cannot lose a response silently. Checkpoints: record_obligation() 'pending' before
+"""Durable delivery-obligation ledger for gateway final responses (rows in the launch home's store,
+written through its coordination repository; owner pid + process-start liveness, bounded retention)
+so a crash between finalize and platform ACK cannot lose a response silently. Checkpoints: record_obligation() 'pending' before
 any send | mark_attempting() 'attempting' right before the await | mark_delivered() 'delivered'
 only on SendResult.success | mark_failed() 'failed' on a definitive rejection. Crash semantics
 (never silently resend an ambiguous send): pending = never started, redeliver plainly; attempting
@@ -13,18 +13,18 @@ best-effort: ledger failures must never block a send; callers wrap every call in
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
-import sqlite3
 import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
 
 from gateway.dead_targets import classify_dead_error
-from hermes_cli.sqlite_util import add_column_if_missing
 from hermes_constants import get_process_hermes_home
+from persistence.authority.coordination import ClaimedObligation, OwnerStamp, RetryDue
 
 logger = logging.getLogger(__name__)
 _DB_LOCK = threading.Lock()
@@ -37,8 +37,6 @@ _MATRIX_SEND_PROCESS_PREFIX = None
 # ``gateway.delivery_ledger`` and these only matter in the rare recovery path).
 MAX_ATTEMPTS = 3
 STALE_AFTER_SECONDS = 24 * 60 * 60
-_RETENTION_SECONDS = 7 * 24 * 60 * 60
-_MAX_ROWS = 500
 
 # Visible prefixes for redeliveries that might duplicate an already-received message (crash mid-send /
 # post-rejection retry) — honest at-least-once. Runtime recovery uses a distinct marker: no restart
@@ -59,7 +57,7 @@ FLOOD_MARKER = ("♻️ Recovered reply — the messaging platform's rate limit 
 # used to strand the reply in ``failed`` until the next restart), but only after a backoff that grows
 # with the attempts already spent, so a platform-side outage is not hammered by the redelivery timer.
 # A whole-chat death (blocked bot, deleted group, deactivated user) is never retried: the target is gone.
-_RUNTIME_RETRYABLE_ERRORS = frozenset({"send_path_degraded"})
+_RUNTIME_RETRYABLE_ERRORS = frozenset({"send_path_degraded", "relay routing metadata unavailable"})
 # One tier per in-process retry; the last budgeted attempt is left to the boot sweep (retry_not_before).
 _RETRY_BACKOFF_SECONDS = (30.0, 120.0)
 assert len(_RETRY_BACKOFF_SECONDS) == MAX_ATTEMPTS - 1
@@ -173,24 +171,42 @@ def retry_not_before(updated_at: Any, last_error: Any, attempts: Any) -> Optiona
     return _failed_stamp(updated_at) + _RETRY_BACKOFF_SECONDS[spent]
 
 
-def _db_path():
+def _scope():
     # Launch home, not get_hermes_home(): a multiplexed gateway records a served profile's replies
     # under that profile's home override, but the boot sweep reads from the launch context, so both
     # must open the one shared store (adapter_profile tells the bots apart). No get_hermes_home()
     # fallback for an unset HERMES_HOME: a default gateway run in the foreground has none.
-    return get_process_hermes_home() / "state.db"
+    from persistence_assembly import profile_scope
+    return profile_scope(home=get_process_hermes_home())
 
 
-def _connect() -> sqlite3.Connection:
-    from hermes_cli.sqlite_util import open_db
+def _store():
+    """A handle on the ledger's store through the launch home's registered writer; the caller closes it."""
+    from contextlib import contextmanager
+    from persistence_assembly import open_persistence, profile_scope
+    db_file = _db_path()
+    scope = profile_scope(home=db_file.parent)
+    if db_file.name == "state.db":
+        return open_persistence(scope)
+    from persistence.sqlite import SQLiteBackend
 
-    # Shared state.db: SessionDB owns the durable PRAGMA set; this opener keeps the plain-tuple rows
-    # and the 10 s busy timeout it always had.
-    return open_db(_db_path(), db_label="state.db (delivery_ledger)", busy_timeout_ms=10_000,
-                   row_factory=None, initialize=_initialize_schema)
+    @contextmanager
+    def _custom_store():
+        backend = SQLiteBackend({scope.hermes_home_key: db_file})
+        try:
+            yield backend.open(scope)
+        finally:
+            backend.close()
+
+    return _custom_store()
 
 
-def _initialize_schema(conn: sqlite3.Connection) -> None:
+def _db_path():
+    return _scope().profile_dir / "state.db"
+
+
+def _initialize_matrix_schema(conn) -> None:
+    from sqlite_support import add_column_if_missing
     conn.execute(
         """CREATE TABLE IF NOT EXISTS delivery_obligations (
             obligation_id TEXT PRIMARY KEY,
@@ -206,18 +222,30 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
             owner_pid INTEGER,
             owner_started_at INTEGER,
             last_error TEXT,
-            adapter_profile TEXT
+            adapter_profile TEXT,
+            routing_metadata TEXT
         )"""
     )
-    add_column_if_missing(conn, "delivery_obligations", "owner_boot_epoch", "owner_boot_epoch TEXT")
-    if "adapter_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
+    if "owner_boot_epoch" not in cols:
+        add_column_if_missing(conn, "delivery_obligations", "owner_boot_epoch", "owner_boot_epoch TEXT")
+    if "adapter_profile" not in cols:
         add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
-
-    if "matrix_send_plan" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
+    if "matrix_send_plan" not in cols:
         add_column_if_missing(conn, "delivery_obligations", "matrix_send_plan", "matrix_send_plan TEXT")
-
-    if "source_event_id" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
+    if "source_event_id" not in cols:
         add_column_if_missing(conn, "delivery_obligations", "source_event_id", "source_event_id TEXT")
+
+
+def _connect():
+    from hermes_cli.sqlite_util import open_db
+    return open_db(_db_path(), db_label="state.db (delivery_ledger)", busy_timeout_ms=10_000,
+                   row_factory=None, initialize=_initialize_matrix_schema)
+
+
+def _transaction():
+    from hermes_cli.sqlite_util import transaction
+    return transaction(_connect())
 
 
 def matrix_sender_id(configured: Optional[str] = None) -> str:
@@ -249,7 +277,6 @@ def matrix_send_plan(obligation_id: str, chat_id: str, chunks: list, *, sender_i
     The obligation ID is already durable; server deduplication is scoped to the
     same Matrix account/access-token session across restarts.
     """
-    import json
     sender_id = sender_id or _MATRIX_SEND_PROCESS_PREFIX or matrix_sender_id()
     with _DB_LOCK, _transaction() as conn:
         row = conn.execute('SELECT chat_id,matrix_send_plan,source_event_id FROM delivery_obligations WHERE obligation_id=?',
@@ -268,12 +295,6 @@ def matrix_send_plan(obligation_id: str, chat_id: str, chunks: list, *, sender_i
         return plan
 
 
-def _transaction():
-    from hermes_cli.sqlite_util import transaction
-
-    return transaction(_connect())
-
-
 def _start_time(pid: int) -> Optional[int]:
     try:
         from gateway.status import get_process_start_time  # lazy: tests monkeypatch gateway.status
@@ -287,11 +308,15 @@ def _owner_stamp() -> tuple[int, Optional[int]]:
     return pid, _start_time(pid)
 
 
-def _owner_alive(pid: Any, started_at: Any, boot_epoch: Optional[str] = None) -> bool:
+_EPOCH_UNSET = object()
+
+
+def _owner_alive(pid: Any, started_at: Any, boot_epoch: Any = _EPOCH_UNSET) -> bool:
     """True when the owner belongs to this instantiation and its process is live."""
-    from gateway.status import process_epoch_matches
-    if not process_epoch_matches({"boot_epoch": boot_epoch}):
-        return False
+    if boot_epoch is not _EPOCH_UNSET:
+        from gateway.status import process_epoch_matches
+        if not process_epoch_matches({"boot_epoch": boot_epoch}):
+            return False
     if not pid:
         return False
     try:
@@ -306,13 +331,7 @@ def _owner_alive(pid: Any, started_at: Any, boot_epoch: Optional[str] = None) ->
         try:
             from gateway.status import _pid_exists
         except Exception:
-            if os.name == "nt":
-                return False  # never fall back to a raw sig-0 probe on Windows
-            try:
-                os.kill(pid, 0)  # windows-footgun: ok — POSIX-only fallback branch
-                return True
-            except OSError as exc:  # incl. ProcessLookupError; EPERM means the pid exists
-                return isinstance(exc, PermissionError)
+            from hermes_cli._subprocess_compat import pid_exists_stdlib as _pid_exists
         try:
             return bool(_pid_exists(pid))
         except Exception:
@@ -332,25 +351,39 @@ def compute_obligation_id(session_key: str, message_ref: str, content: str) -> s
 
 def record_obligation(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                       thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
+                      routing_metadata: Optional[dict] = None,
                       source_event_id: Optional[str] = None) -> None:
-    """Record a final response as owed to the platform (state='pending')."""
+    """Record a final response as owed to the platform (state='pending'); the store prunes old rows
+    in the same write."""
     from gateway.fault_injection import hit
     hit("H12")
     from gateway.status import get_process_epoch
-    now, (pid, started) = time.time(), _owner_stamp()
+    pid, started = _owner_stamp()
     epoch = get_process_epoch()
-    with _DB_LOCK, _transaction() as conn:
-        conn.execute(
-            ("INSERT OR IGNORE" if platform == "matrix" else "INSERT OR REPLACE") + """ INTO delivery_obligations
-               (obligation_id, session_key, platform, chat_id, thread_id,
-                content, state, attempts, created_at, updated_at,
-                owner_pid, owner_started_at, owner_boot_epoch, adapter_profile, source_event_id)
-               VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?)""",
-            (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-             content, now, now, pid, started, epoch, str(adapter_profile).strip() if adapter_profile else "default", source_event_id))
-        # Same transaction, same connection: the cron ledgers prune this way too
-        # (cron/delivery_queue._prune_terminal_unlocked, cron/executions._prune_unlocked).
-        _prune_unlocked(conn, now)
+    with _DB_LOCK:
+        # Matrix final replies freeze their wire send plan on the obligation row; never
+        # overwrite an existing row (and its matrix_send_plan) on redelivery.
+        skip_replace = False
+        if platform == "matrix":
+            with _transaction() as conn:
+                if conn.execute("SELECT 1 FROM delivery_obligations WHERE obligation_id=?",
+                                (obligation_id,)).fetchone() is not None:
+                    skip_replace = True
+        if not skip_replace:
+            with _store() as store:
+                store.coordination.record_delivery_obligation(
+                    obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
+                    thread_id=thread_id, content=content, adapter_profile=adapter_profile,
+                    owner=OwnerStamp(pid=pid, started_at=started),
+                    routing_metadata=json.dumps(_routing_snapshot(routing_metadata)))
+                if epoch is not None or source_event_id is not None:
+                    def _stamp_extra(conn):
+                        _initialize_matrix_schema(conn)
+                        conn.execute(
+                            "UPDATE delivery_obligations SET owner_boot_epoch=?, source_event_id=? WHERE obligation_id=?",
+                            (epoch, source_event_id, obligation_id))
+                    bound = store._bound_store() if hasattr(store, "_bound_store") else store
+                    bound.holder()._execute_write(_stamp_extra)
     hit("H8")
 
 
@@ -361,23 +394,21 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
     since *since* (the turn start), and idempotent across boots that die before their sweep."""
-    now = time.time()
-    with _DB_LOCK, _transaction() as conn:
-        conn.execute(
-            """INSERT OR IGNORE INTO delivery_obligations
-               (obligation_id, session_key, platform, chat_id, thread_id,
-                content, state, attempts, created_at, updated_at,
-                owner_pid, owner_started_at, adapter_profile, source_event_id)
-               SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?, ?
-               WHERE NOT EXISTS (SELECT 1 FROM delivery_obligations
-                                 WHERE session_key = ? AND content = ? AND created_at >= ?)""",
-            (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-             content, now, now, str(adapter_profile).strip() if adapter_profile else "default", source_event_id,
-             session_key, content, since))
+    with _DB_LOCK:
+        with _store() as store:
+            store.coordination.record_crash_left_reply(
+                obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
+                thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+        if source_event_id is not None:
+            with _transaction() as conn:
+                conn.execute(
+                    "UPDATE delivery_obligations SET source_event_id=? WHERE obligation_id=? AND source_event_id IS NULL",
+                    (source_event_id, obligation_id))
 
 
 def mark_attempting(obligation_id: str) -> None:
-    _update_state(obligation_id, "attempting")
+    with _DB_LOCK, _store() as store:
+        store.coordination.mark_obligation_attempting(obligation_id=obligation_id)
 
 
 def get_delivery_state(obligation_id: str) -> Optional[str]:
@@ -388,11 +419,13 @@ def get_delivery_state(obligation_id: str) -> Optional[str]:
 
 
 def mark_delivered(obligation_id: str) -> None:
-    _update_state(obligation_id, "delivered")
+    with _DB_LOCK, _store() as store:
+        store.coordination.mark_obligation_delivered(obligation_id=obligation_id)
 
 
 def mark_failed(obligation_id: str, error: str = "") -> None:
-    _update_state(obligation_id, "failed", error=error)
+    with _DB_LOCK, _store() as store:
+        store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
 
 
 def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
@@ -401,45 +434,52 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
     Runtime recovery claims before clearing ``resume_pending`` so two reconnect paths cannot send the
     same row; if the flag cannot be cleared no send was attempted and the claim must not consume the
     redelivery budget. Fail-closed to the exact current process instance and ``attempting`` state."""
-    from gateway.status import get_process_epoch
+    from gateway.status import process_epoch_matches
     pid, started = _owner_stamp()
     if started is None:
         return False
-    with _DB_LOCK, _transaction() as conn:
-        cursor = conn.execute(
-            """UPDATE delivery_obligations
-               SET state='failed', attempts=CASE
-                       WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
-                   updated_at=?, last_error=?
-               WHERE obligation_id=? AND state='attempting'
-                 AND owner_pid IS ? AND owner_started_at IS ? AND owner_boot_epoch IS ?""",
-            (time.time(), error[:500] if error else None, obligation_id, pid, started, get_process_epoch()))
-    return bool(cursor.rowcount)
+    with _DB_LOCK:
+        with _transaction() as conn:
+            row = conn.execute(
+                "SELECT owner_boot_epoch FROM delivery_obligations WHERE obligation_id=? AND state='attempting'",
+                (obligation_id,),
+            ).fetchone()
+            if row is None or not process_epoch_matches({"boot_epoch": row[0]}):
+                return False
+        with _store() as store:
+            return store.coordination.release_runtime_obligation_claim(
+                obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
 
 
-def _update_state(obligation_id: str, state: str, error: str = "") -> None:
-    with _DB_LOCK, _transaction() as conn:
-        conn.execute(
-            """UPDATE delivery_obligations
-               SET state=?, updated_at=?, last_error=?
-               WHERE obligation_id=?""",
-            (state, time.time(), error[:500] if error else None, obligation_id))
+def _routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
+    """Persist only the routing discriminators, never arbitrary outbound metadata."""
+    return {key: value for key in ("scope_id", "user_id", "profile")
+            if isinstance(value := (metadata or {}).get(key), str) and value.strip()}
 
 
-def _claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts, profile, *,
-                 needs_marker: bool, runtime: bool = False, flood: bool = False,
-                 last_error: Optional[str] = None) -> dict[str, Any]:
-    """Claimed-row dict handed back for redelivery. A marked row names its own cause: ``flood`` (a reply
-    the rate limit refused, possibly after accepting part of it) gets FLOOD_MARKER at boot or at runtime, a
-    ``runtime`` reconnect replay gets RECONNECTED_MARKER, and a boot-recovered crash keeps the runner's
-    restart marker default. ``last_error`` is the row's pre-claim error, carried so a runtime claim that is
-    released unsent goes back to ``failed`` with the same error and keeps its retry eligibility."""
-    marker = FLOOD_MARKER if flood else (RECONNECTED_MARKER if runtime else None)
-    return {"obligation_id": oid, "session_key": session_key, "platform": platform, "chat_id": chat_id,
-            "thread_id": thread_id, "content": content, "needs_marker": needs_marker,
-            **({"marker": marker} if needs_marker and marker else {}), "profile": profile,
-            **({"runtime_recovery": True} if runtime else {}),
-            **({"last_error": last_error} if last_error else {}), "attempts": attempts + 1}
+def _decode_routing_snapshot(raw: Optional[str]) -> dict[str, str]:
+    try:
+        value = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return {}
+    return _routing_snapshot(value) if isinstance(value, dict) else {}
+
+
+def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
+    """Claimed-row dict handed back for redelivery. A marked row names its own cause: a flood row gets
+    FLOOD_MARKER, a runtime reconnect replay RECONNECTED_MARKER, and a boot-recovered crash keeps the
+    runner's restart marker default (no ``marker`` key). ``last_error`` is the row's pre-claim error,
+    carried so a runtime claim that is released unsent goes back to ``failed`` with the same error and
+    keeps its retry eligibility. An adopted flood row carries ``adopted`` and its ``not_before``."""
+    head = {"obligation_id": row.obligation_id, "session_key": row.session_key, "platform": row.platform,
+            "chat_id": row.chat_id, "thread_id": row.thread_id, "content": row.content}
+    if row.adopted:
+        return {**head, "profile": row.profile, "attempts": row.attempts, "adopted": True,
+                "not_before": row.not_before}
+    return {**head, "needs_marker": row.needs_marker, **({"marker": row.marker} if row.marker else {}),
+            "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
+            **({"last_error": row.last_error} if row.last_error else {}), "attempts": row.attempts,
+            "routing_metadata": _decode_routing_snapshot(row.routing_metadata)}
 
 
 def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Optional[set] = None,
@@ -464,76 +504,43 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
     ``'default'`` on claim or adoption (the caller only accepts such rows when it is not multiplexed),
     because the runtime sweep matches profiles exactly and could otherwise never claim it."""
     from gateway.status import get_process_epoch
+    from persistence.authority.coordination import RecordedOwner
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
     epoch = get_process_epoch()
-    claimed: list[dict[str, Any]] = []
-    with _DB_LOCK, _transaction() as conn:
-        rows = conn.execute(
-            """SELECT obligation_id, session_key, platform, chat_id, thread_id,
-                      content, state, attempts, created_at,
-                      owner_pid, owner_started_at, owner_boot_epoch, adapter_profile, last_error, updated_at
-               FROM delivery_obligations
-               WHERE state IN ('pending', 'attempting', 'failed')"""
-        ).fetchall()
-        for (oid, session_key, platform, chat_id, thread_id, content, state, attempts, created_at,
-             owner_pid, owner_started_at, owner_boot_epoch, adapter_profile, last_error, updated_at) in rows:
-            if attempts >= MAX_ATTEMPTS or (now - created_at) > STALE_AFTER_SECONDS:  # exhausted -> abandoned
-                conn.execute(
-                    """UPDATE delivery_obligations
-                       SET state='abandoned', updated_at=?
-                       WHERE obligation_id=? AND state=? AND attempts=?
-                         AND owner_pid IS ? AND owner_started_at IS ? AND owner_boot_epoch IS ?""",
-                    (now, oid, state, attempts, owner_pid, owner_started_at, owner_boot_epoch))
-                continue
-            if _owner_alive(owner_pid, owner_started_at, owner_boot_epoch):
-                continue  # a live gateway still owns this row
-            if ((deliverable_platforms is not None and platform not in deliverable_platforms)
-                    or (deliverable_targets is not None and (platform, adapter_profile) not in deliverable_targets)):
-                continue  # no adapter this boot — claiming would spend an attempt on a no-op
-            flood_row = state == "failed" and is_flood_error(last_error)
-            if flood_row and now < flood_not_before(updated_at, last_error):
-                # Still inside the platform's wait: adopt the dead owner's row without spending an attempt
-                # (state and error kept) so this process's flood timer can claim it once the wait passes.
-                cursor = conn.execute(
-                    """UPDATE delivery_obligations
-                       SET owner_pid=?, owner_started_at=?, owner_boot_epoch=?,
-                           adapter_profile=COALESCE(adapter_profile, 'default')
-                       WHERE obligation_id=? AND owner_pid IS ? AND owner_started_at IS ?
-                         AND owner_boot_epoch IS ? AND state=? AND attempts=?""",
-                    (pid, started, epoch, oid, owner_pid, owner_started_at, owner_boot_epoch, state, attempts))
-                if cursor.rowcount:
-                    claimed.append({
-                        "obligation_id": oid, "session_key": session_key, "platform": platform,
-                        "chat_id": chat_id, "thread_id": thread_id, "content": content,
-                        "profile": adapter_profile or "default", "attempts": attempts,
-                        "adopted": True, "not_before": flood_not_before(updated_at, last_error)})
-                continue
-            # Every claim starts a send, so the row leaves 'pending'/'failed' for 'attempting' in the same
-            # CAS: a boot killed inside the redelivery then leaves proof the platform may have it (next boot
-            # marks it), and the runtime sweep, which only takes 'failed', cannot re-claim it mid-send. A
-            # claimed flood row also drops its stale refusal, so an interrupted resend has no error.
-            cursor = conn.execute(
-                """UPDATE delivery_obligations
-                   SET owner_pid=?, owner_started_at=?, owner_boot_epoch=?, attempts=attempts+1, updated_at=?,
-                       adapter_profile=COALESCE(adapter_profile, 'default'), state='attempting',
-                       last_error=CASE WHEN ? THEN NULL ELSE last_error END
-                   WHERE obligation_id=? AND owner_pid IS ? AND owner_started_at IS ?
-                         AND owner_boot_epoch IS ? AND state=? AND attempts=?""",
-                (pid, started, epoch, now, 1 if flood_row else 0, oid, owner_pid,
-                 owner_started_at, owner_boot_epoch, state, attempts))
-            if cursor.rowcount:
-                # A never-claimed pending row was never sent: redeliver plainly. Anything else (crashed
-                # mid-await, other rejection, a flood refusal whose earlier chunks the platform may have
-                # accepted, or a pending row an older build already claimed and may have sent) carries
-                # the marker.
-                claimed.append(_claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts,
-                                            adapter_profile or "default",
-                                            needs_marker=state != "pending" or attempts > 0, flood=flood_row))
-    return claimed
+    with _DB_LOCK:
+        # Check owner_boot_epoch on non-terminal rows: an owner from a prior boot/container
+        # instantiation is dead even if the PID and start-time fingerprint match after restart.
+        mismatched_owners: set[RecordedOwner] = set()
+        with _transaction() as conn:
+            for o_pid, o_started, o_epoch in conn.execute(
+                "SELECT DISTINCT owner_pid, owner_started_at, owner_boot_epoch "
+                "FROM delivery_obligations WHERE state IN ('pending', 'attempting', 'failed')"
+            ).fetchall():
+                if not _owner_alive(o_pid, o_started, o_epoch):
+                    mismatched_owners.add(RecordedOwner(pid=o_pid, started_at=o_started))
+        with _store() as store:
+            # Owners are probed between the owner read and the sweep's write; an owner left out counts as live.
+            dead = frozenset(
+                owner for owner in store.coordination.list_obligation_owners()
+                if owner in mismatched_owners or not _owner_alive(owner.pid, owner.started_at)
+            )
+            claimed = store.coordination.sweep_recoverable_obligations(
+                now=now,
+                deliverable_platforms=None if deliverable_platforms is None else frozenset(deliverable_platforms),
+                deliverable_targets=None if deliverable_targets is None else frozenset(deliverable_targets),
+                owner=OwnerStamp(pid=pid, started_at=started), dead_owners=dead)
+        if claimed and epoch is not None:
+            with _transaction() as conn:
+                conn.executemany(
+                    "UPDATE delivery_obligations SET owner_boot_epoch=? WHERE obligation_id=?",
+                    [(epoch, row.obligation_id) for row in claimed],
+                )
+    return [_claimed_dict(row) for row in claimed]
 
 
 def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
-                             profile: Optional[str] = None) -> list[dict[str, Any]]:
+                             profile: Optional[str] = None,
+                             relay_reconnected: bool = False) -> list[dict[str, Any]]:
     """Claim this process's failed rows that are due for another send, for one adapter.
 
     ``profile`` scopes multiplexed gateways to the bot identity that owned the failed send (``None`` =
@@ -548,49 +555,62 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
     if started is None:  # PID alone cannot distinguish this process from a stale row left after PID
         return []        # reuse; runtime replay is optional, so fail closed (startup recovery remains).
-    expected_profile = "default" if not profile or profile == "default" else str(profile)
-    claimed: list[dict[str, Any]] = []
-    with _DB_LOCK, _transaction() as conn:
-        rows = conn.execute(
-            """SELECT obligation_id, session_key, platform, chat_id, thread_id,
-                      content, attempts, created_at, owner_pid,
-                      owner_started_at, owner_boot_epoch, last_error, adapter_profile, updated_at
-               FROM delivery_obligations
-               WHERE state='failed' AND platform=?""", (platform,)).fetchall()
-        for (oid, session_key, row_platform, chat_id, thread_id, content, attempts, created_at,
-             owner_pid, owner_started_at, owner_boot_epoch, last_error, adapter_profile, updated_at) in rows:
-            # Exact process-start matching prevents PID reuse from stealing work.
-            if (adapter_profile != expected_profile or owner_pid != pid or owner_started_at != started
-                    or not process_epoch_matches({"boot_epoch": owner_boot_epoch})):
-                continue
-            owner_guard = (now, oid, owner_pid, owner_started_at, owner_boot_epoch)
-            if attempts >= MAX_ATTEMPTS or (now - created_at) > STALE_AFTER_SECONDS:  # exhausted -> abandoned
-                conn.execute(
-                    """UPDATE delivery_obligations
-                       SET state='abandoned', updated_at=?
-                       WHERE obligation_id=? AND state='failed'
-                         AND owner_pid IS ? AND owner_started_at IS ? AND owner_boot_epoch IS ?""", owner_guard)
-                continue
-            due = retry_not_before(updated_at, last_error, attempts)
-            if due is None:
-                continue
-            if now < due:
-                continue  # the platform's wait or the backoff has not passed; the timer comes back for it
-            # The claim clears the stale error: this is a fresh attempt, and if it is interrupted the next
-            # boot must see 'attempting' with no proof of non-delivery, hence the marker.
-            cursor = conn.execute(
-                """UPDATE delivery_obligations
-                   SET state='attempting', attempts=attempts+1, updated_at=?, last_error=NULL
-                   WHERE obligation_id=? AND state='failed'
-                     AND owner_pid IS ? AND owner_started_at IS ? AND owner_boot_epoch IS ?""", owner_guard)
-            if cursor.rowcount:
-                # The failed send's ack may have been lost (reconnect) or its earlier chunks accepted
-                # (flood): every runtime redelivery carries a marker. The pre-claim error rides along so a
-                # claim released unsent keeps its flood retry eligibility.
-                claimed.append(_claimed_row(oid, session_key, row_platform, chat_id, thread_id, content,
-                                            attempts, adapter_profile, needs_marker=True, runtime=True,
-                                            flood=is_flood_error(last_error), last_error=last_error))
-    return claimed
+    owner = OwnerStamp(pid=pid, started_at=started)
+    epoch = get_process_epoch()
+    with _DB_LOCK:
+        valid_ids: set[str] = set()
+        with _transaction() as conn:
+            for oid, o_epoch in conn.execute(
+                "SELECT obligation_id, owner_boot_epoch FROM delivery_obligations "
+                "WHERE platform=? AND state='failed' AND owner_pid=?",
+                (platform, pid),
+            ).fetchall():
+                if process_epoch_matches({"boot_epoch": o_epoch}):
+                    valid_ids.add(oid)
+        with _store() as store:
+            # Deadlines are computed between the candidate read and the claim, which takes a row only while
+            # it is as the read saw it; a row with no deadline is left alone.
+            due = []
+            for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner):
+                if row.obligation_id not in valid_ids:
+                    continue
+                if relay_reconnected and row.last_error == "relay transport not connected":
+                    # The handshake is the recovery signal for a send refused before writing a frame.
+                    not_before = now
+                else:
+                    not_before = retry_not_before(row.updated_at, row.last_error, row.attempts)
+                if not_before is not None:
+                    due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
+                                        last_error=row.last_error, attempts=row.attempts, not_before=not_before))
+            claimed = store.coordination.sweep_failed_obligations_for_runtime(
+                platform, now=now, profile=profile, owner=owner, due=due)
+        if claimed and epoch is not None:
+            with _transaction() as conn:
+                conn.executemany(
+                    "UPDATE delivery_obligations SET owner_boot_epoch=? WHERE obligation_id=?",
+                    [(epoch, row.obligation_id) for row in claimed],
+                )
+    return [_claimed_dict(row) for row in claimed]
+
+
+def pending_resume_sessions() -> set[str]:
+    """Sessions whose turn already has a saved reply that is not delivered yet.
+
+    Auto-resume must leave these alone: resuming would generate a second answer while recovery
+    still owes the first. Covers in-flight claims and flood waits as well as failed rows.
+    Read-only and non-blocking, for the synchronous resume pass: it never creates the database
+    and never waits on a writer. A failure is uncertainty, so callers defer the resume.
+    It reads on its own connection and does not take ``_DB_LOCK``: that lock only serializes this
+    process's writes, and an unrelated reply being recorded on another thread must not cancel the
+    whole resume pass.
+    """
+    from persistence_assembly import open_persistence_reader, store_exists
+
+    scope = _scope()
+    if not store_exists(scope):
+        return set()
+    with open_persistence_reader(scope.profile_dir, patience_s=0.0) as reader:
+        return set(reader.coordination.list_pending_obligation_sessions())
 
 
 def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
@@ -598,19 +618,21 @@ def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
     earliest deadline (``not_before``). The runner arms one redelivery timer per entry, so a row adopted
     at boot, skipped because its wait had not passed, or rejected again is never stranded. Rows past the
     attempts cap or stale cutoff are left for the sweeps to abandon."""
-    from gateway.status import get_process_epoch
+    from gateway.status import process_epoch_matches
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
-    epoch = get_process_epoch()
     if started is None:
         return []
     with _DB_LOCK, _transaction() as conn:
-        rows = conn.execute(
-            """SELECT platform, adapter_profile, updated_at, last_error, attempts, created_at
-               FROM delivery_obligations
-               WHERE state='failed' AND owner_pid IS ? AND owner_started_at IS ?
-                 AND owner_boot_epoch IS ?""", (pid, started, epoch)).fetchall()
+        raw_rows = conn.execute(
+            "SELECT platform, adapter_profile, updated_at, last_error, attempts, created_at, owner_boot_epoch "
+            "FROM delivery_obligations "
+            "WHERE state='failed' AND owner_pid=? AND owner_started_at=?",
+            (pid, started),
+        ).fetchall()
     earliest: dict[tuple, float] = {}
-    for platform, adapter_profile, updated_at, last_error, attempts, created_at in rows:
+    for platform, adapter_profile, updated_at, last_error, attempts, created_at, owner_boot_epoch in raw_rows:
+        if not process_epoch_matches({"boot_epoch": owner_boot_epoch}):
+            continue
         # Reconnect-only rows (a claim released because the adapter was gone) are re-claimed by the
         # reconnect sweep; a timer would claim and release them every tick until the adapter is back.
         if is_reconnect_only(last_error):
@@ -623,24 +645,6 @@ def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
             earliest[key] = due
     return [{"platform": platform, "profile": profile, "not_before": due}
             for (platform, profile), due in sorted(earliest.items())]
-
-
-def _prune_unlocked(conn, now: float) -> None:
-    """Retention DELETEs on the caller's open connection — must run inside the caller's transaction."""
-    conn.execute(
-        """DELETE FROM delivery_obligations
-           WHERE state IN ('delivered', 'abandoned') AND updated_at < ?""", (now - _RETENTION_SECONDS,))
-    total = conn.execute("SELECT COUNT(*) FROM delivery_obligations").fetchone()[0]
-    if total > _MAX_ROWS:
-        conn.execute(
-            """DELETE FROM delivery_obligations WHERE obligation_id IN (
-                 SELECT obligation_id FROM delivery_obligations
-                 ORDER BY CASE state
-                            WHEN 'delivered' THEN 0
-                            WHEN 'abandoned' THEN 1
-                            ELSE 2
-                          END, updated_at ASC
-                 LIMIT ?)""", (total - _MAX_ROWS,))
 
 
 def ledger_enabled(config: Optional[dict[str, Any]] = None) -> bool:

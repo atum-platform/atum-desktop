@@ -212,9 +212,8 @@ class CopilotACPClientSafetyTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
 
             with patch(
-                "agent.copilot_acp_client.get_write_denied_error",
+                "agent.acp_client.get_write_denied_error",
                 return_value="Write denied: protected",
-                create=True,
             ):
                 response = self._dispatch(
                     {

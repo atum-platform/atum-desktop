@@ -270,6 +270,7 @@ def test_reply_pet_admission_is_fixed_for_every_profile_and_absent_from_children
     )
     db = SessionDB(tmp_path / "state.db")
     try:
+        db.create_session("pet-profile", source="tui")
         agent = server._make_agent("pet-profile", "pet-profile", session_db=db, **flags)
         parent_schema = json.dumps(agent.tools, sort_keys=True, separators=(",", ":"))
         import model_tools
@@ -297,7 +298,7 @@ def test_reply_pet_admission_is_fixed_for_every_profile_and_absent_from_children
                 "_reply_only": flags["reply_only"],
                 "_pet_surface": flags["pet_surface"],
             }
-        from tools.delegate_tool import _build_child_agent
+        from agent.subagents.spawn import _build_child_agent
 
         delegated = _build_child_agent(0, "Reply", None, None, None, 1, 1, agent)
         assert "pet" not in {tool["function"]["name"] for tool in delegated.tools}

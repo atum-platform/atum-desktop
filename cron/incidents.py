@@ -51,7 +51,9 @@ _lock = threading.RLock()
 
 
 def _db_path() -> Path:
-    """Preserve recovery, isolation and completion behavior across failures."""
+    """Shared cron DB path. The ``cron.executions`` override wins when installed so redirecting the
+    executions ledger also redirects the incident table (they must stay in the SAME database); then
+    this module's own override, then the canonical profile home."""
     for override in (_executions.EXECUTIONS_FILE, EXECUTIONS_FILE):
         if override is not None:
             return Path(override)
@@ -155,7 +157,11 @@ def upsert_incident(
     job_id: str, error: str, *, job_name: Optional[str] = None, failure_type: Optional[str] = None,
     output_file: Optional[str] = None,
 ) -> tuple[str, bool]:
-    """Preserve recovery, isolation and completion behavior across failures."""
+    """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
+    is_new)``. An existing row for the signature refreshes
+    ``last_seen_at``/``error``/``failure_type``/``output_file`` and keeps its state — a ``closed`` incident stays
+    closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
+    ``detected`` so the operator is alerted once more. A changed error text mints a new incident."""
     job_id = str(job_id or "")
     sig = _error_signature(job_id, error)
     stored_error = _redact_error(error)
@@ -172,12 +178,12 @@ def upsert_incident(
             reopen = row["state"] == "resolved"
             conn.execute(
                 """UPDATE cron_incidents
-                   SET last_seen_at=?, error=?, output_file=?,
+                   SET last_seen_at=?, error=?, failure_type=?, output_file=?,
                        state=CASE WHEN state='resolved' THEN 'detected' ELSE state END,
                        alerted_at=CASE WHEN state='resolved' THEN NULL ELSE alerted_at END,
                        closed_at=CASE WHEN state='resolved' THEN NULL ELSE closed_at END
                    WHERE id=?""",
-                (now, stored_error, output_file, incident_id),
+                (now, stored_error, failure_type, output_file, incident_id),
             )
             return incident_id, reopen
         conn.execute(
@@ -233,14 +239,37 @@ def ack_incident(incident_id: str) -> bool:
     return set_incident_state(incident_id, "closed")
 
 
+DELIVERY_FAILURE_TYPE = "delivery_failed"
+"""``failure_type`` of a lane-keyed incident for a run whose result the platform refused
+(``cron.delivery_outcome``). The run itself may have succeeded, so a successful run does not
+resolve it; only a later clean send does (``resolve_delivery_incidents``)."""
+
+
 def close_incidents_for_recovered_job(job_id: str) -> int:
-    """Preserve recovery, isolation and completion behavior across failures."""
+    """Mark every open incident for ``job_id`` ``resolved`` after a successful run; returns how many.
+    Without this the ledger only ever grows: a one-off failure (a config drift skip, a provider
+    outage) stayed ``detected``/``alerted`` forever after the job recovered, so ``hermes cron
+    incidents`` showed dozens of "open" incidents for jobs that had been green for weeks (32 of 32 on
+    one install). ``resolved`` is distinct from the operator's ``closed`` on purpose: a repeat of the
+    same error re-opens a resolved incident and alerts again (see ``upsert_incident``), whereas
+    ``closed`` keeps that signature silent."""
+    return _resolve_open(job_id, "failure_type != ?")
+
+
+def resolve_delivery_incidents(job_id: str) -> int:
+    """Resolve the job's open delivery incidents after a clean send. A successful run resolves
+    every other incident before its own send is known, so it must not touch these: otherwise a
+    lane that refuses every run would re-open (and re-notify) on every tick."""
+    return _resolve_open(job_id, "failure_type = ?")
+
+
+def _resolve_open(job_id: str, type_clause: str) -> int:
     now = _hermes_now().isoformat()
     with _transaction() as conn:
         cursor = conn.execute(
-            """UPDATE cron_incidents SET state='resolved', closed_at=?
-               WHERE job_id=? AND state IN ('detected', 'alerted')""",
-            (now, str(job_id or "")),
+            "UPDATE cron_incidents SET state='resolved', closed_at=?"
+            " WHERE job_id=? AND state IN ('detected', 'alerted') AND " + type_clause,
+            (now, str(job_id or ""), DELIVERY_FAILURE_TYPE),
         )
         return int(cursor.rowcount or 0)
 

@@ -345,8 +345,8 @@ async def test_second_check_is_unexecuted_failure(admission, monkeypatch, flip):
     runner._prepend_inbound_reply_context = lambda event, source, text: text
     monkeypatch.setattr('gateway.run_inbound.rehome_inbound_media', lambda _: None)
     async def references(runner, event, source, session_key, text):
-        return text
-    monkeypatch.setattr('gateway.session_context_refs.turn_references', references)
+        return text, ''
+    monkeypatch.setattr('gateway.session_context_refs.authored_reference_context', references)
     async def prepare(*args):
         assert await GatewayInboundMixin._prepare_inbound_message_text(
             runner, event=event, source=source, history=[], session_key='test') is not None

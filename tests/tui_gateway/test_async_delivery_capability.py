@@ -36,6 +36,7 @@ def _configure_real_prompt_turn(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_drain_queued_prompt", lambda *_args: False)
     monkeypatch.setattr(server, "_voice_tts_enabled", lambda: False)
     monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server, "_sessions_lock", threading.RLock())
 
 
 def _turn_session(tmp_path, *, async_delivery: bool, run):
@@ -121,49 +122,32 @@ def test_create_false_binds_context_and_suppresses_autonomous_delivery(monkeypat
     assert default["result"]["async_delivery"] is True
 
 
-def test_false_capability_survives_lazy_and_deferred_resume_records(monkeypatch):
+def test_false_capability_survives_lazy_and_deferred_resume_records(monkeypatch, tmp_path):
     """Both non-eager resume record constructors retain the explicit opt-out."""
+    from hermes_state import SessionDB
+
     target = "stored-session"
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session(target, source="tui")
+    db.append_message(target, role="user", content="hello")
+    monkeypatch.setattr(server, "_get_db", lambda: db)
+    try:
+        lazy = server._methods["session.resume"](
+            "lazy", {"session_id": target, "lazy": True, "async_delivery": False}
+        )
+        lazy_sid = lazy["result"]["session_id"]
+        assert lazy["result"]["async_delivery"] is False
+        assert server._sessions[lazy_sid]["async_delivery"] is False
 
-    class DB:
-        def get_session(self, requested):
-            return {"id": requested}
-
-        def get_session_by_title(self, _title):
-            return None
-
-        def resolve_resume_session_id(self, requested):
-            return requested
-
-        def reopen_session(self, _sid):
-            return None
-
-        def get_messages_as_conversation(self, _sid, **_kwargs):
-            return [{"role": "user", "content": "hello"}]
-
-        def get_resume_conversations(self, session_id):
-            history = self.get_messages_as_conversation(session_id)
-            return history, history
-
-        def get_ancestor_display_prefix(self, _sid):
-            return []
-
-    monkeypatch.setattr(server, "_get_db", lambda: DB())
-
-    lazy = server._methods["session.resume"](
-        "lazy", {"session_id": target, "lazy": True, "async_delivery": False}
-    )
-    lazy_sid = lazy["result"]["session_id"]
-    assert lazy["result"]["async_delivery"] is False
-    assert server._sessions[lazy_sid]["async_delivery"] is False
-
-    server._teardown_session(server._sessions.pop(lazy_sid))
-    deferred = server._methods["session.resume"](
-        "deferred", {"session_id": target, "async_delivery": False}
-    )
-    deferred_sid = deferred["result"]["session_id"]
-    assert deferred["result"]["async_delivery"] is False
-    assert server._sessions[deferred_sid]["async_delivery"] is False
+        server._teardown_session(server._sessions.pop(lazy_sid))
+        deferred = server._methods["session.resume"](
+            "deferred", {"session_id": target, "async_delivery": False}
+        )
+        deferred_sid = deferred["result"]["session_id"]
+        assert deferred["result"]["async_delivery"] is False
+        assert server._sessions[deferred_sid]["async_delivery"] is False
+    finally:
+        db.close()
 
 
 def test_resume_live_preserves_omitted_false_and_rejects_busy_capability_change(monkeypatch):
@@ -203,8 +187,10 @@ def test_real_turn_gates_goal_continuation_by_async_capability(
     monkeypatch, tmp_path, async_delivery
 ):
     """A real completed turn only schedules Ralph continuation when supported."""
+    import agent.memory_provider as memory_provider
+
     _configure_real_prompt_turn(monkeypatch, tmp_path)
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", lambda target, **_kw: _ImmediateThread(target=target))
     import hermes_cli.goals as goals
 
     prompts = []
@@ -214,8 +200,17 @@ def test_real_turn_gates_goal_continuation_by_async_capability(
         def __init__(self, **_kwargs):
             evaluations.append("created")
 
+        superseded = False
+
         def is_active(self):
             return True
+
+        def judges_after_turn(self):
+            return True
+
+        def unless_replaced(self):
+            import contextlib
+            return contextlib.nullcontext()
 
         def evaluate_after_turn(self, *_args, **_kwargs):
             evaluations.append("evaluated")
@@ -256,9 +251,11 @@ def test_real_turn_gates_post_turn_completion_drain_by_async_capability(
     only for a capable session; an opted-out session's events stay on the queue."""
     import contextlib
 
+    import agent.memory_provider as memory_provider
+
     _configure_real_prompt_turn(monkeypatch, tmp_path)
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
-    import tools.process_registry_awaiting as awaiting
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", lambda target, **_kw: _ImmediateThread(target=target))
+    import agent.completion_notices.awaiting as awaiting
 
     prompts = []
     drained = []
@@ -294,7 +291,7 @@ def test_stopped_false_poller_leaves_pending_completion_queued(monkeypatch):
     """Opting out after a poller exists cannot fall through to shutdown drain."""
     import queue
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     pending = queue.Queue()
     event = {"type": "completion", "session_id": "pending-process"}
@@ -319,50 +316,15 @@ def test_stopped_false_poller_leaves_pending_completion_queued(monkeypatch):
 
 def test_eager_and_branch_builds_bind_false_async_capability(monkeypatch, tmp_path):
     """Pre-registration constructors bind false before calling `_make_agent`."""
+    from hermes_state import SessionDB
+
     observed = []
-
-    class DB:
-        def get_session(self, requested):
-            return {"id": requested}
-
-        def get_session_by_title(self, _title):
-            return None
-
-        def resolve_resume_session_id(self, requested):
-            return requested
-
-        def reopen_session(self, _sid):
-            return None
-
-        def get_resume_conversations(self, _sid):
-            return [], []
-
-        def get_ancestor_display_prefix(self, _sid):
-            return []
-
-        def get_session_title(self, _sid):
-            return "parent"
-
-        def get_next_title_in_lineage(self, title):
-            return f"{title} branch"
-
-        def create_session(self, *_args, **_kwargs):
-            return None
-
-        def append_message(self, *_args, **_kwargs):
-            return None
-
-        def append_messages_batch(self, *_args, **_kwargs):
-            return None
-
-        def __getattr__(self, _name):
-            # Branch persistence bookkeeping (titles, lineage) is not under test here.
-            return lambda *_args, **_kwargs: None
-
-        def set_session_title(self, *_args, **_kwargs):
-            return None
-
-    db = DB()
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session("stored", source="tui")
+    db.create_session("durable-session", source="tui")
+    db.set_session_title("durable-session", "parent")
+    db.append_message("durable-session", role="user", content="branch me")
+    db.append_message("durable-session", role="assistant", content="branched reply")
     monkeypatch.setattr(server, "_get_db", lambda: db)
     monkeypatch.setattr(server, "_enable_gateway_prompts", lambda: None)
     monkeypatch.setattr(server, "_session_info", lambda *_args: {})
@@ -383,20 +345,22 @@ def test_eager_and_branch_builds_bind_false_async_capability(monkeypatch, tmp_pa
 
     monkeypatch.setattr(server, "_make_agent", make_agent)
     monkeypatch.setattr(server, "_init_session", init_session)
+    try:
+        eager = server._methods["session.resume"](
+            "eager", {"session_id": "stored", "eager_build": True, "async_delivery": False}
+        )
+        assert "result" in eager, eager
+        assert eager["result"]["async_delivery"] is False
 
-    eager = server._methods["session.resume"](
-        "eager", {"session_id": "stored", "eager_build": True, "async_delivery": False}
-    )
-    assert "result" in eager, eager
-    assert eager["result"]["async_delivery"] is False
-
-    parent = _turn_session(tmp_path, async_delivery=False, run=lambda *_a, **_k: {})
-    parent["history"] = [{"role": "user", "content": "branch me"}]
-    server._sessions["parent-ui"] = parent
-    branch = server._methods["session.branch"]("branch", {"session_id": "parent-ui"})
-    assert "result" in branch, branch
-    assert branch["result"]["async_delivery"] is False
-    assert observed == [False, False]
+        parent = _turn_session(tmp_path, async_delivery=False, run=lambda *_a, **_k: {})
+        parent["history"] = [{"role": "user", "content": "branch me"}]
+        server._sessions["parent-ui"] = parent
+        branch = server._methods["session.branch"]("branch", {"session_id": "parent-ui"})
+        assert "result" in branch, branch
+        assert branch["result"]["async_delivery"] is False
+        assert observed == [False, False]
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("async_delivery", [False, True])
@@ -407,7 +371,7 @@ def test_controller_session_runs_background_work_in_its_turn(async_delivery):
     the process once the turn is answered. A capable session keeps the detached behaviour."""
     from types import SimpleNamespace
 
-    from tools.delegate_tool_dispatch import _resolve_async_wake_sid
+    from agent.subagents.batch import _resolve_async_wake_sid
     from tools.terminal_tool_background import _apply_async_support
 
     created = server._methods["session.create"](

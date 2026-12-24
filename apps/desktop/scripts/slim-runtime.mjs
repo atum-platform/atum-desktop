@@ -9,7 +9,8 @@
 // Rules for this list (see the tests in slim-runtime.test.mjs):
 //   * only top-level *source* directories that no Python module or the Electron main process
 //     reads at run time, each one checked by grep and by importing hermes_cli + tui_gateway.server
-//     from the pruned tree;
+//     and the v1.0.8 runtime packages (persistence, bots, terminal_backends, speech, approval,
+//     browser, hermes_agent, hermes_secret_port, session_rules, utils) from the pruned tree;
 //   * anything the packaged app reads from `<runtime>/hermes-agent/...` is listed in
 //     NON_RUNTIME_KEEP and the test asserts it survives;
 //   * nothing under Python's own tree is removed except Google *preview* API descriptions.

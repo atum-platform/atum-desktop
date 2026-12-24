@@ -533,7 +533,7 @@ async def _run_claude_process(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+        start_new_session=True,  # detached-spawn: ok — awaited with timeout and process-tree kill
     )
     try:
         stdout, stderr = await asyncio.wait_for(

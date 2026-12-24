@@ -11,15 +11,18 @@ import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
+
+from hermes_cli.web_read_coalescing import coalesced_read
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _hub_action_name, _installed_hub_identifiers
 from hermes_cli.web_models import (
-    BundledSkillAdd, SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillToggle, SkillUninstallRequest,
-    SkillsUpdateRequest)
+    BundledSkillAdd, SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
+    SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, http_failure, log as _log, require, scoped_to_thread,
-    spawn_profile_action)
+    _profile_scope, config_write_scope, http_failure, log as _log,
+    require, scoped_to_thread, spawn_profile_action)
 
 hub_router = APIRouter()
 router = APIRouter()
@@ -29,7 +32,7 @@ load_config = late("load_config", "hermes_cli.config")
 # Labels per hub source id (matches `hermes skills search` provenance); keep in
 # sync with create_source_router()'s source list.
 _SKILL_HUB_SOURCE_LABELS = {
-    "official": "Official (Nous)",
+    "official": "Official catalog",
     "hermes-index": "Hermes Index",
     "skills-sh": "skills.sh",
     "well-known": "Well-Known",
@@ -50,14 +53,13 @@ def _hub_sources(profile: Optional[str]):
 
 
 def _resolve_hub_skill(ident: str, profile: Optional[str]):
-    """``(meta, bundle)`` for a hub identifier, resolved under ``profile``'s scope."""
+    """``(meta, bundle, source)`` for a hub identifier, resolved under ``profile``'s scope."""
     from hermes_cli.skills_hub import _resolve_source_meta_and_bundle
     from tools.skills_hub_search import create_source_router
 
     with _config_profile_scope(profile):
         sources = create_source_router()
-        meta, bundle, _src = _resolve_source_meta_and_bundle(ident, sources)
-    return meta, bundle
+        return _resolve_source_meta_and_bundle(ident, sources)
 
 
 # Sources subsumed by an available hermes-index (progressive per-source fan-out
@@ -106,7 +108,7 @@ def _store_entitlement_http(exc: Exception) -> HTTPException:
 
 def _canonical_hub_identifier(identifier: str, profile: Optional[str]) -> str:
     try:
-        meta, _bundle = _resolve_hub_skill(identifier, profile)
+        meta, _bundle, _src = _resolve_hub_skill(identifier, profile)
         return str(getattr(meta, "identifier", "") or identifier)
     except Exception:
         return identifier
@@ -115,26 +117,28 @@ def _canonical_hub_identifier(identifier: str, profile: Optional[str]) -> str:
 @hub_router.post("/api/skills/hub/install")
 async def install_skill_hub(body: SkillInstallRequest, profile: Optional[str] = None):
     identifier = require(body.identifier, "identifier is required")
+    target_profile = body.profile or profile
     from hermes_cli import atum_store_proof
     try:
         atum_store_proof.enforce_catalog_item(
-            "skill", _canonical_hub_identifier(identifier, body.profile or profile))
+            "skill", _canonical_hub_identifier(identifier, target_profile))
     except atum_store_proof.StoreEntitlementError as exc:
         raise _store_entitlement_http(exc)
     return spawn_profile_action(
-        body.profile or profile, ["skills", "install", identifier, "--yes"],
-        _hub_action_name("install", identifier), log_msg="Failed to spawn skills install",
+        target_profile, ["skills", "install", identifier, "--yes"],
+        _hub_action_name("install", identifier, target_profile), log_msg="Failed to spawn skills install",
         prefix="Failed to install skill")
 
 
 @hub_router.post("/api/skills/hub/uninstall")
 async def uninstall_skill_hub(body: SkillUninstallRequest, profile: Optional[str] = None):
     name = require(body.name, "name is required")
+    target_profile = body.profile or profile
     verb = "archive" if body.archive else "uninstall"
     argv = ["skills", "uninstall", name, *(["--archive"] if body.archive else []), "--yes"]
     return spawn_profile_action(
-        body.profile or profile, argv,
-        _hub_action_name(verb, name), log_msg=f"Failed to spawn skills {verb}",
+        target_profile, argv,
+        _hub_action_name(verb, name, target_profile), log_msg=f"Failed to spawn skills {verb}",
         prefix=f"Failed to {verb} skill")
 
 
@@ -152,12 +156,32 @@ async def update_skills_hub_safe(body: dict, profile: Optional[str] = None):
         argv, action = ["skills", "update", "--all", "--yes"], "skills-update-safe-all"
     elif set(body) == {"name"} and isinstance(body["name"], str) and body["name"].strip():
         name = body["name"].strip()
-        argv, action = ["skills", "update", name, "--yes"], _hub_action_name("update", name)
+        argv, action = ["skills", "update", name, "--yes"], _hub_action_name("update", name, profile)
     else:
         raise HTTPException(status_code=400, detail="select one installed name or all")
     return spawn_profile_action(profile, argv, action,
                                 log_msg="Failed to spawn safe skills update",
                                 prefix="Failed to update skills")
+
+
+def _check_hub_updates(profile: Optional[str]):
+    from tools.skills_hub_install import check_for_skill_updates
+
+    with _config_profile_scope(profile):
+        rows = check_for_skill_updates()
+        return {"updates": [
+            {k: row.get(k, "") for k in ("name", "identifier", "source")}
+            for row in rows if row.get("status") == "update_available"]}
+
+
+_check_hub_updates = coalesced_read(
+    _check_hub_updates, thread_runner=lambda func: run_in_threadpool(func))
+
+
+@hub_router.get("/api/skills/hub/updates")
+async def list_skill_hub_updates(profile: Optional[str] = None):
+    with http_failure("skills hub update check failed", 502, "Update check failed"):
+        return await _check_hub_updates(profile)
 
 
 @hub_router.get("/api/skills/hub/official")
@@ -271,7 +295,7 @@ async def preview_skill_hub(identifier: str = "", profile: Optional[str] = None)
     ident = require(identifier, "identifier is required")
 
     def _run():
-        meta, bundle = _resolve_hub_skill(ident, profile)
+        meta, bundle, _src = _resolve_hub_skill(ident, profile)
         if not bundle and not meta:
             return None
 
@@ -310,26 +334,24 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
     ident = require(identifier, "identifier is required")
 
     def _run():
-        import shutil as _shutil
-
-        from tools.skills_hub_install import quarantine_bundle
+        from tools.skills_hub_install import discard_quarantine, quarantine_bundle
         from tools.skills_guard import scan_skill, should_allow_install
 
+        from hermes_cli.skills_hub import _scan_source_for_install
+
+        # Config scope, not _profile_scope: quarantine + scan resolve through get_hermes_home(),
+        # and holding _SKILLS_PROFILE_LOCK across the fetch would stall every dashboard request.
         with _config_profile_scope(profile):
-            meta, bundle = _resolve_hub_skill(ident, profile)
+            meta, bundle, matched_source = _resolve_hub_skill(ident, profile)
             if not bundle:
                 return None
 
-            if bundle.source == "official":
-                scan_source = "official"
-            else:
-                scan_source = (
-                    getattr(bundle, "identifier", "") or getattr(meta, "identifier", "") or ident)
+            scan_source, scan_trust = _scan_source_for_install(bundle, meta, ident, matched_source)
 
             tier1 = None
             q_path = quarantine_bundle(bundle, unique=True)
             try:
-                result = scan_skill(q_path, source=scan_source)
+                result = scan_skill(q_path, source=scan_source, trust_level=scan_trust)
                 # Advisory SkillEvaluator Tier 1 second opinion: optional binary,
                 # never blocks, errors degrade to no data (same as the CLI installer).
                 try:
@@ -350,7 +372,7 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
                 except Exception:
                     _log.debug("Tier 1 advisory scan skipped", exc_info=True)
             finally:
-                _shutil.rmtree(q_path.parent, ignore_errors=True)
+                discard_quarantine(q_path)
 
         # `allowed` may be None ("ask") for agent-created/dangerous gates.
         allowed, reason = should_allow_install(result, force=False)
@@ -431,7 +453,9 @@ async def get_skills(profile: Optional[str] = None):
             bundled_names = _read_bundled_names()
             hub_names = _read_hub_installed_names()
             external_names = _external_skill_names() - bundled_names - hub_names
+            locked_dirs, dir_by_name = _locked_index()
         for s in skills:
+            s["locked"] = dir_by_name.get(s["name"], s["name"]) in locked_dirs
             s["enabled"] = s["name"] not in disabled
             s["usage"] = activity_count(usage.get(s["name"], {}))
             s["provenance"] = (
@@ -440,6 +464,43 @@ async def get_skills(profile: Optional[str] = None):
                 else "external" if s["name"] in external_names
                 else "agent")
         return skills
+
+    return await asyncio.to_thread(_run)
+
+
+def _locked_index() -> tuple[set, dict]:
+    """(locked directory names, load name -> directory name) for the ``locked`` row flag.
+    Locks are keyed by the skill's DIRECTORY (what the write guards resolve to) while rows
+    carry the load name. A corrupt sidecar reads as unlocked here (``locked_skill_names`` is
+    best-effort); the write guards decide enforcement."""
+    from tools.skill_usage import locked_skill_names
+    locked = set(locked_skill_names())
+    if not locked:
+        return set(), {}
+    from tools.skills_tool import _skill_catalog
+    return locked, {e["load_name"]: e["path"].parent.name
+                    for e in _skill_catalog(skip_disabled=True) if e.get("load_name")}
+
+
+@router.put("/api/skills/lock")
+async def lock_skill(body: SkillLock, profile: Optional[str] = None):
+    """Lock/unlock a skill against AGENT edits (same record as ``hermes curator lock``).
+    The user's own edits (this dashboard's editor, their editor) stay allowed."""
+    from tools import skill_usage
+    from tools.skill_manager_tool import _find_skill
+
+    def _run():
+        with config_write_scope(body.profile or profile):
+            existing = _find_skill(body.name)
+            if existing is None:
+                raise HTTPException(status_code=404, detail=f"Skill '{body.name}' not found.")
+            key = existing["path"].name
+            if not skill_usage.set_locked(key, body.locked):
+                verb = "lock" if body.locked else "unlock"
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Could not {verb} '{key}': skills/.usage.json is damaged or not writable.")
+        return {"ok": True, "name": body.name, "locked": body.locked}
 
     return await asyncio.to_thread(_run)
 

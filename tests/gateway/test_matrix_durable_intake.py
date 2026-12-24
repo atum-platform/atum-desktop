@@ -472,6 +472,7 @@ async def test_durable_busy_burst_keeps_each_event_receipt(tmp_path, kind):
     a = adapter(tmp_path)
     a._is_queue_text_debounce_candidate = lambda e: True
     events = [SimpleNamespace(message_id=eid, _matrix_durable_intake=True, internal=False,
+              get_command=lambda: None,
               message_type=MessageType.TEXT if kind == 'text' else MessageType.PHOTO)
               for eid in ('$first', '$second')]
     executed = []

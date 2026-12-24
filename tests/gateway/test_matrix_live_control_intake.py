@@ -15,9 +15,9 @@ async def test_adapter_consumed_control_keeps_other_rooms_and_stop_readable(tmp_
     from gateway.platforms.event import MessageEvent
     from gateway.run import GatewayRunner
     from gateway.session_authority import SessionAuthority, initialize_session_authority
-    from tools.approval import _gateway_queues
-    from tools.approval_gateway_wait import _ApprovalEntry
-    from tools import clarify_gateway
+    from approval.gate import _gateway_queues
+    from approval.gateway_wait import _ApprovalEntry
+    from approval import clarify_gateway
     from tests.gateway.test_matrix_durable_intake import adapter
 
     monkeypatch.setenv('MATRIX_ALLOWED_USERS', '@alice:example.org')
@@ -82,4 +82,4 @@ async def test_adapter_consumed_control_keeps_other_rooms_and_stop_readable(tmp_
         if control == 'clarify':
             clarify_gateway.wait_for_response('fixture-clarify', 0.01)
         a._intake.close()
-        authority.db.close()
+        authority.persistence.close()

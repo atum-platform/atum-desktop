@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.auxiliary_client import call_llm
-from agent.history_commentary import _commentary_items, visible_commentary
+from agent.history_commentary import commentary_items, visible_commentary
 
 # Mirrors the DeviceHub complete-frame buffering bound (16 MiB).
 MAX_INPUT = 16 * 1024 ** 2
@@ -85,7 +85,7 @@ def _project_message(value: object) -> dict[str, Any]:
     # Final-only rounds keep their canonical answer, and provider replay items stay local.
     if tool_calls:
         commentary = [
-            visible for text in _commentary_items({
+            visible for text in commentary_items({
                 "codex_message_items": _member(value, "codex_message_items", None)
             }) if (visible := visible_commentary(text))
         ]

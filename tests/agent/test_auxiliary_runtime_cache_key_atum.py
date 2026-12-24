@@ -152,22 +152,6 @@ def test_aiagent_wrapper_resets_runtime_context_after_turn():
     assert aux._normalize_main_runtime(None) == {}
 
 
-def test_legacy_patched_globals_are_visible_only_without_an_active_runtime():
-    """Direct legacy patches work, but never override context-local session state."""
-    with patch.object(aux, "_RUNTIME_MAIN_PROVIDER", "custom:legacy"), patch.object(
-        aux, "_RUNTIME_MAIN_MODEL", "legacy-model"
-    ), patch.object(
-        aux, "_RUNTIME_MAIN_BASE_URL", "https://legacy.test/v1"
-    ):
-        assert aux._normalize_main_runtime(None)["model"] == "legacy-model"
-
-        aux.set_runtime_main(**_runtime("active-session-model"))
-        runtime = aux._normalize_main_runtime(None)
-
-    assert runtime["model"] == "active-session-model"
-    assert runtime["base_url"] == "http://llama-swap.test/v1"
-
-
 def test_concurrent_vision_probes_use_each_sessions_endpoint_and_model():
     """Vision auto-routing must not mix custom endpoints across sessions."""
     barrier = Barrier(2)

@@ -106,7 +106,7 @@ def device_schema(name: str, schema: dict[str, Any]) -> dict[str, Any]:
 
 def _tool_call_id() -> str:
     try:
-        from tools.approval_context import _approval_tool_call_id
+        from approval.context import _approval_tool_call_id
 
         return str(_approval_tool_call_id.get("") or "")[:128]
     except Exception:
@@ -138,19 +138,25 @@ def _request(tool: str, device: Optional[str], args: dict[str, Any], needs: Opti
 
 
 def _floor(command: str) -> Optional[dict[str, Any]]:
-    """Hermes's own unconditional floor for a command bound for a Mac (tools/approval.py)."""
+    """Hermes's own unconditional floor for a command bound for a Mac (approval/floors.py)."""
     try:
-        from tools import approval
+        from approval.detection.patterns import _check_sudo_stdin_guard, detect_hardline_command
+        from approval.floors import (
+            _hardline_block_result,
+            _match_user_deny_rule,
+            _sudo_stdin_block_result,
+            _user_deny_block_result,
+        )
 
-        is_hardline, description = approval.detect_hardline_command(command)
+        is_hardline, description = detect_hardline_command(command)
         if is_hardline:
-            return approval._hardline_block_result(description)
-        is_guess, guess = approval._check_sudo_stdin_guard(command)
+            return _hardline_block_result(description)
+        is_guess, guess = _check_sudo_stdin_guard(command)
         if is_guess:
-            return approval._sudo_stdin_block_result(guess)
-        pattern = approval._match_user_deny_rule(command)
+            return _sudo_stdin_block_result(guess)
+        pattern = _match_user_deny_rule(command)
         if pattern is not None:
-            return approval._user_deny_block_result(pattern)
+            return _user_deny_block_result(pattern)
     except Exception:
         logger.warning("atum-device: the command floor could not be checked; refusing", exc_info=False)
         return {"approved": False, "message": "This command could not be checked, so it was not sent to your Mac."}

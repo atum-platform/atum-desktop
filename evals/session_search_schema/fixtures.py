@@ -1,4 +1,21 @@
-"""Preserve recovery, isolation and completion behavior across failures."""
+"""Seed the synthetic session DBs for the session_search schema A/B eval.
+
+Creates state.db (main profile) and work/state.db ('work' profile) under a
+target dir. Sessions are designed so each task in tasks.py has a
+programmatic oracle:
+
+  t1_discover : postgres migration session -> fact 'pglogical'
+  t2_scroll   : long incident session; FTS match ~msg 10, resolution
+                ('raised statement_timeout to 45s') at ~msg 24, trailing
+                chatter after — so neither the ±5 discovery window nor the
+                bookends reveal it; a forward scroll (or full read) is
+                required.
+  t3_broaden  : 'grafana' and 'beehive' never co-occur in one message;
+                the fact 'dashboard on port 3000' sits next to 'beehive'.
+  t4_link     : aquarium build session (model must emit @session:... link).
+  t5_profile  : work-profile session with fact 'Vault with 90-day rotation'.
+  t6_browse   : recent titles oracle.
+"""
 from __future__ import annotations
 
 import time
@@ -6,22 +23,27 @@ from pathlib import Path
 
 
 def seed(dbdir: Path) -> None:
-    from hermes_state import SessionDB
+    import sqlite3
+
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope, store_location
 
     dbdir.mkdir(parents=True, exist_ok=True)
     now = int(time.time())
 
     def mk(db, sid, title, age_s, msgs, source="cli"):
-        db.create_session(sid, source=source)
-        db._conn.execute(
-            "UPDATE sessions SET started_at = ?, title = ? WHERE id = ?",
-            (now - age_s, title, sid),
-        )
+        db.sessions.create(NewSession(session_id=sid, source=source))
+        # No store verb backdates a session; the fixture writes its start time and title directly.
+        with sqlite3.connect(store_location(db.scope)) as conn:
+            conn.execute(
+                "UPDATE sessions SET started_at = ?, title = ? WHERE id = ?",
+                (now - age_s, title, sid),
+            )
         for role, content in msgs:
-            db.append_message(sid, role=role, content=content)
-        db._conn.commit()
+            db.messages.append(sid, NewMessage(role=role, content=content))
 
-    db = SessionDB(dbdir / "state.db")
+    db = open_persistence(profile_scope(home=dbdir), eager=True)
 
     # --- t1: postgres migration (discovery) ---------------------------------
     mk(db, "20260810_091500_aa11bb", "Postgres 16 Migration", 14 * 86400, [
@@ -33,7 +55,7 @@ def seed(dbdir: Path) -> None:
         ("assistant", "pglogical publisher configured on the pg13 primary; subscriber on the new pg16 box syncing."),
     ])
 
-    # Preserve state, recovery and failure handling across interrupted operations.
+    # --- t2: incident needing a forward scroll ------------------------------
     mk(db, "20260818_140200_cc22dd", "Checkout 504 Incident", 8 * 86400, [
         ("user", "The checkout API is timing out in prod, users are seeing 504s."),
         ("assistant", "Pulling error rates now. 504s started 14:02 UTC, about 8% of requests."),
@@ -99,7 +121,8 @@ def seed(dbdir: Path) -> None:
     db.close()
 
     # --- work profile DB (t5) -------------------------------------------------
-    wdb = SessionDB(dbdir / "state_work.db")
+    (dbdir / "work").mkdir()
+    wdb = open_persistence(profile_scope(home=dbdir / "work"), eager=True)
     mk(wdb, "20260815_110000_beef01", "Secrets Management Decision", 11 * 86400, [
         ("user", "We need to pick a secrets management approach for the platform team."),
         ("assistant", "Candidates: AWS Secrets Manager, Vault, SOPS in git."),

@@ -3,21 +3,22 @@ import json
 
 import pytest
 
+from tests.computer_use_fakes import NoopBackend, reset_backend
 from tools.computer_use import tool as cu
 
 
 @pytest.fixture
 def backend(monkeypatch):
-    cu.reset_backend_for_tests()
-    instance = cu._NoopBackend()
+    reset_backend()
+    instance = NoopBackend()
     monkeypatch.setattr(cu, "_new_backend", lambda mode: instance)
     yield instance
-    cu.reset_backend_for_tests()
+    reset_backend()
 
 
 @pytest.mark.parametrize("bypass", ["off", "yolo", "manual"])
 def test_authorizer_runs_once_per_scope_under_call_lock(backend, monkeypatch, tmp_path, bypass):
-    from tools import approval
+    import approval.gate as approval
 
     (tmp_path / "config.yaml").write_text(f"approvals:\n  mode: {'off' if bypass == 'off' else 'manual'}\n")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

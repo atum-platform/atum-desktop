@@ -83,7 +83,9 @@ def test_loaded_rows_are_stamped_durable(tmp_path: Path) -> None:
     assert loaded
     assert all(m.get(_DB_PERSISTED_MARKER_KEY) is True for m in loaded)
 
-    model_history, display_history = db.get_resume_conversations("S1")
+    resume = db._store.messages.read_resume_conversations("S1")
+    model_history = [m.as_openai_message() for m in resume.model]
+    display_history = [m.as_openai_message() for m in resume.display]
     assert model_history and display_history
     assert all(m.get(_DB_PERSISTED_MARKER_KEY) is True for m in model_history)
     assert all(m.get(_DB_PERSISTED_MARKER_KEY) is True for m in display_history)

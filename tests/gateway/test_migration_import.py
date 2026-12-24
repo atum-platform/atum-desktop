@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 from plugins.platforms.matrix.intake import MatrixIntakeStore
 from gateway.migration_import import import_history, reverse_handover
 
@@ -30,11 +30,12 @@ def export():
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
-    db = SessionDB(tmp_path / 'state.db')
+    pstore = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = pstore._bound_store().holder()
     intake = MatrixIntakeStore(tmp_path / 'intake.db')
     yield db, intake
     intake.close()
-    db.close()
+    pstore.close()
 
 
 def authorize(agent, generation, runtime):
@@ -46,15 +47,32 @@ def run(stores, export):
     return import_history(*stores, export, authorize=authorize)
 
 
+def _export_messages(db, sid):
+    from hermes_cli.session_export import to_legacy_export_dict
+    from persistence.sqlite.housekeeping._portability import SessionPortability
+    exp = SessionPortability._export_session(db, sid, include_compacted=True, include_inactive=True)
+    return [] if exp is None else to_legacy_export_dict(exp)['messages']
+
+
+def _get_session(db, sid):
+    from persistence.sqlite.conversation._store.sessions import get_session
+    return get_session(db, sid)
+
+
+def _read_rows(db, sql, params=()):
+    with db._read_ctx() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
 def test_native_history_once_and_provenance(stores, export):
     assert run(stores, export)['imported'] == 2
     assert run(stores, export)['imported'] == 0
     db, journal = stores
-    rows = db.export_session('fixture-history')['messages']
+    rows = _export_messages(db, 'fixture-history')
     assert [m['content'] for m in rows] == [m['content'] for m in export['messages']]
     assert all(m['display_metadata']['imported'] for m in rows)
     assert rows[-1]['display_metadata']['tool_summaries'] == ['memory saved']
-    assert db._read_rows('SELECT * FROM session_admissions') == []
+    assert _read_rows(db, 'SELECT * FROM session_admissions') == []
     assert journal.state('$old-user') == 'done'
     journal.compact(now=2000000000)
     assert journal.state('$old-user') == 'done'
@@ -83,7 +101,7 @@ def test_restart_between_databases_is_repairable(stores, export, monkeypatch):
     monkeypatch.setattr(journal, 'seed_migration', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
     with pytest.raises(OSError):
         run(stores, export)
-    assert len(stores[0].export_session('fixture-history')['messages']) == 2
+    assert len(_export_messages(stores[0], 'fixture-history')) == 2
     assert asyncio.run(journal.get_next_batch()) is None
     monkeypatch.setattr(journal, 'seed_migration', seed)
     assert run(stores, export)['imported'] == 0
@@ -101,7 +119,7 @@ def test_invalid_export_no_writes(stores, export, mutation):
     if mutation == 'early_frontier': export['cutover']['frontier']['!room:example.org'] = '$old-user'
     if mutation == 'missing_room': export['messages'][0]['room_id'] = '!other:example.org'
     with pytest.raises(ValueError): run(stores, export)
-    assert stores[0].get_session('fixture-history') is None
+    assert _get_session(stores[0], 'fixture-history') is None
     assert asyncio.run(stores[1].get_next_batch()) is None
 
 
@@ -110,14 +128,14 @@ def test_stale_fence_and_active_intake_refused(stores, export):
         import_history(*stores, export, authorize=lambda *a: False)
     stores[1].accept({'next_batch':'existing', 'rooms':{}})
     with pytest.raises(ValueError): run(stores, export)
-    assert stores[0].get_session('fixture-history') is None
+    assert _get_session(stores[0], 'fixture-history') is None
 
 
 def test_source_conflict_is_atomic(stores, export):
     run(stores, export)
     export['messages'][0]['content'] = 'different'
     with pytest.raises(ValueError): run(stores, export)
-    assert len(stores[0].export_session('fixture-history')['messages']) == 2
+    assert len(_export_messages(stores[0], 'fixture-history')) == 2
 
 
 def test_reverse_keeps_window_and_fences_old_side(stores, export):
@@ -141,8 +159,9 @@ def test_reverse_keeps_window_and_fences_old_side(stores, export):
 async def test_native_matrix_handler_runs_only_new_events(stores, export, tmp_path):
     from types import SimpleNamespace
     from tests.gateway.test_matrix_durable_intake import adapter
-    from hermes_state_runtime import (begin_runtime_epoch, admit_session_input,
+    from persistence.sqlite.authority._admission_store import (admit_session_input,
                                      claim_session_input, settle_session_input)
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     db, journal = stores
     run(stores, export)
     epoch = begin_runtime_epoch(db, instance_id='fixture-runtime')
@@ -153,9 +172,9 @@ async def test_native_matrix_handler_runs_only_new_events(stores, export, tmp_pa
     answered = []
 
     async def native_turn(room, sender, eid, timestamp, content, relates):
-        row = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
-                                  session_id='fixture-history', request_id=eid,
-                                  payload={'text':content['body']})
+        row, _ = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
+                                     session_id='fixture-history', request_id=eid,
+                                     payload={'text':content['body']})
         journal.mark(eid, 'native', row['admission_id'], room_id=room)
         turn = claim_session_input(db, epoch=epoch, session_id='fixture-history')
         if turn:
@@ -169,18 +188,19 @@ async def test_native_matrix_handler_runs_only_new_events(stores, export, tmp_pa
             sender='@alice:example.org', event_id=eid, timestamp=1700000002,
             content={'msgtype':'m.text', 'body':'new question'}))
     assert answered == ['$live']
-    assert len(db._read_rows('SELECT * FROM session_admissions')) == 1
+    assert len(_read_rows(db, 'SELECT * FROM session_admissions')) == 1
 
 
 def test_reverse_retains_native_frozen_delivery_and_terminal_receipts(stores, export, monkeypatch):
     from gateway import delivery_ledger as ledger
-    from hermes_state_runtime import (begin_runtime_epoch, admit_session_input,
+    from persistence.sqlite.authority._admission_store import (admit_session_input,
                                      claim_session_input, settle_session_input)
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     db, journal = stores
     monkeypatch.setattr(ledger, '_db_path', lambda: db.db_path)
     run(stores, export)
     epoch = begin_runtime_epoch(db, instance_id='outgoing')
-    admitted = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
+    admitted, _ = admit_session_input(db, epoch=epoch, principal_id='fixture-owner',
         session_id='fixture-history', request_id='$during', payload={'text':'window'})
     turn = claim_session_input(db, epoch=epoch, session_id='fixture-history')
     settle_session_input(db, epoch=epoch, admission_id=turn['admission_id'],
@@ -202,5 +222,5 @@ def test_reverse_retains_native_frozen_delivery_and_terminal_receipts(stores, ex
     next_epoch = begin_runtime_epoch(db, instance_id='returning-controller')
     assert next_epoch > epoch
     assert admit_session_input(db, epoch=next_epoch, principal_id='fixture-owner',
-        session_id='fixture-history', request_id='$during', payload={'text':'window'})['status'] == 'terminal'
+        session_id='fixture-history', request_id='$during', payload={'text':'window'})[0]['status'] == 'terminal'
     assert claim_session_input(db, epoch=next_epoch, session_id='fixture-history') is None

@@ -6,18 +6,21 @@ import pytest
 
 from agent.request_checkpoint import RequestCheckpoint, CheckpointUnavailable, checkpoint_key
 from gateway.turn_recovery import bind_turn, current_admission, NativeContinuationPending, recover_unknown
-from hermes_state import SessionDB
-from hermes_state_runtime import (admit_session_input, begin_runtime_epoch, claim_session_input,
+from persistence.sqlite.authority._admission_store import (admit_session_input, claim_session_input,
     get_session_admission, recover_session_inputs)
+from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+from persistence_assembly import open_persistence, profile_scope
 
 
 @pytest.mark.parametrize('refusal', ['none', 'revoked', 'consuming', 'changed', 'stopped'])
 def test_recovery_proof_cannot_override_native_fences(tmp_path, monkeypatch, refusal):
-    db = SessionDB(tmp_path / 'state.db')
+    from persistence.conversation.sessions import NewSession
+    pstore = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = pstore._bound_store().holder()
     try:
-        db.create_session('conversation', source='matrix')
+        pstore.sessions.create(NewSession(session_id='conversation', source='matrix'))
         epoch = begin_runtime_epoch(db, instance_id='first')
-        admitted = admit_session_input(db, epoch=epoch, principal_id='owner', session_id='conversation',
+        admitted, _ = admit_session_input(db, epoch=epoch, principal_id='owner', session_id='conversation',
             request_id='event', payload={'text': 'read', 'native_text_v1': {'source': {'platform': 'matrix'}}})
         claim_session_input(db, epoch=epoch, session_id='conversation')
         checkpoint = RequestCheckpoint(db, 'native.admission:' + admitted['admission_id'], {'owner': 'one'})
@@ -44,7 +47,7 @@ def test_recovery_proof_cannot_override_native_fences(tmp_path, monkeypatch, ref
         assert get_session_admission(db, admission_id=admitted['admission_id'])['status'] == (
             'queued' if refusal == 'none' else 'unknown')
     finally:
-        db.close()
+        pstore.close()
 
 
 def test_checkpoint_failure_bypasses_error_to_final_conversion(monkeypatch):
@@ -64,7 +67,8 @@ def test_checkpoint_failure_bypasses_error_to_final_conversion(monkeypatch):
 
 
 def test_recovered_admission_cannot_run_on_a_changed_provider(tmp_path, monkeypatch):
-    db = SessionDB(tmp_path / 'state.db')
+    pstore = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = pstore._bound_store().holder()
     row = {'admission_id': 'original'}
     checkpoint = RequestCheckpoint(db, 'native.admission:original', {'owner': 'one'})
     checkpoint.pending({'request_id': 'saved'})
@@ -76,4 +80,4 @@ def test_recovered_admission_cannot_run_on_a_changed_provider(tmp_path, monkeypa
                 pytest.fail('changed provider executed the admitted turn')
     finally:
         current_admission.reset(token)
-        db.close()
+        pstore.close()

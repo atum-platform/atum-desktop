@@ -250,7 +250,7 @@ assert registry.get_entry('device_send_file') is not None
 
 
 def test_device_request_uses_native_approval_correlation(monkeypatch):
-    from tools.approval_context import set_current_observability_context, reset_current_observability_context
+    from approval.context import set_current_observability_context, reset_current_observability_context
     from tools import desktop_ui
 
     observed = []

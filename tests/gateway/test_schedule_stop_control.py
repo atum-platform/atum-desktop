@@ -18,19 +18,19 @@ async def control(tmp_path, monkeypatch):
     from gateway.session_authorities import SessionAuthorities
     from gateway.session_authority import SessionAuthority
     from gateway.source_control import register_source_stop
-    from hermes_state import SessionDB
-    from hermes_state_runtime import begin_runtime_epoch
+    from persistence_assembly import open_persistence, profile_scope
 
     home = tmp_path.resolve()
     home.chmod(0o700)
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setattr(jobs, 'get_job', lambda jid: {'id': jid, 'prompt': 'p', 'model': 'm'})
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'model': {}, 'platform_toolsets': {'cli': []}})
-    db = SessionDB(home / 'state.db')
+    store = open_persistence(profile_scope(home=home), eager=True)
+    db = store._bound_store().holder()
     runner = SimpleNamespace(_draining=False, session_store=SessionStore(home / 'sessions', GatewayConfig()),
                              adapters={}, session_authorities=SessionAuthorities(home))
-    authority = SessionAuthority(runner, profile_id=str(home), instance_id='test', db=db,
-                                 epoch=begin_runtime_epoch(db, instance_id='test'))
+    authority = SessionAuthority(runner, profile_id=str(home), instance_id='test', persistence=store,
+                                 epoch=store.runtime.begin_epoch(instance_id='test'))
     runner.session_authorities.add(home, authority)
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
     server = GatewayControlServer(home)
@@ -49,7 +49,7 @@ async def control(tmp_path, monkeypatch):
         yield SimpleNamespace(authority=authority, db=db, submit=submit, stop=stop, home=home)
     finally:
         await server.stop()
-        db.close()
+        store.close()
 
 
 @pytest.mark.asyncio
@@ -57,7 +57,7 @@ async def test_running_schedule_stop_uses_native_cancel_and_retains_receipt(cont
     from cron import scheduler
     from gateway import session_cron
     from gateway.session_contract import SessionRef
-    from hermes_state_runtime import claim_session_input, settle_session_input
+    from persistence.sqlite.authority._admission_store import claim_session_input, settle_session_input
     c = control
     receipt = await c.submit()
     row = claim_session_input(c.db, epoch=c.authority.epoch, session_id=receipt['session_id'])
@@ -66,9 +66,13 @@ async def test_running_schedule_stop_uses_native_cancel_and_retains_receipt(cont
     loop = asyncio.get_running_loop()
 
     def run_job(job, *, extra_prompt, execution_id, cancel_event):
+        import time
         loop.call_soon_threadsafe(entered.set)
         assert (job['id'], execution_id) == ('job', 'fire')
-        assert cancel_event.wait(5)
+        deadline = time.monotonic() + 5.0
+        while not cancel_event.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert cancel_event.is_set()
         return False, '', '', 'interrupted'
     monkeypatch.setattr(scheduler, 'run_job', run_job)
 
@@ -91,7 +95,7 @@ async def test_running_schedule_stop_uses_native_cancel_and_retains_receipt(cont
 
 @pytest.mark.asyncio
 async def test_finished_schedule_is_explicit(control):
-    from hermes_state_runtime import claim_session_input, settle_session_input
+    from persistence.sqlite.authority._admission_store import claim_session_input, settle_session_input
     c = control
     receipt = await c.submit()
     row = claim_session_input(c.db, epoch=c.authority.epoch, session_id=receipt['session_id'])
@@ -105,7 +109,7 @@ async def test_finished_schedule_is_explicit(control):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('job,execution', [('missing', 'fire'), ('job', 'missing'), ('other', 'fire')])
 async def test_unknown_or_other_job_never_acknowledges_or_cancels(control, job, execution):
-    from hermes_state_runtime import claim_session_input
+    from persistence.sqlite.authority._admission_store import claim_session_input
     c = control
     receipt = await c.submit()
     row = claim_session_input(c.db, epoch=c.authority.epoch, session_id=receipt['session_id'])
@@ -122,7 +126,7 @@ async def test_running_schedule_reaches_native_hard_stop(control, monkeypatch):
     from cron import scheduler
     from gateway import session_cron
     from gateway.session_contract import SessionRef
-    from hermes_state_runtime import claim_session_input, settle_session_input
+    from persistence.sqlite.authority._admission_store import claim_session_input, settle_session_input
     c = control
     receipt = await c.submit()
     row = claim_session_input(c.db, epoch=c.authority.epoch, session_id=receipt['session_id'])
@@ -173,7 +177,7 @@ async def test_running_schedule_reaches_native_hard_stop(control, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_queued_stop_and_other_execution_isolation(control):
-    from hermes_state_runtime import get_session_admission
+    from persistence.sqlite.authority._admission_store import get_session_admission
     c = control
     first, other = await c.submit(), await c.submit(execution='next')
     result = await c.stop(member='opaque')
@@ -199,7 +203,7 @@ async def test_finished_execution_ledger_without_admission(control):
 @pytest.mark.asyncio
 async def test_stop_isolates_two_claimed_jobs_with_same_execution_token(control):
     from gateway.session_cron import _cancellations
-    from hermes_state_runtime import claim_session_input, settle_session_input
+    from persistence.sqlite.authority._admission_store import claim_session_input, settle_session_input
     c = control
     first, other = await c.submit(), await c.submit(job='other')
     a = claim_session_input(c.db, epoch=c.authority.epoch, session_id=first['session_id'])
@@ -223,7 +227,8 @@ async def test_stop_isolates_two_claimed_jobs_with_same_execution_token(control)
 
 @pytest.mark.asyncio
 async def test_recovery_unknown_is_never_finished(control):
-    from hermes_state_runtime import claim_session_input, begin_runtime_epoch, recover_session_inputs
+    from persistence.sqlite.authority._admission_store import claim_session_input, recover_session_inputs
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
     c = control
     receipt = await c.submit()
     claim_session_input(c.db, epoch=c.authority.epoch, session_id=receipt['session_id'])

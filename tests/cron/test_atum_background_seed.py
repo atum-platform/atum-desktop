@@ -67,7 +67,7 @@ def test_seeded_background_job_loads_stable_readonly_tools_and_session_sources(t
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *_, **__: None)
     # No MCP process or model network request may run. Resolution still sees an
     # enabled MCP entry and must remove it via the native no_mcp job sentinel.
-    monkeypatch.setattr("tools.mcp_tool_discovery.discover_mcp_tools", list)
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", list)
     monkeypatch.setattr(sources, "_host_transport_enabled", False)
     sources.enable_source_transport()
     invalidate_check_fn_cache()

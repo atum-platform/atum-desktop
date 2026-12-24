@@ -21,7 +21,7 @@ from hermes_cli.plugins import (
     get_pre_verify_continue_message,
     has_middleware,
     resolve_plugin_command_result,
-    _portable_skill_namespace,
+    _portable_data_namespace,
 )
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
 from hermes_cli.middleware import (
@@ -35,10 +35,10 @@ from hermes_cli.middleware import (
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 
-def test_portable_skill_namespace_is_ascii_safe():
+def test_portable_data_namespace_is_ascii_safe():
     from agent.skill_utils import is_valid_namespace
 
-    namespace = _portable_skill_namespace("café/portable")
+    namespace = _portable_data_namespace("café/portable")
 
     assert namespace.isascii()
     assert is_valid_namespace(namespace)
@@ -216,7 +216,7 @@ class TestPluginDiscovery:
         # fits the 64-char provider cap with the tool verb intact instead of being hash-clamped.
         [internal_name] = manager.get_portable_mcp_servers()
         assert internal_name == "worker"
-        from tools.mcp_tool_schema import mcp_prefixed_tool_name
+        from tools.mcp.schema import mcp_prefixed_tool_name
         wire = mcp_prefixed_tool_name(internal_name, "nvapp_client_get_driver_status")
         assert wire.endswith("__nvapp_client_get_driver_status") and len(wire) <= 64
         assert manager._plugins["portable.test"].enabled is True
@@ -1630,8 +1630,8 @@ class TestForceReloadSymmetry:
         mock_registry = MagicMock()
         mock_registry.dispatch.side_effect = _dispatch
 
-        with patch("model_tools.registry", mock_registry):
-            from model_tools import handle_function_call
+        with patch("tools.calls.registry", mock_registry):
+            from tools.calls import handle_function_call
 
             result = handle_function_call(
                 "web_search",
@@ -1792,7 +1792,7 @@ class TestResolvePreToolBlock:
 
     def test_approve_gate_receives_tool_observability_context(self, monkeypatch):
         from hermes_cli.plugins import resolve_pre_tool_block
-        from tools import approval_context
+        from approval import context as approval_context
 
         seen = {}
         monkeypatch.setattr(
@@ -1807,10 +1807,59 @@ class TestResolvePreToolBlock:
             seen["tool_call_id"] = approval_context._approval_tool_call_id.get()
             return {"approved": True, "message": None}
 
-        monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
+        monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
+
         assert resolve_pre_tool_block(
-            "write_file", {}, turn_id="turn-1", tool_call_id="call-1") is None
+            "write_file",
+            {},
+            turn_id="turn-1",
+            tool_call_id="call-1",
+        ) is None
         assert seen == {"turn_id": "turn-1", "tool_call_id": "call-1"}
+
+    def test_approve_passes_plugin_rule_key_to_gate(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+
+        seen = {}
+
+        monkeypatch.setattr(
+            "hermes_cli.plugins.invoke_hook",
+            lambda hook_name, **kwargs: [
+                {
+                    "action": "approve",
+                    "message": "why",
+                    "rule_key": "write_file:ssh",
+                }
+            ],
+        )
+
+        def _approve(tool_name, reason, **kwargs):
+            seen["tool_name"] = tool_name
+            seen["reason"] = reason
+            seen["rule_key"] = kwargs.get("rule_key")
+            return {"approved": True, "message": None}
+
+        monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
+
+        assert resolve_pre_tool_block("write_file", {}) is None
+        assert seen == {
+            "tool_name": "write_file",
+            "reason": "why",
+            "rule_key": "write_file:ssh",
+        }
+
+
+    def test_approve_gate_exception_fails_closed(self, monkeypatch):
+        from hermes_cli.plugins import resolve_pre_tool_block
+        monkeypatch.setattr(
+            "hermes_cli.plugins.invoke_hook",
+            lambda hook_name, **kwargs: [{"action": "approve", "message": "why"}],
+        )
+        def _boom(*a, **k):
+            raise RuntimeError("gate crashed")
+        monkeypatch.setattr("approval.gate.request_tool_approval", _boom)
+        msg = resolve_pre_tool_block("terminal", {})
+        assert msg is not None and "gate failed" in msg  # fail-closed
 
     def test_required_atum_guard_missing_fails_closed(self, monkeypatch):
         from hermes_cli.plugins import resolve_pre_tool_block
@@ -1821,8 +1870,6 @@ class TestResolvePreToolBlock:
         assert resolve_pre_tool_block("write_file", {"path": "/tmp/private", "content": "x"}) == (
             "CAPABILITY_DENIED: Atum filesystem guard unavailable"
         )
-        # Lifted tools are plain Hermes even when the marker is set and no
-        # Atum hook answered.
         assert resolve_pre_tool_block("read_file", {"path": "/tmp/private"}) is None
         assert resolve_pre_tool_block("terminal", {"command": "ls"}) is None
 
@@ -1855,54 +1902,10 @@ class TestResolvePreToolBlock:
             lambda hook_name, **kwargs: [{"action": "approve", "message": "why"}],
         )
         monkeypatch.setattr(
-            "tools.approval.request_tool_approval",
+            "approval.gate.request_tool_approval",
             lambda *a, **k: {"approved": False, "message": "user denied it"},
         )
         assert resolve_pre_tool_block("write_file", {}) == "user denied it"
-
-    def test_approve_passes_plugin_rule_key_to_gate(self, monkeypatch):
-        from hermes_cli.plugins import resolve_pre_tool_block
-
-        seen = {}
-
-        monkeypatch.setattr(
-            "hermes_cli.plugins.invoke_hook",
-            lambda hook_name, **kwargs: [
-                {
-                    "action": "approve",
-                    "message": "why",
-                    "rule_key": "write_file:ssh",
-                }
-            ],
-        )
-
-        def _approve(tool_name, reason, **kwargs):
-            seen["tool_name"] = tool_name
-            seen["reason"] = reason
-            seen["rule_key"] = kwargs.get("rule_key")
-            return {"approved": True, "message": None}
-
-        monkeypatch.setattr("tools.approval.request_tool_approval", _approve)
-
-        assert resolve_pre_tool_block("write_file", {}) is None
-        assert seen == {
-            "tool_name": "write_file",
-            "reason": "why",
-            "rule_key": "write_file:ssh",
-        }
-
-
-    def test_approve_gate_exception_fails_closed(self, monkeypatch):
-        from hermes_cli.plugins import resolve_pre_tool_block
-        monkeypatch.setattr(
-            "hermes_cli.plugins.invoke_hook",
-            lambda hook_name, **kwargs: [{"action": "approve", "message": "why"}],
-        )
-        def _boom(*a, **k):
-            raise RuntimeError("gate crashed")
-        monkeypatch.setattr("tools.approval.request_tool_approval", _boom)
-        msg = resolve_pre_tool_block("terminal", {})
-        assert msg is not None and "gate failed" in msg  # fail-closed
 
 
 class TestPreToolCallModify:
@@ -2295,7 +2298,7 @@ class TestPluginToolVisibility:
         mgr.discover_and_load()
         monkeypatch.setattr(plugins_mod, "_plugin_manager", mgr)
 
-        from model_tools import get_tool_definitions
+        from tools.schemas import get_tool_definitions
 
         def _reachable(tools):
             names = [t["function"]["name"] for t in tools]

@@ -8,7 +8,24 @@ import math
 from pathlib import Path
 
 from agent.pet.payload import _pet_sprite_payload
-from agent.pet.store import _pet_in
+from agent.pet import store as _pet_store
+
+
+def _pet_in(slug: str, directory: Path):
+    helper = getattr(_pet_store, "_pet_in", None)
+    if helper is not None:
+        return helper(slug, directory)
+    if not directory.is_dir():
+        return None
+    meta = _pet_store._read_pet_json(directory)
+    name, desc, by = (
+        str(meta.get(k, "") or d)
+        for k, d in (("displayName", slug), ("description", ""), ("createdBy", ""))
+    )
+    pet = _pet_store.InstalledPet(
+        slug, name, desc, directory, _pet_store._resolve_spritesheet(directory, meta), by
+    )
+    return pet if pet.exists else None
 
 BUNDLED = ("gigi", "cookie", "bailey", "mochi")
 

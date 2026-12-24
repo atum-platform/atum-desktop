@@ -35,23 +35,20 @@ def test_no_log_under_threshold(db, monkeypatch, caplog):
 
 
 def test_path_attribution(db):
-    # Without the cjk tokenizer loaded, routing matches the pre-cjk shape.
-    assert db._describe_search_path("graphiti OR neo4j") == "fts5"
-    assert db._describe_search_path("우선순위 캘린더") == "trigram"
-    assert db._describe_search_path("일본 MCP") == "like_scan"
+    from persistence.sqlite.conversation._store.search import _describe_search_path
+
+    holder = db._store._bound_store().holder()
+    assert _describe_search_path(holder, "graphiti OR neo4j") == "fts5"
+    assert _describe_search_path(holder, "우선순위 캘린더") == "trigram"
+    assert _describe_search_path(holder, "일본 MCP") == "like_scan"
 
 
-def test_path_attribution_cjk_available(db):
-    # With the bigram index available, CJK queries (including 2-char terms)
-    # route to fts_cjk; lone 1-char CJK runs keep the LIKE route.
-    db._fts_cjk_available = True
-    try:
-        assert db._describe_search_path("일본 MCP") == "fts_cjk"
-        assert db._describe_search_path("우선순위 캘린더") == "fts_cjk"
-        assert db._describe_search_path("가 alone") == "like_scan"
-        assert db._describe_search_path("graphiti OR neo4j") == "fts5"
-    finally:
-        db._fts_cjk_available = False
+def test_path_attribution_single_cjk_char_routes_like(db):
+    from persistence.sqlite.conversation._store.search import _describe_search_path
+
+    holder = db._store._bound_store().holder()
+    assert _describe_search_path(holder, "가 alone") == "like_scan"
+    assert _describe_search_path(holder, "graphiti OR neo4j") == "fts5"
 
 
 def test_results_unchanged_by_wrapper(db, monkeypatch):

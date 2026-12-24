@@ -48,6 +48,15 @@ def _fence(agent, generation, runtime, authorize):
         raise PermissionError('current stopped-runtime fence required')
 
 
+def _sqlite_holder(db):
+    store = getattr(db, '_store', db)
+    if hasattr(store, '_bound_store'):
+        return store._bound_store().holder()
+    if hasattr(store, 'holder'):
+        return store.holder()
+    return store
+
+
 def _validate(db, export):
     if export.get('version') != VERSION:
         raise ValueError('unsupported migration version')
@@ -85,8 +94,9 @@ def _validate(db, export):
     last_by_room = {room: source for _, _, source, room in identities}
     if frontier != last_by_room:
         raise ValueError('frontier must name the last imported event in every room')
-    items, errors = db._validate_import_payload([{'id': sid, 'source': 'migration',
-                                                  'messages': normalized}])
+    from persistence.sqlite.housekeeping._portability import _validate_import_payload
+    items, errors = _validate_import_payload([{'id': sid, 'source': 'migration',
+                                               'messages': normalized}])
     if errors:
         raise ValueError(errors[0]['error'])
     return items[0], identities
@@ -101,6 +111,11 @@ def import_history(db, intake, export, *, authorize):
     # Preflight before writing history; repeats are allowed after live intake starts.
     intake.check_migration(key, cutover)
     sid = export['session_id']
+
+    from persistence.sqlite.conversation._store.messages import _insert_message_rows
+    from persistence.sqlite.housekeeping._portability import _import_session_row
+
+    holder = _sqlite_holder(db)
 
     def write(conn):
         new = []
@@ -119,16 +134,16 @@ def import_history(db, intake, export, *, authorize):
         if exists and (not owner or json.loads(owner[0]) != export['agent_id']):
             raise ValueError('session belongs to another source')
         if not exists:
-            db._import_session_row(conn, item['session'], new, sid)
+            _import_session_row(holder, conn, item['session'], new, sid)
             conn.execute('INSERT INTO state_meta(key,value) VALUES (?,?)',
                          (binding, json.dumps(export['agent_id'])))
         elif new:
-            count, tools = db._insert_message_rows(conn, sid, new)
+            count, tools = _insert_message_rows(holder, conn, sid, new)
             conn.execute('UPDATE sessions SET message_count=message_count+?, '
                          'tool_call_count=tool_call_count+? WHERE id=?', (count, tools, sid))
         return len(new)
 
-    imported = db._execute_write(write)
+    imported = holder._execute_write(write)
     intake.seed_migration(key, cutover, [(source, room) for _, _, source, room in identities])
     return {'session_id': sid, 'imported': imported}
 
@@ -145,10 +160,19 @@ def reverse_handover(db, intake, *, agent_id, generation, session_id, authorize)
     through this call, exactly as for the existing native backup path.
     """
     _fence(agent_id, generation, 'hermes', authorize)
-    history = db.export_session(session_id, include_inactive=True, include_compacted=True)
+    holder = _sqlite_holder(db)
+    if hasattr(db, 'export_session'):
+        history = db.export_session(session_id, include_inactive=True, include_compacted=True)
+    else:
+        from hermes_cli.session_export import to_legacy_export_dict
+        from persistence.sqlite.housekeeping._portability import SessionPortability
+        export_obj = SessionPortability._export_session(
+            holder, session_id, include_compacted=True, include_inactive=True,
+        )
+        history = None if export_obj is None else to_legacy_export_dict(export_obj)
     if history is None:
         raise ValueError('missing session')
-    with db._read_ctx() as conn:
+    with holder._read_ctx() as conn:
         admissions = [dict(r) for r in conn.execute(
             'SELECT * FROM session_admissions WHERE target_session_id=?', (session_id,))]
         # The delivery ledger is lazily created; do not create it merely to export.

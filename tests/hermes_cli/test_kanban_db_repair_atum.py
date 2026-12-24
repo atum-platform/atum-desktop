@@ -361,7 +361,7 @@ def test_wal_checkpoint_failure_never_fails_the_tick(tmp_path, monkeypatch):
 def test_wal_checkpoint_is_passive_with_live_connection(tmp_path, monkeypatch):
     """End-to-end: dispatch checkpoints without truncating under live writers."""
     monkeypatch.setattr(
-        "hermes_state_wal.is_sqlite_wal_reset_vulnerable",
+        "sqlite_support.is_sqlite_wal_reset_vulnerable",
         lambda version_info=None: False,
     )
     db_path = tmp_path / "kanban.db"

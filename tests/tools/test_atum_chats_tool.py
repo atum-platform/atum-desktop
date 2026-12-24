@@ -6,7 +6,7 @@ import pytest
 from tools import desktop_ui
 from tools.atum_chats_tool import ATUM_CHATS_SCHEMA, atum_chats, available
 from tools.registry import registry
-from toolsets import get_toolset
+from tools.toolsets import get_toolset
 
 ROOM = "!room:example.test"
 SECOND = "!second:example.test"
@@ -415,7 +415,8 @@ def test_forged_authority_fields_never_reach_the_host(monkeypatch):
             "url": "https://bad.test",
         },
     )
-    assert json.loads(result) == {"error": "invalid"}
+    parsed = json.loads(result)
+    assert parsed["error"] == "invalid"
     assert calls == []
 
 
@@ -424,7 +425,8 @@ def test_registry_rejects_null_contract_fields_without_contacting_host(monkeypat
 
     result = registry.dispatch("atum_chats", {"op": "list", "limit": None})
 
-    assert json.loads(result) == {"error": "invalid"}
+    parsed = json.loads(result)
+    assert parsed["error"] == "invalid"
     assert calls == []
 
 

@@ -17,7 +17,17 @@ export type UsageLevel = 'free' | 'low' | 'medium' | 'top_tier'
 
 const USAGE_LEVELS = new Set<string>(['free', 'low', 'medium', 'top_tier'])
 
-type PlanProvider = Partial<Pick<ModelOptionProvider, 'plan_usage' | 'usage_levels'>> | null | undefined
+type LegacyPlanUsage = NonNullable<ModelOptionProvider['plan_usage']> & {
+  top_tier_model_ids?: readonly string[]
+}
+
+type PlanProvider =
+  | {
+      plan_usage?: LegacyPlanUsage | null
+      usage_levels?: Readonly<Record<string, string>> | null
+    }
+  | null
+  | undefined
 
 export function usageLevel(provider: PlanProvider, model: string): UsageLevel | null {
   // Window plans only: any other account keeps its main-branch row even if the field were sent.

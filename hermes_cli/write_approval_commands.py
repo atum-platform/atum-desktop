@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import List, Optional
 
-from tools import write_approval as wa
+from approval import write_approval as wa
 
 
 def _fmt_state(subsystem: str) -> str:
@@ -125,6 +126,15 @@ def _matched_entries(payload) -> list[str]:
             for op in destructive_ops(payload)]
 
 
+def _accepts_record_kwarg(fn) -> bool:
+    """True when *fn* accepts a ``record`` keyword argument (explicit or ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "record" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def _apply_one(subsystem: str, rec, memory_store):
     """``(ok, error, result)`` — *result* is the applier's full payload (empty on exceptions)."""
     payload = rec.get("payload", {})
@@ -133,10 +143,12 @@ def _apply_one(subsystem: str, rec, memory_store):
             if memory_store is None:
                 return False, "memory store unavailable", {}
             from tools.memory_tool import apply_memory_pending
-            result = apply_memory_pending(payload, memory_store)
+            kwargs = {"record": rec} if _accepts_record_kwarg(apply_memory_pending) else {}
+            result = apply_memory_pending(payload, memory_store, **kwargs)
         else:
             from tools.skill_manager_tool import apply_skill_pending
-            result = json.loads(apply_skill_pending(payload))
+            kwargs = {"record": rec} if _accepts_record_kwarg(apply_skill_pending) else {}
+            result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground"), **kwargs))
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:
         return False, str(e), {}
@@ -182,7 +194,8 @@ def _set_approval(subsystem: str, rest: list[str], set_mode_fn) -> str:
         return (f"To change the {subsystem} approval gate, run:\n"
                 f"  hermes config set {subsystem}.write_approval {val}")
     try:
-        set_mode_fn(enabled)
+        if set_mode_fn(enabled) is False:  # the setter already said why
+            return f"{subsystem}.write_approval was not changed."
     except Exception as e:
         return f"Failed to set {subsystem}.write_approval: {e}"
     return f"{subsystem}.write_approval set to '{'on' if enabled else 'off'}'."

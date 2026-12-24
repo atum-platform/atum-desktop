@@ -12,9 +12,6 @@ Hermetic-test invariants enforced here (see AGENTS.md for rationale):
 3. **Deterministic runtime.** TZ=UTC, LANG=C.UTF-8, PYTHONHASHSEED=0.
 4. **No HERMES_SESSION_* inheritance** — the agent's current gateway
    session must not leak into tests.
-5. **No macOS Keychain secrets.** Real ``security find-*-password`` lookups
-   are answered as "item not found", so a developer's Claude Code login
-   cannot leak in either.
 
 These invariants make the local test run match CI closely. Gaps that
 remain (CPU count, worker count) are addressed by the canonical
@@ -22,19 +19,34 @@ test runner at ``scripts/run_tests.sh``.
 """
 
 import asyncio
-import contextvars
 import atexit
+import contextvars
 import importlib
+import ipaddress
 import os
 import shutil
+import socket
+import socketserver
 import sqlite3
 import sys
-from contextlib import ExitStack
 import tempfile
+import threading
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+# Ensure project root is importable
+PROJECT_ROOT = Path(__file__).parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from hermes_agent.compat.finder import Finder as _CompatFinder
+from hermes_agent.compat.moves import MOVES as _COMPAT_MOVES
+
+# In-repo code must use current module names; an old name fails here instead of being aliased.
+sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 
 # Every test file runs in its own process, and in a checkout without an install stamp
 # get_version_info() shells out to git 7 times (~0.55 s per process in a large local
@@ -42,8 +54,9 @@ import pytest
 # CI checkout resolves to; tests of version resolution call _reset_version_info_cache().
 from hermes_cli import version_info as _version_info
 
-_version_info._cached_version_info = _version_info.VersionInfo(
+_SEEDED_VERSION_INFO = _version_info.VersionInfo(
     "unknown", "git.0000000", None, "0" * 40, "main", "git")
+_version_info._cached_version_info = _SEEDED_VERSION_INFO
 
 
 # ── Sandbox HERMES_HOME before ANY test module is imported ──────────────────
@@ -96,7 +109,7 @@ def _hermes_home_points_at_production(value: str) -> bool:
     Gateway-launched shells (and developer shells that ``export
     HERMES_HOME=~/.hermes``) hand pytest the PRODUCTION home. Historically
     the session sandbox below honored any pre-set value, so collection-time
-    imports (logging handlers, ``hermes_state.DEFAULT_DB_PATH``) froze paths
+    imports (logging handlers, module-level home paths) froze paths
     inside the real ``~/.hermes`` — the escape vector that landed pytest
     fixture rows (chat-1 / wx-chat sessions, /tmp/pytest-of-* routing
     scopes) in the live state.db and flipped its journal mode under the
@@ -110,7 +123,7 @@ def _hermes_home_points_at_production(value: str) -> bool:
         # ``%LOCALAPPDATA%\hermes``, and a dev shell exporting that path used to be honored as
         # "custom", pinning import-time paths (``tui_gateway.server._hermes_home``) to the live
         # install so the state.db guard tripped on every store-touching test (#112692).
-        from hermes_state_guard import _real_platform_state_root
+        from persistence.sqlite._state.guard import _real_platform_state_root
 
         resolved = Path(value).expanduser().resolve()
         real_root = _real_platform_state_root() or (Path.home() / ".hermes").resolve()
@@ -122,174 +135,6 @@ def _hermes_home_points_at_production(value: str) -> bool:
     return resolved.parent.name == "profiles" and resolved.parent.parent == real_root
 
 
-# HERMES_* vars that change test behavior by being set. Unset all of these
-# unconditionally — individual tests that need them set do so explicitly.
-_HERMES_BEHAVIORAL_VARS = frozenset({
-    "HERMES_YOLO_MODE",
-    "HERMES_INTERACTIVE",
-    "HERMES_QUIET",
-    "HERMES_TOOL_PROGRESS",
-    "HERMES_TOOL_PROGRESS_MODE",
-    "HERMES_MAX_ITERATIONS",
-    "HERMES_SESSION_PLATFORM",
-    "HERMES_SESSION_CHAT_ID",
-    "HERMES_SESSION_CHAT_NAME",
-    "HERMES_SESSION_THREAD_ID",
-    "HERMES_SESSION_SOURCE",
-    "HERMES_SESSION_KEY",
-    "HERMES_GATEWAY_SESSION",
-    "HERMES_CRON_SESSION",
-    "_HERMES_GATEWAY",
-    "HERMES_PLATFORM",
-    "HERMES_MODEL",
-    "HERMES_INFERENCE_MODEL",
-    "HERMES_INFERENCE_PROVIDER",
-    "HERMES_TUI_PROVIDER",
-    "ATUM_MANAGED_MODEL_DEFAULT",
-    "HERMES_MANAGED",
-    "HERMES_MANAGED_DIR",
-    "HERMES_DEV",
-    "HERMES_CONTAINER",
-    "HERMES_EPHEMERAL_SYSTEM_PROMPT",
-    "HERMES_TIMEZONE",
-    "HERMES_REDACT_SECRETS",
-    "HERMES_BACKGROUND_NOTIFICATIONS",
-    "HERMES_EXEC_ASK",
-    "HERMES_HOME_MODE",
-    "HERMES_AGENT_USE_LEGACY_SESSION_KEYS",
-    # Kanban path/board pins must never leak from a developer shell or
-    # dispatched worker into tests; otherwise tests can write fake tasks to
-    # the real ~/.hermes/kanban.db instead of the per-test HERMES_HOME.
-    "HERMES_KANBAN_DB",
-    "HERMES_KANBAN_BOARD",
-    "HERMES_KANBAN_HOME",
-    "HERMES_KANBAN_WORKSPACES_ROOT",
-    "HERMES_KANBAN_LOGS_ROOT",
-    "HERMES_KANBAN_TASK",
-    "HERMES_KANBAN_WORKSPACE",
-    "HERMES_KANBAN_RUN_ID",
-    "HERMES_KANBAN_CLAIM_LOCK",
-    "HERMES_KANBAN_DISPATCH_IN_GATEWAY",
-    "HERMES_TENANT",
-    # Honcho host selection changes which nested config block wins. A local
-    # shell override leaked "myhost" into the full suite and flipped 20
-    # otherwise-unrelated config tests away from the default "hermes" host.
-    "HERMES_HONCHO_HOST",
-    # Dashboard OAuth auth gate (PR #30156). When set, the bundled
-    # dashboard-auth `nous` plugin auto-registers itself on plugin discovery,
-    # which is triggered by any `/api/status` call. That leaks a provider
-    # into the dashboard_auth registry across tests in the same worker and
-    # makes assertions like `auth_providers == []` flaky. CI never sets
-    # these, so production tests must not see them either.
-    "HERMES_DASHBOARD_OAUTH_CLIENT_ID",
-    "HERMES_DASHBOARD_PORTAL_URL",
-    "TERMINAL_CWD",
-    "TERMINAL_ENV",
-    "TERMINAL_CONTAINER_CPU",
-    "TERMINAL_CONTAINER_DISK",
-    "TERMINAL_CONTAINER_MEMORY",
-    "TERMINAL_CONTAINER_PERSISTENT",
-    "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES",
-    "TERMINAL_DOCKER_ORPHAN_REAPER",
-    "TERMINAL_DOCKER_RUN_AS_HOST_USER",
-    "BROWSER_CDP_URL",
-    "CAMOFOX_URL",
-    # Platform allowlists — not credentials, but if set from any source
-    # (user shell, earlier leaky test, CI env), they change gateway auth
-    # behavior and flake button-authorization tests.
-    "TELEGRAM_ALLOWED_USERS",
-    "DISCORD_ALLOWED_USERS",
-    "WHATSAPP_ALLOWED_USERS",
-    "SLACK_ALLOWED_USERS",
-    "SIGNAL_ALLOWED_USERS",
-    "SIGNAL_GROUP_ALLOWED_USERS",
-    "EMAIL_ALLOWED_USERS",
-    "SMS_ALLOWED_USERS",
-    "MATTERMOST_ALLOWED_USERS",
-    "MATRIX_ALLOWED_USERS",
-    "DINGTALK_ALLOWED_USERS",
-    "FEISHU_ALLOWED_USERS",
-    "WECOM_ALLOWED_USERS",
-    "GATEWAY_ALLOWED_USERS",
-    "GATEWAY_ALLOW_ALL_USERS",
-    "TELEGRAM_ALLOW_ALL_USERS",
-    "DISCORD_ALLOW_ALL_USERS",
-    "WHATSAPP_ALLOW_ALL_USERS",
-    "SLACK_ALLOW_ALL_USERS",
-    "SIGNAL_ALLOW_ALL_USERS",
-    "EMAIL_ALLOW_ALL_USERS",
-    "SMS_ALLOW_ALL_USERS",
-    # Gateway home channels are set by /sethome in real profiles. Tests that
-    # exercise dashboard notification toggles must opt in explicitly or they
-    # can accidentally subscribe against a developer's real home channel.
-    "TELEGRAM_HOME_CHANNEL",
-    "TELEGRAM_HOME_CHANNEL_THREAD_ID",
-    "TELEGRAM_HOME_CHANNEL_NAME",
-    "TELEGRAM_CRON_THREAD_ID",
-    "DISCORD_HOME_CHANNEL",
-    "DISCORD_HOME_CHANNEL_THREAD_ID",
-    "DISCORD_HOME_CHANNEL_NAME",
-    "SLACK_HOME_CHANNEL",
-    "SLACK_HOME_CHANNEL_THREAD_ID",
-    "SLACK_HOME_CHANNEL_NAME",
-    "WHATSAPP_HOME_CHANNEL",
-    "WHATSAPP_HOME_CHANNEL_THREAD_ID",
-    "WHATSAPP_HOME_CHANNEL_NAME",
-    "SIGNAL_HOME_CHANNEL",
-    "SIGNAL_HOME_CHANNEL_THREAD_ID",
-    "SIGNAL_HOME_CHANNEL_NAME",
-    "EMAIL_HOME_CHANNEL",
-    "EMAIL_HOME_CHANNEL_THREAD_ID",
-    "EMAIL_HOME_CHANNEL_NAME",
-    "SMS_HOME_CHANNEL",
-    "SMS_HOME_CHANNEL_THREAD_ID",
-    "SMS_HOME_CHANNEL_NAME",
-    "MATTERMOST_HOME_CHANNEL",
-    "MATTERMOST_HOME_CHANNEL_THREAD_ID",
-    "MATTERMOST_HOME_CHANNEL_NAME",
-    "MATRIX_HOME_CHANNEL",
-    "MATRIX_HOME_CHANNEL_THREAD_ID",
-    "MATRIX_HOME_CHANNEL_NAME",
-    "DINGTALK_HOME_CHANNEL",
-    "DINGTALK_HOME_CHANNEL_THREAD_ID",
-    "DINGTALK_HOME_CHANNEL_NAME",
-    "FEISHU_HOME_CHANNEL",
-    "FEISHU_HOME_CHANNEL_THREAD_ID",
-    "FEISHU_HOME_CHANNEL_NAME",
-    "WECOM_HOME_CHANNEL",
-    "WECOM_HOME_CHANNEL_THREAD_ID",
-    "WECOM_HOME_CHANNEL_NAME",
-    # API server bind/auth settings are common in local gateway profiles and
-    # change adapter defaults plus load_gateway_config() enablement. Tests that
-    # need them set opt in explicitly with monkeypatch.
-    "API_SERVER_ENABLED",
-    "API_SERVER_HOST",
-    "API_SERVER_PORT",
-    "API_SERVER_KEY",
-    "API_SERVER_CORS_ORIGINS",
-    "API_SERVER_MODEL_NAME",
-    # Platform gating — set by load_gateway_config() as a side effect when
-    # a config.yaml is present, so individual test bodies that call the
-    # loader leak these values into later tests in the same process.
-    # Force-clear on every test setup so the leak can't happen.
-    "SLACK_REQUIRE_MENTION",
-    "SLACK_STRICT_MENTION",
-    "SLACK_THREAD_REQUIRE_MENTION",
-    "SLACK_IGNORE_OTHER_USER_MENTIONS",
-    "SLACK_REQUIRE_MENTION_CHANNELS",
-    "SLACK_FREE_RESPONSE_CHANNELS",
-    "SLACK_ALLOWED_CHANNELS",
-    "SLACK_IGNORED_CHANNELS",
-    "SLACK_DISABLE_DMS",
-    "SLACK_ALLOW_BOTS",
-    "SLACK_REACTIONS",
-    "DISCORD_REQUIRE_MENTION",
-    "DISCORD_FREE_RESPONSE_CHANNELS",
-    "TELEGRAM_REQUIRE_MENTION",
-    "WHATSAPP_REQUIRE_MENTION",
-    "DINGTALK_REQUIRE_MENTION",
-    "MATRIX_REQUIRE_MENTION",
-})
 # ``import hermes_bootstrap`` (transitively: any entry-point module) runs
 # ``export_scratch_tmp_env()``, which points TMPDIR/TMP/TEMP at
 # ``<HERMES_HOME>/cache/scratch`` unless a temp var is already set — and a
@@ -303,6 +148,14 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
 # system default so the import-time hook stays a no-op. The parallel runner
 # exports its own disk-backed TMPDIR anyway.
 from hermes_constants import SCRATCH_DIR_MARKER_ENV, SCRATCH_TMP_ENV_VARS
+import hermes_constants
+
+# The hourly scratch prune runs in a detached child process. An import-time boot hook during
+# collection must not start one: mark every scratch root as pruned by this process. Tests that
+# reload hermes_constants reset that gate, so the per-test fixture below stubs the spawn itself.
+from tests._fixtures.pooled_state_reset import EVERY_SCRATCH_ROOT_PRUNED
+
+hermes_constants._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
 
 _HERMES_EXPORTED_TMP = os.environ.get(SCRATCH_DIR_MARKER_ENV, "")
 if _HERMES_EXPORTED_TMP:
@@ -311,7 +164,7 @@ if _HERMES_EXPORTED_TMP:
             del os.environ[_key]
     del os.environ[SCRATCH_DIR_MARKER_ENV]
 
-from hermes_state_guard import _real_platform_state_root
+from persistence.sqlite._state.guard import _real_platform_state_root
 
 _real_test_root = _real_platform_state_root() or (Path.home() / ".hermes").resolve()
 _guarded_tmp_roots = [_real_test_root]
@@ -352,11 +205,11 @@ except AttributeError:
 # Subprocess-surviving isolation marker (#82770). PYTEST_CURRENT_TEST /
 # PYTEST_VERSION are pytest's own vars, and tests that spawn children
 # routinely rebuild the child env and strip them ("the subprocess must look
-# like a real CLI") — which used to disarm hermes_state's live-DB guard in
+# like a real CLI") — which used to disarm the live-DB guard in
 # the child at the same moment the child lost the HERMES_HOME redirect.
 # HERMES_TEST_ISOLATION is OUR marker: exported here (before any test module
 # imports), inherited by every child by default, and honored by
-# hermes_state_guard._running_under_pytest() as a test-context signal. A child
+# persistence.sqlite._state.guard._running_under_pytest() as a test-context signal. A child
 # that carries it and still resolves the production state.db fails hard.
 # Tests that legitimately need a child to look like a non-test process AND
 # open a real DB must export HERMES_STATE_DB_GUARD_BYPASS=1 in that child's
@@ -369,6 +222,16 @@ os.environ["HERMES_TEST_ISOLATION"] = os.environ.get("HERMES_HOME", "") or "1"
 # ran a real `uv pip install boto3` into the shared venv while other files raced
 # on whether botocore was importable yet.
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+# ...and it reaches children whose env is rebuilt without it (see the module docstring).
+from tests._fixtures.child_lazy_install_fence import install as _install_child_lazy_install_fence
+
+_install_child_lazy_install_fence()
+
+# Storage I/O under an in-memory-only lock (the session stream lock, the routing index lock) fails the
+# test that does it, unless its critical section is known debt (persistence/core/io_guard_allowlist.txt).
+from persistence.core.io_guard import set_mode as _set_io_guard_mode
+
+_set_io_guard_mode("raise")
 
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
@@ -428,14 +291,64 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
 # conftest (that is the repo root), and pytest fails a run that loads a
 # non-root conftest carrying ``pytest_plugins`` after startup (e.g. ``pytest .``).
 # Fixtures imported here register exactly as if they were defined here.
-from tests._fixtures.env_filter import _HERMES_BEHAVIORAL_VARS, _looks_like_credential
+from tests._fixtures.env_filter import _BRIDGED_ENV_PREFIXES, _HERMES_BEHAVIORAL_VARS, _looks_like_credential
 from tests._fixtures.live_system_guard import (
     _GATEWAY_LOOKALIKE_MARK,
     _LIVE_SYSTEM_GUARD_BYPASS_MARK,
     _live_system_guard,
 )
+from tests._fixtures.fake_clock import fake_clock  # fixture registers here
+from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture registers here
+from tests._fixtures.hermes_home import hermes_home  # fixture registers here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
+from tests._fixtures.pooled_hooks import (
+    flush_pooled_report,
+    maybe_shuffle_items,
+    record_collected_items,
+    record_collectreport,
+    record_logreport,
+)
+from tests._fixtures.pooled_state_reset import (
+    capture_initial_singletons_before_test,
+    install_importorskip_stub_guard,
+    register_seeded_version_info,
+    reset_test_state_after_teardown,
+)
+
+register_seeded_version_info(_SEEDED_VERSION_INFO)
+install_importorskip_stub_guard()
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_teardown(item, nextitem):
+    yield
+    reset_test_state_after_teardown(item, nextitem)
+    pinned = _pop_pinned_dynamic_path_globals()
+    if pinned:
+        detail = "\n".join(f"  {name} = {value}" for name, value in pinned.items())
+        pytest.fail(
+            f"{item.nodeid} pinned dynamically-resolved path constants into "
+            f"module state:\n{detail}\n"
+            "These are served by a module-level __getattr__ and must be "
+            "restored by deleting the module global. Use the "
+            "`dynamic_path_override` fixture (or unittest.mock.patch.object), "
+            "not monkeypatch.setattr — monkeypatch writes the resolved value "
+            "back on undo and pins it for the rest of the process.",
+            pytrace=False,
+        )
+
+
+def pytest_runtest_logreport(report):
+    record_logreport(report)
+
+
+def pytest_collectreport(report):
+    record_collectreport(report)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    flush_pooled_report()
 
 
 @pytest.fixture(autouse=True)
@@ -447,8 +360,11 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     datetime/locale-sensitive tests are deterministic.
     """
     # 1. Blank every credential-shaped env var that's currently set.
+    # Bridge ownership markers and bridged config families too (env_filter._BRIDGED_ENV_PREFIXES):
+    # an earlier test's real config load leaves them in os.environ, and a later test's setenv of
+    # the same value would then read as the bridge's own leftover.
     for name in list(os.environ.keys()):
-        if _looks_like_credential(name):
+        if _looks_like_credential(name) or name.startswith(_BRIDGED_ENV_PREFIXES):
             monkeypatch.delenv(name, raising=False)
 
     # 2. Blank behavioral HERMES_* vars that could change test semantics.
@@ -529,22 +445,14 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HERMES_NEMO_RELAY_PLUGINS_TOML", str(relay_plugins))
     # Keep the subprocess-surviving isolation marker pointed at THIS test's
     # home (#82770): children spawned by the test inherit it by default, so
-    # hermes_state's live-DB guard stays armed in them even when the test
+    # the live-DB guard stays armed in them even when the test
     # strips pytest's own PYTEST_* vars from the child env.
     monkeypatch.setenv("HERMES_TEST_ISOLATION", str(fake_hermes_home))
     # And never let a developer-shell (or leaked child) bypass disarm the
     # guard for in-process code under test.
     monkeypatch.delenv("HERMES_STATE_DB_GUARD_BYPASS", raising=False)
 
-    # 3b. hermes_state computes ``DEFAULT_DB_PATH = get_hermes_home() / "state.db"``
-    #     at import time. When the module is first imported at collection (any
-    #     test file with a top-level ``from hermes_state import ...``) that
-    #     happens BEFORE this fixture ever runs, so every argless
-    #     ``SessionDB()`` in every test opens the developer's REAL state.db —
-    #     reading real sessions into assertions and writing test rows into the
-    #     real profile. Re-pin the constant to this test's home. (Several test
-    #     files already do this locally; this makes it an invariant.)
-    # 3c. Multi-profile hosting is a process-global latch (``set_multiplex_active`` and the
+    # 3b. Multi-profile hosting is a process-global latch (``set_multiplex_active`` and the
     #     launch-env snapshot flip once and stay). A test that routes one RPC/request to a named
     #     profile would otherwise leave every later test in the file fail-closed (unscoped
     #     ``get_env_value`` in a test body raises). Reset the latch per test.
@@ -560,15 +468,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     if tui_server_mod is not None and hasattr(tui_server_mod, "_served_profile_homes"):
         monkeypatch.setattr(tui_server_mod, "_served_profile_homes", set())
     # A classic CLI's gateway-session toolset reader is process-global too (``_ensure_gateway_session``).
-    tools_config_mod = sys.modules.get("hermes_cli.tools_config")
-    if tools_config_mod is not None and hasattr(tools_config_mod, "_gateway_plugin_toolsets"):
-        monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolsets", None)
-
-    hermes_state_mod = sys.modules.get("hermes_state")
-    if hermes_state_mod is not None and hasattr(hermes_state_mod, "DEFAULT_DB_PATH"):
-        monkeypatch.setattr(
-            hermes_state_mod, "DEFAULT_DB_PATH", fake_hermes_home / "state.db"
-        )
+    toolsets_mod = sys.modules.get("tools.toolsets")
+    if toolsets_mod is not None and hasattr(toolsets_mod, "_gateway_plugin_toolsets"):
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolsets", None)
+        monkeypatch.setattr(toolsets_mod, "_gateway_plugin_toolset_platforms", None)
 
     # 4. Deterministic locale / timezone / hashseed. CI runs in UTC with
     #    C.UTF-8 locale; local dev often doesn't. Pin everything.
@@ -616,6 +519,19 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.delenv("GMI_BASE_URL", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
+    """``dashboard.sessions`` defaults to ``gateway``: a standalone app's lifespan (``with
+    TestClient(web_server.app)``) would start the session relay's keeper, which ensures (spawns) a real
+    gateway for the test home. Unit tests keep ``legacy``; tests of the switch itself use the
+    ``real_sessions_mode`` marker, and relay tests patch ``sessions_mode`` themselves."""
+    if request.node.get_closest_marker("real_sessions_mode"):
+        return
+    from hermes_cli import web_server_session_relay
+
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda load=None: web_server_session_relay.LEGACY)
+
+
 # Backward-compat alias — old tests reference this fixture name. Keep it
 # as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
@@ -624,121 +540,25 @@ def _isolate_hermes_home(_hermetic_environment):
     return
 
 
-# ── macOS Keychain isolation ───────────────────────────────────────────────
-#
-# Invariant 1 keeps developer credentials out of tests by blanking env vars,
-# but some credentials never touch the environment. Claude Code keeps its
-# OAuth login in the macOS Keychain, and
-# ``agent.anthropic_adapter._read_claude_code_credentials_from_keychain``
-# reads it with ``security find-generic-password``. On a Mac where Claude Code
-# is logged in, any test that reaches ``read_claude_code_credentials()`` pulled
-# the real login into the test process — ``load_pool("anthropic")`` then
-# seeded and persisted a ``claude_code`` entry, so
-# ``tests/agent/test_credential_pool_oat_authtype.py`` failed locally while
-# passing on Linux CI, which has no Keychain.
-#
-# The guard sits on the process boundary rather than on the reader function,
-# so tests that simulate Keychain output by patching ``subprocess.run`` keep
-# working (their patch layers over this one). A real ``security`` secret
-# lookup is answered the way ``security`` answers for a missing item: exit
-# status 44 and no output. ``subprocess.check_output`` calls
-# ``subprocess.run``, so it is covered too.
-
-_KEYCHAIN_SECRET_SUBCOMMANDS = frozenset({
-    "find-generic-password",
-    "find-internet-password",
-    "dump-keychain",
-    "export",
-})
-_KEYCHAIN_NOT_FOUND_STATUS = 44
-_KEYCHAIN_NOT_FOUND_MESSAGE = (
-    "security: SecKeychainSearchCopyNext: "
-    "The specified item could not be found in the keychain.\n"
-)
-
-
-def _is_keychain_secret_read(args) -> bool:
-    """True when a command line runs a ``security`` secret lookup anywhere.
-
-    Inspects the whole line, like the live-system guard, so wrappers such as
-    ``env security ...``, ``sudo security ...`` and ``bash -c "security ..."``
-    are caught as well as a bare ``security ...``.
-    """
-    import shlex
-
-    def split(text: str) -> list[str]:
-        # An unbalanced quote must not end the inspection (a label such as
-        # "Bob's key" would otherwise hide the lookup); fall back to spaces.
-        try:
-            return shlex.split(text)
-        except ValueError:
-            return text.split()
-
-    try:
-        if isinstance(args, (str, bytes)):
-            tokens = split(os.fsdecode(args))
-        else:
-            tokens = [os.fsdecode(arg) for arg in args]
-    except TypeError:
-        return False
-    # A ``bash -c "..."`` payload arrives as one token; split it too.
-    words = [word for token in tokens for word in split(token)]
-    return any(
-        os.path.basename(word) == "security" and nxt in _KEYCHAIN_SECRET_SUBCOMMANDS
-        for word, nxt in zip(words, words[1:])
-    )
-
-
-def _keychain_isolated_run(real_run):
-    """Wrap ``subprocess.run`` so Keychain secret reads never reach the OS."""
-    import subprocess
-
-    def run(args, *popenargs, **kwargs):
-        if not _is_keychain_secret_read(args):
-            return real_run(args, *popenargs, **kwargs)
-        as_text = any(
-            kwargs.get(key) for key in ("text", "universal_newlines", "encoding", "errors")
-        )
-        capture = kwargs.get("capture_output")
-        stdout = kwargs.get("stdout")
-        stderr = kwargs.get("stderr")
-        empty = "" if as_text else b""
-        message = _KEYCHAIN_NOT_FOUND_MESSAGE if as_text else _KEYCHAIN_NOT_FOUND_MESSAGE.encode()
-        result = subprocess.CompletedProcess(
-            args,
-            _KEYCHAIN_NOT_FOUND_STATUS,
-            stdout=empty if capture or stdout == subprocess.PIPE else None,
-            stderr=message if capture or stderr == subprocess.PIPE else None,
-        )
-        # Tag the synthetic answer so tests can tell it from a real "not found"
-        # without ever asking the real Keychain for an item that exists.
-        result.hermes_keychain_isolated = True
-        if kwargs.get("check"):
-            error = subprocess.CalledProcessError(
-                result.returncode, args, output=result.stdout, stderr=result.stderr,
-            )
-            error.hermes_keychain_isolated = True
-            raise error
-        return result
-
-    return run
-
-
-@pytest.fixture(autouse=True)
-def _isolate_macos_keychain(monkeypatch):
-    """Answer real macOS Keychain secret lookups as "item not found"."""
-    import subprocess
-
-    monkeypatch.setattr(subprocess, "run", _keychain_isolated_run(subprocess.run))
-
-
-# ── Module-level state reset — replaced by per-file process isolation ──────
 @pytest.fixture(autouse=True)
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("tools.environments.base")) is not None:
-        base._exit_fenced = False
+    if (fg := sys.modules.get("terminal_backends.environment_foreground")) is not None:
+        fg._exit_fenced = False
+
+
+@pytest.fixture(autouse=True)
+def _drop_leaked_skills_hub_path_pins():
+    """Unpin ``tools.skills_hub`` path names (``SKILLS_DIR``, ``LOCK_FILE``, ...) before each test.
+
+    They resolve live via module ``__getattr__``; ``monkeypatch.setattr`` "restores" the value it
+    read as a real attribute, pinning every later test in a pooled process to that test's home.
+    Runs at setup because monkeypatch undoes after any autouse teardown here.
+    """
+    if (hub := sys.modules.get("tools.skills_hub")) is not None:
+        for name in hub._DYNAMIC_PATH_RESOLVERS:
+            hub.__dict__.pop(name, None)
 
 
 @pytest.fixture(autouse=True)
@@ -782,7 +602,44 @@ def _neutralize_git_safe_directory_read(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _close_leaked_session_dbs():
-    """Preserve recovery, isolation and completion behavior across failures."""
+    """Close every store holder a test constructed but forgot to close.
+
+    Root cause of OOM incident 20260816: ~40 files under tests/hermes_cli/
+    built store handles directly and never called ``close()``. Each open
+    instance holds the writer connection (state.db + -wal fds), up to
+    ``_READ_POOL_MAX`` pooled read connections, per-connection SQLite page
+    caches, and — once token accounting has run — an ``atexit`` registration
+    that pins the instance alive until interpreter exit. Under the sanctioned
+    per-file-process runner this is invisible, but a raw single-process
+    ``pytest tests/hermes_cli/`` accumulated 16-25 GB RSS and had to be
+    OOM-killed three times in one day.
+
+    Rather than editing every test file, ``StoreHolder.__init__`` registers each
+    instance in ``persistence.sqlite._state.guard._test_instance_registry`` (a WeakSet,
+    populated only when the ``HERMES_TEST_ISOLATION`` marker is set — i.e.
+    only under this suite). This teardown closes whatever the test left open.
+    ``close()`` is idempotent (``self._conn`` is None afterwards) and also
+    unregisters the pinning atexit hook, so instances become collectable.
+
+    Snapshotting the registry BEFORE the test and closing only NEW instances
+    is deliberately avoided: closing pre-existing instances is harmless (they
+    were leaked by an earlier test in the same process) and the simpler
+    close-everything sweep is what actually bounds the process.
+
+    Instances opened through ``persistence.sqlite._registry.acquire()`` are skipped:
+    on those ``close()`` releases a refcount rather than closing, so a sweep
+    would silently retire a shared generation that a wider-scoped fixture
+    still holds. The registry owns that lifecycle (``close_all()``). A
+    ``SessionDB(path)`` that took its own reference is swept: its ``close()``
+    returns that one reference, once, and never another holder's.
+
+    Before the sweep, the auto-title upgrade threads a turn spawned are joined
+    (bounded): they hold the turn's store and write to it (and print to
+    ``sys.stdout``) after the turn returns, so left running they race this
+    close (``_reopen_after_close_locked`` on a daemon thread), the next test's
+    capture, and interpreter finalization — the ``Fatal Python error`` /
+    SIGSEGV shape of #113186, seen from ``tests/gateway/test_timestamp_sidecar_replay.py``.
+    """
     yield
     # sys.modules lookup, not import: a file that never touched title_generator spawned
     # nothing. Tests that swap in a stub module (tui_gateway golden transcript) have no
@@ -791,13 +648,13 @@ def _close_leaked_session_dbs():
     if wait is not None:
         wait()
     try:
-        from hermes_state_guard import _test_instance_registry as registry
+        from persistence.sqlite._state.guard import _test_instance_registry as registry
     except Exception:
         return
     if not registry:
         return
     for db in list(registry):
-        if getattr(db, "_shared_registry_owned", False):
+        if getattr(db, "_shared_registry_owned", False) and getattr(db, "_reference", None) is None:
             continue
         try:
             db.close()
@@ -838,6 +695,84 @@ def _neutralize_webbrowser(monkeypatch):
     return opened
 
 
+_KEYCHAIN_SECRET_SUBCOMMANDS = frozenset({
+    "find-generic-password",
+    "find-internet-password",
+    "dump-keychain",
+    "export",
+})
+_KEYCHAIN_NOT_FOUND_STATUS = 44
+_KEYCHAIN_NOT_FOUND_MESSAGE = (
+    "security: SecKeychainSearchCopyNext: "
+    "The specified item could not be found in the keychain.\n"
+)
+
+
+def _is_keychain_secret_read(args) -> bool:
+    import shlex
+
+    def split(text: str) -> list[str]:
+        try:
+            return shlex.split(text)
+        except ValueError:
+            return text.split()
+
+    try:
+        if isinstance(args, (str, bytes)):
+            tokens = split(os.fsdecode(args))
+        else:
+            tokens = [os.fsdecode(arg) for arg in args]
+    except TypeError:
+        return False
+    words = [word for token in tokens for word in split(token)]
+    return any(
+        os.path.basename(word) == "security" and nxt in _KEYCHAIN_SECRET_SUBCOMMANDS
+        for word, nxt in zip(words, words[1:])
+    )
+
+
+def _keychain_isolated_run(real_run):
+    import subprocess
+
+    def run(args, *popenargs, **kwargs):
+        if not _is_keychain_secret_read(args):
+            return real_run(args, *popenargs, **kwargs)
+        as_text = any(
+            kwargs.get(key) for key in ("text", "universal_newlines", "encoding", "errors")
+        )
+        capture = kwargs.get("capture_output")
+        stdout = kwargs.get("stdout")
+        stderr = kwargs.get("stderr")
+        empty = "" if as_text else b""
+        message = _KEYCHAIN_NOT_FOUND_MESSAGE if as_text else _KEYCHAIN_NOT_FOUND_MESSAGE.encode()
+        result = subprocess.CompletedProcess(
+            args,
+            _KEYCHAIN_NOT_FOUND_STATUS,
+            stdout=empty if capture or stdout == subprocess.PIPE else None,
+            stderr=message if capture or stderr == subprocess.PIPE else None,
+        )
+        result.hermes_keychain_isolated = True
+        if kwargs.get("check"):
+            error = subprocess.CalledProcessError(
+                result.returncode, args, output=result.stdout, stderr=result.stderr,
+            )
+            error.hermes_keychain_isolated = True
+            raise error
+        return result
+
+    return run
+
+
+@pytest.fixture(autouse=True)
+def _isolate_macos_keychain(request, monkeypatch):
+    """Answer real macOS Keychain secret lookups as "item not found"."""
+    if request.node.get_closest_marker(_ALLOW_MACOS_KEYCHAIN_MARK):
+        return
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", _keychain_isolated_run(subprocess.run))
+
+
 @pytest.fixture(autouse=True)
 def _neutralize_macos_keychain_creds(request, monkeypatch):
     """Default Anthropic credential resolution away from the real macOS Keychain."""
@@ -862,6 +797,8 @@ def _neutralize_macos_keychain_creds(request, monkeypatch):
         lambda *_args, **_kwargs: None,
         raising=False,
     )
+    # The refresh guard and the metadata lookup read the item directly; "no item" here too.
+    monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
     return
 
 
@@ -962,10 +899,23 @@ def _kanban_write_guard(_hermetic_environment, monkeypatch):
     monkeypatch.setattr(_kdbc, "connect", _guarded_connect)
 
 
+@pytest.fixture(autouse=True)
+def scratch_prune_spawns(monkeypatch):
+    """No test starts a real detached scratch prune (one would outlive the test, and get any
+    Popen mock the test installed): ``spawn_prune`` only records the scratch dir it was given.
+    A test that needs the real child runs a launcher in a subprocess."""
+    import hermes_constants_scratch_detach
+
+    spawned: list = []
+    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune",
+                        lambda scratch, **_who_collects: spawned.append(scratch))
+    return spawned
+
+
 # ── Live state.db write guard ───────────────────────────────────────────────
 # Companion to the kanban guard above, for the MAIN state database.
-# ``hermes_state._ensure_test_isolation`` (the single choke point every
-# ``SessionDB()`` construction goes through) refuses, under pytest, any DB
+# ``persistence.sqlite._holder._ensure_test_isolation`` (the single choke point every
+# store holder's construction goes through) refuses, under pytest, any DB
 # path that resolves inside the REAL Hermes root. This fixture wires the
 # test-side knobs:
 #   • honors ``@pytest.mark.live_system_guard_bypass`` (the established
@@ -974,18 +924,26 @@ def _kanban_write_guard(_hermetic_environment, monkeypatch):
 #     installs where HERMES_HOME is not ~/.hermes) into the guard's
 #     deny-list, mirroring the kanban deny-list capture above.
 # The guard itself is env-activated (PYTEST_CURRENT_TEST / PYTEST_VERSION),
-# so subprocess children that import hermes_state directly are covered even
+# so subprocess children that open a store directly are covered even
 # without this fixture.
+
+
+# The module that opens state.db keeps the guard knobs.
+_STATE_DB_GUARD_MODULES = ("persistence.sqlite._holder",)
 
 
 @pytest.fixture(autouse=True)
 def _state_db_write_guard(request, monkeypatch):
-    _hs = sys.modules.get("hermes_state")
-    if _hs is None or not hasattr(_hs, "_STATE_DB_GUARD_BYPASS"):
+    guarded = [
+        module for module in (sys.modules.get(name) for name in _STATE_DB_GUARD_MODULES)
+        if module is not None and hasattr(module, "_STATE_DB_GUARD_BYPASS")
+    ]
+    if not guarded:
         yield
         return
     if request.node.get_closest_marker("live_system_guard_bypass") is not None:
-        monkeypatch.setattr(_hs, "_STATE_DB_GUARD_BYPASS", True)
+        for module in guarded:
+            monkeypatch.setattr(module, "_STATE_DB_GUARD_BYPASS", True)
         yield
         return
     extra_roots = []
@@ -996,59 +954,15 @@ def _state_db_write_guard(request, monkeypatch):
         extra_roots.append(
             Path(_PRE_SANDBOX_HERMES_HOME).expanduser().resolve()
         )
-    monkeypatch.setattr(
-        _hs, "_STATE_DB_GUARD_EXTRA_DENY_ROOTS", tuple(extra_roots)
-    )
+    for module in guarded:
+        monkeypatch.setattr(module, "_STATE_DB_GUARD_EXTRA_DENY_ROOTS", tuple(extra_roots))
     yield
 
-
-# ── Module-level state reset — replaced by per-file process isolation ───────
-#
-# ``scripts/run_tests_parallel.py`` runs each test FILE in its own freshly
-# spawned pytest subprocess, so heavy co-scheduling pollution (module-level
-# dicts / sets / ContextVars shared by many files) cannot cross file
-# boundaries at all. Within a single file, ordering is the author's
-# responsibility. If your tests in the same file share mutable state, either
-# reset it explicitly in a fixture or split them across files.
-#
-# The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
-# this replaces; the running example was ``test_command_guards`` failing
-# 12/15 CI runs because ``tools.approval._session_approved`` carried
-# approvals from one test's session into another's.
-
-
-# ── Dynamically-resolved path globals (PEP 562 modules) ────────────────────
-#
-# ``tools/skills_hub.py`` does NOT freeze its path constants at import time.
-# ``SKILLS_DIR`` / ``HUB_DIR`` / ``LOCK_FILE`` / ... are absent from the module
-# ``__dict__`` and served by a module-level ``__getattr__`` (PEP 562) that
-# re-resolves them against the *active* profile on every read. A real module
-# global of the same name deliberately shadows that resolver, which is how a
-# test pins the paths at a tempdir.
-#
-# The catch is the restore. ``monkeypatch.setattr`` records the pre-patch value
-# with ``getattr()`` — which the resolver happily answers — decides the
-# attribute "existed", and on undo writes that *resolved* Path back as a real
-# module global. The override is therefore never removed: one test's tempdir
-# (or, outside the hermetic fixture, the developer's real ``~/.hermes/skills``)
-# stays pinned for every later test in the same interpreter. Symptom: tests
-# that pass alone fail after ``tests/tools/test_skills_hub.py`` has run.
-#
-# ``unittest.mock.patch.object`` gets this right (it ``delattr``s a name it
-# found only through ``__getattr__``), so the ``dynamic_path_override`` fixture
-# below wraps it. ``_pop_pinned_dynamic_path_globals`` is the backstop: it
-# unpins anything that slipped through and names the test that leaked it.
 
 _DYNAMIC_PATH_MODULES = ("tools.skills_hub",)
 
 
 def _pop_pinned_dynamic_path_globals() -> dict:
-    """Remove and return any dynamic path constant pinned into a module dict.
-
-    A name is "pinned" when it appears in the module ``__dict__`` even though
-    the module publishes it through ``_DYNAMIC_PATH_RESOLVERS``/``__getattr__``.
-    Popping it restores live per-profile resolution for later tests.
-    """
     pinned = {}
     for module_name in _DYNAMIC_PATH_MODULES:
         module = sys.modules.get(module_name)
@@ -1063,18 +977,7 @@ def _pop_pinned_dynamic_path_globals() -> dict:
 
 @pytest.fixture()
 def dynamic_path_override():
-    """Override PEP 562 path constants on a module, restoring by deletion.
-
-    Usage (in a fixture or a test body; nesting is fine, overrides unwind in
-    reverse order at the end of the test)::
-
-        dynamic_path_override(hub, SKILLS_DIR=tmp_path / "skills",
-                              LOCK_FILE=hub_dir / "lock.json")
-
-    Use this instead of ``monkeypatch.setattr(hub, "SKILLS_DIR", ...)``, which
-    leaves the override pinned for the rest of the interpreter — see the note
-    above ``_pop_pinned_dynamic_path_globals``.
-    """
+    """Override PEP 562 path constants on a module, restoring by deletion."""
     with ExitStack() as stack:
         def _apply(module, **overrides):
             for name, value in overrides.items():
@@ -1082,59 +985,10 @@ def dynamic_path_override():
         yield _apply
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_runtest_teardown(item, nextitem):  # noqa: D401 — pytest hook
-    """Fail the test that pins a dynamic path constant, and unpin it.
-
-    ``trylast`` so this runs *after* the built-in teardown hook has run every
-    fixture finalizer — ``monkeypatch.undo()`` is what writes the pin, so an
-    autouse fixture would look too early and blame the next test instead.
-    Unpinning here also keeps the rest of the run order-independent.
-    """
-    pinned = _pop_pinned_dynamic_path_globals()
-    if pinned:
-        detail = "\n".join(f"  {name} = {value}" for name, value in pinned.items())
-        pytest.fail(
-            f"{item.nodeid} pinned dynamically-resolved path constants into "
-            f"module state:\n{detail}\n"
-            "These are served by a module-level __getattr__ and must be "
-            "restored by deleting the module global. Use the "
-            "`dynamic_path_override` fixture (or unittest.mock.patch.object), "
-            "not monkeypatch.setattr — monkeypatch writes the resolved value "
-            "back on undo and pins it for the rest of the process.",
-            pytrace=False,
-        )
-
-
-# ── Session identity: ContextVars and the engaged latch ────────────────────
-#
-# Approval and delivery decisions are keyed by the *session*, which concurrent
-# hosts bind per asyncio task in ContextVars (``gateway.session_context``,
-# ``tools.approval``). A test that calls ``set_session_vars()`` /
-# ``clear_session_vars()`` or ``set_current_session_key()`` directly runs in
-# the main thread's context, so whatever it leaves there is what every later
-# test in the same interpreter reads:
-#
-# * ``clear_session_vars()`` deliberately *sets* every var to ``""`` instead of
-#   resetting it, because "explicitly cleared" must not fall back to
-#   ``os.environ``. Afterwards ``get_current_session_key()`` returns ``""``,
-#   not ``"default"``, for the rest of the process.
-# * ``set_session_vars()`` latches ``_session_context_engaged = True`` for
-#   life, which switches the subprocess env bridge in
-#   ``tools/environments/local.py`` to its strip-on-UNSET policy.
-#
-# ``tests/tools/test_async_delegation.py`` does both, after which three
-# ``tests/tools/test_command_guards.py`` tests approved a command under
-# ``"default"`` while the guard looked the approval up under ``""``.
-# ``tests/gateway/test_session_env.py`` and
-# ``tests/tools/test_local_env_session_leak.py`` each carry a per-file copy of
-# this fix; ``_isolate_session_identity`` applies it to every test.
-
-# module name -> {plain module global: its import-time value}
 _SESSION_STATE_MODULES = {
     "gateway.session_context": {"_session_context_engaged": False},
-    "tools.approval": {},
-    "tools.approval_context": {},
+    "approval.gate": {},
+    "approval.context": {},
     "tools.atum_source_transport": {"_host_transport_enabled": False},
     "agent.atum_google_fence": {"_holding": False},
 }
@@ -1150,7 +1004,6 @@ def _contextvars_of(module):
 
 
 def _snapshot_session_state() -> dict:
-    """Capture session-identity ContextVars and latches of imported modules."""
     snapshot = {}
     for module_name, plain_globals in _SESSION_STATE_MODULES.items():
         module = sys.modules.get(module_name)
@@ -1159,7 +1012,7 @@ def _snapshot_session_state() -> dict:
         for attr, var in _contextvars_of(module):
             try:
                 snapshot[(module_name, attr)] = var.get()
-            except LookupError:  # no default and never set
+            except LookupError:
                 pass
         for attr in plain_globals:
             snapshot[(module_name, attr)] = getattr(module, attr)
@@ -1167,12 +1020,6 @@ def _snapshot_session_state() -> dict:
 
 
 def _restore_session_state(snapshot: dict) -> None:
-    """Put session identity back to *snapshot*.
-
-    A module first imported after the snapshot was taken goes back to its
-    import-time state: each ContextVar to its declared default (read from an
-    empty ``contextvars.Context``) and each latch to its import-time value.
-    """
     empty = contextvars.Context()
     for module_name, plain_globals in _SESSION_STATE_MODULES.items():
         module = sys.modules.get(module_name)
@@ -1196,6 +1043,23 @@ def _isolate_session_identity():
     snapshot = _snapshot_session_state()
     yield
     _restore_session_state(snapshot)
+
+
+# ── Module-level state reset — replaced by per-file process isolation ───────
+#
+# ``scripts/run_tests_parallel.py`` runs each test FILE in its own freshly
+# spawned pytest subprocess, so heavy co-scheduling pollution (module-level
+# dicts / sets / ContextVars shared by many files) cannot cross file
+# boundaries at all. Within a single file, ordering is the author's
+# responsibility. If your tests in the same file share mutable state, either
+# reset it explicitly in a fixture or split them across files.
+#
+# The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
+# this replaces; the running example was ``test_command_guards`` failing
+# 12/15 CI runs because ``approval.gate._session_approved`` carried
+# approvals from one test's session into another's.
+
+
 # ── tui_gateway.server shared-module state isolation ───────────────────────
 #
 # ``tui_gateway.server`` registers its RPC handlers in a module-level
@@ -1232,10 +1096,26 @@ def _teardown_tui_server_sessions(mod) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_hosted_room_task_progress():
+    """Clear the process-wide member progress map after each test.
+
+    ``tui_gateway.hosted_room_member_activity._progress`` is keyed by ``(room_id, task_id)``, and room
+    tests reuse fixed ids (``"room"`` + event ``"source"`` gives the same task id in every test). A Retry
+    leaves a newer-generation fence there, so a later test in the same pooled worker has its
+    generation-1 writes dropped as stale (``task_progress(...) == {}``).
+    """
+    yield
+    mod = sys.modules.get("tui_gateway.hosted_room_member_activity")
+    if mod is not None:
+        with mod._progress_lock:
+            mod._progress.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_tui_gateway_server_state():
     mod = sys.modules.get(_TUI_SERVER_MODULE)
     snapshot = None
-    if mod is not None:
+    if mod is not None and hasattr(mod, "_methods") and hasattr(mod, "_cfg_cache"):
         snapshot = {
             "methods": dict(mod._methods),
             "cfg": (mod._cfg_cache, mod._cfg_sig, mod._cfg_path),
@@ -1252,7 +1132,7 @@ def _reset_tui_gateway_server_state():
     # This finalizer can run before the test's own monkeypatch undo, so a
     # global may still be replaced with a non-dict test double — skip those
     # (monkeypatch restores the real, pre-test object afterwards anyway).
-    sessions = mod._sessions
+    sessions = getattr(mod, "_sessions", None)
     if isinstance(sessions, dict):
         _teardown_tui_server_sessions(mod)
     for name in (
@@ -1265,22 +1145,31 @@ def _reset_tui_gateway_server_state():
         obj = getattr(mod, name, None)
         if isinstance(obj, dict):
             obj.clear()
+    # Addressed notifications parked for an absent session: a leak would let a
+    # later test's session claim a stale event, or spend the cap and refuse its
+    # own park.
+    park = sys.modules.get("tui_gateway.notification_park")
+    if park is not None and callable(getattr(park, "clear", None)):
+        park.clear()
 
     if snapshot is not None:
-        mod._methods.clear()
-        mod._methods.update(snapshot["methods"])
-        mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
-        mod._db, mod._db_error = snapshot["db"]
-        mod._real_stdout = snapshot["real_stdout"]
+        methods = getattr(mod, "_methods", None)
+        if isinstance(methods, dict):
+            methods.clear()
+            methods.update(snapshot["methods"])
+        if hasattr(mod, "_cfg_cache"):
+            mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
+        if hasattr(mod, "_db"):
+            mod._db, mod._db_error = snapshot["db"]
+        if hasattr(mod, "_real_stdout"):
+            mod._real_stdout = snapshot["real_stdout"]
     else:
         # First imported during this test — reset to import-time defaults
         # for the globals we could not snapshot (``_methods`` is left to
         # the importing file's fixture, see block comment above).
-        mod._cfg_cache = None
-        mod._cfg_sig = None
-        mod._cfg_path = None
-        mod._db = None
-        mod._db_error = None
+        for attr in ("_cfg_cache", "_cfg_sig", "_cfg_path", "_db", "_db_error"):
+            if hasattr(mod, attr):
+                setattr(mod, attr, None)
 
     # A leaked context-local Hermes home override redirects every later
     # ``get_hermes_home()`` call (active-session registry, config paths)
@@ -1299,6 +1188,39 @@ def _reset_tui_gateway_server_state():
 def tmp_dir(tmp_path):
     """Provide a temporary directory that is cleaned up automatically."""
     return tmp_path
+
+
+@pytest.fixture
+def authority_cwd_in_tmp(tmp_path, monkeypatch):
+    """Run in ``tmp_path`` for tests whose authority has a symbolic ``profile_id`` ('owned',
+    'fixture', ...). Production passes the profile's absolute home; a symbolic id is a RELATIVE
+    path, so the authority's profile-scoped work (an ``on_session_open`` delivery loading config)
+    created ``<cwd>/<id>/`` in the checkout. Opt-in (``usefixtures``), never autouse: most tests rely
+    on the checkout as cwd."""
+    monkeypatch.chdir(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def _checkout_home_guard(monkeypatch):
+    """Fail a test that seeds a Hermes home inside the repo checkout. A symbolic ``profile_id``
+    ('owned', 'fixture', ...) bound as a home is a RELATIVE path: its first config load seeded
+    ``<cwd>/<id>/SOUL.md`` into the checkout, and such files got committed. The seed is skipped
+    (nothing lands in the tree) and the test fails at teardown, since the scoped reads that hit
+    this swallow their own errors. Fix: ``usefixtures('authority_cwd_in_tmp')``."""
+    from hermes_cli import config_home
+    original, root, hits = config_home.initialize_home, PROJECT_ROOT.resolve(), []
+
+    def guarded(home, *args, **kwargs):
+        if Path(home).resolve().is_relative_to(root):
+            hits.append(str(home))
+            return None
+        return original(home, *args, **kwargs)
+
+    monkeypatch.setattr(config_home, "initialize_home", guarded)
+    yield
+    if hits:
+        pytest.fail(f"test seeded a Hermes home inside the repo checkout {root}: {sorted(set(hits))}; "
+                    "a symbolic profile_id is a relative home, use usefixtures('authority_cwd_in_tmp')")
 
 
 @pytest.fixture()
@@ -1388,15 +1310,11 @@ def _wal_is_usable() -> bool:
     3.50.4 (vulnerable → DELETE) alongside a Hermes managed runtime on 3.53.1
     (fixed → WAL). The same test then passes in one and fails in the other.
 
-    IMPORTANT: this must NOT import ``hermes_state``. That module computes
-    ``DEFAULT_DB_PATH`` from ``get_hermes_home()`` at import time, so importing
-    it during collection — before the per-test ``_isolate_hermes_home`` fixture
-    redirects ``HERMES_HOME`` — permanently caches the DEVELOPER'S REAL
-    ``~/.hermes/state.db`` for the whole session. Tests then read live
-    production sessions instead of a tempdir. The version predicate is
-    duplicated from ``hermes_state._is_sqlite_wal_reset_vulnerable`` (upstream
-    fixed ranges, stable) rather than imported, and
-    ``test_conftest_wal_gate.py`` pins the two implementations in agreement.
+    The version predicate is duplicated from
+    ``sqlite_support.is_sqlite_wal_reset_vulnerable`` (upstream
+    fixed ranges, stable) rather than imported, so collecting this conftest
+    loads no store module, and ``test_conftest_wal_gate.py`` pins the two
+    implementations in agreement.
     """
     info = sqlite3.sqlite_version_info
     if info < (3, 7, 0):
@@ -1410,7 +1328,48 @@ def _wal_is_usable() -> bool:
     return False
 
 
-# Preserve state, recovery and failure handling across interrupted operations.
+# ── Audio-playback guard ───────────────────────────────────────────────────
+#
+# Same class of incident as the live-system guard (``tests/_fixtures/live_system_guard.py``),
+# different primitive:
+# a test run spoke the string "partial answer complete" out of the developer's
+# speakers. That string is a test fixture
+# (``tests/tui_gateway/test_tui_gateway_server.py``'s fake ``final_response``), and the
+# route it took is fully in-process — no leaked shell variable required:
+#
+#   1. ``test_voice_toggle_tts_branch_also_carries_record_key`` drives the
+#      ``voice.toggle`` RPC with ``action="tts"``. The handler
+#      (``tui_gateway/server.py``) flips the flag by writing the *real*
+#      process environment: ``os.environ["HERMES_VOICE_TTS"] = "1"``. The
+#      test's ``monkeypatch.delenv(..., raising=False)`` records no undo entry
+#      (pytest only records an undo when the key was present), so the "1"
+#      survives teardown and persists for the rest of the pytest process.
+#   2. Any later test in that process that drives a turn to completion hits
+#      the TTS dispatch in ``prompt.submit``, which checks
+#      ``_voice_tts_enabled()`` — now true — and fires
+#      ``hermes_cli.voice.speak_text(final_response)`` on a daemon thread.
+#   3. ``speak_text`` needs no API key to be audible: ``tools/tts_tool.py``
+#      defaults to the ``edge`` provider, which is keyless.
+#
+# Because the flag is set from *inside* the process, ``scripts/run_tests.sh``'s
+# ``env -i`` does not help, and neither does env-blanking on its own — the
+# hermetic fixture blanks at test setup, and step 1 re-sets it mid-test. So we
+# also intercept the primitive that does the damage, exactly as the
+# live-system guard intercepts ``os.kill`` rather than trusting every caller
+# to mock it:
+#
+#  • ``hermes_cli.voice.speak_text`` — the synth+playback entry point both
+#    gateway call sites late-import, so patching the module attribute catches
+#    them wherever they import it from.
+#  • ``hermes_cli.voice.play_audio_file`` — the module-level binding
+#    ``speak_text`` actually plays through. Patching the binding inside
+#    ``hermes_cli.voice`` (not ``speech.voice.mode``) keeps the real function
+#    available to the tests that legitimately exercise it with a mocked
+#    audio backend (``tests/speech/test_voice_mode.py``).
+#
+# Config cannot re-open this hole: the ``tts:`` section of ``config.yaml``
+# only selects *which* provider speaks, never *whether* to speak — that gate
+# is the env var alone.
 
 _AUDIO_GUARD_BYPASS_MARK = "real_audio_playback"
 _ALLOW_MACOS_KEYCHAIN_MARK = "allow_macos_keychain"
@@ -1477,30 +1436,33 @@ def _remove_relocated_basetemp(config) -> None:
 def _processes_with_hermes_home_under(roots) -> list[int]:
     """PIDs (never this process) whose environment names a ``HERMES_HOME`` inside one of *roots*.
 
-    Linux only (``/proc/<pid>/environ``; unreadable entries are another user's and skipped).
-    Elsewhere the scan is empty: a test-spawned daemon there is the per-test guard's problem.
+    POSIX (psutil's exec-time environment; another user's processes are unreadable and skipped).
+    Windows is out of scope: no leak observed there, and SIGTERM there is TerminateProcess.
     """
-    if not sys.platform.startswith("linux") or not os.path.isdir("/proc"):
+    if os.name != "posix":
         return []
+    import psutil
+
     resolved = [Path(r).resolve() for r in roots if r]
+    me = os.getpid()
     found = []
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+    for proc in psutil.process_iter():
+        if proc.pid == me:
             continue
         try:
-            with open(f"/proc/{entry.name}/environ", "rb") as handle:
-                environ = handle.read().split(b"\0")
-        except OSError:
+            home = proc.environ().get("HERMES_HOME")
+        # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+        # its own AccessDenied ("proc_environ returned a result with an exception set").
+        except (psutil.Error, OSError, SystemError):
             continue
-        home = next((item[12:] for item in environ if item.startswith(b"HERMES_HOME=")), None)
         if not home:
             continue
         try:
-            path = Path(os.fsdecode(home)).resolve()
+            path = Path(home).resolve()
         except (OSError, ValueError):
             continue
         if any(path == root or path.is_relative_to(root) for root in resolved):
-            found.append(int(entry.name))
+            found.append(proc.pid)
     return found
 
 
@@ -1566,10 +1528,56 @@ def pytest_unconfigure(config):
     _remove_relocated_basetemp(config)
 
 
+def _stop_in_process_servers_fast():
+    """Make ``serve_forever()`` poll every 50 ms instead of 0.5 s in the test process.
+
+    ``BaseServer.shutdown()`` blocks until ``serve_forever`` next checks its stop flag, and the
+    stdlib default checks every 0.5 s, so each fake HTTP server a test tears down idled up to
+    half a second (~440 test files, ~550-600 s summed per CI run). 50 ms keeps nearly all of
+    that saving with a fifth of the 10 ms poll's wakeups per idle server thread. Explicit
+    ``poll_interval=`` arguments still win; product servers in this process that rely on the
+    default (the a2a adapter) stop faster too. Forked children inherit 50 ms; a fresh
+    interpreter keeps 0.5 s unless it runs this hook (``python -c`` helpers don't).
+    """
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
+
+
+def _configure_hypothesis(config) -> None:
+    """Keep Hypothesis hermetic: redirect storage out of the repo root and disable wall-clock deadlines."""
+    try:
+        from hypothesis import settings
+        from hypothesis.configuration import set_hypothesis_home_dir
+    except ImportError:
+        return
+    if not os.environ.get("HYPOTHESIS_STORAGE_DIRECTORY"):
+        storage = config._tmp_path_factory.getbasetemp() / "hypothesis"
+        set_hypothesis_home_dir(str(storage))
+    # Registered after the plugin applied --hypothesis-profile, so it inherits that profile.
+    settings.register_profile(
+        "hermes",
+        database=None,
+        deadline=None,
+        derandomize=True,
+        print_blob=True,
+    )
+    settings.load_profile("hermes")
+
+
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
     _relocate_basetemp_outside_operator_home(config)
+    _stop_in_process_servers_fast()
+    _leaked_pythonpath = _drop_hermes_exported_pythonpath()
+    if _leaked_pythonpath:
+        config.issue_config_time_warning(
+            UserWarning(
+                "dropped Hermes-owned PYTHONPATH entries so this run tests the checkout: "
+                + os.pathsep.join(_leaked_pythonpath)
+            ),
+            stacklevel=1,
+        )
+    _configure_hypothesis(config)
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "
@@ -1581,6 +1589,9 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers", "real_release_channels: keep the real R2 channel reader (no local source-branch stub)."
+    )
+    config.addinivalue_line(
+        "markers", "real_sessions_mode: keep the real dashboard.sessions reader (no legacy stub)."
     )
     config.addinivalue_line(
         "markers",
@@ -1633,6 +1644,12 @@ def pytest_configure(config):
         "real_memory_guard: bypass the autouse fixture that pins the kanban "
         "dispatcher's memory guard to 'no data' — only for tests that "
         "exercise the guard itself with their own patched samples.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "allow_network: let the test (and the module-scoped fixtures it sets up) "
+        "reach real hosts through the external network fence — only for PM "
+        "toolchain and wheel downloads; everything else is served by fixtures.",
     )
     # NOTE: platforms("linux") / platforms("macos") / platforms("windows") are declared in
     # pyproject.toml's ``markers`` list, not here — they are part of the
@@ -1689,6 +1706,7 @@ def pytest_runtest_call(item):
 
 
 def pytest_runtest_setup(item):
+    capture_initial_singletons_before_test()
     if item.get_closest_marker("require_symlinks"):
         if not _check_symlink_support():
             pytest.skip(
@@ -1720,6 +1738,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
 
     if _wal_is_usable():
+        maybe_shuffle_items(items)
+        record_collected_items(items)
         return
 
     reason = (
@@ -1730,11 +1750,26 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker(_REQUIRES_WAL_MARK) is not None:
             item.add_marker(skip_marker)
+    maybe_shuffle_items(items)
+    record_collected_items(items)
 
 
 @pytest.fixture(autouse=True)
 def _audio_playback_guard(request, monkeypatch):
-    """Preserve recovery, isolation and completion behavior across failures."""
+    """Stub TTS synthesis + speaker playback for every test.
+
+    See the block comment above for the incident this closes. Defence in
+    depth behind ``_HERMES_BEHAVIORAL_VARS``: the env blanking stops the flag
+    leaking *between* tests, this stops the speakers ever opening even when a
+    test sets the flag *itself* (which the ``voice.toggle`` RPC handler does,
+    by writing ``os.environ`` directly).
+
+    Deliberately silent rather than raising: unlike a stray ``os.kill``, a
+    stray ``speak_text`` is dispatched on a daemon thread whose exception
+    nobody would ever see, so a hard failure would neither stop the test nor
+    surface. Silence is the whole point. Tests that genuinely want real audio
+    can opt out with ``@pytest.mark.real_audio_playback``.
+    """
     if request.node.get_closest_marker(_AUDIO_GUARD_BYPASS_MARK):
         yield
         return
@@ -1760,6 +1795,89 @@ def _audio_playback_guard(request, monkeypatch):
     yield
 
 
+# ── External network fence ───────────────────────────────────────────────────
+# Unit tests run against fixtures, never a live service. A lookup of any host off this
+# machine is refused the way an offline host refuses it, which is the path production
+# already handles. Every Python client (httpx, urllib, requests, aiohttp, asyncio)
+# resolves through socket.getaddrinfo, so the whole class closes in one place.
+#
+# The Nous domains were the first instance: a test home has no Nous identity, so a hosted
+# connector action minted a REAL guest on the production Portal on every CI run. Every
+# other host behaved the same way: building an agent fetched OpenRouter, models.dev and
+# model-catalog metadata live, a stand-in agent's title request went to openrouter.ai, and
+# verdicts followed whatever those services (or a filtering DNS resolver) answered that day.
+#
+# Serve what a test needs from a fixture instead: a server on 127.0.0.1, a stubbed
+# transport (tests/hermes_cli/anon_portal.py routes httpx at a fake Portal), a seeded
+# cache, or a patched resolver seam (``utils.url_safety._getaddrinfo`` for the SSRF
+# guards). Address literals resolve without a lookup and stay allowed. Live canaries opt
+# in with ``@pytest.mark.live``, the PM tests that download real toolchains and wheels on
+# purpose with ``@pytest.mark.allow_network``. Processes a test spawns are outside the fence.
+#
+# Installed for the whole process at import, not per test: a background thread a test
+# started (inventory refresh, memory sync, a metadata probe) outlives the test, and a
+# per-test patch left it the gap between one test's teardown and the next one's setup.
+_LOCAL_HOST_NAMES = frozenset({"", "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
+                               socket.gethostname().lower()})
+_REAL_GETADDRINFO = socket.getaddrinfo
+_NETWORK_ALLOWED = threading.Event()
+
+
+def _is_external_host(host) -> bool:
+    name = (host.decode() if isinstance(host, bytes) else str(host or "")).lower().rstrip(".")
+    if name in _LOCAL_HOST_NAMES or name.endswith(".localhost"):
+        return False
+    try:
+        ipaddress.ip_address(name.strip("[]").split("%", 1)[0])
+    except ValueError:
+        return True
+    return False
+
+
+def _fenced_getaddrinfo(host, *args, **kwargs):
+    if _is_external_host(host) and not _NETWORK_ALLOWED.is_set():
+        raise socket.gaierror(
+            socket.EAI_NONAME,
+            f"test fence: {host!r} is off this machine; serve it from a fixture (local server, "
+            "stubbed transport, seeded cache) or mark the test live")
+    return _REAL_GETADDRINFO(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _fenced_getaddrinfo
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """Open the fence for ``live`` canaries and ``allow_network`` tests (PM toolchain and wheel
+    downloads, which run real installs on purpose). The whole protocol is wrapped, so a
+    module-scoped fixture the test sets up downloads under the same opening."""
+    if item.get_closest_marker("live") is None and item.get_closest_marker("allow_network") is None:
+        return (yield)
+    _NETWORK_ALLOWED.set()
+    try:
+        return (yield)
+    finally:
+        _NETWORK_ALLOWED.clear()
+
+
+@pytest.fixture
+def public_dns(monkeypatch):
+    """The SSRF guard (``utils.url_safety``) resolves every hostname to a public address, and an
+    address literal to itself. Only the guard's lookup is served: a client that really connects
+    still meets the fence, so nothing leaves the machine."""
+    from utils import url_safety
+
+    def resolve(hostname, port=None):
+        try:
+            address = str(ipaddress.ip_address(hostname))
+        except ValueError:
+            address = "93.184.216.34"
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_computer_use_approval_state():
     """Reset the computer-use explicit approval callback after every test.
@@ -1780,6 +1898,35 @@ def _isolate_computer_use_approval_state():
         _cu_tool.set_approval_callback(None)
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _restore_aux_runtime_main():
+    """Restore the auxiliary client's main-runtime binding after every test.
+
+    ``build_turn_context`` binds the turn's main route with
+    ``agent.auxiliary_client.set_runtime_main`` in a ContextVar. Production
+    turns each run in their own context; a single pytest process runs every
+    test in one, so a fake agent's route outlives its test and later tests'
+    auxiliary routing treats it as the main model. For example, after
+    ``test_api_content_row_addressed_backfill.py`` (which drives the prologue
+    with a fake ``test/model`` on OpenRouter), six tests in
+    ``test_auxiliary_main_first.py`` fail in the same process: a patched
+    custom vision main resolves to openrouter. Snapshot/restore keeps bindings
+    made by wider-scoped fixtures; a module first imported during the test
+    goes back to its import-time state; a near no-op otherwise. The binding is
+    compared by identity, so a test that mutates a wider fixture's runtime dict
+    in place (``rotate_runtime_main_api_key``) must restore it itself.
+    """
+    # Hold the real variable: a test may swap a stub into sys.modules for the
+    # module, and that swap is undone only after this teardown runs.
+    var = getattr(sys.modules.get("agent.auxiliary_client"), "_RUNTIME_MAIN_CONTEXT", None)
+    before = var.get() if var is not None else None
+    yield
+    if var is None:
+        var = getattr(sys.modules.get("agent.auxiliary_client"), "_RUNTIME_MAIN_CONTEXT", None)
+    if var is not None and var.get() is not before:
+        var.set(before)
 
 
 @pytest.fixture(autouse=True)
@@ -1862,6 +2009,54 @@ def _capture_real_hermes_root() -> list[Path]:
 
 
 _REAL_HERMES_ROOT_CANDIDATES = _capture_real_hermes_root()
+
+
+def _hermes_exported_pythonpath(entries: list[str], roots: list[Path]) -> list[str]:
+    """The PYTHONPATH *entries* that resolve inside one of the guarded Hermes *roots*.
+
+    A Hermes-hosted shell exports its own install on PYTHONPATH — the exec kernel hands children
+    ``<install>/hermes-agent`` plus the runtime venv's ``site-packages``, because that interpreter has no
+    editable install — and a pytest started from such a shell inherits them. Every child of a test then
+    searches the production install, and the first read under the guarded home dies with ``TEST BUG: file
+    I/O against the REAL hermes home``, an environment leak that reads as a product bug. Both spellings are
+    resolved, so a short (8.3) form of the same directory is recognised; this checkout is never one of them,
+    because the default install checks the repo out under the home. Nor is a root itself: it holds no package,
+    and ``scripts/run_tests.sh`` puts ``~/.hermes`` there for ``PYTEST_PLUGINS=pytest_live_guard``, which every
+    child pytest of a test inherits and must still import.
+    """
+    owned = {os.path.normcase(os.path.realpath(str(root))) for root in roots}
+    checkout = os.path.normcase(os.path.realpath(str(PROJECT_ROOT)))
+    leaked = []
+    for entry in entries:
+        if not entry:
+            continue
+        form = os.path.normcase(os.path.realpath(entry))
+        if form == checkout:
+            continue
+        if any(form.startswith(root + os.sep) for root in owned):
+            leaked.append(entry)
+    return leaked
+
+
+def _drop_hermes_exported_pythonpath() -> list[str]:
+    """Drop Hermes' own PYTHONPATH entries, keeping a developer's untouched: in ``os.environ`` so tests'
+    children inherit a clean search path, and in ``sys.path`` so this process does not import, and so read,
+    from the guarded home. Returns what went, for the startup warning."""
+    entries = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    leaked = _hermes_exported_pythonpath(entries, _REAL_HERMES_ROOT_CANDIDATES)
+    if not leaked:
+        return []
+    kept = [entry for entry in entries if entry and entry not in leaked]
+    if kept:
+        os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        os.environ.pop("PYTHONPATH", None)
+    owned = {os.path.normcase(os.path.realpath(entry)) for entry in leaked}
+    sys.path[:] = [entry for entry in sys.path
+                   if os.path.normcase(os.path.realpath(entry)) not in owned]
+    return leaked
+
+
 # Captured before any test can patch sys.platform, HOME or XDG_*: a test that runs the real
 # GUI uninstall or update swap would otherwise delete the developer's own Hermes app. Only the
 # ones present (none on CI runners, so the guard costs nothing there), each literal and resolved.

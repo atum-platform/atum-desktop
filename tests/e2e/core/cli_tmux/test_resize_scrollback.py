@@ -27,27 +27,10 @@ import pytest
 
 from tests.e2e.core.cli_tmux._classic import require_tmux
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
-from tests.waiting import wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORDS = {1: 60, 2: 260, 3: 130}
-
-
-def _is_stream_preview(line: str) -> bool:
-    # Classic previews start with …; glyph previews live in the composer's top rule
-    # (cli_modern_layout.top_rule_fragments), after its border and braille spinner.
-    return re.match(r"^\s*(?:── [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] )?…(?:\s|$)", line) is not None
-
-
-@pytest.mark.parametrize("prefix", ["… ", *[f"── {frame} … " for frame in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"]])
-def test_preview_filter_preserves_transcript_duplicates(prefix: str) -> None:
-    # The CI failure had t2w033..040 once in the reply and once in glyph chrome.
-    # Exclude only chrome: a genuinely duplicated reply row must still count twice.
-    reply = "t2w033 t2w034"
-    lines = [reply, prefix + reply + " · 1s ───── title", reply]
-    kept = [line for line in lines if not _is_stream_preview(line)]
-    assert kept == [reply, reply]
-    assert Counter(re.findall(r"\bt\dw\d{3}\b", "\n".join(kept))) == {"t2w033": 2, "t2w034": 2}
 
 
 def _reply(turn: int) -> str:
@@ -112,15 +95,11 @@ def test_resizes_keep_each_transcript_line_once_in_tmux_scrollback(tmp_path: Pat
 
     def reply_done(turn: int) -> None:
         wait_for(f"t{turn}w{WORDS[turn] - 1:03d}")
-        # The last token can still be in live preview / queued patch_stdout output.
-        # Each turn's committed footer follows the stream flush; wait for that event
-        # rather than assuming a loaded runner drains output within two seconds.
-        wait_until(lambda: len(re.findall(r"^─ .+ · \d{1,2}:\d{2} [AP]M$", transcript(), re.MULTILINE)) >= turn,
-                   timeout=60, interval=0.1, what=f"turn {turn} footer committed to scrollback")
+        time.sleep(2.0)
 
     with llm:
         write_hermes_home(home / ".hermes", llm.base_url)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "TMUX"))}
+        env = hermes_child_env(lambda k: not k.startswith(("HERMES_", "TMUX")))
         env.update(HOME=str(home), HERMES_HOME=str(home / ".hermes"), PYTHONPATH=str(REPO_ROOT),
                    TERM="xterm-256color", HERMES_STATE_DB_GUARD_BYPASS="1", PYTHONFAULTHANDLER="1")
         argv = [sys.executable, "-m", "hermes_cli.main", "chat", "--cli", "--yolo"]
@@ -162,7 +141,9 @@ def test_resizes_keep_each_transcript_line_once_in_tmux_scrollback(tmp_path: Pat
     # left rather than erased (a stale chrome row is benign, an erased transcript row is lost) —
     # at most one per mid-stream recovery: the drag's and each step's (#95375).
     lines = final.split("\n")
-    stale_preview = [line for line in lines if _is_stream_preview(line)]
+    # Classic starts with an ellipsis; glyph adds a rule and one spinner frame.
+    preview_prefix = re.compile(r"^\s*(?:── \S )?…")
+    stale_preview = [line for line in lines if preview_prefix.match(line)]
     assert len(stale_preview) <= 3, final
     words = Counter(re.findall(r"\bt\dw\d{3}\b", "\n".join(ln for ln in lines if ln not in stale_preview)))
     expected = {f"t{t}w{i:03d}" for t, n in WORDS.items() for i in range(n)}

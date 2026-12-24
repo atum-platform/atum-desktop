@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.bot_desktop import placement, runtime, sandbox_host
-from tools.environments import streams
+from bots.desktop import placement, runtime, sandbox_host
+from terminal_backends import streams
 
 # What the launcher writes (sandbox-side paths, so a leak into a local env is unambiguous).
 LAUNCHER_VALUES = {
@@ -167,13 +167,12 @@ def test_desktop_env_drops_this_machines_seat_for_a_sandbox_hosted_screen_but_st
 
 def test_browser_and_cua_driver_envs_carry_none_of_the_backend_values(sandbox_screen, monkeypatch):
     monkeypatch.setenv("DISPLAY", ":0")
-    from tools.browser_tool import _build_browser_env
     from tools.browser_use_cli import _base_subprocess_env
     from tools.computer_use.cua_backend import cua_driver_child_env
 
-    for browser_env in (_build_browser_env(), _base_subprocess_env()):
-        assert _leaked(browser_env) == {}
-        assert "DISPLAY" not in browser_env
+    browser_env = _base_subprocess_env()
+    assert _leaked(browser_env) == {}
+    assert "DISPLAY" not in browser_env
     cua_env = cua_driver_child_env({"DISPLAY": ":0", "PATH": "/usr/bin"})
     assert _leaked(cua_env) == {}
     assert "DISPLAY" not in cua_env
@@ -191,7 +190,7 @@ def test_a_host_cua_driver_never_gets_this_machines_seat_for_a_sandbox_hosted_sc
 
 
 def test_local_terminal_env_carries_none_of_the_backend_values(sandbox_screen, monkeypatch):
-    from tools.environments import local
+    from terminal_backends import local
     monkeypatch.setenv("DISPLAY", ":0")
     env = local._make_run_env({})
     assert _leaked(env) == {}
@@ -211,7 +210,7 @@ def gateway_screen(home):
 
 
 def test_gateway_hosted_screen_still_merges_into_local_children(gateway_screen, monkeypatch):
-    from tools.environments import local
+    from terminal_backends import local
     env = runtime.desktop_env({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"})
     assert {k: env[k] for k in gateway_screen} == gateway_screen
     assert "WAYLAND_DISPLAY" not in env
@@ -224,15 +223,8 @@ def test_processes_inside_the_backend_still_receive_the_published_values(sandbox
     backend["env_file"] = _env_file(LAUNCHER_VALUES)  # exactly what the launcher writes
     assert runtime.published_env() == LAUNCHER_VALUES
 
-    from tools.browser_tool_session import _sandbox_wrap
     monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
                         ["docker", "exec", "-i", e._container_id])
-
-    argv, browser_host_env = _sandbox_wrap(["agent-browser", "snapshot"], {"PATH": "/usr/bin"}, "/tmp/browser")
-    assert argv[0] == "docker" and "agent-browser snapshot" in argv[-1]
-    for key, value in LAUNCHER_VALUES.items():
-        assert f"export {key}=" in argv[-1] and value in argv[-1], key
-    assert _leaked(browser_host_env) == {}
 
     from tools.computer_use import cua_backend
     invocation = cua_backend.sandbox_mcp_invocation()

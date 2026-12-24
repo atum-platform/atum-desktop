@@ -198,13 +198,16 @@ def test_gateway_stop_kills_group_after_launcher_exit(monkeypatch, driver):
     signals = []
     monkeypatch.setattr(os, "killpg", lambda pid, sig: signals.append((pid, sig)))
     if driver == "pm":
+        gateway.proc.poll = lambda: None
         gateway.stop()
+        assert signals == [(gateway.proc.pid, signal.SIGTERM)]
+        gateway.proc.wait.assert_called_once()
     else:
         from tests.e2e.core.parity import _drive_gateway
         gateway.proc._parity_log = gateway._out
         _drive_gateway._stop(None, gateway.proc)
-    assert signals == [(gateway.proc.pid, signal.SIGKILL)]
-    gateway.proc.wait.assert_called_once()
+        assert signals == [(gateway.proc.pid, signal.SIGKILL)]
+        gateway.proc.wait.assert_called_once()
     gateway._out.close.assert_called_once()
 
 

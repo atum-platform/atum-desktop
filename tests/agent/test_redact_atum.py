@@ -4,8 +4,8 @@ import logging
 
 import pytest
 
+from agent.redaction.cdp_path import redact_cdp_url
 from agent.redact import (
-    redact_cdp_url,
     redact_sensitive_text,
     redact_terminal_output,
     RedactingFormatter,
@@ -603,7 +603,9 @@ class TestWebUrlsNotRedacted:
 
     def test_https_userinfo_passes_through(self):
         text = "URL: https://user:supersecretpw@host.example.com/path"
-        assert redact_sensitive_text(text) == text
+        result = redact_sensitive_text(text)
+        assert "supersecretpw" not in result
+        assert result == "URL: https://user:***@host.example.com/path"
 
     def test_websocket_url_query_passes_through(self):
         text = "wss://api.example.com/ws?token=opaqueWsToken123"
@@ -733,9 +735,11 @@ class TestBareTokenUserinfoRedaction:
         assert "?foo=bar" in result
 
     def test_user_pass_form_still_passes_through(self):
-        """The ``user:pass@`` colon form must NOT be redacted (#34029)."""
+        """The ``user:pass@`` colon form masks the password while keeping user and host."""
         text = "URL: https://user:supersecretpw@host.example.com/path"
-        assert redact_sensitive_text(text) == text
+        result = redact_sensitive_text(text)
+        assert "supersecretpw" not in result
+        assert result == "URL: https://user:***@host.example.com/path"
 
     def test_short_username_not_redacted(self):
         """Short userinfo (git, admin, deploy) below the 8-char floor passes."""

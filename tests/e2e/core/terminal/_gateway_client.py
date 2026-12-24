@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable
 from websockets.sync.client import connect as ws_connect
 
 from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
+from tests.fixtures.child_env import hermes_child_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 READY_RE = re.compile(r"HERMES_BACKEND_READY port=(\d+)")
@@ -71,9 +72,7 @@ def _operator_home() -> str:
 
 def _minimal_env(home: Path, hermes_home: Path, token: str, extra: dict[str, str] | None) -> dict[str, str]:
     """A clean child env: nothing Hermes-, provider- or credential-shaped leaks in from the test runner."""
-    from pm.environments import activation_environment
-    env = activation_environment(REPO_ROOT)
-    env.update({k: os.environ[k] for k in ("LANG", "LC_ALL", "TERM", "SYSTEMROOT") if k in os.environ})
+    env = hermes_child_env(("PATH", "LANG", "LC_ALL", "TERM", "SYSTEMROOT"))
     tmpdir = home.parent / "tmp"
     tmpdir.mkdir(parents=True, exist_ok=True)
     env.update(
@@ -110,8 +109,10 @@ class Backend:
         assert operator_root not in (self.hermes_home.resolve(), *self.hermes_home.resolve().parents), (
             f"sandbox {self.hermes_home} sits inside the operator's Hermes home {operator_root}")
         self.llm.start()
+        # These suites drive serve's own session path (its events, leases, reaper and approvals). Under the
+        # default (``dashboard.sessions: gateway``) a standalone serve hands ``/api/ws`` to the home's gateway.
         write_hermes_home(self.hermes_home, self.llm.base_url,
-                          extra_config="updates:\n  check: false\n" + self.extra_config)
+                          extra_config="dashboard:\n  sessions: legacy\n" + self.extra_config)
         self._stdout = open(self.root / "serve.stdout.log", "wb")
         self._stderr = open(self.root / "serve.stderr.log", "wb")
         # Own process group: stop() signals exactly the tree this fixture spawned, never a pattern match.
@@ -171,13 +172,6 @@ class Backend:
                 except ProcessLookupError:
                     pass
                 proc.wait(timeout=10)
-        if proc is not None:
-            # A launcher can exit while its gateway descendants remain alive.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait(timeout=10)
         self.llm.stop()
         for fh in (getattr(self, "_stdout", None), getattr(self, "_stderr", None)):
             if fh is not None:

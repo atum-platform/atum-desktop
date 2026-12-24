@@ -99,7 +99,7 @@ def test_cron_owner_checks_epoch_before_recycled_pid(monkeypatch):
 
 
 def test_delegation_owner_checks_epoch_before_recycled_pid(monkeypatch):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
     monkeypatch.setattr(status, 'get_process_epoch', lambda: 'boot-B:1')
     monkeypatch.setattr(status, '_pid_exists', lambda pid: True)
     monkeypatch.setattr(status, 'get_process_start_time', lambda pid: 7)

@@ -166,7 +166,7 @@ def test_readiness_surfaces_deleted_wal_generation_from_shared_registry_scoped_t
     db_a = acquire(home_a / "state.db")
     db_b = acquire(home_b / "state.db")
     try:
-        db_a._db_wal_generation_lost = True
+        db_a._store._bound_store().holder()._db_wal_generation_lost = True
 
         # Profile A omits session_db yet readiness automatically detects its halted live handle.
         monkeypatch.setenv("HERMES_HOME", str(home_a))
@@ -251,7 +251,7 @@ def test_readiness_opens_zero_sqlite_connections_when_wal_lost_or_corrupt_latche
 ):
     """Sol R1 P2-2: when deleted_wal_generation or storage corruption is already latched,
     neither _probe_state_db nor _recovery_health opens state.db via sqlite3.connect."""
-    from hermes_state_health import mark_storage_corrupt, reset_storage_state
+    from persistence.sqlite._state.health import mark_storage_corrupt, reset_storage_state
 
     home = tmp_path / ".hermes"
     home.mkdir()

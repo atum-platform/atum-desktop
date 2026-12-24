@@ -433,13 +433,29 @@ def test_desktop_launch_cwd_is_not_an_explicit_workspace(monkeypatch, tmp_path):
     under "No workspace" rather than the gateway's launch directory."""
     created = []
 
-    class _FakeDB:
-        def create_session(self, key, source=None, model=None, model_config=None, parent_session_id=None, cwd=None, **_kwargs):
+    class _FakeSessions:
+        def create(self, new_session):
             created.append(
-                {"key": key, "source": source, "model": model, "model_config": model_config, "cwd": cwd}
+                {
+                    "key": new_session.session_id,
+                    "source": new_session.source,
+                    "model": new_session.model,
+                    "model_config": new_session.model_config,
+                    "cwd": new_session.cwd,
+                }
             )
 
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
+    class _FakePersistence:
+        sessions = _FakeSessions()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(server, "_get_db", lambda: _FakePersistence())
+    monkeypatch.setattr(server, "_persistence_for", lambda db: _FakePersistence())
     monkeypatch.setattr(server, "_resolve_model", lambda: "test-model")
     monkeypatch.delenv("HERMES_DESKTOP", raising=False)
     monkeypatch.delenv("HERMES_DESKTOP_TERMINAL", raising=False)
@@ -482,10 +498,10 @@ def test_complete_slash_drops_removed_provider_alias():
 
 def test_complete_slash_includes_tui_details_command():
     resp = server.handle_request(
-        {"id": "1", "method": "complete.slash", "params": {"text": "/det"}}
+        {"id": "1", "method": "complete.slash", "params": {"text": "/verbose det"}}
     )
 
-    assert any(item["text"] == "/details" for item in resp["result"]["items"])
+    assert any(item["text"] == "details" for item in resp["result"]["items"])
 
 
 def test_complete_slash_includes_tui_mouse_command():
@@ -966,9 +982,9 @@ def test_session_info_includes_mcp_servers(monkeypatch):
         {"name": "filesystem", "transport": "stdio", "tools": 4, "connected": True},
         {"name": "broken", "transport": "stdio", "tools": 0, "connected": False},
     ]
-    fake_mod = types.ModuleType("tools.mcp_tool_discovery")
+    fake_mod = types.ModuleType("tools.mcp.manager")
     fake_mod.get_mcp_status = lambda: fake_status
-    monkeypatch.setitem(sys.modules, "tools.mcp_tool_discovery", fake_mod)
+    monkeypatch.setitem(sys.modules, "tools.mcp.manager", fake_mod)
 
     info = server._session_info(types.SimpleNamespace(tools=[], model="", provider="openai-codex"))
 
@@ -1668,7 +1684,7 @@ class _BareAgent:
 
 
 def test_get_usage_active_subagents_zero(monkeypatch):
-    import tools.async_delegation as ad_mod
+    import agent.subagents.background as ad_mod
     monkeypatch.setattr(ad_mod, "active_count", lambda: 0)
     usage = server._get_usage(_BareAgent())
     assert usage["active_subagents"] == 0

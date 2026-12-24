@@ -4,16 +4,17 @@ from unittest.mock import patch
 
 import pytest
 
-from tools import approval
+import approval.gate as approval
+from tests.computer_use_fakes import NoopBackend, reset_backend
 from tools.computer_use import tool
 
 
 @pytest.fixture(autouse=True)
 def isolated_gateway(monkeypatch):
-    tool.reset_backend_for_tests()
+    reset_backend()
     monkeypatch.setattr(tool, "_approval_callback", None)
     # Upstream's recording stub (tests patch _new_backend); never the real cua-driver.
-    monkeypatch.setattr(tool, "_new_backend", lambda mode: tool._NoopBackend())
+    monkeypatch.setattr(tool, "_new_backend", lambda mode: NoopBackend())
     monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
     monkeypatch.delenv("ATUM_FILESYSTEM_CAPABILITY_REQUIRED", raising=False)
     monkeypatch.setattr(approval, "is_approval_bypass_active", lambda: False)
@@ -21,7 +22,7 @@ def isolated_gateway(monkeypatch):
     yield key
     approval.unregister_gateway_notify(key)
     approval.clear_session(key)
-    tool.reset_backend_for_tests()
+    reset_backend()
 
 
 @pytest.mark.parametrize("choice,allowed", [("deny", False), ("once", True)])

@@ -1,6 +1,6 @@
 """Background source posture never grants mutations, including durable memory."""
 
-from toolsets import get_toolset, resolve_toolset
+from tools.toolsets import get_toolset, resolve_toolset
 
 
 def test_background_posture_is_first_learning_without_memory():

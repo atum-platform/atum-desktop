@@ -28,7 +28,7 @@ class _Broker:
         broker = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 broker.requests.append(
                     {
@@ -342,7 +342,7 @@ def test_scheduled_and_background_runs_never_change_the_mailbox_but_still_read(b
 
 
 def test_an_attachment_is_saved_as_a_file_in_the_workspace_and_never_returned_as_bytes(broker, monkeypatch, tmp_path):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     pdf = b"%PDF-1.4 canary \x00\x01 bytes"
@@ -366,7 +366,7 @@ def test_an_attachment_is_saved_as_a_file_in_the_workspace_and_never_returned_as
 
 
 def test_an_attachment_refusal_is_passed_through_and_writes_nothing(broker, monkeypatch, tmp_path):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     broker(answer={"error": "too_large", "hint": "Name the file to the owner."})
@@ -406,7 +406,7 @@ def test_the_readonly_tool_refuses_mailbox_changes_without_calling_the_broker(br
 
 @pytest.mark.parametrize("variable,value", [("HERMES_CRON_SESSION", "1"), ("HERMES_KANBAN_TASK", "task-9")])
 def test_a_background_run_downloads_nothing_and_writes_no_file(broker, monkeypatch, tmp_path, variable, value):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     fake = broker(raw=(b"%PDF canary", "invoice.pdf", "application/pdf"))
@@ -487,7 +487,7 @@ def test_forwards_cc_bcc_reply_and_forward_exactly_and_drops_empty_values(broker
 
 
 def _workspace(monkeypatch, tmp_path):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
 
@@ -814,7 +814,7 @@ def test_an_injected_text_attachment_flags_the_result_and_blocks_a_send(
 ):
     import logging
 
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     broker(raw=(_INJECTED_BODY.encode(), "notes.txt", "text/plain"))
@@ -834,7 +834,7 @@ def test_an_injected_text_attachment_flags_the_result_and_blocks_a_send(
 
 
 def test_a_clean_or_binary_attachment_is_not_flagged(broker, monkeypatch, tmp_path, _fresh_injection_fence):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     request = {"action": "download_attachment", "sourceId": "s", "messageId": "m", "attachmentId": "A"}
@@ -850,7 +850,7 @@ def test_a_clean_or_binary_attachment_is_not_flagged(broker, monkeypatch, tmp_pa
 def test_a_flagged_attachment_marks_a_later_turn_that_reads_it_back(
     broker, monkeypatch, tmp_path, _fresh_injection_fence
 ):
-    from tools import file_tools_paths
+    from terminal_backends import workspace_paths as file_tools_paths
 
     monkeypatch.setattr(file_tools_paths, "_authoritative_workspace_root", lambda *a, **k: str(tmp_path))
     broker(raw=(_INJECTED_BODY.encode(), "notes.txt", "text/plain"))

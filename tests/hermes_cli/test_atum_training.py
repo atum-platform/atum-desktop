@@ -173,8 +173,12 @@ def test_public_descriptor_roundtrips_real_history_export_import(setup):
     new_home = home / 'restored'
     new_home.mkdir()
     (new_home / 'profile.yaml').write_bytes((home / 'profile.yaml').read_bytes())
-    with context_db(new_home) as db:
-        assert db.import_sessions([exported])['ok']
+    from persistence_assembly import open_persistence, profile_scope
+    pstore = open_persistence(profile_scope(home=new_home), eager=True)
+    try:
+        assert pstore.maintenance.import_sessions([exported]).ok
+    finally:
+        pstore.close()
     recovered = training_context(task['conversation_id'], new_home)
     assert recovered['x-atum-training-task-id'] == task['task_id']
     assert result['messages'][0]['content'] == 'Read my brief'

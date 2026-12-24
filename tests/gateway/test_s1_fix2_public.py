@@ -49,17 +49,20 @@ def test_restore_zero_and_missing_timestamp_not_now(tmp_path):
 
 @pytest.mark.asyncio
 async def test_boot_scan_only_latest_old_epoch_failure(tmp_path, monkeypatch):
-    from hermes_state import SessionDB
-    from hermes_state_runtime import begin_runtime_epoch, admit_session_input, claim_session_input, settle_session_input
+    from persistence.conversation.sessions import NewSession
+    from persistence.sqlite.authority._admission_store import admit_session_input, claim_session_input, settle_session_input
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+    from persistence_assembly import open_persistence, profile_scope
     from gateway.run_runtime import recover_profile_native_sessions
-    db = SessionDB(db_path=tmp_path/'state.db')
+    store = open_persistence(profile_scope(home=tmp_path), eager=True)
+    db = store._bound_store().holder()
     epoch = begin_runtime_epoch(db, instance_id='first')
     for sid in ['old_failure', 'eligible', 'current']:
-        db.create_session(sid, 'matrix')
-        row = admit_session_input(db, epoch=epoch, principal_id='p', session_id=sid, request_id='fail', payload={'text':'hello'})
+        store.sessions.create(NewSession(session_id=sid, source='matrix'))
+        row, _ = admit_session_input(db, epoch=epoch, principal_id='p', session_id=sid, request_id='fail', payload={'text':'hello'})
         claimed = claim_session_input(db, epoch=epoch, session_id=sid)
         settle_session_input(db, epoch=epoch, admission_id=row['admission_id'], generation=claimed['generation'], outcome='failed')
-    row = admit_session_input(db, epoch=epoch, principal_id='p', session_id='old_failure', request_id='success', payload={'text':'ok'})
+    row, _ = admit_session_input(db, epoch=epoch, principal_id='p', session_id='old_failure', request_id='success', payload={'text':'ok'})
     claimed = claim_session_input(db, epoch=epoch, session_id='old_failure')
     settle_session_input(db, epoch=epoch, admission_id=row['admission_id'], generation=claimed['generation'], outcome='completed')
     # The scan must exclude current-epoch failed rows and obsolete failures before binding.
@@ -71,11 +74,12 @@ async def test_boot_scan_only_latest_old_epoch_failure(tmp_path, monkeypatch):
     monkeypatch.setattr('gateway.session_authorities.owner_scope', lambda a: nullcontext())
     monkeypatch.setattr('gateway.session_results.admission_result', lambda db, aid: {'result':{'failure_reason':'session_persistence_failed:disk'}})
     recover = AsyncMock(return_value={})
-    authority = SimpleNamespace(db=db, epoch=current_epoch, logical_owner=lambda sid:sid, recover_native_sessions=recover)
-    runner = SimpleNamespace(session_store=SimpleNamespace(list_sessions=lambda:[SimpleNamespace(session_id=s, origin=s) for s in ['old_failure','eligible','current']]), _adapter_for_source=lambda s:s)
+    authority = SimpleNamespace(db=db, persistence=store, epoch=current_epoch, profile_id='default',
+                                sessions={}, logical_owner=lambda sid: sid, recover_native_sessions=recover)
+    runner = SimpleNamespace(session_store=SimpleNamespace(list_sessions=lambda:[SimpleNamespace(session_id=s, origin=s) for s in ['old_failure','eligible','current']]), _adapter_for_source=lambda s:s, _restored_source=lambda e: e.origin)
     await recover_profile_native_sessions(runner, authority)
     assert [b[0] for b in recover.call_args.args[0]] == ['eligible']
-    db.close()
+    store.close()
 
 @pytest.mark.asyncio
 async def test_long_outage_alert_is_quiet_and_healthy(tmp_path, monkeypatch):

@@ -121,6 +121,7 @@ async def test_each_admission_owns_progress_interim_stop_and_final(tmp_path, kin
     stale = p.Turn(a._presentation_box, port, '!room', '$old', '@owner')
     await stale.end()
     token = p._current.set(stale)  # drain inherited A's receive context
+    turn = None
     try:
         from contextlib import nullcontext
         from gateway import session_ingress as ingress
@@ -146,8 +147,9 @@ async def test_each_admission_owns_progress_interim_stop_and_final(tmp_path, kin
             sessions={'session': SimpleNamespace(source=event.source, route='route')},
             native_waiters={kind} if kind == 'queued_followup' else set(), pending_results={},
             pending_deliveries={}, physical_target=lambda ref: 'physical',
+            take_admission_raw=lambda *args, **kwargs: None,
             db=SimpleNamespace(_read_one=lambda *args: None))
-        row = {'seq': 1, 'admission_id': kind, 'request_id': '$' + kind, 'generation': 1, 'payload': {'native_text_v1': {}},
+        row = {'seq': 1, 'admission_id': kind, 'request_id': '$' + kind, 'generation': 1, 'owner_epoch': 1, 'payload': {'native_text_v1': {}},
                'outcome': 'crash_resume' if kind == 'legacy_recovery' else None}
         assert await ingress.execute_admission(authority, SimpleNamespace(session_id='session'), row) == 'answer'
         turn = turns[0]
@@ -167,7 +169,8 @@ async def test_each_admission_owns_progress_interim_stop_and_final(tmp_path, kin
         assert not turn.stopped
     finally:
         p._current.reset(token)
-        await turn.end()
+        if turn is not None:
+            await turn.end()
         a._presentation_box.db.close()
 
 

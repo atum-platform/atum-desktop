@@ -69,7 +69,8 @@ def validate_cutover(root, evidence_file):
 def enroll(home, endpoint, client=None, *, local_brain_root=None, cutover_file=None):
     from hermes_yaml import safe_load
     from hermes_cli.config import _write_user_config
-    from tools.mcp_oauth import HermesTokenStorage, _write_json, _invalidate_tokens_on_client_change
+    from tools.mcp.auth.flows import _invalidate_tokens_on_client_change
+    from tools.mcp.auth.storage import HermesTokenStorage, _write_json
     if local_brain_root is not None:
         root = Path(local_brain_root)
         if not root.is_absolute() or not root.is_dir() or root.is_symlink():

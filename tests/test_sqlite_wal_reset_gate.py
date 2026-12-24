@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import hermes_state_wal as hermes_state
-from hermes_state_wal import (
+import sqlite_support as hermes_state
+from sqlite_support import (
     apply_wal_with_fallback,
     is_sqlite_wal_reset_vulnerable,
     sqlite_source_id,

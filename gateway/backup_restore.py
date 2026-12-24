@@ -9,11 +9,21 @@ from pathlib import Path
 
 
 def reconcile(db, store, context):
-    from hermes_state_runtime import get_session_admission
+    if hasattr(db, '_bound_store'):
+        holder = db._bound_store().holder()
+    elif hasattr(db, 'holder'):
+        holder = db.holder()
+    else:
+        holder = db
+    get_adm = (
+        (lambda aid: db.admissions.get(admission_id=aid))
+        if hasattr(db, 'admissions')
+        else (lambda aid: _read_admission_row(holder, aid))
+    )
     reread = list(context.get('reread', []))
     for event, receipt, room in store.db.execute(
             "SELECT event_id,receipt,room_id FROM intake_events WHERE state IN ('native','done') AND receipt IS NOT NULL").fetchall():
-        row = get_session_admission(db, admission_id=receipt)
+        row = get_adm(receipt)
         if row is None:
             if not room:
                 raise ValueError('Restored receipt has no room; offline recovery required')
@@ -21,7 +31,7 @@ def reconcile(db, store, context):
                 reread.append([room, event])
     # Older journal: seed only exact native Matrix source identities. The native
     # receipt lookup remains the guard for compacted/terminal admissions on replay.
-    for row in db._read_all('SELECT admission_id,request_id,payload_json,status FROM session_admissions'):
+    for row in holder._read_all('SELECT admission_id,request_id,payload_json,status FROM session_admissions'):
         envelope = json.loads(row['payload_json']).get('native_text_v1', {})
         source = envelope.get('source', {})
         room = source.get('chat_id')
@@ -34,13 +44,19 @@ def reconcile(db, store, context):
     return result
 
 
+def _read_admission_row(holder, admission_id):
+    from persistence.sqlite.authority._admission_store import get_session_admission
+    return get_session_admission(holder, admission_id=admission_id)
+
+
 async def reconcile_before_intake(adapter, client):
     store = adapter._intake
     context = store.get('restore')
     if not context or not store.get('restore_boot_pending', True):
         return
+    from gateway.session_persistence import authority_persistence
     authority = adapter.gateway_runner.session_authority
-    result = reconcile(authority.db, store, context)
+    result = reconcile(authority_persistence(authority), store, context)
     for room, event_id in result['reread']:
         event = await client.get_event(room, event_id)
         raw = event if isinstance(event, dict) else event.serialize()
@@ -66,6 +82,7 @@ def restore_generation(manifest_path, generation, target):
     import os
     from types import SimpleNamespace
     from hermes_cli.backup import run_import, _validate_backup_zip, _import_members
+    from hermes_cli.backup_restore import external_restore_roots
     from hermes_cli.archive_safe import normalize_archive_parts
     import zipfile
     manifest_path = Path(manifest_path).resolve(strict=True)
@@ -116,16 +133,17 @@ def restore_generation(manifest_path, generation, target):
                 home.mkdir(parents=True)
                 with zipfile.ZipFile(path) as archive:
                     members = [n for n in archive.namelist() if not n.endswith('/')]
-                    result = _import_members(archive, members, '', home, len(members))
+                    external = external_restore_roots(home).plan(members, '')
+                    result = _import_members(archive, members, '', home, len(members), external=external)
                     if result[2]:
                         raise RuntimeError('Native persona import incomplete')
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
         from plugins.platforms.matrix.intake import MatrixIntakeStore
         home = target / 'private'
         journals = list((home / 'identity').glob('**/intake-*.sqlite3'))
         if not (home / 'state.db').is_file() or not journals:
             raise ValueError('Restore set lacks session database or intake journal')
-        db = SessionDB(db_path=home / 'state.db')
+        db = open_persistence(profile_scope(home=home), eager=True)
         try:
             for path in journals:
                 store = MatrixIntakeStore(path)

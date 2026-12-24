@@ -52,7 +52,7 @@ def _provider():
     state = {"requests": [], "queue": []}
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             if not self.path.endswith("/chat/completions"):
                 # Model-metadata probes are not conversation turns.
@@ -99,7 +99,7 @@ def _broker():
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             calls.append({"auth": self.headers.get("Authorization"), "body": body})
             payload = json.dumps({"when": "today", "events": [{"title": CANARY, "start": "2026-10-05T14:00:00+07:00"}]}).encode()
@@ -185,10 +185,10 @@ def _tool_results(state) -> dict[str, str]:
 def test_model_calls_stay_protected_while_owner_directed_tools_run(fenced_home, monkeypatch):
     from agent import atum_google_fence
 
-    import model_tools
+    from tools.registry import registry
 
     searches = []
-    original_dispatch = model_tools.registry.dispatch
+    original_dispatch = registry.dispatch
 
     def dispatch(name, args, **kwargs):
         if name == "web_search":
@@ -196,7 +196,7 @@ def test_model_calls_stay_protected_while_owner_directed_tools_run(fenced_home, 
             return '{"results": []}'
         return original_dispatch(name, args, **kwargs)
 
-    monkeypatch.setattr(model_tools.registry, "dispatch", dispatch)
+    monkeypatch.setattr(registry, "dispatch", dispatch)
     proxy = fenced_home["proxy"]
     proxy["queue"] += [
         _tool_call("atum_google", {"action": "agenda", "when": "today"}),

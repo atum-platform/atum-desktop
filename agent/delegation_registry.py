@@ -5,7 +5,7 @@ asks :func:`get_active_provider` which strategy turns each task into a child run
 ``delegation.backend`` in config.yaml, ``default`` when unset. The default strategy (today's
 behaviour: every child follows the ``delegation`` section, else the parent's route) is itself a
 plugin, the bundled ``plugins/delegation/default``, registered through the same seam as any other.
-A session may override the selection (``agent/delegation_backends.py``). A configured backend that is
+``agent/delegation_backends.py`` saves it (``/delegation``); a session routes on the backend its tools were built from. A configured backend that is
 not registered or reports unavailable fails closed: ``delegate_task`` returns a tool error naming the
 backend and the fix, and never quietly runs the children on another route. Its schema parameters are
 absent, since the schema is built from the same resolution.
@@ -62,6 +62,9 @@ def _load_bundled(name: str) -> Optional[DelegationProvider]:
     registered it (a runtime that never ran discovery, or pinned it with zero plugins): delegation is a
     core tool and must not depend on the sweep. ``plugins.disabled`` wins on every call, so a later
     disable takes effect without a restart."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    if safe_worker_enabled():
+        return None
     from hermes_cli.plugins import get_bundled_plugins_dir
     from plugins import plugin_loader
     if not _BUNDLED_NAME_RE.match(name) or _bundled_disabled(name):  # the name comes from config.yaml: never a path
@@ -71,9 +74,14 @@ def _load_bundled(name: str) -> Optional[DelegationProvider]:
     plugin_dir = get_bundled_plugins_dir() / "delegation" / name
     if not (plugin_dir / "plugin.yaml").is_file():
         return None
-    module = plugin_loader.load_plugin_module(
-        f"plugins.delegation.{name.replace('-', '_')}", plugin_dir, parents=("plugins", "plugins.delegation"),
-        logger=logger)
+    package = f"{plugin_loader.__package__}.delegation"
+    try:
+        module = plugin_loader.load_plugin_module(
+            f"{package}.{name.replace('-', '_')}", plugin_dir, parents=(plugin_loader.__package__, package),
+            logger=logger)
+    except Exception as exc:  # health: allow BLE001 -- a broken strategy fails closed with its reason, never the tool
+        logger.warning("Bundled delegation strategy '%s' failed to import: %s", name, exc)
+        return None
     if module is None:
         return None
     module.register(_BundledRegistrar(name))

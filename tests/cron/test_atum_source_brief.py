@@ -27,8 +27,8 @@ def test_seeded_brief_reads_sources_history_and_delivers_once(tmp_path, monkeypa
     monkeypatch.setattr('hermes_cli.runtime_provider.resolve_runtime_provider', lambda **kw: {
         'api_key': 'fixture', 'provider': 'test-provider', 'base_url': None,
         'api_mode': None, 'command': None, 'args': None})
-    monkeypatch.setattr('tools.mcp_tool_discovery.discover_mcp_tools', list)
-    db = SessionDB(tmp_path / 'history.db')
+    monkeypatch.setattr('tools.mcp.manager.discover_mcp_tools', list)
+    db = SessionDB(tmp_path / 'state.db')
     db.create_session('previous', source='cli')
     db.append_message('previous', 'user', 'Remember the budget review')
     db.close()
@@ -56,16 +56,23 @@ def test_seeded_brief_reads_sources_history_and_delivers_once(tmp_path, monkeypa
             assert google._background_run()
             agenda = json.loads(google.atum_google({'action': 'agenda'}))['agenda']
             chat = json.loads(chats.atum_chats('read', room_id='!owner:fixture'))['messages'][0]['text']
-            history = SessionDB(tmp_path / 'history.db')
+            history = SessionDB(tmp_path / 'state.db')
             try:
                 rows = history.search_messages('budget')
                 assert rows
             finally:
                 history.close()
             brief = f'{agenda}. {chat}. {rows[0]["snippet"]}'
-            self.db.create_session(self.session_id, source='cron')
-            self.db.append_message(self.session_id, 'user', prompt)
-            self.db.append_message(self.session_id, 'assistant', brief)
+            if hasattr(self.db, 'sessions'):
+                from persistence.conversation.messages import NewMessage
+                from persistence.conversation.sessions import NewSession
+                self.db.sessions.create(NewSession(session_id=self.session_id, source='cron'))
+                self.db.messages.append(self.session_id, NewMessage(role='user', content=prompt))
+                self.db.messages.append(self.session_id, NewMessage(role='assistant', content=brief))
+            else:
+                self.db.create_session(self.session_id, source='cron')
+                self.db.append_message(self.session_id, 'user', prompt)
+                self.db.append_message(self.session_id, 'assistant', brief)
             return {'completed': True, 'failed': False, 'final_response': brief}
 
         def close(self):

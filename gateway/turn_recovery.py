@@ -31,7 +31,7 @@ def bind_turn(agent):
     if adapter is None:
         from agent.request_checkpoint import checkpoint_key
         db = getattr(agent, '_session_db', None)
-        if db is not None and db.get_meta(checkpoint_key('native.admission:' + row['admission_id'])) is not None:
+        if db is not None and _get_meta(db, checkpoint_key('native.admission:' + row['admission_id'])) is not None:
             raise NativeContinuationPending()
         yield
         return
@@ -42,14 +42,59 @@ def bind_turn(agent):
         raise NativeContinuationPending() from exc
 
 
+def _sqlite_holder(db_or_store):
+    if hasattr(db_or_store, '_bound_store'):
+        return db_or_store._bound_store().holder()
+    if hasattr(db_or_store, 'holder'):
+        return db_or_store.holder()
+    return db_or_store
+
+
+def _get_meta(db_or_store, key: str):
+    if hasattr(db_or_store, 'state_meta'):
+        return db_or_store.state_meta.get(key)
+    holder = _sqlite_holder(db_or_store)
+    return holder.get_meta(key)
+
+
+def _requeue_checkpointed_input(db_or_store, *, epoch, row, checkpoint_key, checkpoint_raw):
+    """Reclaim only the exact pending checkpoint authenticated by a provider adapter."""
+    import json
+    from persistence.sqlite.authority._runtime import _admission, _epoch, _session
+
+    holder = _sqlite_holder(db_or_store)
+
+    def write(conn):
+        _epoch(conn, epoch)
+        current = _admission(conn, row['admission_id'])
+        session = _session(conn, current['target_session_id'])
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (checkpoint_key,)).fetchone()
+        if (current['status'] != 'unknown' or current['generation'] != row['generation']
+                or current['owner_epoch'] != row['owner_epoch']
+                or session['runtime_generation'] != row['generation']
+                or saved is None or saved[0] != checkpoint_raw):
+            return False
+        from agent.request_checkpoint import checkpoint_key as native_key
+        execution = 'native.admission:' + row['admission_id']
+        checkpoint = json.loads(checkpoint_raw)
+        if checkpoint_key != native_key(execution) or checkpoint.get('execution_id') != execution:
+            return False
+        if checkpoint.get('phase') != 'pending':
+            return False
+        conn.execute("UPDATE session_admissions SET status='queued' WHERE admission_id=?", (row['admission_id'],))
+        return True
+
+    return holder._execute_write(write)
+
+
 def recover_unknown(db, row, epoch):
     """Read-only authentication precedes the authority's transactional requeue."""
-    from hermes_state_runtime import requeue_checkpointed_input
+    holder = _sqlite_holder(db)
     for adapter in tuple(adapters().values()):
         try:
-            proof = adapter.recover(db, row)
+            proof = adapter.recover(holder, row)
             if proof is not None:
-                return requeue_checkpointed_input(db, epoch=epoch, row=row, **proof)
+                return _requeue_checkpointed_input(holder, epoch=epoch, row=row, **proof)
         except Exception:
             logging.getLogger(__name__).warning('Native continuation remains fenced')
     return False

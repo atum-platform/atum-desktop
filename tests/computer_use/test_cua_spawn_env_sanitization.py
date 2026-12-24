@@ -53,7 +53,7 @@ def _assert_path_preserved(env):
     """Original PATH entries survive sanitization; the hermes console-script
     dir may be prepended (see _sanitize_subprocess_env, issue #92998) so we
     assert the contract, not byte equality."""
-    from tools.environments.local import _resolve_hermes_bin_dir
+    from terminal_backends.local import _resolve_hermes_bin_dir
 
     path_val = env.get("PATH", "")
     assert path_val.endswith("/usr/bin:/bin"), path_val
@@ -207,7 +207,9 @@ def test_doctor_spawn_sanitizes_env_and_hides_console_on_windows(monkeypatch):
 def test_macos_driver_uses_os_home_without_changing_terminal_isolation(monkeypatch, tmp_path, surface):
     import hermes_constants
     from tools.computer_use import cua_backend, doctor, permissions
-    from tools.environments.local import _sanitize_subprocess_env
+    from terminal_backends import local as _local_backend
+
+    _sanitize_subprocess_env = _local_backend._sanitize_subprocess_env
 
     profile = tmp_path / ("isolated-profile-" * 8)
     profile_home = profile / "home"

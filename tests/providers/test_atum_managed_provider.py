@@ -15,10 +15,11 @@ def test_atum_managed_profile_is_discovered_and_routes_from_launch_env(monkeypat
 
 
 def test_atum_managed_proxy_credentials_are_blocked_from_tool_subprocesses():
-    from tools.environments.local import _HERMES_PROVIDER_ENV_BLOCKLIST
+    from terminal_backends import local as local_backend
 
-    assert "ATUM_MANAGED_MODEL_PROXY_TOKEN" in _HERMES_PROVIDER_ENV_BLOCKLIST
-    assert "ATUM_MANAGED_MODEL_BASE_URL" in _HERMES_PROVIDER_ENV_BLOCKLIST
+    blocklist = local_backend._HERMES_PROVIDER_ENV_BLOCKLIST
+    assert "ATUM_MANAGED_MODEL_PROXY_TOKEN" in blocklist
+    assert "ATUM_MANAGED_MODEL_BASE_URL" in blocklist
 
 
 def test_atum_managed_picker_lists_the_whole_public_catalog(monkeypatch):

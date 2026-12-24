@@ -31,7 +31,6 @@ class TestFetchOpenRouterModels:
             def read(self):
                 return b'{"data":[{"id":"anthropic/claude-opus-4.8","pricing":{"prompt":"0.000015","completion":"0.000075"}},{"id":"qwen/qwen3.7-max","pricing":{"prompt":"0.000000325","completion":"0.00000195"}},{"id":"nvidia/nemotron-3-super-120b-a12b:free","pricing":{"prompt":"0","completion":"0"}}]}'
 
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", [
             ("anthropic/claude-opus-4.8", ""),
             ("qwen/qwen3.7-max", ""),
@@ -47,21 +46,14 @@ class TestFetchOpenRouterModels:
             ("nvidia/nemotron-3-super-120b-a12b:free", "free"),
         ]
 
-
     def test_falls_back_to_static_snapshot_on_fetch_failure(self, monkeypatch):
-        fallback = [
-            ("anthropic/claude-opus-4.8", ""),
-            ("qwen/qwen3.7-max", ""),
-        ]
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-        monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", fallback)
         # Pin the remote manifest out too — otherwise the fallback silently
         # depends on whatever the deployed catalog currently contains.
         with patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=None), \
              patch("hermes_cli.models._urlopen_model_catalog_request", side_effect=OSError("boom")):
             models = fetch_openrouter_models(force_refresh=True)
 
-        assert models == fallback
+        assert models == OPENROUTER_MODELS
 
     def test_filters_out_models_without_tool_support(self, monkeypatch):
         """Models whose supported_parameters omits 'tools' must not appear in the picker.
@@ -102,7 +94,6 @@ class TestFetchOpenRouterModels:
                 ("qwen/qwen3.7-max", ""),
             ],
         )
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         with (
             patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=[]),
             patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
@@ -116,13 +107,7 @@ class TestFetchOpenRouterModels:
         assert "google/gemini-3-pro-image-preview" not in ids
 
     def test_permissive_when_supported_parameters_missing(self, monkeypatch):
-        """Models missing the supported_parameters field keep appearing in the picker.
-
-        Some OpenRouter-compatible gateways (Nous Portal, private mirrors, older
-        catalog snapshots) don't populate supported_parameters. Treating missing
-        as 'unknown → allow' prevents the picker from silently emptying on
-        those gateways.
-        """
+        """Models missing the supported_parameters field keep appearing in the picker."""
         class _Resp:
             def __enter__(self):
                 return self
@@ -131,7 +116,6 @@ class TestFetchOpenRouterModels:
                 return False
 
             def read(self):
-                # No supported_parameters field at all on either entry.
                 return (
                     b'{"data":['
                     b'{"id":"anthropic/claude-opus-4.8","pricing":{"prompt":"0.000015","completion":"0.000075"}},'
@@ -139,7 +123,6 @@ class TestFetchOpenRouterModels:
                     b']}'
                 )
 
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         monkeypatch.setattr(_models_mod, "OPENROUTER_MODELS", [
             ("anthropic/claude-opus-4.8", ""),
             ("qwen/qwen3.7-max", ""),
@@ -241,11 +224,11 @@ class TestPartitionNousModelsByTier:
         usage = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("not/listed", "example/model-a"))
         monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage)
         assert m.recommended_nous_default_model()["model"] == "example/model-a"
-        # A Large featured pick is never the default: the next listed recommendation is.
+        # No tier skips a pick: ``usage_level: top_tier`` on the first pick is ignored.
         usage_c = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("example/model-c", "example/model-a"))
         monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage_c)
         monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {"example/model-c": {"usage_level": "top_tier"}})
-        assert m.recommended_nous_default_model()["model"] == "example/model-a"
+        assert m.recommended_nous_default_model()["model"] == "example/model-c"
         # Every other account (no window plan) keeps the silent default.
         monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: None)
         assert m.recommended_nous_default_model()["model"] == "example/model-b"
@@ -519,7 +502,7 @@ class TestCodexSoftAcceptPlausibilityGate:
 
     def test_real_catalog_model_unaffected(self):
         from hermes_cli.models_validate import validate_requested_model
-        r = validate_requested_model("gpt-5.5", "openai-codex")
+        r = validate_requested_model("gpt-5.6-sol", "openai-codex")
         assert r["accepted"] is True
         assert r["recognized"] is True
 
@@ -1525,12 +1508,6 @@ class TestOpenRouterCatalogDiskCache:
     """A cold process must serve the curated OpenRouter picker list from disk within the TTL and
     fall through to the live fetch when the snapshot is expired or corrupt."""
 
-    @pytest.fixture(autouse=True)
-    def _reset(self, monkeypatch):
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-        yield
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-
     @staticmethod
     def _install_network(monkeypatch, calls):
         payload = {"data": [{"id": "a/one", "supported_parameters": ["tools"],
@@ -1550,7 +1527,6 @@ class TestOpenRouterCatalogDiskCache:
         first = fetch_openrouter_models()
         assert calls and _models_mod._openrouter_catalog_disk_path().is_file()
 
-        _models_mod._openrouter_catalog_cache = None  # simulate a fresh process
         calls.clear()
         assert fetch_openrouter_models() == first
         assert calls == []
@@ -1566,7 +1542,6 @@ class TestOpenRouterCatalogDiskCache:
         assert fetch_openrouter_models() == [("a/one", "free")]
         assert len(calls) == 1
 
-        _models_mod._openrouter_catalog_cache = None
         path.write_text("{not json")
         assert fetch_openrouter_models() == [("a/one", "free")]
         assert len(calls) == 2

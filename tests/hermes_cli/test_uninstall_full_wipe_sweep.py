@@ -76,6 +76,7 @@ def test_full_uninstall_sweeps_macos_caches_and_dashboard_launchd(monkeypatch, t
     # install-kind gate refuses before the sweep runs.
     (project_root / ".git").mkdir()
     hermes_home.mkdir()
+    (hermes_home / "config.yaml").write_text("{}\n", encoding="utf-8")
 
     removed_caches, removed_jobs = [], []
     cache_dirs = [tmp_path / "caches" / name for name in
@@ -95,7 +96,7 @@ def test_full_uninstall_sweeps_macos_caches_and_dashboard_launchd(monkeypatch, t
     monkeypatch.setattr(uninstall, "remove_node_symlinks", lambda home: [])
     monkeypatch.setattr(uninstall, "remove_legacy_runtime_trees", lambda home: [])
     monkeypatch.setattr(uninstall, "_rmtree_step",
-                        lambda path, **kw: None if path in (project_root, hermes_home)
+                        lambda path, **kw: True if path in (project_root, hermes_home)
                         else (_ for _ in ()).throw(AssertionError(f"unexpected rmtree {path}")))
     monkeypatch.setattr("hermes_cli.gui_uninstall.uninstall_gui", lambda home, **kw: True)
     monkeypatch.setattr(uninstall, "_macos_cache_leftover_dirs", lambda: cache_dirs)

@@ -225,13 +225,13 @@ class TestSchemaDefaults:
         assert resolve_turn_limit(DEFAULT_CONFIG["agent"]["max_turns"]) == TURN_LIMIT_UNLIMITED
 
     def test_delegate_fallbacks_match_the_schema(self):
-        # tools/delegate_tool.py keeps module fallbacks for configs that never merged the
+        # agent/subagents/config.py keeps module fallbacks for configs that never merged the
         # schema (raw reads, tests, early startup); they must not drift from DEFAULT_CONFIG.
-        from tools import delegate_tool
+        from agent.subagents import config as delegate_config
 
         deleg = DEFAULT_CONFIG["delegation"]
-        assert delegate_tool.DEFAULT_MAX_ITERATIONS == deleg["max_iterations"]
-        assert delegate_tool._DEFAULT_MAX_CONCURRENT_CHILDREN == deleg["max_concurrent_children"]
+        assert delegate_config._DEFAULT_MAX_CONCURRENT_CHILDREN == deleg["max_concurrent_children"]
+        assert resolve_turn_limit(deleg["max_iterations"]) == deleg["max_iterations"]
 
     def test_cli_defaults_match_the_schema(self):
         # cli.py builds its own default dict; it drifted from the schema once (45 vs 50).

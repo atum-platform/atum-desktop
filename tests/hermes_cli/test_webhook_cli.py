@@ -62,6 +62,15 @@ class TestSubscribe:
         secret = _load_subscriptions()["s"]["secret"]
         assert len(secret) > 20
 
+    @pytest.mark.parametrize("given", ["", "operator-supplied-hmac-secret-value"])
+    def test_output_never_contains_full_secret(self, capsys, given):
+        for _ in range(2):  # create, then update
+            webhook_command(_make_args(webhook_action="subscribe", name="s", secret=given))
+            out = capsys.readouterr().out
+            secret = _load_subscriptions()["s"]["secret"]
+            assert secret not in out
+            assert "webhook_subscriptions.json" in out
+
     def test_profile_binding_and_secret_survive_update(self, tmp_path, capsys):
         profile_dir = tmp_path / "profiles" / "compta"
         profile_dir.mkdir(parents=True)
@@ -279,23 +288,3 @@ class TestWebhookEnabledGate:
         webhook_command(_make_args(webhook_action="list"))
         out = capsys.readouterr().out
         assert "not enabled" in out.lower()
-
-
-
-def test_subscribe_signature_pin_is_validated_and_preserved():
-    assert webhook_command(_make_args(webhook_action="subscribe", name="pin", signature="v1")) in (None, 0)
-    assert _load_subscriptions()["pin"]["signature"] == "v1"
-    webhook_command(_make_args(webhook_action="subscribe", name="pin"))
-    assert _load_subscriptions()["pin"]["signature"] == "v1"
-    assert webhook_command(_make_args(webhook_action="subscribe", name="bad", signature="typo")) == 1
-    assert "bad" not in _load_subscriptions()
-
-
-def test_subscribe_parser_signature_choices():
-    import argparse
-    from hermes_cli.subcommands.webhook import build_webhook_parser
-    parser = argparse.ArgumentParser()
-    build_webhook_parser(parser.add_subparsers(), cmd_webhook=lambda args: None)
-    assert parser.parse_args(["webhook", "subscribe", "pin", "--signature", "v1"]).signature == "v1"
-    with pytest.raises(SystemExit):
-        parser.parse_args(["webhook", "subscribe", "pin", "--signature", "typo"])

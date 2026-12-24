@@ -185,21 +185,16 @@ def make_seatbelt_environment(
     on_spawn: Optional[Callable[[int], None]] = None,
 ):
     """Build the per-command ``SeatbeltEnvironment``. Imported lazily: macOS hosts only."""
-    from tools.environments.base_output import _pipe_stdin
-    from tools.environments.local import (
-        LocalEnvironment,
-        _find_bash,
-        _make_run_env,
-        _prepend_shell_init,
-        _resolve_safe_cwd,
-        _resolve_shell_init_files,
-    )
+    from terminal_backends import local as _local_backend
+
+    LocalEnvironment = _local_backend.LocalEnvironment
 
     class SeatbeltEnvironment(LocalEnvironment):
         """``LocalEnvironment`` whose every bash spawn runs under the per-command Seatbelt profile.
 
-        Overriding ``_run_bash`` (rather than patching an instance after construction) matters: the
-        constructor runs ``init_session``'s login shell, and that must already be sandboxed.
+        Overriding ``_launch_prefix`` and ``_run_bash`` (rather than patching an instance after
+        construction) matters: the constructor runs ``init_session``'s login shell, and that must
+        already be sandboxed.
         """
 
         # Native local-file fast paths run in the host Python process and would
@@ -213,7 +208,10 @@ def make_seatbelt_environment(
             self._hermes_force_shell_file_ops = True
             self.atum_forced = forced_command_env(dict(os.environ), extra_env)
             self.atum_pgids: list[int] = []
-            super().__init__(cwd=cwd, timeout=timeout, env={"ATUM_DEVICE_OP": command_id})
+            env = {**self.atum_forced, "ATUM_DEVICE_OP": command_id}
+            if "SSH_AUTH_SOCK" not in self.atum_forced:
+                env["SSH_AUTH_SOCK"] = ""
+            super().__init__(cwd=cwd, timeout=timeout, env=env)
             self._atum_seal_snapshot()
 
         def _atum_seal_snapshot(self) -> None:
@@ -223,43 +221,20 @@ def make_seatbelt_environment(
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(snapshot_seal(self.atum_forced, self.atum_command_id))
 
+        def _launch_prefix(self, launch) -> tuple[str, ...]:
+            return (_SANDBOX_EXEC, "-f", self.atum_profile_path)
+
         def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                       stdin_data: Optional[str] = None) -> subprocess.Popen:
-            bash = _find_bash()
-            if login:
-                init_files = _resolve_shell_init_files()
-                if init_files:
-                    cmd_string = _prepend_shell_init(cmd_string, init_files)
-            inner = [bash, "-l", "-c", cmd_string] if login else [bash, "-c", cmd_string]
-            run_env = _make_run_env(self.env)
-            run_env.pop("SSH_AUTH_SOCK", None)
-            run_env.update(self.atum_forced)
-            run_env["ATUM_DEVICE_OP"] = self.atum_command_id
-            self.cwd = _resolve_safe_cwd(self.cwd)
-            # A new session and process group for every spawn: Seatbelt's signal/process-info denies
-            # treat everything outside the command's own group as "others", and Stop kills the group.
-            proc = subprocess.Popen(
-                [_SANDBOX_EXEC, "-f", self.atum_profile_path, *inner],
-                text=True,
-                env=run_env,
-                encoding="utf-8",
-                errors="replace",
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-                start_new_session=True,
-                cwd=self.cwd,
-            )
+            proc = super()._run_bash(cmd_string, login=login, timeout=timeout, stdin_data=stdin_data)
             try:
-                pgid = os.getpgid(proc.pid)
+                pgid = getattr(proc, "_hermes_pgid", None) or os.getpgid(proc.pid)
                 proc._hermes_pgid = pgid  # type: ignore[attr-defined]
                 self.atum_pgids.append(pgid)
                 if on_spawn is not None:
                     on_spawn(pgid)
             except (ProcessLookupError, OSError):
                 pass
-            if stdin_data is not None:
-                _pipe_stdin(proc, stdin_data)
             return proc
 
     return SeatbeltEnvironment()
@@ -608,7 +583,7 @@ class DeviceHost:
                 workdir=args.get("workdir") if isinstance(args.get("workdir"), str) else None,
             )
         elif tool == "read_file":
-            from tools.file_tools import read_file_tool
+            from tools.builtin.files.tool import read_file_tool
 
             raw = read_file_tool(
                 path=str(args.get("path", "")),
@@ -617,11 +592,11 @@ class DeviceHost:
                 task_id=command_id,
             )
         elif tool == "write_file":
-            from tools.file_tools import write_file_tool
+            from tools.builtin.files.tool import write_file_tool
 
             raw = write_file_tool(path=str(args.get("path", "")), content=str(args.get("content", "")), task_id=command_id)
         elif tool == "patch":
-            from tools.file_tools import patch_tool
+            from tools.builtin.files.tool import patch_tool
 
             raw = patch_tool(
                 mode=str(args.get("mode", "replace")),
@@ -633,7 +608,7 @@ class DeviceHost:
                 task_id=command_id,
             )
         else:
-            from tools.file_tools import search_tool
+            from tools.builtin.files.tool import search_tool
 
             raw = search_tool(
                 pattern=str(args.get("pattern", "")),
@@ -670,7 +645,7 @@ class DeviceHost:
             except Exception:
                 pass
         try:
-            from tools.file_tools import clear_file_ops_cache
+            from tools.builtin.files.tool import clear_file_ops_cache
 
             clear_file_ops_cache(command_id)
         except Exception:
@@ -703,7 +678,7 @@ class DeviceHost:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                start_new_session=True,  # detached-spawn: ok — awaited sandbox reader with tracked process-group kill
             )
             self._spawned(command_id, os.getpgid(proc.pid))
             size = 0
@@ -868,7 +843,7 @@ class DeviceHost:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            start_new_session=True,  # detached-spawn: ok — awaited sudo command with tracked process-group kill
         )
         self._spawned(command_id, os.getpgid(proc.pid))
         try:

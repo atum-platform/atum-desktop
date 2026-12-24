@@ -37,7 +37,7 @@ async def test_new_owner_message_allows_tools_and_keeps_direct_reply(tmp_path, m
     turn._runner = runner
     turn._ctx = SimpleNamespace(source=source, session_key=entry.session_key, history=history,
         message='Read the current status', persist_user_message=None, persist_user_timestamp=None,
-        inbound_message_id='new-owner-message')
+        inbound_message_id='new-owner-message', channel_prompt='')
     persisted, _ = turn._prepare_turn_message(history)
     assert persisted == 'Read the current status'
     assert turn._ctx.message.endswith('Read the current status')
@@ -51,7 +51,7 @@ async def test_new_owner_message_allows_tools_and_keeps_direct_reply(tmp_path, m
         before_call=lambda *args: SimpleNamespace(allows_execution=True)), tool_progress_callback=None)
     state = SimpleNamespace(blocked=False)
     result = executor._dispatch_authorized_once(agent, state,
-        SimpleNamespace(name='read_file', args={'path': 'status'}, call_id='fresh'),
+        SimpleNamespace(name='read_file', args={'path': 'status'}, call_id='fresh', task_id='test-task', trace=None),
         execute=lambda args: 'Current status is ready.', scope_block=None,
         display_index=None, begin_execution=None, authorization_gate=None)
     assert result == 'Current status is ready.'
@@ -61,7 +61,7 @@ async def test_new_owner_message_allows_tools_and_keeps_direct_reply(tmp_path, m
         None, 0, entry.session_id, 'matrix', 0.0)
     assert response == 'Current status is ready.'
     assert not silent
-    runner.session_store._db.close()
+    runner.session_store.close_all_db_handles()
 
 
 def test_native_startup_skips_auto_resume_after_restart_chain(tmp_path, monkeypatch):
@@ -72,10 +72,12 @@ def test_native_startup_skips_auto_resume_after_restart_chain(tmp_path, monkeypa
     runner.session_store.mark_resume_pending(entry.session_key, reason='restart_interrupted')
     monkeypatch.setattr(runner, '_restart_loop_guard_config', lambda: (3, 60, 300))
     assert runner._resume_pending_candidates() == [entry]
+    runner.__dict__.pop('_restart_loop_tripped', None)
     assert runner._resume_pending_candidates() == [entry]
+    runner.__dict__.pop('_restart_loop_tripped', None)
     assert runner._resume_pending_candidates() is None
     assert entry.resume_pending
-    runner.session_store._db.close()
+    runner.session_store.close_all_db_handles()
 
 
 @pytest.mark.asyncio
@@ -101,13 +103,12 @@ async def test_unclean_boot_only_resumes_fresh_active_turns(
     source = SessionSource(Platform.TELEGRAM, '123', user_id='owner')
     entry = runner.session_store.get_or_create_session(source)
     runner.session_store.mark_turn_active(entry.session_key)
-    with runner.session_store._lock:
-        runner.session_store._set_turn_marker_locked(
-            entry.session_key, entry, entry.active_turn_token,
-            datetime.now(UTC) - timedelta(seconds=age_seconds),
-        )
+    runner.session_store._persist_turn_marker(
+        entry.session_key, entry.active_turn_token,
+        datetime.now(UTC) - timedelta(seconds=age_seconds),
+    )
     # Re-open the persisted routing state as a new process would on unclean boot.
-    runner.session_store._db.close()
+    runner.session_store.close_all_db_handles()
     runner.session_store = SessionStore(
         sessions_dir=tmp_path / 'sessions', config=runner.config,
     )
@@ -131,4 +132,4 @@ async def test_unclean_boot_only_resumes_fresh_active_turns(
         else:
             assert adapter.sent == []  # no answer or restored notice
     finally:
-        runner.session_store._db.close()
+        runner.session_store.close_all_db_handles()

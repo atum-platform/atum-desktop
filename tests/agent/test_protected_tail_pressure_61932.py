@@ -151,6 +151,7 @@ class TestProtectedTailPressure61932:
         msgs = [
             *old_pair,
             *newest_pair,
+            {"role": "assistant", "content": "Read both files."},
             {"role": "user", "content": "Use those results."},
         ]
 

@@ -84,9 +84,10 @@ def runtime_policy(agent):
         # An arbitrary wrapper may perform effects before calling the model.
         # It needs an explicit resumable contract before automatic replay is safe.
         raise CheckpointUnavailable("task_checkpoint_execution_middleware")
-    config = asdict(agent._tool_guardrails.config)
-    for name in ("idempotent_tools", "mutating_tools"):
-        config[name] = sorted(config[name])
+    config = {
+        key: sorted(val) if isinstance(val, (set, frozenset)) else val
+        for key, val in asdict(agent._tool_guardrails.config).items()
+    }
     return _digest({"provider": agent.provider, "model": agent.model, "api_mode": agent.api_mode,
                     "tools": agent.tools, "valid_tools": sorted(agent.valid_tool_names),
                     "max_iterations": agent.max_iterations, "guardrails": config})

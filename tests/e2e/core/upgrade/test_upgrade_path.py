@@ -3,7 +3,7 @@
 Class C6 (bricked installs, stale code, lost state after `hermes update`). Each leg:
 
 1. stages a local bare ``origin`` (``--shared`` onto this repository, so no network and no
-   object copy) with ``main`` parked at the highest stable merged SemVer release N-1;
+   object copy) with ``main`` parked at release N-1 (``_install_helpers.upgrade_base``);
 2. clones it as a git-mode install with its own venv (``uv sync --locked --extra all`` from N-1's
    own uv.lock and the warm uv cache: the installer's tier 0 and its editable layout; the installer
    script itself is covered by ``.github/workflows/install-e2e*.yml``);
@@ -50,6 +50,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -65,7 +66,6 @@ import hermes_yaml as yaml
 from tests.e2e.core._pending_fixes import known_failure
 from tests.e2e.core.upgrade import _helpers as H
 from tests.e2e.core.upgrade import _install_helpers as I
-from tests.e2e.core.upgrade._provider_requests import requests_for_marker
 from tests.fakes.fake_llm_provider import FakeLLMServer
 
 pytestmark = [
@@ -106,17 +106,11 @@ class _Refs(NamedTuple):
 
 @functools.cache
 def _refs() -> _Refs:
-    """HEAD and release N-1, resolved on first use: collection (every CI shard) runs no git.
-
-    N-1 is the newest stable SemVer release merged before HEAD;
-    HERMES_E2E_UPGRADE_BASE=<ref> starts from any older or patched ref instead.
-    """
+    """HEAD and the start version (``_install_helpers.upgrade_base``), resolved on first use:
+    collection (every CI shard) runs no git."""
     head = _git("rev-parse", "HEAD", cwd=H.WORKTREE)
-    try:
-        tag = os.environ.get("HERMES_E2E_UPGRADE_BASE") or I.release_n1_tag()
-        return _Refs(head, tag, _git("rev-parse", f"{tag}^{{commit}}", cwd=H.WORKTREE))
-    except AssertionError:  # shallow CI checkout without tags
-        return _Refs(head, "", "")
+    base = I.upgrade_base()
+    return _Refs(head, base.ref, base.commit) if base else _Refs(head, "", "")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -306,12 +300,12 @@ _KILLED_RUN_PREFIX = ["/bin/sh", "-c", '"$0" "$@"; exit $?']
 _RETRY_PREFIX = ["/bin/sh", "-c", 'true; exec "$0" "$@"']
 
 
-def _make_origin(root: Path) -> Path:
+def _make_origin(root: Path, base: str) -> Path:
     origin = root / "origin.git"
     _git("clone", "-q", "--bare", "--shared", "--no-tags", str(H.WORKTREE), str(origin), cwd=root)
-    _git("update-ref", "refs/heads/main", _refs().base, cwd=origin)
+    _git("update-ref", "refs/heads/main", base, cwd=origin)
     _git("symbolic-ref", "HEAD", "refs/heads/main", cwd=origin)
-    _git("tag", "-f", "e2e-upgrade-base", _refs().base, cwd=origin)
+    _git("tag", "-f", "e2e-upgrade-base", base, cwd=origin)
     return origin
 
 
@@ -359,12 +353,19 @@ def _write_wrappers(leg_root: Path, install: Path, hermes_home: Path) -> Path:
     return wrap
 
 
-def make_leg(root: Path, template_home: Path | None) -> Leg:
+def _sockets(directory: str, names: list[str]) -> list[str]:
+    """Unix sockets a release's CLI leaves in the home (``gateway.sock``): copytree cannot copy them."""
+    return [n for n in names if stat.S_ISSOCK(os.lstat(os.path.join(directory, n)).st_mode)]
+
+
+def make_leg(root: Path, template_home: Path | None, base: str | None = None) -> Leg:
+    """An install of ``base`` (default: the suite's start version) with its own venv and origin."""
+    base = base or _refs().base
     root.mkdir(parents=True, exist_ok=True)
-    origin = _make_origin(root)
+    origin = _make_origin(root, base)
     install = root / "install"
     _git("clone", "-q", "--shared", "-b", "main", str(origin), str(install), cwd=root)
-    assert _git("rev-parse", "HEAD", cwd=install) == _refs().base
+    assert _git("rev-parse", "HEAD", cwd=install) == base
     # Look like a normal (non-fork) install: origin is the official URL, rewritten in this repo's
     # own config to the local store, so the updater takes the common path and never hits the network.
     _git("remote", "set-url", "origin", OFFICIAL_URL, cwd=install)
@@ -388,7 +389,7 @@ def make_leg(root: Path, template_home: Path | None) -> Leg:
     hermes_home = Path(env_probe["HERMES_HOME"])
     if template_home is not None:
         shutil.rmtree(hermes_home)
-        I.copy_home(template_home, hermes_home)
+        shutil.copytree(template_home, hermes_home, symlinks=True, ignore=_sockets)
     wrap = _write_wrappers(root, install, hermes_home)
     env = H.isolated_env(root, extra_path=[wrap])
     return Leg(root=root, origin=origin, install=install, env=env, hermes_home=hermes_home, wrap_dir=wrap)
@@ -463,6 +464,7 @@ def migrate_oracle(leg: Leg, name: str, before: bytes) -> bytes:
     if src_env.exists():
         shutil.copy2(src_env, home / ".env")
     code = "from hermes_cli.config import migrate_config; migrate_config(interactive=False, quiet=True)"
+    # HEAD's test interpreter, however the runner got it: <checkout>/.venv exists only in CI's checkout.
     cp = H.run([sys.executable, "-c", code],
                env=env, cwd=H.WORKTREE, writable=[oroot], timeout=CLI_TIMEOUT)
     assert cp.returncode == 0 and TRACEBACK not in cp.stderr, H.describe(cp)
@@ -502,9 +504,8 @@ def assert_healthy_at_head(leg: Leg, provider: FakeLLMServer, final: subprocess.
         orig = before[name]["config"]
         after = (home / "config.yaml").read_bytes()
         expected = migrate_oracle(leg, name, orig)
-        assert after == expected, (
-            f"{name} config.yaml differs from HEAD's own migration of the pre-update file\n"
-            f"--- after update ---\n{after.decode()}\n--- expected ---\n{expected.decode()}")
+        assert after == expected, (f"{name} config.yaml differs from HEAD's own migration of the pre-update file\n"
+                                   f"--- after update ---\n{after.decode()}\n--- expected ---\n{expected.decode()}")
         # Independent of the oracle (a clobbering migration would be mirrored by it): the user's
         # values survive semantically and every comment line survives verbatim.
         o, a = yaml.safe_load(orig), yaml.safe_load(after)
@@ -523,12 +524,13 @@ def assert_healthy_at_head(leg: Leg, provider: FakeLLMServer, final: subprocess.
     assert ver.returncode == 0 and TRACEBACK not in ver.stdout + ver.stderr, H.describe(ver)
     doc = leg.run("doctor")
     assert doc.returncode in (0, 1) and TRACEBACK not in doc.stdout + doc.stderr, H.describe(doc)
-    marker = f"post-update turn {leg.root}"
+    n_before = len(provider.main_requests())
+    marker = f"post-update turn {leg.root.name}"
     turn = leg.run("-z", marker)
     assert turn.returncode == 0 and TRACEBACK not in turn.stderr, H.describe(turn)
     assert provider.default_text in turn.stdout, H.describe(turn)
-    new = requests_for_marker(provider, marker)
-    assert len(new) == 1, "one-shot turn did not reach the provider once"
+    new = provider.main_requests()[n_before:]
+    assert len(new) == 1 and marker in json.dumps(new[0]["messages"]), "one-shot turn did not reach the provider once"
     fp = db_fingerprint(leg.hermes_home / "state.db")
     assert fp["integrity"] == [("ok",)]
     assert len(fp["sessions"]) == len(before["default"]["db"]["sessions"]) + 1, "post-update turn not persisted"
@@ -577,7 +579,7 @@ def template_home(tmp_path_factory, provider) -> Path:
     (seed.hermes_home / "config.yaml").write_text(cfg, encoding="utf-8")
     (work / "config.yaml").write_text(cfg, encoding="utf-8")
     template = seed.root / "template-home"
-    I.copy_home(seed.hermes_home, template)
+    shutil.copytree(seed.hermes_home, template, symlinks=True, ignore=_sockets)
     return template
 
 
@@ -632,8 +634,8 @@ def clean_leg(tmp_path_factory, template_home):
 
 def test_clean_update(clean_leg, provider):
     leg, final = clean_leg
-    assert_healthy_at_head(leg, provider, final)
     assert _git("status", "--porcelain", "--untracked-files=no", cwd=leg.install) == "", "update left a dirty tree"
+    assert_healthy_at_head(leg, provider, final)
 
 
 def test_clean_update_keeps_long_scalar_lines_verbatim(clean_leg):
@@ -648,10 +650,9 @@ def test_clean_update_keeps_long_scalar_lines_verbatim(clean_leg):
 
 def test_update_with_local_edits_and_orphan_autostash(leg, provider):
     # A file that does not change N-1 -> HEAD, so restoring the user's edit is conflict-free.
-    changed = set(_git("diff", "--name-only", "-z", _refs().base, _refs().head, cwd=H.WORKTREE).split("\0"))
-    tracked_text = _git("ls-files", "-z", "--", "*.md", "*.txt", "LICENSE*", cwd=leg.install).split("\0")
-    unchanged = next((p for p in tracked_text if p and p not in changed and (leg.install / p).is_file()), None)
-    assert unchanged is not None, "premise: no unchanged tracked text file available for the local edit"
+    unchanged = next(p for p in ("README.md", "LICENSE", "AGENTS.md")
+                     if (leg.install / p).exists()
+                     and not _git("diff", "--name-only", _refs().base, _refs().head, "--", p, cwd=H.WORKTREE))
     # An orphan autostash from an earlier update that never restored it (#63717).
     (leg.install / unchanged).write_text((leg.install / unchanged).read_text() + "\norphan edit\n")
     _git("stash", "push", "-m", "hermes-update-autostash-20260101-000000", cwd=leg.install)
@@ -662,7 +663,6 @@ def test_update_with_local_edits_and_orphan_autostash(leg, provider):
     (leg.install / "my_notes.txt").write_text("untracked user file\n")
     _publish_head(leg)
     final = _update(leg)
-    assert_healthy_at_head(leg, provider, final)
     stash_commits = _git("log", "-g", "--format=%H", "refs/stash", cwd=leg.install, check=False).split()
     assert orphan in stash_commits, "the pre-existing autostash (maybe the only copy of user work) was dropped"
     # The user's work is either restored in the tree or parked in a stash entry: never lost.
@@ -674,6 +674,7 @@ def test_update_with_local_edits_and_orphan_autostash(leg, provider):
         "my_notes.txt" in _git("show", "--name-only", "--format=", f"{c}^3", cwd=leg.install, check=False)
         for c in stash_commits if c != orphan)
     assert untracked_ok, "untracked user file lost by the update"
+    assert_healthy_at_head(leg, provider, final)
 
 
 @pytest.mark.parametrize("torn", [
@@ -731,7 +732,7 @@ def test_offline_update_fails_loudly_and_changes_nothing(leg, provider):
         assert after[name]["db"] == leg.snapshot[name]["db"], f"{name} state.db touched by a failed update"
     ver = leg.run("--version")
     assert ver.returncode == 0, H.describe(ver)
-    marker = f"turn after a failed update {leg.root}"
-    turn = leg.run("-z", marker)
+    n = len(provider.main_requests())
+    turn = leg.run("-z", "turn after a failed update")
     assert turn.returncode == 0 and provider.default_text in turn.stdout, H.describe(turn)
-    assert len(requests_for_marker(provider, marker)) == 1
+    assert len(provider.main_requests()) == n + 1

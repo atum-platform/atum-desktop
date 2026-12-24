@@ -20,7 +20,7 @@ def search(query="", reference=None, limit=3):
     if not desktop_ui.available():
         return source_result("unavailable")
     try:
-        limit = max(1, min(int(limit), 5))
+        limit = max(1, min(int(3 if limit is None else limit), 5))
         raw = desktop_ui.request("atum.advisory.search.request", {
             "query": query.strip()[:500] if isinstance(query, str) else "",
             "reference": reference,

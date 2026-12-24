@@ -396,9 +396,10 @@ class TestProfileScopedModel:
         resp = client.get("/api/model/info", params={"profile": "ghost"})
         assert resp.status_code == 404
 
-    def test_mcp_catalog_unknown_profile_404(self, client, isolated_profiles):
+    def test_mcp_catalog_removed_returns_empty(self, client, isolated_profiles):
         resp = client.get("/api/mcp/catalog", params={"profile": "ghost"})
-        assert resp.status_code == 404
+        assert resp.status_code == 200
+        assert resp.json()["entries"] == []
 
 
 class TestProfileScopedPostSetup:

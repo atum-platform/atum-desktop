@@ -175,4 +175,4 @@ def test_daily_cap_classifier_reads_the_structured_code_not_the_message():
     assert classified.reason.value == "billing"
     assert classified.retryable is False
     assert classified.should_fallback is False
-    assert classified.error_context == {"atum_daily_cap": True}
+    assert classified.error_context["atum_daily_cap"] is True

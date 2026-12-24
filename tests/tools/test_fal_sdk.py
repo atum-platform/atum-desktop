@@ -2,14 +2,10 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
-# The main Python CI job syncs `--extra all`, which does not include the opt-in
-# fal extra (only the separate e2e job adds --extra fal). The suite must still
-# collect where the SDK is absent instead of erroring.
-fal_client = pytest.importorskip("fal_client")
-
-import httpx
+fal_client = pytest.importorskip("fal_client", reason="fal-client (fal extra) required")
 
 from tools.fal_common import (
     _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error,

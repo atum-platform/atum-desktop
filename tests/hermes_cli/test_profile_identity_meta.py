@@ -106,6 +106,7 @@ def test_a_profile_without_metadata_reads_as_empty_never_as_an_error(tmp_path, p
         "managed_by": "",
         "identity_id": "",
         "lifecycle_revision": 0,
+        "ui_meta": {},
     }
     # A missing directory, a corrupt file, and a non-mapping file all read the
     # same way: `hermes profile list` must never break on one bad profile.

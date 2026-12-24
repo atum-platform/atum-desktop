@@ -122,3 +122,13 @@ class TestUnknownAxesNeverStrand:
         failed = _id("custom")
         candidate = _id("custom", "some-model")
         assert not should_skip_candidate(candidate, failed, FailureScope.MODEL)
+
+
+class TestCanonicalProviderAndModelNormalization:
+    def test_provider_alias_and_model_prefix_normalize_to_same_deployment(self):
+        a = BackendIdentity.build(provider="chatgpt", model="openai-codex/gpt-5.4")
+        b = BackendIdentity.build(provider="openai-codex", model="gpt-5.4")
+        assert a.provider == "openai-codex"
+        assert a.model == b.model == "gpt-5.4"
+        assert same_deployment(a, b)
+        assert same_credential_surface(a, b)

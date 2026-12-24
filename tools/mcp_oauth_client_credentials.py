@@ -7,7 +7,7 @@ def build_client_credentials_provider(server_url, config, storage):
 
     config = dict(config)
     if not config.get('client_id') or not config.get('client_secret'):
-        from tools.mcp_oauth import _read_json
+        from tools.mcp.auth.storage import _read_json
         cached = _read_json(storage._client_info_path()) or {}
         for key in ('client_id', 'client_secret'):
             config.setdefault(key, cached.get(key))

@@ -30,7 +30,10 @@ def test_current_stamp_does_not_skip_retired_mcp_key(tmp_path, monkeypatch, rout
         run = update_cmd_config._migrate_sibling_profile_configs
     run()
     after = path.read_bytes()
-    assert config.yaml.safe_load(after)["mcp_servers"]["retired"] == {"command": "/bin/true", "enabled": False}
+    if stamp_offset == 0:
+        assert config.yaml.safe_load(after)["mcp_servers"]["retired"] == {"command": "/bin/true", "enabled": False}
+    else:
+        assert config.yaml.safe_load(after)["mcp_servers"]["retired"] == {"command": "/bin/true", "disabled": True}
     assert config.yaml.safe_load(after)["_config_version"] == stamp
     assert b"# User comment" in after
     run()
