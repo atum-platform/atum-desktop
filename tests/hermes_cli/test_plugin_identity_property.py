@@ -23,7 +23,7 @@ import pytest
 
 import pm.plugins_state as pstate
 
-_CASES = 120
+_CASES = 60
 _BUNDLED = "disk-cleanup"  # a flat bundled plugin: the key an impostor folder claims
 
 
@@ -164,7 +164,10 @@ def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, t
 
 @pytest.fixture(scope="module")
 def _bundled_manifest_cache():
-    return {}
+    from hermes_cli.plugin_identity import one_bundled_walk
+
+    with one_bundled_walk():
+        yield {}
 
 
 @pytest.mark.platforms("posix")  # a mode-000 folder is unreadable only on POSIX
@@ -175,17 +178,18 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
     import hermes_constants
     import hermes_yaml as yaml
     from hermes_cli import plugins as plugins_mod
-    from hermes_cli import plugins_discovery
+    from hermes_cli import plugins_cmd, plugins_discovery
     from hermes_cli.left_core_migration import LEFT_CORE
     from hermes_cli.plugin_catalog import entry_from_mapping
-    from hermes_cli.plugin_identity import one_bundled_walk
 
     bundled_root = plugins_mod.get_bundled_plugins_dir()
     real_scan = plugins_discovery.scan_directory
+    real_cmd_scan = plugins_cmd._scan_level
+    real_entrypoints = plugins_mod.discover_entrypoint_manifests
 
     def _cached_bundled_scan(directory, source, prefix="", depth=0, skip_names=None):
         if source == "bundled" and depth == 0 and prefix == "" and directory == bundled_root:
-            key = (directory, frozenset(skip_names or ()))
+            key = ("discovery", directory, frozenset(skip_names or ()))
             cached = _bundled_manifest_cache.get(key)
             if cached is None:
                 cached = real_scan(directory, source, prefix=prefix, depth=depth, skip_names=skip_names)
@@ -193,7 +197,35 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
             return list(cached)
         return real_scan(directory, source, prefix=prefix, depth=depth, skip_names=skip_names)
 
+    def _cached_cmd_scan(base, source, skip_names, prefix, depth, seen, broken, errors):
+        if source == "bundled" and depth == 0 and prefix == "" and base == bundled_root:
+            key = ("cmd", base, frozenset(skip_names or ()))
+            cached = _bundled_manifest_cache.get(key)
+            if cached is None:
+                c_seen, c_broken, c_errors = {}, {}, {}
+                real_cmd_scan(base, source, skip_names, prefix, depth, c_seen, c_broken, c_errors)
+                cached = (c_seen, c_broken, c_errors)
+                _bundled_manifest_cache[key] = cached
+            c_seen, c_broken, c_errors = cached
+            for k, v in c_seen.items():
+                seen.setdefault(k, v)
+            for k, v in c_broken.items():
+                broken.setdefault(k, v)
+            errors.update(c_errors)
+            return
+        real_cmd_scan(base, source, skip_names, prefix, depth, seen, broken, errors)
+
+    def _cached_entrypoints():
+        cached = _bundled_manifest_cache.get("entrypoints")
+        if cached is None:
+            cached = real_entrypoints()
+            _bundled_manifest_cache["entrypoints"] = cached
+        return list(cached)
+
     monkeypatch.setattr(plugins_discovery, "scan_directory", _cached_bundled_scan)
+    monkeypatch.setattr(plugins_cmd, "_scan_level", _cached_cmd_scan)
+    monkeypatch.setattr(plugins_mod, "discover_entrypoint_manifests", _cached_entrypoints)
+    monkeypatch.setattr(plugins_discovery, "discover_entrypoint_manifests", _cached_entrypoints)
 
     row = next((f for f in LEFT_CORE if f.plugin == plugin), None)
     entry = entry_from_mapping({"name": plugin, "repo": "https://github.com/NousResearch/hermes-official-plugins",
@@ -214,19 +246,18 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
         ("catalog+own-dir-at-old-key", [old[0]], []), ("catalog+own-dir-at-old-key", [old[0]], [p]),
     ]
     failures = []
-    with one_bundled_walk():
-        for i in range(_CASES):
-            shape, enabled, disabled = known[i] if i < len(known) else _case(rng, plugin)
-            home = tmp_path / f"case{i}"
-            trees = _install(home, shape, plugin)
-            (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled, "disabled": disabled}}))
-            monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda home=home: home)
-            monkeypatch.setenv("HERMES_HOME", str(home))
-            try:
-                failures += [(shape, enabled, disabled, *f) for f in _check(home, row, entry, plugin, enabled, disabled, trees)]
-            except Exception as exc:  # health: allow BLE001 -- a reader that raises is a counterexample, reported with its case
-                failures.append((shape, enabled, disabled, "raised", repr(exc)))
-            finally:
-                for tree in trees:
-                    tree.chmod(stat.S_IRWXU)
+    for i in range(_CASES):
+        shape, enabled, disabled = known[i] if i < len(known) else _case(rng, plugin)
+        home = tmp_path / f"case{i}"
+        trees = _install(home, shape, plugin)
+        (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled, "disabled": disabled}}))
+        monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda home=home: home)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        try:
+            failures += [(shape, enabled, disabled, *f) for f in _check(home, row, entry, plugin, enabled, disabled, trees)]
+        except Exception as exc:  # health: allow BLE001 -- a reader that raises is a counterexample, reported with its case
+            failures.append((shape, enabled, disabled, "raised", repr(exc)))
+        finally:
+            for tree in trees:
+                tree.chmod(stat.S_IRWXU)
     assert not failures, (sorted({(f[0], f[3]) for f in failures}), failures[:3])

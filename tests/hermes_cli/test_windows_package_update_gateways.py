@@ -277,31 +277,49 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
 
 @pytest.fixture
 def start(tmp_path, monkeypatch):
-    """Start a real process whose executable lies in this package's folder (a copy of ``sleep``)."""
+    """Start a real process whose executable lies in this package's folder."""
     folder = tmp_path / "pf" / "WindowsApps" / OLD
     folder.mkdir(parents=True)
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setattr("sys.executable", str(folder / "python"))
+    # Use a standalone shell binary rather than ``sleep``: Ubuntu 25.10+/26.04 ships Rust uutils
+    # ``coreutils`` for ``/usr/bin/sleep``, which dispatches on the copied executable name and exits
+    # with ``coreutils: unknown program 'Hermes'``.
+    shell = shutil.which("bash") or "/bin/bash"
+    if not Path(shell).exists():
+        shell = shutil.which("sh") or "/bin/sh"
+    shell_argv0 = Path(shell).name
     procs = []
 
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
-            shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
+            shutil.copy(shell, folder / exe)
             import sys
             if sys.platform == "darwin":
                 subprocess.run(["codesign", "-f", "-s", "-", str(folder / exe)], check=True, capture_output=True)
-        procs.append(
-            subprocess.Popen(
-                ["sleep", str(seconds)],
+        if seconds >= 60:
+            # Long-lived parked process: block on an open stdin pipe with zero child processes.
+            proc = subprocess.Popen(
+                [shell_argv0, "-c", "read _"],
+                executable=str(folder / exe),
+                stdin=subprocess.PIPE,
+            )
+        else:
+            # Trailing ``:`` prevents bash/dash from tail-call exec'ing ``sleep``, which would
+            # replace ``/proc/<pid>/exe`` with ``/usr/bin/sleep`` instead of ``folder / exe``.
+            proc = subprocess.Popen(
+                [shell_argv0, "-c", f"sleep {seconds}; :"],
                 executable=str(folder / exe),
                 stdin=subprocess.DEVNULL,
             )
-        )
-        return procs[-1]
+        procs.append(proc)
+        return proc
 
     yield _start
     for proc in procs:
+        if proc.stdin is not None:
+            proc.stdin.close()
         proc.kill()
         proc.wait()
 
