@@ -8,6 +8,19 @@ import type { Caller } from './contract'
 import type { ConnectorService } from './service'
 import { forwardShellMcp, type ShellMcpOptions, shellMcpPath } from './shell-mcp'
 
+export const DEFAULT_NATIVE_CONSENT_SLOW_THRESHOLD_MS = 500
+
+export interface NativeConsentDiagnostic {
+  durationMs: number
+  status: 200 | 503
+  error: boolean
+}
+
+export interface ConnectorHttpDiagnostics {
+  slowNativeConsentThresholdMs?: number
+  onSlowNativeConsent?: (sample: NativeConsentDiagnostic) => void
+}
+
 export class ConnectorHttp {
   private server?: Server
   constructor(
@@ -17,7 +30,8 @@ export class ConnectorHttp {
     private readonly nativeConsent?: () => readonly ForwardGrant[],
     private readonly verifyPeer?: (assertion: string, environmentId: string) => Promise<PeerSessionBinding | undefined>,
     /** Asks the platform whether one kept binding is still good, on this Mac's own authority. */
-    private readonly checkPeer?: (binding: PeerSessionBinding) => Promise<PeerCheckResult>
+    private readonly checkPeer?: (binding: PeerSessionBinding) => Promise<PeerCheckResult>,
+    private readonly diagnostics?: ConnectorHttpDiagnostics
   ) {}
   async start(): Promise<string> {
     const mac = (message: string) => createHmac('sha256', this.secret).update(message).digest('base64url')
@@ -72,10 +86,38 @@ export class ConnectorHttp {
           return
         }
 
+        const startedAt = performance.now()
+        const slowThresholdMs = this.diagnostics?.slowNativeConsentThresholdMs ?? DEFAULT_NATIVE_CONSENT_SLOW_THRESHOLD_MS
+
         try {
-          reply(200, { grants: this.nativeConsent() })
+          const grants = this.nativeConsent()
+          reply(200, { grants })
+          const rawDurationMs = performance.now() - startedAt
+
+          if (rawDurationMs >= slowThresholdMs) {
+            try {
+              this.diagnostics?.onSlowNativeConsent?.({
+                durationMs: Math.round(rawDurationMs),
+                status: 200,
+                error: false
+              })
+            } catch {
+              /* Diagnostics only. */
+            }
+          }
         } catch {
           reply(503, { error: 'unavailable' })
+          const rawDurationMs = performance.now() - startedAt
+
+          try {
+            this.diagnostics?.onSlowNativeConsent?.({
+              durationMs: Math.round(rawDurationMs),
+              status: 503,
+              error: true
+            })
+          } catch {
+            /* Diagnostics only. */
+          }
         }
 
         return
