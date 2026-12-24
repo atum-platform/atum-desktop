@@ -263,7 +263,9 @@ function parseCachedRoster(value: unknown): MatrixAgentDefinitionRecord[] | unde
     parsed.push(entry)
   }
 
-  return parsed
+  const defaults = parsed.filter(row => row.status === 'active' && row.isDefault)
+
+  return !parsed.length || (defaults.length === 1 && defaults[0]?.matrixUser) ? parsed : undefined
 }
 
 function parseCachedAvatars(value: unknown): Record<string, MatrixCachedAvatarEntry> {
@@ -426,7 +428,8 @@ export class MatrixAgentBootstrapCache {
     }
 
     const key = serializeScope(scope)
-    const clean = parseCachedRoster(roster)
+    // Tombstones are live custody evidence only. They must never crowd active rows out of the cache.
+    const clean = parseCachedRoster(roster.filter(row => row.status === 'active'))
 
     if (!key || clean === undefined) {
       return false
@@ -444,7 +447,7 @@ export class MatrixAgentBootstrapCache {
       }
     }
 
-    const priorBootstrap = this.saved?.scope === key ? this.saved.modelBootstrap : undefined
+    const priorBootstrap = clean.length && this.saved?.scope === key ? this.saved.modelBootstrap : undefined
 
     this.saved = {
       scope: key,
@@ -455,6 +458,13 @@ export class MatrixAgentBootstrapCache {
     this.flush()
 
     return true
+  }
+
+  /** Reuse a verified image only when the live roster confirms its immutable source. */
+  avatar(scope: MatrixAgentCacheScope, assistantId: string, source: string) {
+    const entry = this.saved?.scope === serializeScope(scope) ? this.saved?.avatars[assistantId] : undefined
+
+    return entry?.source === source ? decodeCachedMatrixAvatar(entry.dataUrl) : undefined
   }
 
   /** Persist a downloaded CSP-safe avatar data URL for an active assistant (debounced). */
@@ -476,22 +486,26 @@ export class MatrixAgentBootstrapCache {
       typeof source !== 'string' ||
       !source ||
       source.length > 2048 ||
-      typeof dataUrl !== 'string' ||
-      !decodeCachedMatrixAvatar(dataUrl)
+      typeof dataUrl !== 'string'
     ) {
       return false
     }
 
-    const base =
-      this.saved?.scope === key
-        ? this.saved
-        : { scope: key, avatars: {} as Record<string, MatrixCachedAvatarEntry> }
+    const base = this.saved
+
+    if (base?.scope !== key || !base.roster?.some(row =>
+      row.status === 'active' && row.id === assistantId && row.avatarUrl === source
+    )) {
+      return false
+    }
 
     const existing = base.avatars[assistantId]
 
     if (existing?.source === source && existing.dataUrl === dataUrl) {
       return true
     }
+
+    if (!decodeCachedMatrixAvatar(dataUrl)) {return false}
 
     const avatars = { ...base.avatars, [assistantId]: { source, dataUrl } }
     const keys = Object.keys(avatars)

@@ -206,6 +206,9 @@ describe('MatrixAgentBootstrapCache', () => {
 
     cache.saveRoster(SCOPE_A, makeRoster())
     cache.saveAvatar(SCOPE_A, ASSISTANT_A, AVATAR_URL_A, PNG_DATA_URL)
+    expect(cache.avatar(SCOPE_A, ASSISTANT_A, AVATAR_URL_A)?.type).toBe('image/png')
+    expect(cache.avatar(SCOPE_A, ASSISTANT_A, 'changed')).toBeUndefined()
+    expect(cache.avatar(SCOPE_B, ASSISTANT_A, AVATAR_URL_A)).toBeUndefined()
     expect(cache.load(SCOPE_A)?.roster).toHaveLength(2)
     expect(cache.load(SCOPE_A)?.avatars[ASSISTANT_A]).toBeDefined()
 
@@ -214,6 +217,24 @@ describe('MatrixAgentBootstrapCache', () => {
     const reloaded = new MatrixAgentBootstrapCache(store, 0).load(SCOPE_A)
     expect(reloaded?.roster).toEqual([])
     expect(reloaded?.avatars).toEqual({})
+    expect(cache.saveAvatar(SCOPE_A, ASSISTANT_A, AVATAR_URL_A, PNG_DATA_URL)).toBe(false)
+  })
+
+  it('rejects invalid default roles and fences late avatar writes after sign-out or account switch', () => {
+    const { store, data } = memoryStore()
+    const cache = new MatrixAgentBootstrapCache(store, 0)
+
+    expect(cache.saveRoster(SCOPE_A, makeRoster().slice(1))).toBe(false)
+    expect(cache.saveRoster(SCOPE_A, makeRoster())).toBe(true)
+    expect(cache.load({ ...SCOPE_A, userId: SCOPE_B.userId })).toBeUndefined()
+    expect(cache.saveAvatar(SCOPE_A, ASSISTANT_A, AVATAR_URL_A, PNG_DATA_URL)).toBe(false)
+    expect(data.size).toBe(0)
+    expect(cache.saveRoster(SCOPE_B, makeRoster())).toBe(true)
+    expect(cache.saveAvatar(SCOPE_A, ASSISTANT_A, AVATAR_URL_A, PNG_DATA_URL)).toBe(false)
+    expect(cache.load(SCOPE_B)?.avatars).toEqual({})
+    cache.clear()
+    expect(cache.saveAvatar(SCOPE_B, ASSISTANT_A, AVATAR_URL_A, PNG_DATA_URL)).toBe(false)
+    expect(data.size).toBe(0)
   })
 
   it('merges targeted model-bootstrap updates without wiping previously cached agents', () => {

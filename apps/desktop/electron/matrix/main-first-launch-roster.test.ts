@@ -4,12 +4,12 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { AGENT_MODEL_BOOTSTRAP_PROFILE } from '../work/surface/plan-contract'
 
-import { MatrixAgentAvatarProjection } from './agent-avatar'
-import { decodeCachedMatrixAvatar, MatrixAgentBootstrapCache } from './agent-bootstrap-cache'
-import { matrixDefaultAgent, matrixRootEnrollmentPrincipal, matrixRosterChanges } from './agent-routing'
-import { MatrixAgentRuntime } from './agent-runtime'
+import { MatrixAgentBootstrapCache } from './agent-bootstrap-cache'
+import { matrixDefaultAgent } from './agent-routing'
+import { projectAssistantRooms } from './assistant-policy'
 import { matrixAssistantSetupRosterRetry, matrixAssistantSetupRunsLocally } from './assistant-setup'
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
 import { MatrixCloudModelChoices } from './cloud-model-choice'
@@ -484,11 +484,6 @@ it('hydrates cached assistants, avatars, cloud placement, and models on cold sta
 
   const scope = { accountKey: 'owner', generation: 1 }
   const identity = { userId: '@owner:test', deviceId: 'DEV1' }
-  const defaultAgent = new MatrixAgentRuntime('agent')
-  const agents = new Map<string, MatrixAgentRuntime>()
-  const hostRuntimeAgents = new Set<string>()
-  const cloudAgents = new Set<string>()
-  const agentAvatars = new MatrixAgentAvatarProjection<MatrixAgentRuntime>({ changed: vi.fn() })
   const choices = new MatrixCloudModelChoices({
     scope: () => scope,
     call: vi.fn(async () => ({ status: 503, value: undefined })),
@@ -522,80 +517,76 @@ it('hydrates cached assistants, avatars, cloud placement, and models on cold sta
       agentEnrollments: () => []
     },
     agentBootstrapCache: new MatrixAgentBootstrapCache(store, 0),
-    hydratedRosterScopeKey: undefined,
-    hydratedModelScopeKey: undefined,
+    activeAgentCache: undefined,
     hireRoster: undefined,
-    hostRuntimeAgents,
-    cloudAgents,
+    managedModel: true,
+    agentRuntimeFor: vi.fn(),
     productDefaultPrincipal: undefined,
     agentCreation: false,
-    defaultAgent,
-    agents,
-    agentRuntimeFor: (principal: string) => {
-      let rt = agents.get(principal)
-
-      if (!rt) {
-        rt = new MatrixAgentRuntime(`agent:${principal}`, principal)
-        agents.set(principal, rt)
-      }
-
-      return rt
-    },
-    projectAgentAvatar: (
-      target: MatrixAgentRuntime,
-      assistantId: string,
-      url: string | null,
-      uploaded?: Parameters<MatrixAgentAvatarProjection<MatrixAgentRuntime>['project']>[3]
-    ) => agentAvatars.project(target, assistantId, url, uploaded),
-    decodeCachedMatrixAvatar,
+    cloudModelView: (principal: string) => choices.view(principal),
     matrixRosterAgentAnswersInCloud,
-    matrixDefaultAgent,
-    matrixRootEnrollmentPrincipal,
-    matrixRosterChanges,
     cloudModelChoices: choices,
     modelDestinations: destinations,
     modelBootstrap: bootstrap,
-    Set,
-    currentAgentCacheScope: (id: typeof identity, sc: typeof scope) => ({
-      homeserver: 'https://matrix.test',
-      accountKey: sc.accountKey,
-      userId: id.userId
-    }),
-    hydrateCachedAgentAvatar: (
-      target: MatrixAgentRuntime,
-      assistantId: string,
-      url: string | null,
-      cachedAvatar: { source: string; dataUrl: string } | undefined
-    ) => {
-      if (!url) {
-        return
-      }
-
-      const decoded = cachedAvatar?.source === url ? decodeCachedMatrixAvatar(cachedAvatar.dataUrl) : undefined
-
-      if (decoded) {
-        agentAvatars.project(target, assistantId, url, decoded)
-      }
-    }
+    agentsSync: undefined,
+    agentRosterReadiness: { state: 'loading' },
+    agentRoster: {
+      sync: vi.fn(async () => ({ state: 'failed' })),
+      isCurrent: () => true,
+      request: vi.fn()
+    },
+    publish: vi.fn(),
+    setAgentRosterReadiness: vi.fn(),
+    readinessFail: (code: string) => ({ ok: false, code }),
+    setupFailureDetail: () => 'matrix_agent_roster_unavailable',
+    reconcileMacSourceGates: vi.fn(),
+    executionPolicies: undefined,
+    matrixDefaultAgent,
+    console
   }
 
-  mainFunction('hydrateCachedAgentsAndModels', context)(scope, identity)
-
-  expect(context.hireRoster).toBeUndefined()
-  expect(context.productDefaultPrincipal).toBe(PRINCIPAL_1)
-  expect(defaultAgent.name).toBe('Atum Moon')
-  expect(defaultAgent.matrixUser).toBe('@moon:test')
-  expect(defaultAgent.avatarUrl).toBe(PNG)
-  expect(agents.get(PRINCIPAL_2)?.name).toBe('Raymond')
-  expect(agents.get(PRINCIPAL_2)?.matrixUser).toBe('@raymond:test')
-  expect(cloudAgents.has(PRINCIPAL_1)).toBe(true)
-  expect(cloudAgents.has(PRINCIPAL_2)).toBe(true)
-  expect(hostRuntimeAgents.has(PRINCIPAL_1)).toBe(true)
-  expect(choices.view(PRINCIPAL_1)?.current).toBe('nhat-thuc')
-  expect(destinations.view(PRINCIPAL_1)?.here).toBe('nhat-thuc')
-
-  // Transient model_bootstrap failure keeps the hydrated model catalog intact.
+  const hydrate = mainFunction('hydrateCachedAgentsAndModels', context)
+  const sync = mainFunction('syncAgents', context)
+  const view = mainFunction('agentViews', context)
+  hydrate(scope, identity)
+  expect(await sync()).toEqual({ ok: false, code: 'agent_roster_unavailable' })
   await bootstrap.refreshAgent(PRINCIPAL_1)
-  expect(choices.view(PRINCIPAL_1)?.current).toBe('nhat-thuc')
-  expect(destinations.view(PRINCIPAL_1)?.here).toBe('nhat-thuc')
+  expect(bootstrap.status().lastError).toBe('matrix_domain_unavailable')
+  expect(context.hireRoster).toBeUndefined()
+  expect(context.productDefaultPrincipal).toBeUndefined()
+  expect(context.agentRuntimeFor).not.toHaveBeenCalled()
+
+  const rows = view(identity.userId)
+  expect(rows[0]).toMatchObject({
+    name: 'Atum Moon', userId: '@moon:test', avatarUrl: PNG, answering: 'cloud', isDefault: true,
+    cloudModel: { current: 'nhat-thuc' }, modelDestinations: { here: 'nhat-thuc' }
+  })
+  expect(rows[1]).toMatchObject({ name: 'Raymond', userId: '@raymond:test', answering: 'cloud' })
+  const rooms = rows.map((row: { userId: string }) => ({
+    id: '!' + row.userId, name: 'Chat · Oct 11', membership: 'join', roomType: MATRIX_ASSISTANT_ROOM_TYPE, plainAgent: true, encrypted: false,
+    participants: [identity.userId, row.userId].map(userId => ({ userId, membership: 'join' }))
+  }))
+  const projected = projectAssistantRooms(rooms, null, undefined, rows, identity.userId)
+  expect(projected.rooms.map(room => room.agentPrincipal)).toEqual([PRINCIPAL_1, PRINCIPAL_2])
+  expect(projected.rooms.every(room => room.assistant)).toBe(true)
+
+  // Simulate a late hydration after a live bootstrap has already updated the same revision.
+  const live = writer.load(cacheScope)!.modelBootstrap!
+  expect(choices.adoptBootstrapOffer(PRINCIPAL_1, {
+    ...live.agents[0]!.cloudOffer, choice: { v: 2, source: 'atum', model: 'nguyet-thuc' }
+  })).toBe(true)
+  const current = choices.view(PRINCIPAL_1)
+  expect(current?.current).toBe('nguyet-thuc')
+  context.activeAgentCache = undefined
+  hydrate(scope, identity)
+  expect(choices.view(PRINCIPAL_1)).toBe(current)
+
+  // An authoritative empty response must never fall through matrixDefaultAgent or retire local custody.
+  context.agentRoster = { sync: async () => ({ state: 'synced', scope, roster: [] }), isCurrent: () => true, request: vi.fn() }
+  await sync()
+  expect(view(identity.userId)).toEqual([])
+  expect(new MatrixAgentBootstrapCache(store).load(cacheScope)).toEqual({ roster: [], avatars: {} })
+  context.activeAgentCache = undefined
+  hydrate(scope, identity)
+  expect(view(identity.userId)).toEqual([])
 })

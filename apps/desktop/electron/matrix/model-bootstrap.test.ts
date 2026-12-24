@@ -1728,6 +1728,8 @@ describe('MatrixModelBootstrapCoordinator', () => {
     // Once network recovers, a forced refresh supersedes the cached selection with live state.
     online = true
     await coordinator.refresh(true)
+    expect(coordinator.seedCached(scope, cachedBootstrap)).toBe(false)
+    expect(destinations.seedCachedSnapshot(AGENT_1, cachedEntry.destinations)).toBe(false)
     expect(choices.view(AGENT_1)?.current).toBe('nguyet-thuc')
     expect(destinations.view(AGENT_1)?.here).toBe('nguyet-thuc')
   })

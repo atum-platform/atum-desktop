@@ -1,3 +1,6 @@
+// ESM evaluates dependencies before the entry body. Apply Node's socket default first.
+import './network-startup'
+
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { chmod, mkdir, readdir, stat } from 'node:fs/promises'
@@ -235,7 +238,6 @@ import { createNativeAppInventory } from '../native-app-inventory'
 import { createNativeAppWindows, nativeAppPresentation } from '../native-app-window'
 import { NativeAppsController } from '../native-apps'
 import { quickenNativeTooltips } from '../native-tooltip-delay'
-import { configureHighRttNetworkDefaults } from '../network-family-timeout'
 import { ownedBackgroundChildren } from '../owned-background-children'
 import { createAtumKeepAwake, createKeepAwake } from '../power-save'
 import { reportBackendExit, reportChildProcessGone, reportRendererGone } from '../process-exit-reports'
@@ -275,7 +277,6 @@ import {
 import { MatrixAgentActionsLog } from './agent-actions-log'
 import { MatrixAgentAvatarProjection } from './agent-avatar'
 import {
-  decodeCachedMatrixAvatar,
   MatrixAgentBootstrapCache,
   type MatrixAgentCacheScope
 } from './agent-bootstrap-cache'
@@ -913,10 +914,6 @@ import { workDesignRenderer, workDesignThumbnail } from './work-design-preview'
 import { MatrixWebPreviewOffers } from './workbench-preview'
 import { readMatrixWorkspaceDriveRoots } from './workspace-root-facts'
 import { MatrixWorkspaceStartup } from './workspace-startup'
-
-// Raise Node's Happy Eyeballs per-attempt timeout (default 250 ms -> 5000 ms) before any
-// outbound fetch/socket opens so high-RTT IPv4-only mobile hotspots do not abort in ~500 ms.
-configureHighRttNetworkDefaults()
 
 // A shipped build takes only its own switches (app-menu.ts `matrixRemoteControlSwitches`): never
 // another program's remote control (remote debugging, the Node inspector) or another program in
@@ -4984,15 +4981,19 @@ function readinessOf(agentRuntime: MatrixAgentRuntime) {
  * ( §2.1). The default agent is never in it. */
 const agents = new Map<string, MatrixAgentRuntime>()
 
-const agentAvatarSources = new WeakMap<MatrixAgentRuntime, { assistantId: string; source: string }>()
+const agentAvatarSources = new WeakMap<MatrixAgentRuntime, {
+  assistantId: string
+  source: string
+  owner: MatrixAgentCacheScope
+}>()
 
 const agentAvatars = new MatrixAgentAvatarProjection<MatrixAgentRuntime>({
   allowLocal: !app.isPackaged,
   changed: target => {
     const ref = agentAvatarSources.get(target)
 
-    if (ref && target.avatarUrl) {
-      agentBootstrapCache?.saveAvatar(currentAgentCacheScope(), ref.assistantId, ref.source, target.avatarUrl)
+    if (ref && ref.owner === activeAgentCache?.scope && target.avatarUrl) {
+      agentBootstrapCache?.saveAvatar(ref.owner, ref.assistantId, ref.source, target.avatarUrl)
     }
 
     publish(state)
@@ -5005,16 +5006,21 @@ function projectAgentAvatar(
   source: string | null,
   uploaded?: Parameters<MatrixAgentAvatarProjection<MatrixAgentRuntime>['project']>[3]
 ): void {
-  if (source) {
-    agentAvatarSources.set(target, { assistantId, source })
+  const owner = activeAgentCache?.scope
+
+  if (source && owner) {
+    agentAvatarSources.set(target, { assistantId, source, owner })
+    if (!uploaded && !target.avatarUrl) {
+      uploaded = agentBootstrapCache?.avatar(owner, assistantId, source)
+    }
   } else {
     agentAvatarSources.delete(target)
   }
 
   agentAvatars.project(target, assistantId, source, uploaded)
 
-  if (uploaded && source && target.avatarUrl) {
-    agentBootstrapCache?.saveAvatar(currentAgentCacheScope(), assistantId, source, target.avatarUrl)
+  if (source && owner && target.avatarUrl) {
+    agentBootstrapCache?.saveAvatar(owner, assistantId, source, target.avatarUrl)
   }
 }
 
@@ -5555,169 +5561,95 @@ let orphanedEnrollmentsTried = false
 let state: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], roomId: null, messages: [], error: null }
 let rosterSnapshotCache: MatrixRosterSnapshotCache | undefined
 let agentBootstrapCache: MatrixAgentBootstrapCache | undefined
-let hydratedRosterScopeKey: string | undefined
-let hydratedModelScopeKey: string | undefined
 let cachedRoster: MatrixSnapshot['cachedRoster']
-
-function currentAgentCacheScope(
-  identity: MatrixIdentity | null | undefined = state.identity ?? account?.identity(),
-  scope: { accountKey: string; generation: number } | null | undefined = account?.appScope()
-): MatrixAgentCacheScope | undefined {
-  const homeserver = state.homeserver ?? config?.server
-
-  if (!homeserver || !scope?.accountKey || !identity?.userId) {
-    return undefined
-  }
-
-  return { homeserver, accountKey: scope.accountKey, userId: identity.userId }
-}
+let activeAgentCache: {
+  scope: MatrixAgentCacheScope
+  generation: number
+  rows?: MatrixAgentView[]
+} | undefined
 
 function clearAgentBootstrapCache(): void {
-  hydratedRosterScopeKey = undefined
-  hydratedModelScopeKey = undefined
+  // Invalidate pending avatar and bootstrap writes before sign-out's first await.
+  activeAgentCache = undefined
   agentBootstrapCache?.clear()
 }
 
-function hydrateCachedAgentAvatar(
-  target: MatrixAgentRuntime,
-  assistantId: string,
-  source: string | null,
-  cachedAvatar: { source: string; dataUrl: string } | undefined
-): void {
-  if (!source) {
-    return
-  }
-
-  const decoded = cachedAvatar?.source === source ? decodeCachedMatrixAvatar(cachedAvatar.dataUrl) : undefined
-
-  if (decoded) {
-    projectAgentAvatar(target, assistantId, source, decoded)
-  }
-}
-
-/**
- * Hydrate persisted last-known-good personal assistants (names, avatars, placement, Matrix
- * users) and model bootstrap (offers & destinations) before live network sync finishes.
- * Never sets `hireRoster`, so local executor enrollment and retirement remain gated on live
- * authoritative platform reads while transient high-RTT/network failures never degrade
- * assistants into generic `Chats` rows or wipe models back to defaults.
- */
+/** Disk rows are for presentation only. Inserting them into the runtime registry would
+ * influence root custody, skip readiness.start() and nominate cached agents for retirement. */
 function hydrateCachedAgentsAndModels(
-  scope: { accountKey: string; generation: number } | null | undefined,
+  scope: MatrixRosterScope | null | undefined,
   identity: MatrixIdentity | null | undefined
 ): void {
   if (closing || !config?.domain || !scope || !identity || !agentBootstrapCache) {
     return
   }
 
-  const cacheScope = currentAgentCacheScope(identity, scope)
+  const current = account.appScope()
+  const homeserver = config.server
 
-  if (!cacheScope) {
+  if (!homeserver || current?.accountKey !== scope.accountKey || current.generation !== scope.generation) {
     return
   }
 
-  const hydrationKey = `${cacheScope.homeserver}\n${cacheScope.accountKey}\n${cacheScope.userId}\n${scope.generation}`
-
-  if (hydratedRosterScopeKey === hydrationKey && hydratedModelScopeKey === hydrationKey) {
+  try {
+    if (account.identity()?.userId !== identity.userId) {return}
+  } catch {
+    // A transient vault miss must not prevent a launch or erase the last good cache.
     return
   }
 
+  if (activeAgentCache?.scope.homeserver === homeserver && activeAgentCache.scope.accountKey === scope.accountKey &&
+      activeAgentCache.scope.userId === identity.userId && activeAgentCache.generation === scope.generation) {
+    return
+  }
+
+  const cacheScope = { homeserver, accountKey: scope.accountKey, userId: identity.userId }
   const cached = agentBootstrapCache.load(cacheScope)
+  activeAgentCache = { scope: cacheScope, generation: scope.generation }
 
   if (!cached) {
-    hydratedRosterScopeKey = hydrationKey
-    hydratedModelScopeKey = hydrationKey
-
     return
   }
 
-  const hasLiveRoster = Boolean(
-    hireRoster &&
-    hireRoster.scope.accountKey === scope.accountKey &&
-    hireRoster.scope.generation === scope.generation
-  )
+  const live = hireRoster?.scope.accountKey === scope.accountKey && hireRoster.scope.generation === scope.generation
 
-  if (hydratedRosterScopeKey !== hydrationKey) {
-    hydratedRosterScopeKey = hydrationKey
+  if (!live && cached.roster) {
+    activeAgentCache.rows = cached.roster.flatMap((record): MatrixAgentView[] => {
+      if (record.status !== 'active' || !record.matrixUser) {return []}
 
-    if (!hasLiveRoster && cached.roster?.length) {
-      const active = cached.roster.filter(agent => agent.status === 'active')
+      const avatar = cached.avatars[record.id]
 
-      for (const agent of active) {
-        if (agent.runtime === 'hermes') {
-          hostRuntimeAgents.add(agent.principal)
-        }
-
-        if (matrixRosterAgentAnswersInCloud(agent)) {
-          cloudAgents.add(agent.principal)
-        }
-      }
-
-      const own = account.retainedAgentPrincipal()
-      const primary = matrixDefaultAgent(cached.roster)
-
-      const rootPrincipal = matrixRootEnrollmentPrincipal(
-        own,
-        primary.principal,
-        new Set([...agents.keys(), ...account.agentEnrollments()])
-      )
-
-      const mine = cached.roster.find(agent => agent.principal === rootPrincipal)
-
-      if (primary.principal) {
-        productDefaultPrincipal = primary.principal
-      }
-
-      if (primary.matrixUser) {
-        agentCreation = true
-      }
-
-      if (mine) {
-        defaultAgent.agentPrincipal = mine.principal
-        defaultAgent.matrixUser = mine.matrixUser
-        defaultAgent.assistantId = mine.id
-        defaultAgent.name = mine.displayName
-        defaultAgent.title = mine.title
-        defaultAgent.mark = mine.mark
-        defaultAgent.hire = mine.hire
-        hydrateCachedAgentAvatar(defaultAgent, mine.id, mine.avatarUrl, cached.avatars[mine.id])
-      }
-
-      const { active: others } = matrixRosterChanges({
-        roster: cached.roster,
-        defaultPrincipal: own,
-        known: [...agents.keys(), ...account.agentEnrollments()],
-        keep: new Set()
-      })
-
-      for (const record of others) {
-        const agentRuntime = agentRuntimeFor(record.principal)
-        agentRuntime.assistantId = record.id
-        agentRuntime.name = record.displayName
-        agentRuntime.title = record.title
-        agentRuntime.mark = record.mark
-        agentRuntime.hire = record.hire
-        agentRuntime.matrixUser = record.matrixUser
-        hydrateCachedAgentAvatar(agentRuntime, record.id, record.avatarUrl, cached.avatars[record.id])
-      }
-    }
+      return [{
+        principal: record.principal,
+        userId: record.matrixUser,
+        name: record.displayName,
+        title: record.title,
+        mark: record.mark,
+        hire: record.hire,
+        isDefault: record.isDefault,
+        avatarUrl: avatar && avatar.source === record.avatarUrl ? avatar.dataUrl : null,
+        ready: false,
+        hermes: 'unavailable',
+        atumModel: false,
+        ...(matrixRosterAgentAnswersInCloud(record) ? { answering: 'cloud' as const } : {}),
+        ...(record.isDefault ? { managedSignupRoomId: record.managedSignupRoomId } : {})
+      }]
+    })
   }
 
-  if (hydratedModelScopeKey !== hydrationKey) {
-    if (!cached.modelBootstrap) {
-      hydratedModelScopeKey = hydrationKey
-    } else if (cloudModelChoices || modelDestinations || modelBootstrap) {
-      cloudModelChoices?.activate(scope)
-      modelDestinations?.activate(scope)
-      modelBootstrap?.activate(scope)
+  if (cached.modelBootstrap && modelBootstrap && cloudModelChoices && modelDestinations) {
+    cloudModelChoices.activate(scope)
+    modelDestinations.activate(scope)
+    modelBootstrap.activate(scope)
 
+    // The coordinator refuses to seed over any live response, including one still being adopted.
+    if (modelBootstrap.seedCached(scope, cached.modelBootstrap)) {
       for (const entry of cached.modelBootstrap.agents) {
-        cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })
-        modelDestinations?.seedCachedSnapshot(entry.agentPrincipal, entry.destinations)
+        if (!cloudModelChoices.answered(entry.agentPrincipal)) {
+          cloudModelChoices.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })
+        }
+        modelDestinations.seedCachedSnapshot(entry.agentPrincipal, entry.destinations)
       }
-
-      modelBootstrap?.seedCached(scope, cached.modelBootstrap)
-      hydratedModelScopeKey = hydrationKey
     }
   }
 }
@@ -7137,9 +7069,8 @@ function publish(next: MatrixSnapshot) {
 
     if (activeScope && next.identity) {
       hydrateCachedAgentsAndModels(activeScope, next.identity)
-    } else if (!next.identity) {
-      hydratedRosterScopeKey = undefined
-      hydratedModelScopeKey = undefined
+    } else {
+      activeAgentCache = undefined
     }
   }
 
@@ -7246,7 +7177,7 @@ function publish(next: MatrixSnapshot) {
 
   const freshParticipants = readMatrixAgentPresentation(
     Boolean(!signOutOrEnded && !explicitDomainRevoked && config.domain && appScope),
-    () => ({ agents: agentViews(), primary: productAgent() })
+    () => ({ agents: agentViews(next.identity?.userId), primary: productAgent() })
   )
 
   const agentList = freshParticipants ? freshParticipants.agents : retainedParticipants?.agents
@@ -7704,12 +7635,28 @@ function cloudModelView(principal: string) {
 }
 
 /** The person's agents for the window, the default first (§2.4). */
-function agentViews(): MatrixAgentView[] {
+function agentViews(userId?: string): MatrixAgentView[] {
   const scope = account.appScope()
-
-  const signupAgent = scope && hireRoster?.scope.accountKey === scope.accountKey && hireRoster.scope.generation === scope.generation
-    ? hireRoster.roster.find(record => record.isDefault && record.status === 'active')
+  const live = scope && hireRoster?.scope.accountKey === scope.accountKey && hireRoster.scope.generation === scope.generation
+    ? hireRoster.roster
     : undefined
+
+  if (live?.length === 0) {return []}
+
+  if (!live && scope && activeAgentCache?.rows && activeAgentCache.scope.userId === userId &&
+      activeAgentCache.scope.accountKey === scope.accountKey && activeAgentCache.generation === scope.generation) {
+    return activeAgentCache.rows.map(row => ({
+      ...row,
+      atumModel: Boolean(managedModel),
+      ...(row.answering === 'cloud' ? {
+        cloudModel: cloudModelView(row.principal),
+        ...(!cloudModelChoices?.answered(row.principal) ? { cloudModelPending: true as const } : {})
+      } : {}),
+      modelDestinations: modelDestinations?.view(row.principal)
+    }))
+  }
+
+  const signupAgent = live?.find(record => record.isDefault && record.status === 'active')
 
   return allAgents().flatMap(each => {
     // A retired physical root remains only as inert local custody for historical rooms.
@@ -9616,8 +9563,15 @@ function forgetSubscriptionKey(accountKey: string | undefined) {
 
 async function forgetAgents() {
   // Not in the sign-out handler: main's tests run that callback alone, with only its own globals.
-  hydratedRosterScopeKey = undefined
-  hydratedModelScopeKey = undefined
+  activeAgentCache = undefined
+  hireRoster = undefined
+  agentAvatars.forget(defaultAgent)
+  defaultAgent.avatarUrl = null
+  defaultAgent.assistantId = undefined
+  defaultAgent.name = undefined
+  defaultAgent.title = undefined
+  defaultAgent.mark = undefined
+  defaultAgent.hire = undefined
   hostRuntimeAgents.clear()
   productDefaultPrincipal = undefined
   agentCreation = false
@@ -9755,8 +9709,26 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         return readinessPass
       }
 
-      // Its tombstones also retire the Store's reusable hire targets for those agents.
+      // An empty authenticated response clears presentation immediately. It has no
+      // tombstones or default role, so retry discovery without touching physical custody.
+      const primary = roster.length ? matrixDefaultAgent(roster) : undefined
       hireRoster = { scope: result.scope, roster }
+      if (activeAgentCache && activeAgentCache.scope.accountKey === result.scope.accountKey &&
+          activeAgentCache.generation === result.scope.generation) {
+        activeAgentCache.rows = undefined
+        agentBootstrapCache?.saveRoster(activeAgentCache.scope, roster)
+      }
+
+      if (!primary) {
+        productDefaultPrincipal = undefined
+        agentCreation = false
+        agentRoster.request()
+        setAgentRosterReadiness('unavailable')
+
+        return readinessFail('agent_roster_unavailable')
+      }
+
+      // Its tombstones also retire the Store's reusable hire targets for those agents.
       store?.pruneHireTargets()
       // Its tombstones name the retired agents whose chats leave the chat list.
       retiredAgentRooms.roster(account.identity()?.userId, roster)
@@ -9765,7 +9737,6 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       deviceIdentity?.connection()?.start()
       applyAnswering(roster)
       const own = account.retainedAgentPrincipal()
-      const primary = matrixDefaultAgent(roster)
 
       const rootPrincipal = matrixRootEnrollmentPrincipal(
         own, primary.principal, new Set([...agents.keys(), ...account.agentEnrollments()])
@@ -9784,11 +9755,7 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         defaultAgent.title = mine.title
         defaultAgent.mark = mine.mark
         defaultAgent.hire = mine.hire
-        if (typeof projectAgentAvatar === 'function') {
-          projectAgentAvatar(defaultAgent, mine.id, mine.avatarUrl)
-        } else {
-          agentAvatars.project(defaultAgent, mine.id, mine.avatarUrl)
-        }
+        projectAgentAvatar(defaultAgent, mine.id, mine.avatarUrl)
       } else if (!own) {
         defaultAgent.agentPrincipal = undefined
         defaultAgent.matrixUser = undefined
@@ -9797,11 +9764,7 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         defaultAgent.title = undefined
         defaultAgent.mark = undefined
         defaultAgent.hire = undefined
-        if (typeof projectAgentAvatar === 'function') {
-          projectAgentAvatar(defaultAgent, '', null)
-        } else {
-          agentAvatars.project(defaultAgent, '', null)
-        }
+        projectAgentAvatar(defaultAgent, '', null)
       }
 
       // Only a platform with several agents per person (0146) names the agents' Matrix users.
@@ -9853,11 +9816,7 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         agentRuntime.title = record.title
         agentRuntime.mark = record.mark
         agentRuntime.hire = record.hire
-        if (typeof projectAgentAvatar === 'function') {
-          projectAgentAvatar(agentRuntime, record.id, record.avatarUrl)
-        } else {
-          agentAvatars.project(agentRuntime, record.id, record.avatarUrl)
-        }
+        projectAgentAvatar(agentRuntime, record.id, record.avatarUrl)
         agentRuntime.matrixUser = record.matrixUser
 
         if (!known && !lifecycle.creating().has(record.principal)) {
@@ -9930,10 +9889,6 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       }
 
       console.warn(`[Matrix] agents synced: ${others.length} other agent${others.length === 1 ? '' : 's'}`)
-
-      if (typeof agentBootstrapCache !== 'undefined' && typeof currentAgentCacheScope === 'function') {
-        agentBootstrapCache?.saveRoster(currentAgentCacheScope(account.identity(), result.scope), roster)
-      }
 
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
@@ -13388,7 +13343,9 @@ async function start() {
         here: principal => {
           const agent = allAgents().find(each => cloudPrincipal(each) === principal)
 
-          return agent && isCloudAgent(agent) ? 'cloud' : 'mac'
+          const cached = activeAgentCache?.rows?.find(row => row.principal === principal)
+
+          return (cached ? cached.answering === 'cloud' : agent && isCloudAgent(agent)) ? 'cloud' : 'mac'
         },
         thisDevice: () => deviceIdentity?.enrollment()?.deviceServiceId,
         changed: () => publish(state)
@@ -13437,9 +13394,10 @@ async function start() {
             }
           }
 
-          if (meta.isCurrent()) {
+          if (meta.isCurrent() && activeAgentCache?.scope.accountKey === meta.scope.accountKey &&
+              activeAgentCache.generation === meta.scope.generation) {
             agentBootstrapCache?.saveModelBootstrap(
-              currentAgentCacheScope(account.identity(), meta.scope),
+              activeAgentCache.scope,
               bootstrap,
               { targeted: meta.targeted === true }
             )
@@ -21374,6 +21332,11 @@ async function start() {
 
   if (savedIdentity) {
     state = { ...state, state: 'connecting', identity: savedIdentity }
+    // The renderer requests its first snapshot before startSdk or the first ready publish.
+    hydrateCachedAgentsAndModels(account.appScope(), savedIdentity)
+    if (activeAgentCache?.rows) {
+      state = { ...state, agents: agentViews(savedIdentity.userId) }
+    }
   } else if (matrixEndedSession(account)) {
     // A session the sign-in server ended opens straight on the compact sign-in, saying so.
     state = matrixSessionEndedSnapshot(state)
