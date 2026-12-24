@@ -33,4 +33,5 @@ def test_voice_is_a_canonical_route_with_no_refused_subcommand():
     spec.loader.exec_module(gen)
     cmd = next(c for c in COMMAND_REGISTRY if c.name == "voice")
     cell = gen.ink_cell(cmd, gen.gateway_cell("voice"), gen._ink_commands(), gen._served_methods())
-    assert cell == "canonical route"
+    # Atum preserves ui-tui at 0.20.93 where /voice still uses sidecar voice.toggle + slash.exec.
+    assert "slash.exec" in cell and "**broken**" not in cell

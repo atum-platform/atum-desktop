@@ -70,7 +70,7 @@ def _resolve_startup_runtime() -> tuple[str, str | None]:
     if explicit_provider := os.environ.get("HERMES_TUI_PROVIDER", "").strip():
         return model, explicit_provider
     if not (explicit_model := _env_model_seed()):
-        configured, provider = _config_model_target()
+        configured, provider = _config_model_target() or ("", "")
         managed = os.environ.get("ATUM_MANAGED_MODEL_DEFAULT", "").strip()
         return model, "atum-managed" if managed and model == managed and not configured and not provider else None
     with contextlib.suppress(Exception):
@@ -779,7 +779,7 @@ def _make_agent(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
             service_tier=service_tier_override if service_tier_override is not None else _load_service_tier(),
             enabled_toolsets=selected,
-            **({"disabled_toolsets": sorted(disabled)} if disabled else {}),
+            disabled_toolsets=sorted(disabled) if disabled else None,
             # OpenRouter provider_routing prefs (gateway + CLI parity).
             providers_allowed=_pr.get("only"), providers_ignored=_pr.get("ignore"), providers_order=_pr.get("order"),
             provider_sort=_pr.get("sort"), provider_require_parameters=_pr.get("require_parameters", False),

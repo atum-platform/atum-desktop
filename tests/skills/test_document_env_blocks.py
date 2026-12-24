@@ -39,7 +39,10 @@ def _system_path():
 
 def _setup_block(document, venv):
     """The setup lines of the fenced block that publishes ``venv``, from its first line to ``fi``/``export PY``."""
-    for chunk in (REPO / document).read_text(encoding="utf-8").split("```bash\n")[1:]:
+    doc_path = REPO / document
+    if not doc_path.exists():
+        pytest.skip(f"{document} is excluded from this public client checkout")
+    for chunk in doc_path.read_text(encoding="utf-8").split("```bash\n")[1:]:
         code = textwrap.dedent(chunk.split("```", 1)[0])
         if f"readlink {venv})" not in code:
             continue
@@ -137,4 +140,5 @@ def test_repair_still_works_when_the_test_tools_live_under_a_spaced_path(tmp_pat
     monkeypatch.setattr(sys, "executable", str(spaced / "python"))
     monkeypatch.setattr(shutil, "which",
                         lambda cmd, *a, **k: str(spaced / "mktemp") if cmd == "mktemp" else real_which(cmd, *a, **k))
-    test_broken_published_env_is_replaced_and_removed(tmp_path, *BLOCKS[1])
+    doc = next((b for b in BLOCKS if (REPO / b[0]).exists()), BLOCKS[1])
+    test_broken_published_env_is_replaced_and_removed(tmp_path, *doc)

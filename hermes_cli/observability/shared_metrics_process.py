@@ -192,7 +192,7 @@ def _claimer_alive(path: Path) -> bool:
 
 def _claim(path: Path) -> Path | None:
     """Rename a reportable marker so exactly one reporter owns it; None when not reportable."""
-    from gateway.status import runtime_status_pid_is_live
+    from gateway.status import _live_pid_from_record
 
     if path.name.endswith(_REPORTING):
         if _claimer_alive(path):
@@ -206,7 +206,8 @@ def _claim(path: Path) -> Path | None:
         return None
     if not isinstance(record, dict):
         return None
-    if record_path is None and record.get("state") == "running" and runtime_status_pid_is_live(record):
+    # Conservative: only reclaim on positive proof of death (pid gone, boot epoch changed, or start_time mismatch).
+    if record_path is None and record.get("state") == "running" and _live_pid_from_record(record, lock_verified=True) is not None:
         return None
     claimed = path.with_name(f"{path.name.split('.json')[0]}.json.{os.getpid()}{_REPORTING}")
     try:

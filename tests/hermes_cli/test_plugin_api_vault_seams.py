@@ -47,6 +47,8 @@ def test_plugin_importing_the_vault_seam_gets_no_private_import_warning(tmp_path
 
 def test_browser_vault_guide_examples_validate_clean(tmp_path):
     """A plugin that copies the guide's code blocks verbatim gets no private-import warning."""
+    if not _GUIDE.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     blocks = re.findall(r"```python\n(.*?)```", _GUIDE.read_text(encoding="utf-8"), re.DOTALL)
     assert any("LoginBackend" in b for b in blocks) and any("BrowserPageBackend" in b for b in blocks)
     plugin = _plugin(tmp_path / "guidecopy", {f"example_{i}.py": b for i, b in enumerate(blocks)})

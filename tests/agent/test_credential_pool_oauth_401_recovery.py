@@ -433,18 +433,25 @@ def test_a_peers_dead_or_benched_verdict_on_an_unchanged_row_is_not_adopted(endp
     pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1")])
     fake_pool_store["anthropic"] = [replace(_row("claude-3", access="claude-3-at-1"), last_status=status).to_dict()]
 
-    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+    got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
-    assert endpoint.posts == ["claude-3-rt-0"], "the peer-marked bearer was handed back"
+    if status == STATUS_DEAD:
+        # Atum refuses to replay a refresh token a peer already marked dead.
+        assert got is None and endpoint.posts == []
+    else:
+        assert endpoint.posts == ["claude-3-rt-0"], "the peer-marked bearer was handed back"
 
 
 @pytest.mark.parametrize("status", [STATUS_DEAD, STATUS_EXHAUSTED])
 def test_a_sibling_row_marked_dead_or_benched_is_not_adopted(endpoint, fake_pool_store, status):
     pool = CredentialPool("anthropic", [replace(_row("claude-3", access="claude-3-at-1"), last_status=status)])
 
-    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+    got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
-    assert endpoint.posts == ["claude-3-rt-0"]
+    if status == STATUS_DEAD:
+        assert got is None and endpoint.posts == []
+    else:
+        assert endpoint.posts == ["claude-3-rt-0"]
 
 
 

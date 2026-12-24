@@ -64,9 +64,10 @@ registry.register(
     schema={
         "name": "word_document",
         "description": (
+            "Read or edit the open Microsoft Word document authorized for this turn. "
             "Only for a document open in Microsoft Word, never for files or folders on disk (Desktop, Documents, "
             "Downloads, paths: use the file and terminal tools for those). "
-            "Read or edit only the Word document authorized for this current turn: an explicitly linked document, "
+            "Authority covers only an explicitly linked document "
             "or the authenticated paired document established by this turn's open_preview flow. A later link, unrelated UI open, "
             "or another conversation never retargets this authority. On context changed/unavailable, when the user meant a Word document, ask them to start a new turn "
             "after linking a document or enabling automatic context; never reopen a document to bypass a removed/no-document choice. "

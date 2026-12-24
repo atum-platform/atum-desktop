@@ -2182,12 +2182,13 @@ def _prepare_job_prompt(
     result short-circuits ``run_job`` (no_agent job, config refusal, empty payload, monitor gate,
     wake gate, injection block, empty prompt); otherwise ``prompt`` is set. ``prepared``: the gate
     output the firer forwarded (cron/scheduler_pregate.py), so the script and monitor source run once."""
-    from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config
-    try:
-        require_parseable_user_config()
-    except InvalidUserConfigError as exc:
-        logger.error("Job '%s': refusing to run — %s", job_id, exc)
-        return (False, f"# Cron Job: {job_name}\n\nError: {exc}\n", "", str(exc)), None
+    if not job.get("no_agent"):
+        from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config
+        try:
+            require_parseable_user_config()
+        except InvalidUserConfigError as exc:
+            logger.error("Job '%s': refusing to run — %s", job_id, exc)
+            return (False, f"# Cron Job: {job_name}\n\nError: {exc}\n", "", str(exc)), None
 
     from hermes_cli.turn_admission import check_turn_admission
 

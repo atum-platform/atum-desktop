@@ -128,7 +128,7 @@ async def _whatsapp_group_event():
     wa = _make_adapter(require_mention=False, group_policy="open")
     wa.gateway_runner = None
     wa._owner_profile = None
-    event = await wa._build_message_event(_group_message("did anyone book the venue"))
+    event = await wa._build_message_event(_group_message("did anyone book the venue", chatId=WA_GROUP))
     assert event is not None and event.reply_expected is None
     assert event.source.platform is Platform.WHATSAPP and event.source.chat_id == WA_GROUP
     return event

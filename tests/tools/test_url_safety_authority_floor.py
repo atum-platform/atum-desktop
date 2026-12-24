@@ -42,8 +42,10 @@ def local_browser(monkeypatch):
 
 @pytest.fixture
 def proxy(monkeypatch):
-    """A configured proxy: ``is_safe_url`` hands a DNS failure on a name to the proxy."""
+    """A configured proxy in Atum's egress-proxied cloud sandbox: ``is_safe_url`` delegates DNS to the proxy."""
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("ATUM_TASK_WORKSPACE", "/workspace")
+    monkeypatch.setenv("ATUM_TASK_DEADLINE_MS", "9999999999999")
 
 
 TEMPLATED_CODE = [

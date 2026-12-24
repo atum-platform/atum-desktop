@@ -62,6 +62,9 @@ def _load_bundled(name: str) -> Optional[DelegationProvider]:
     registered it (a runtime that never ran discovery, or pinned it with zero plugins): delegation is a
     core tool and must not depend on the sweep. ``plugins.disabled`` wins on every call, so a later
     disable takes effect without a restart."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    if safe_worker_enabled():
+        return None
     from hermes_cli.plugins import get_bundled_plugins_dir
     from plugins import plugin_loader
     if not _BUNDLED_NAME_RE.match(name) or _bundled_disabled(name):  # the name comes from config.yaml: never a path

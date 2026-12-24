@@ -682,8 +682,8 @@ def readonly_available() -> bool:
 ATUM_GOOGLE_READONLY_SCHEMA = {
     "name": "atum_google_readonly",
     "description": (
-        "Read-only first-learning access to the owner's connected Gmail, Google Calendar and Google Drive. "
-        "Actions: status, agenda (today, tomorrow, the next 7 days, or the past 30/365 days), "
+        "Read-only access to the owner's Gmail, Google Calendar, and Google Drive. "
+        "First-learning actions: status, agenda (today, tomorrow, the next 7 days, or the past 30/365 days), "
         "waiting, search_mail (categories, history and sent mail; follow nextPages with sourceId and "
         "pageToken to page deeper), read_thread, search_drive "
         "(sort modified or viewed, modifiedAfter) and read_file (Docs, Sheets as CSV with the first "

@@ -190,6 +190,7 @@ class TestWebSocketHostOriginGuard:
         from fastapi.testclient import TestClient
 
         import hermes_cli.web_server as ws
+        from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
 
         monkeypatch.setattr(ws.app.state, "bound_host", "127.0.0.1", raising=False)
         monkeypatch.setattr(
@@ -198,11 +199,13 @@ class TestWebSocketHostOriginGuard:
             frozenset({"dashboard.example.test"}),
             raising=False,
         )
-        monkeypatch.setattr(ws.app.state, "auth_required", False, raising=False)
+        monkeypatch.setattr(ws.app.state, "auth_required", True, raising=False)
+        monkeypatch.setattr(ws.app.state, "listener_public_url", "https://dashboard.example.test:9443", raising=False)
         monkeypatch.setattr(ws, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
 
         client = TestClient(ws.app)
-        url = f"/api/events?token={ws._SESSION_TOKEN}&channel=security-test"
+        ticket = mint_ticket(user_id="tester", provider="local")
+        url = f"/api/events?ticket={ticket}&channel=security-test"
         with client.websocket_connect(
             url,
             headers={

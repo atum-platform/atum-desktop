@@ -16,9 +16,10 @@ import stat
 import sys
 from pathlib import Path
 
-import keyring
-from cryptography.fernet import Fernet
 import pytest
+from cryptography.fernet import Fernet
+
+keyring = pytest.importorskip("keyring", reason="keyring (keychain extra) required")
 from keyring.backend import KeyringBackend
 from keyring.backends import fail
 from keyring.errors import PasswordDeleteError

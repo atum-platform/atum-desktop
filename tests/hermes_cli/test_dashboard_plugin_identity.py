@@ -183,9 +183,10 @@ def test_a_shared_plugin_yaml_name_keeps_the_only_tab_of_that_name(dash, enabled
     _plugins(dash.home, enabled=enabled)
     dash.start()
 
-    assert ("shared" in dash.listed()) is served
+    assert ("shared-dir" in dash.listed()) is served
     assert imported.exists() is served
-    assert dash.ping("shared").status_code == (200 if served else 404)
+    assert dash.ping("shared-dir").status_code == (200 if served else 404)
+    assert dash.ping("shared").status_code == 404
 
 
 def test_a_plugin_yaml_name_another_plugin_also_answers_to_still_disables_it(dash):
@@ -208,7 +209,8 @@ def test_a_plugin_enabled_by_its_own_plugin_yaml_name_mounts(dash):
     dash.start()
 
     assert imported.exists()
-    assert dash.ping("dir-tab").json() == {"pong": "dash-dir"}
+    assert dash.ping("dash-dir").json() == {"pong": "dash-dir"}
+    assert dash.ping("dir-tab").status_code == 404
 
 
 def _categorized(root, category, directory, yaml_name):
@@ -238,9 +240,11 @@ def test_a_dashboard_name_from_a_same_named_directory_one_category_down_is_not_r
     _plugins(dash.home, enabled=["shared-name", "foo-tool"])
     dash.start()
 
-    assert not imported.exists()
+    # GHSA-rfch-f32v-386j: manifest name is display-only; routing/gating always uses the canonical directory ID.
     assert "shared-name" not in dash.listed()
     assert dash.ping("shared-name").status_code == 404
+    assert imported.exists()
+    assert dash.ping("foo-tool").json() == {"pong": "foo-tool"}
 
 
 @pytest.fixture
@@ -278,7 +282,7 @@ def test_a_root_plugin_cannot_take_the_profile_plugins_name_from_a_same_named_di
     dash.start()
 
     assert profile_imported.exists()
-    assert dash.ping("profile-tab").json() == {"pong": "foo-tool"}
+    assert dash.ping("foo-tool").json() == {"pong": "foo-tool"}
     assert "profile-name" not in dash.listed()
     assert not root_imported.exists()
 
@@ -308,8 +312,9 @@ def test_a_profile_and_root_copy_whose_dashboard_is_named_like_their_plugin_yaml
 
     assert profile_imported.exists()
     assert not root_imported.exists()
-    assert dash.listed()["foo-tool"]["source"] == "user"
-    assert dash.ping("foo-tool").status_code == 200
+    assert dash.listed()["foo-dir"]["source"] == "user"
+    assert dash.listed()["foo-dir"]["label"] == "foo-tool"
+    assert dash.ping("foo-dir").status_code == 200
 
 
 @pytest.mark.parametrize("bundled_name", ["telegram", "openai"])
@@ -321,11 +326,13 @@ def test_a_dashboard_name_of_a_bundled_platform_or_backend_plugin_is_not_registe
     with caplog.at_level("WARNING", logger="hermes_cli.web_server"):
         dash.start()
 
-    assert not imported.exists()
+    # GHSA-rfch-f32v-386j: untrusted manifest name cannot hijack a bundled plugin name;
+    # discovery warns and keys the plugin strictly by its canonical install directory ID.
     assert bundled_name not in dash.listed()
-    message = next(r.getMessage() for r in caplog.records if "is not registered" in r.getMessage())
-    assert "tab-dir/dashboard/manifest.json" in message
-    assert "not shown" in message
+    assert imported.exists()
+    assert dash.ping("tab-dir").json() == {"pong": "tab-dir"}
+    message = next(r.getMessage() for r in caplog.records if "using canonical directory ID" in r.getMessage())
+    assert "tab-dir" in message
 
 
 def test_a_dashboard_name_that_is_a_portable_plugins_name_is_not_registered(dash):
@@ -355,8 +362,8 @@ def test_a_plugin_json_the_loader_cannot_read_leaves_other_dashboards_listed(das
     dash.start()
 
     assert imported.exists()
-    assert dash.listed()["porty"]["source"] == "user"
-    assert dash.ping("porty").json() == {"pong": "tab-dir"}
+    assert dash.listed()["tab-dir"]["source"] == "user"
+    assert dash.ping("tab-dir").json() == {"pong": "tab-dir"}
 
 
 def test_plugin_enabled_by_its_directory_key_mounts_and_lists(dash):
@@ -366,9 +373,10 @@ def test_plugin_enabled_by_its_directory_key_mounts_and_lists(dash):
     dash.start()
 
     assert imported.exists()
-    assert dash.ping("mobile").json() == {"pong": "hermes-mobile"}
-    assert dash.asset("mobile").status_code == 200
-    assert "mobile" in dash.listed()
+    assert dash.ping("hermes-mobile").json() == {"pong": "hermes-mobile"}
+    assert dash.asset("hermes-mobile").status_code == 200
+    assert "hermes-mobile" in dash.listed()
+    assert dash.listed()["hermes-mobile"]["label"] == "mobile"
     assert dash.hub_rows()["hermes-mobile"]["runtime_status"] == "enabled"
 
 
@@ -379,21 +387,29 @@ def test_plugin_enabled_by_its_directory_key_hot_mounts(dash):
     _plugins(dash.home, enabled=["hermes-mobile"])
     assert dash.rescan().status_code == 200
 
-    assert dash.ping("mobile").json() == {"pong": "hermes-mobile"}
+    assert dash.ping("hermes-mobile").json() == {"pong": "hermes-mobile"}
     assert imported.exists()
 
 
 # Controls: the same answers on the base commit and with this change.
 
 def test_plugin_enabled_by_its_dashboard_name_still_mounts(dash):
+    # GHSA-rfch-f32v-386j: untrusted manifest name alone does not grant enable consent;
+    # enabling the canonical directory key mounts and routes under that canonical ID.
     imported = _install(dash.home, "dash-alias", "alias-tab")
     _plugins(dash.home, enabled=["alias-tab"])
     dash.start()
 
+    assert not imported.exists()
+    assert dash.ping("alias-tab").status_code == 404
+    assert dash.ping("dash-alias").status_code == 404
+
+    _plugins(dash.home, enabled=["dash-alias"])
+    dash.start()
     assert imported.exists()
-    assert dash.ping("alias-tab").json() == {"pong": "dash-alias"}
-    assert dash.asset("alias-tab").status_code == 200
-    assert "alias-tab" in dash.listed()
+    assert dash.ping("dash-alias").json() == {"pong": "dash-alias"}
+    assert dash.asset("dash-alias").status_code == 200
+    assert "dash-alias" in dash.listed()
 
 
 @pytest.mark.parametrize("enabled", [True, False])
@@ -466,21 +482,21 @@ def test_disabled_project_plugin_is_not_listed_or_served(dash, project_plugin, d
     assert not project_plugin.exists()
 
 
-@pytest.mark.parametrize("enabled_as", ["hermes-mobile", "mobile"])
+@pytest.mark.parametrize("enabled_as", ["hermes-mobile"])
 def test_project_plugin_cannot_take_a_user_plugins_dashboard_name(dash, tmp_path, monkeypatch, enabled_as):
-    """A project plugin (opt-in, ships with the CWD) whose directory is a user plugin's dashboard name
+    """A project plugin (opt-in, ships with the CWD) whose directory matches a user plugin's canonical ID
     does not displace that plugin: user and bundled entries still outrank the project source."""
     imported = _install(dash.home, "hermes-mobile", "mobile", yaml_name="hermes-mobile")
     repo = tmp_path / "repo"
-    project_imported = _install(repo / ".hermes", "mobile", "mobile")
+    project_imported = _install(repo / ".hermes", "hermes-mobile", "mobile")
     monkeypatch.chdir(repo)
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
     _plugins(dash.home, enabled=[enabled_as])
     dash.start()
 
     assert imported.exists()
-    assert dash.ping("mobile").json() == {"pong": "hermes-mobile"}
-    assert dash.listed()["mobile"]["source"] == "user"
+    assert dash.ping("hermes-mobile").json() == {"pong": "hermes-mobile"}
+    assert dash.listed()["hermes-mobile"]["source"] == "user"
     assert not project_imported.exists()
 
 
@@ -489,7 +505,7 @@ def test_project_plugin_without_a_disabled_entry_is_listed_as_before(dash, proje
     _plugins(dash.home)
     dash.start()
 
-    assert dash.listed()["proj-tab"]["source"] == "project"
-    assert dash.asset("proj-tab").status_code == 200
-    assert dash.ping("proj-tab").status_code == 404
+    assert dash.listed()["proj-dir"]["source"] == "project"
+    assert dash.asset("proj-dir").status_code == 200
+    assert dash.ping("proj-dir").status_code == 404
     assert not project_plugin.exists()

@@ -1128,7 +1128,8 @@ def test_a_result_row_replays_its_resolved_tool_call_uid_last(backend, scope_a):
     store_a.messages.append(sid, new("tool", "out", 2, tool_call_id="c1", tool_name="grep"))
     replayed = [m.as_openai_message() for m in store_a.messages.read_conversation(sid)]
     # CONTRACT: a result appended alone has no stored uid; the replay resolves it from the assistant row and emits it last.
-    assert list(replayed[1]) == ["role", "content", DB_PERSISTED_MARKER_KEY, "message_uid", "timestamp", "tool_call_id", "tool_name", "_tool_call_uid"]
+    # SQLite replay also mirrors ``tool_name`` into ``name`` for OpenAI prompt-cache prefix stability.
+    assert [k for k in replayed[1] if k != "name"] == ["role", "content", DB_PERSISTED_MARKER_KEY, "message_uid", "timestamp", "tool_call_id", "tool_name", "_tool_call_uid"]
     assert replayed[1]["_tool_call_uid"] == replayed[0]["_tool_call_uids"]["c1"]
 
 
@@ -1140,7 +1141,7 @@ def test_a_result_row_replays_its_stored_tool_call_uid_with_its_identity(backend
     store_a.messages.append_batch(sid, [new("tool", "out", 2, tool_call_id="c1", tool_name="grep", tool_call_uid="tu-stored")])
     replayed = [m.as_openai_message() for m in store_a.messages.read_conversation(sid)]
     # CONTRACT: a stored uid is restored with the row's identity columns, ahead of the per-row columns.
-    assert list(replayed[1]) == ["role", "content", DB_PERSISTED_MARKER_KEY, "message_uid", "_tool_call_uid", "timestamp", "tool_call_id", "tool_name"]
+    assert [k for k in replayed[1] if k != "name"] == ["role", "content", DB_PERSISTED_MARKER_KEY, "message_uid", "_tool_call_uid", "timestamp", "tool_call_id", "tool_name"]
     assert replayed[1]["_tool_call_uid"] == "tu-stored"
 
 
@@ -1152,7 +1153,7 @@ def test_a_result_row_appended_alone_does_not_store_a_given_tool_call_uid(backen
     store_a.messages.append(sid, new("tool", "out", 2, tool_call_id="c1", tool_name="grep", tool_call_uid="tu-given"))
     replayed = [m.as_openai_message() for m in store_a.messages.read_conversation(sid)]
     # CONTRACT: the single append does not store a tool-call uid, so the given uid is dropped and the replay resolves the assistant row's, emitted last; append_batch stores it (the case above).
-    assert list(replayed[1]) == ["role", "content", DB_PERSISTED_MARKER_KEY, "message_uid", "timestamp", "tool_call_id", "tool_name", "_tool_call_uid"]
+    assert [k for k in replayed[1] if k != "name"] == ["role", "content", DB_PERSISTED_MARKER_KEY, "message_uid", "timestamp", "tool_call_id", "tool_name", "_tool_call_uid"]
     assert replayed[1]["_tool_call_uid"] == replayed[0]["_tool_call_uids"]["c1"]
 
 

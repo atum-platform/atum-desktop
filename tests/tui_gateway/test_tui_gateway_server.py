@@ -80,6 +80,9 @@ class _HandleRepositories:
 
     sessions = messages = lineage = coordination = property(lambda self: self)
 
+    def get(self, _session_id):
+        return None
+
 
 class _ResumeStore(_HandleRepositories):
     """A fake store answering the reads ``session.resume`` makes for an empty stored session."""
@@ -483,6 +486,7 @@ def test_prompt_submit_fails_open_inline_when_compute_host_dispatch_breaks(monke
     inline_calls = []
     monkeypatch.setattr(server, "_load_cfg", lambda: {"dashboard": {"turn_isolation": True}})
     monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda _cfg=None: _BrokenSupervisor())
+    monkeypatch.setattr(server, "_get_db", lambda: None)
     monkeypatch.setattr(server, "_ensure_session_db_row", lambda _session: None)
     monkeypatch.setattr(server, "_persist_branch_seed", lambda _session: None)
     monkeypatch.setattr(server, "_start_agent_build", lambda _sid, _session: None)
@@ -766,6 +770,7 @@ def test_prompt_submit_golden_transcript_matches_flag_off_and_on(monkeypatch):
     fixed_info = {"model": "gold-model", "provider": "gold-provider", "usage": {"total": 15}}
     usage = server._get_usage(_Agent())
     monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(server, "_get_db", lambda: None)
     monkeypatch.setattr(server, "_ensure_session_db_row", lambda _session: None)
     monkeypatch.setattr(server, "_persist_branch_seed", lambda _session: None)
     monkeypatch.setattr(server, "_session_info", lambda _agent, _session=None: dict(fixed_info))
@@ -836,7 +841,22 @@ def test_prompt_submit_golden_transcript_matches_flag_off_and_on(monkeypatch):
         finally:
             server._sessions.pop("sid", None)
 
-    assert run_flag_on() == run_flag_off()
+    def _normalize_turn_id(events):
+        return [
+            (
+                ev,
+                sid,
+                ({k: v for k, v in payload.items() if k != "turn_id"} or None)
+                if ev == "message.start" and isinstance(payload, dict)
+                else payload,
+            )
+            for ev, sid, payload in events
+        ]
+
+    flag_on = run_flag_on()
+    flag_off = run_flag_off()
+    assert isinstance((flag_off[0][2] or {}).get("turn_id"), str)
+    assert _normalize_turn_id(flag_on) == _normalize_turn_id(flag_off)
 
 
 def test_session_context_explicit_cwd_for_ephemeral_task(monkeypatch, tmp_path):

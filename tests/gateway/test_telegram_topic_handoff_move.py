@@ -15,7 +15,7 @@ from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.test_telegram_topic_mode import _make_event, _make_runner, _make_source
 
-CHAT = "208214988"
+CHAT = "940856520"
 
 
 def _real_runner(tmp_path):

@@ -52,7 +52,11 @@ def probe(tmp_path, monkeypatch):
     manager = plugins.PluginManager()
     monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
     manager.discover_and_load()
-    yield manager._hooks["pre_tool_call"][0].__globals__["events"]
+    probe_hook = next(
+        fn for fn in manager._hooks["pre_tool_call"]
+        if isinstance(getattr(fn, "__globals__", None), dict) and "events" in fn.__globals__
+    )
+    yield probe_hook.__globals__["events"]
     registry.deregister("conv_probe")
 
 

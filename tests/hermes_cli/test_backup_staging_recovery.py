@@ -172,7 +172,7 @@ def test_killed_backup_recovers_and_preserves_live_peer(
     retry_dir = home / "backups"
     retry_dir.mkdir(exist_ok=True)
     output = retry_dir / "recovered.zip"
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     if automatic:
         assert backup._write_full_zip_backup(output, home) == output
     else:
@@ -216,7 +216,7 @@ def test_failed_snapshot_cleans_staging_but_keeps_failure(tmp_path, monkeypatch)
         return False
 
     _patch_db_copies(monkeypatch, fail)
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     assert not backup._run_backup_locked(Namespace(output=str(output)), home)
     assert not any(p.name.startswith(".hermes-backup-stage-") for p in home.iterdir())
     with zipfile.ZipFile(output) as archive:
@@ -364,7 +364,7 @@ def test_backup_completes_when_output_filesystem_refuses_locks(
         raise OSError(errno.ENOLCK, "output filesystem has no lock support")
 
     monkeypatch.setattr(backup_staging, "_lock", refuse_lock)
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     monkeypatch.setattr(backup, "get_default_hermes_root", lambda: home)
     if automatic:
         assert backup._write_full_zip_backup(output, home) == output
@@ -414,7 +414,7 @@ def test_retry_elsewhere_reclaims_default_backup_stages_but_preserves_live_ones(
     user_file = lookalike / "snapshot.db"
     user_file.write_bytes(b"user data")
     child, snapshot = _child(home, backup_dir / "interrupted.zip")
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     output = tmp_path / "elsewhere.zip"
 
     def run():
@@ -448,7 +448,7 @@ def test_default_backup_cleanup_does_not_follow_a_linked_output_folder(
     (home / "backups").symlink_to(outside, target_is_directory=True)
     child, snapshot = _child(home, outside / "interrupted.zip")
     _kill(child)
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     output = tmp_path / "backup.zip"
     assert backup._write_full_zip_backup(output, home) == output
     assert snapshot.read_bytes() == b"\0" * 4096
@@ -463,7 +463,7 @@ def test_failed_legacy_snapshot_names_possible_residue_without_deleting_it(
     legacy = home / "tmpabc123.db"
     legacy.write_bytes(b"unfinished legacy snapshot")
     output = tmp_path / "backup.zip"
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     if automatic:
         assert backup._write_full_zip_backup(output, home) is None
     else:
@@ -482,7 +482,7 @@ def test_legacy_zip_partial_is_reported_and_preserved(tmp_path, monkeypatch, cap
     notes = home / ".notes.partial"
     notes.write_bytes(b"user notes")
     output = tmp_path / "backup.zip"
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     assert backup._write_full_zip_backup(output, home) == output
     assert str(legacy) in caplog.text
     assert str(notes) not in caplog.text
@@ -583,7 +583,7 @@ def test_unmarked_stage_in_the_home_is_named_and_kept_out_of_the_archive(
     lookalike.mkdir()
     (lookalike / "archive.partial").write_bytes(b"user data")
     output = tmp_path / "backup.zip"
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     _run(automatic, output, home)
     with zipfile.ZipFile(output) as archive:
         names = archive.namelist()
@@ -618,7 +618,7 @@ def test_complete_legacy_snapshot_in_the_home_is_named(tmp_path, monkeypatch, ca
     with sqlite3.connect(legacy) as conn:
         conn.execute("CREATE TABLE data (value TEXT)")
     output = tmp_path / "backup.zip"
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     _run(automatic, output, home)
     assert "Possible leftover from an interrupted backup" in caplog.text
     assert str(legacy) in caplog.text
@@ -646,7 +646,7 @@ def test_leftovers_outside_the_walk_are_named_and_preserved(
         path.write_bytes(b"legacy residue")
     bystander = output_dir / "notes.db"
     bystander.write_bytes(b"user file")
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     _run(automatic, output_dir / "backup.zip", home)
     for path in leftovers:
         assert str(path) in caplog.text
@@ -661,7 +661,7 @@ def test_manual_backup_shows_leftovers_in_the_terminal(tmp_path, monkeypatch, ca
     legacy = home / "tmpabc123.db"
     legacy.write_bytes(b"unfinished legacy snapshot")
     stage = _unmarked_stage(home)
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     monkeypatch.setattr(backup, "get_default_hermes_root", lambda: home)
     assert not backup.run_backup(Namespace(output=str(tmp_path / "backup.zip")))
     shown = capsys.readouterr().out
@@ -686,7 +686,7 @@ def test_retry_elsewhere_reclaims_a_named_profiles_backup_stages(
     child, snapshot = _child(home, profile_backups / "interrupted.zip")
     _kill(child)
     assert snapshot.read_bytes() == b"\0" * 4096
-    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda *a, **kw: ([], []))
     _run(automatic, tmp_path / "elsewhere.zip", home)
     assert not snapshot.parent.exists()
     assert stray.read_bytes() == b"not a profile"

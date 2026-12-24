@@ -376,11 +376,13 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
                     thread_id=thread_id, content=content, adapter_profile=adapter_profile,
                     owner=OwnerStamp(pid=pid, started_at=started),
                     routing_metadata=json.dumps(_routing_snapshot(routing_metadata)))
-            if epoch is not None or source_event_id is not None:
-                with _transaction() as conn:
-                    conn.execute(
-                        "UPDATE delivery_obligations SET owner_boot_epoch=?, source_event_id=? WHERE obligation_id=?",
-                        (epoch, source_event_id, obligation_id))
+                if epoch is not None or source_event_id is not None:
+                    def _stamp_extra(conn):
+                        _initialize_matrix_schema(conn)
+                        conn.execute(
+                            "UPDATE delivery_obligations SET owner_boot_epoch=?, source_event_id=? WHERE obligation_id=?",
+                            (epoch, source_event_id, obligation_id))
+                    store._bound_store().holder()._execute_write(_stamp_extra)
     hit("H8")
 
 

@@ -233,17 +233,6 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         adapter = self.adapter
-        if adapter._security_context.localhost_only():
-            # Socket locality alone is not browser authority. Refuse cross-origin/simple POSTs
-            # and rebound hostnames before they can become trusted local peer identities.
-            if "Origin" in self.headers:
-                return self._error(403, None, protocol.ERR_UNAUTHORIZED, "origin not allowed")
-            hosts = self.headers.get_all("Host", [])
-            if len(hosts) != 1 or not re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?", hosts[0], re.IGNORECASE):
-                return self._error(403, None, protocol.ERR_UNAUTHORIZED, "host not allowed")
-            types = self.headers.get_all("Content-Type", [])
-            if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
-                return self._error(415, None, protocol.ERR_INVALID_PARAMS, "application/json required")
         # Identity comes from the credential (or the socket in localhost-only mode) — never the body.
         identity = adapter._security_context.authenticate(self.headers.get("Authorization"), self._client_ip())
         if identity is None:

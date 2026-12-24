@@ -185,6 +185,8 @@ def test_plugin_guide_session_identity_example_validates_clean(tmp_path):
     import re
 
     guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
+    if not guide.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     blocks = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
               if "get_session_env" in b]
     assert blocks, "plugins/index.md shows no code example importing get_session_env"
@@ -204,6 +206,8 @@ def test_plugin_guide_file_safety_and_yaml_example_validates_clean(tmp_path):
     import re
 
     guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
+    if not guide.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
                if "get_read_block_error" in b]
     clean = _plugin(tmp_path / "guide", {"example.py": block})
@@ -235,6 +239,8 @@ def test_pause_check_is_public_but_engaging_the_pause_is_not(tmp_path):
     import re
 
     guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/plugins/index.md"
+    if not guide.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
                if "estop import check_paused" in b]
     assert _private_warnings(validate_plugin_dir(_plugin(tmp_path / "comments", {"events.py": block}))) == []
@@ -251,6 +257,8 @@ def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not
     import re
 
     guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/adding-platform-adapters.md"
+    if not guide.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
                if "slash_confirm import resolve" in b]
     clean = _plugin(tmp_path / "confirmcard", {
@@ -347,6 +355,8 @@ def test_every_published_plugin_api_entry_passes_validate(tmp_path):
 
 
 def test_public_api_docs_page_is_generated_from_the_data_file():
+    if not (_ROOT / "apps" / "docs").is_dir():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("gen_plugin_api_docs", _ROOT / "scripts" / "gen_plugin_api_docs.py")

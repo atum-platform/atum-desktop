@@ -18,15 +18,15 @@ from tools.skills_hub_sources import UrlSource, WellKnownSkillSource
 
 
 @pytest.fixture
-def hub_dirs(tmp_path, monkeypatch):
+def hub_dirs(tmp_path, dynamic_path_override):
     skills_dir = tmp_path / "skills"
     hub_dir = skills_dir / ".hub"
-    for name, value in {
-        "SKILLS_DIR": skills_dir, "HUB_DIR": hub_dir, "LOCK_FILE": hub_dir / "lock.json",
-        "QUARANTINE_DIR": hub_dir / "quarantine", "AUDIT_LOG": hub_dir / "audit.log",
-        "TAPS_FILE": hub_dir / "taps.json", "INDEX_CACHE_DIR": hub_dir / "index-cache",
-    }.items():
-        monkeypatch.setattr(hub, name, value, raising=False)
+    dynamic_path_override(
+        hub,
+        SKILLS_DIR=skills_dir, HUB_DIR=hub_dir, LOCK_FILE=hub_dir / "lock.json",
+        QUARANTINE_DIR=hub_dir / "quarantine", AUDIT_LOG=hub_dir / "audit.log",
+        TAPS_FILE=hub_dir / "taps.json", INDEX_CACHE_DIR=hub_dir / "index-cache",
+    )
     return skills_dir, hub_dir
 
 

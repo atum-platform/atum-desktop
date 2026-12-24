@@ -288,6 +288,9 @@ def start(tmp_path, monkeypatch):
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
             shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
+            import sys
+            if sys.platform == "darwin":
+                subprocess.run(["codesign", "-f", "-s", "-", str(folder / exe)], check=True, capture_output=True)
         procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
         return procs[-1]
 

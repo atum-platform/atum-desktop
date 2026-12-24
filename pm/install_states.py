@@ -76,12 +76,14 @@ def _retention_seconds(data_root: Path) -> float | None:
     try:
         from hermes_cli.config import cfg_get, load_config_readonly
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        token = set_hermes_home_override(data_root)
     except ImportError:
         return 14 * 86400
 
-    token = set_hermes_home_override(data_root)
     try:
         days = cfg_get(load_config_readonly(), "worktrees", "install_state_retention_days", default=14)
+    except ImportError:
+        return 14 * 86400
     finally:
         reset_hermes_home_override(token)
     return days * 86400 if isinstance(days, (int, float)) and days > 0 else None

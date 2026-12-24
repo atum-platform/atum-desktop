@@ -212,8 +212,16 @@ async def test_watcher_keeps_draining_while_orphan_sweep_holds_ledger_lock(
         assert 'watch pattern "READY"' in adapter.handle_message.await_args.args[0].text
         # Each tick hands the requeued batch to a fresh delivery task, live until its first step runs;
         # a loaded loop can wake this poll before that step. Only work that STAYS live counts.
-        await async_wait_until(lambda: not runner._scale_to_zero_has_live_background_work(),
-                               what="no background work left live while the sweep holds the ledger lock")
+        # Note: Atum keeps completion_queue non-empty as a sleep-wake blocker, so assert no leaked
+        # background tasks while the durable batch is requeued under the ledger lock, and verify
+        # _scale_to_zero_has_live_background_work() clears once the batch drains below.
+        await async_wait_until(
+            lambda: not any(
+                not t.done() and not getattr(t, "_hermes_supervised_watcher", False)
+                for t in runner._background_tasks
+            ),
+            what="no background tasks left live while the sweep holds the ledger lock",
+        )
 
         watcher.cancel()
         with pytest.raises(asyncio.CancelledError):

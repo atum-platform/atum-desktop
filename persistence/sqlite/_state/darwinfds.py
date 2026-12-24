@@ -60,6 +60,12 @@ class _ScanRequest:
         self.done = threading.Event()
 
 
+# Capture real Thread at import time: _DarwinHolderScan._start holds a non-reentrant
+# lock across thread.start(), so a test that monkeypatches threading.Thread to run
+# synchronously would self-deadlock when _pass_ended re-acquires self.lock.
+_REAL_THREAD = threading.Thread
+
+
 class _ScanPass:
     """One libproc walk. It gives a full verdict to the requests registered before it started, and a
     partial one (descriptors read after they arrived) to requests that arrive while it runs.
@@ -75,7 +81,7 @@ class _ScanPass:
         self.expired = False  # this walk ran past the budget
         self.skip_logged = False  # the first caller skipped because of this walk has warned
         self.done = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread = _REAL_THREAD(target=self._run, daemon=True)
 
     def _run(self) -> None:
         error: Optional[BaseException] = None

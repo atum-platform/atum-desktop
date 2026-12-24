@@ -7,8 +7,12 @@ then. Runs the real bundled helper.
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
+
+if not (Path(__file__).resolve().parents[2] / "skills" / "productivity" / "microsoft-office" / "scripts" / "report_export.py").exists():
+    pytest.skip("microsoft-office report_export helper is excluded from this public client checkout", allow_module_level=True)
 
 from hermes_cli import web_server
 from hermes_cli.web_routers import report_export

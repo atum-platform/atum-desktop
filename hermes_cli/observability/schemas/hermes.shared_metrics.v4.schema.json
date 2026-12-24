@@ -5724,6 +5724,9 @@
             "tool_name": {
               "enum": [
                 "annotate_preview",
+                "atum_chats",
+                "atum_google_readonly",
+                "atum_mac",
                 "browser_back",
                 "browser_cdp",
                 "browser_click",

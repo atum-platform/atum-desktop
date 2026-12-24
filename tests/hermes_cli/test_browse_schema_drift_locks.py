@@ -245,8 +245,13 @@ def test_budget_refusal_on_unowned_store_names_repair_not_a_gateway(tmp_path, mo
     assert "last_read_at" not in _session_columns(path)
 
     # The named command really closes it: repair has no budget and catches the store up.
+    import shutil
     monkeypatch.setattr(ssr, "connect_tracked", original)
     monkeypatch.setattr("persistence.sqlite._state.repair._live_writer_holds_db", lambda _p: False)
+    monkeypatch.setattr(
+        "persistence.sqlite._state.repair.shutil.disk_usage",
+        lambda _p: shutil._ntuple_diskusage(100_000_000_000, 10_000_000_000, 90_000_000_000),
+    )
     report = open_store_admin(path, read_only=False).repair_declarative_schema(backup=False)
     assert report["repaired"], report
     forget_slow_scans()
@@ -293,10 +298,12 @@ def test_legacy_gateway_holding_the_store_without_a_lock_is_not_written(tmp_path
 
 _MULTIPLEXER_LOCK = r'''
 import fcntl, json, os, sys, time
+from gateway.status import _get_process_start_time, get_process_epoch
 fh = open(sys.argv[1], "a+")
 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 fh.seek(0); fh.truncate()
-json.dump({"pid": os.getpid(), "kind": "hermes-gateway", "hermes_home": sys.argv[2]}, fh); fh.flush()
+json.dump({"pid": os.getpid(), "start_time": _get_process_start_time(os.getpid()),
+           "boot_epoch": get_process_epoch(), "kind": "hermes-gateway", "hermes_home": sys.argv[2]}, fh); fh.flush()
 print("held", flush=True)
 time.sleep(60)
 '''

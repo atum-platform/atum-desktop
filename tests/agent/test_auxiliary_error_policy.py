@@ -363,7 +363,11 @@ def test_streamed_attempt_is_judged_by_the_routes_provider_profile(monkeypatch, 
     import providers
 
     hook = lambda *_a, **_k: {"reason": "server_error", "retryable": False, "should_fallback": True}
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: SimpleNamespace(classify_api_error=hook))
+    monkeypatch.setattr(
+        providers,
+        "get_provider_profile",
+        lambda name: SimpleNamespace(classify_api_error=hook, create_client=lambda **kw: None, default_headers=None),
+    )
     with patch("agent.auxiliary_client._aux_progress_active", return_value=True):
         outcome = run_ladder(sdk(400, "custom hiccup"), is_async=is_async)
     assert (outcome.attempts, outcome.fell_back) == (1, True)  # no non-streaming resend before recovery

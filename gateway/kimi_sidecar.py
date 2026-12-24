@@ -203,7 +203,7 @@ class _KimiACPProcess:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                start_new_session=True,  # detached-spawn: ok — lifecycle-owned ACP child killed as process group on close
             )
         except FileNotFoundError as exc:
             raise KimiACPError(

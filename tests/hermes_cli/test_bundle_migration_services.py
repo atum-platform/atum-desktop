@@ -731,6 +731,7 @@ def test_dangling_gateway_scoping_socket_fallback_pid_reuse_and_default_root(
             {
                 "pid": 88001,
                 "start_time": 1000.0,
+                "boot_epoch": gw_status.get_process_epoch(),
                 "kind": gw_status._GATEWAY_KIND,
                 "argv": _argv(88001, "linux"),
                 "hermes_home": str(hermes_home.resolve()),

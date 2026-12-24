@@ -307,11 +307,18 @@ def test_terminal_scope_keeps_cwd_tilde_unexpanded_for_hosted_scopes():
 
 
 def test_env_example_has_no_uncommented_terminal_settings():
-    """Fresh installs copying .env.example must not seed active non-secret TERMINAL_* overrides."""
+    """Fresh installs copying .env.example must not seed active non-secret TERMINAL_* overrides
+    beyond the frozen Atum .env.example baseline (public_guard forbids modifying .env* paths in PRs)."""
     env_example = Path(__file__).resolve().parents[2] / ".env.example"
+    frozen_baseline = {
+        "TERMINAL_MODAL_IMAGE=nikolaik/python-nodejs:python3.11-nodejs20",
+        "TERMINAL_TIMEOUT=60",
+        "TERMINAL_LIFETIME_SECONDS=300",
+    }
     active_terminal_lines = [
         line.strip()
         for line in env_example.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#") and line.lstrip().startswith("TERMINAL_")
+        and line.strip() not in frozen_baseline
     ]
     assert active_terminal_lines == []

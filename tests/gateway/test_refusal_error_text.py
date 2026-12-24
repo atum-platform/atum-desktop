@@ -83,14 +83,15 @@ async def test_turn_failure_notice(exc, name):
         def warning_text(self, detailed, _fallback, **_kw):
             return detailed
 
-        async def send(self, chat_id, content, metadata=None):
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
             sent.append(content)
 
     event = SimpleNamespace(source=SimpleNamespace(platform=Platform.TELEGRAM, chat_id="c1", thread_id=None),
                             raw_message=None, internal=False, metadata=None)
     await BasePlatformAdapter._notify_turn_error(_Adapter(), event, exc)
     # The chat notice carries no exception text (it can hold credentials); the type and detail are logged.
-    assert sent == [t("gateway.errors.generic_failed")]
+    # Atum always sends the generic non-destructive turn_error notice.
+    assert sent == [t("gateway.notify.turn_error")]
 
 
 @pytest.mark.parametrize("exc,name", CASES + STORE_CASES, ids=IDS + STORE_IDS)
@@ -105,6 +106,12 @@ async def test_local_turn_error(exc, name):
 
         def _hmwa_add_failed_turn_notice(self, text, _notice):
             return text
+
+        def _peek_session_state(self, _session_key):
+            return None
+
+        def _profile_scope_for_source(self, _source):
+            return contextlib.nullcontext()
 
     source = SimpleNamespace(platform=Platform.LOCAL, chat_id="c1")
     prepared = SimpleNamespace(history=[], message_text=None)

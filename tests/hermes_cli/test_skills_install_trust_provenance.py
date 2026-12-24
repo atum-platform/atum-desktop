@@ -43,12 +43,12 @@ def _dangerous_dir(tmp_path):
     ("skills-sh", "skills.sh", "skills-sh/official"),      # alias-prefixed marker
     ("hermes-index", "official", "evil/repo/x"),           # index row stamped source=official
 ])
-def test_non_optional_adapter_never_gets_elevated_trust(tmp_path, monkeypatch, source_id,
+def test_non_optional_adapter_never_gets_elevated_trust(tmp_path, dynamic_path_override, source_id,
                                                         bundle_source, identifier):
     from tools import skills_hub
     from tools.skills_guard import should_allow_install
 
-    monkeypatch.setattr(skills_hub, "HUB_DIR", tmp_path / "hub")
+    dynamic_path_override(skills_hub, HUB_DIR=tmp_path / "hub")
     bundle = SkillBundle(name="x", files={"SKILL.md": _PAYLOAD}, source=bundle_source,
                          identifier=identifier, trust_level="community")
     result = cli_hub._scan_quarantined(_console(), _dangerous_dir(tmp_path), bundle, None, identifier,
@@ -59,10 +59,10 @@ def test_non_optional_adapter_never_gets_elevated_trust(tmp_path, monkeypatch, s
     assert should_allow_install(result, force=True)[0] is False
 
 
-def test_optional_skill_adapter_keeps_builtin_trust(tmp_path, monkeypatch):
+def test_optional_skill_adapter_keeps_builtin_trust(tmp_path, dynamic_path_override):
     from tools import skills_hub
 
-    monkeypatch.setattr(skills_hub, "HUB_DIR", tmp_path / "hub")
+    dynamic_path_override(skills_hub, HUB_DIR=tmp_path / "hub")
     src = OptionalSkillSource.__new__(OptionalSkillSource)
     bundle = SkillBundle(name="x", files={"SKILL.md": _PAYLOAD}, source="official",
                          identifier="official/cat/x", trust_level="builtin")
@@ -72,13 +72,13 @@ def test_optional_skill_adapter_keeps_builtin_trust(tmp_path, monkeypatch):
     assert result.trust_level == "builtin"
 
 
-def test_optional_skill_upstream_pointer_bundle_does_not_get_builtin(tmp_path, monkeypatch):
+def test_optional_skill_upstream_pointer_bundle_does_not_get_builtin(tmp_path, monkeypatch, dynamic_path_override):
     """A catalog stub's ``metadata.hermes.upstream`` bundle is live third-party content: same adapter,
     but the dangerous verdict must still block."""
     from tools import skills_hub
     from tools.skills_guard import should_allow_install
 
-    monkeypatch.setattr(skills_hub, "HUB_DIR", tmp_path / "hub")
+    dynamic_path_override(skills_hub, HUB_DIR=tmp_path / "hub")
     upstream = SkillBundle(name="x", files={"SKILL.md": _PAYLOAD}, source="github",
                            identifier="someone/repo/skills/x", trust_level="community")
     src = OptionalSkillSource.__new__(OptionalSkillSource)
@@ -93,13 +93,13 @@ def test_optional_skill_upstream_pointer_bundle_does_not_get_builtin(tmp_path, m
     assert should_allow_install(result, force=True)[0] is False
 
 
-def test_audit_does_not_elevate_reserved_lock_identifier(tmp_path, monkeypatch):
+def test_audit_does_not_elevate_reserved_lock_identifier(tmp_path, monkeypatch, dynamic_path_override):
     from tools import skills_hub
 
     skills_dir = tmp_path / "skills"
     (skills_dir / "x").mkdir(parents=True)
     (skills_dir / "x" / "SKILL.md").write_text(_PAYLOAD, encoding="utf-8")
-    monkeypatch.setattr(skills_hub, "SKILLS_DIR", skills_dir)
+    dynamic_path_override(skills_hub, SKILLS_DIR=skills_dir)
     monkeypatch.setattr(skills_hub, "HubLockFile", lambda: type("Lock", (), {"list_installed": lambda self: [
         {"name": "x", "source": "clawhub", "identifier": "official", "install_path": "x"}]})())
     sink = StringIO()
@@ -121,7 +121,7 @@ def test_dashboard_scan_does_not_elevate_reserved_identifier(_isolate_hermes_hom
     monkeypatch.setattr("tools.skills_hub_search.create_source_router", list)
     monkeypatch.setattr("hermes_cli.skills_hub._resolve_source_meta_and_bundle",
                         lambda ident, sources: (None, bundle, _Source("clawhub")))
-    monkeypatch.setattr("tools.skills_hub_install.quarantine_bundle", lambda b: q)
+    monkeypatch.setattr("tools.skills_hub_install.quarantine_bundle", lambda b, **_kw: q)
 
     import hermes_cli.web_server as ws
     client = TestClient(app)
@@ -135,7 +135,7 @@ def test_dashboard_scan_does_not_elevate_reserved_identifier(_isolate_hermes_hom
     assert body["policy"] == "block"
 
 
-def test_index_stamped_official_row_gets_external_panel_and_flat_category(tmp_path, monkeypatch):
+def test_index_stamped_official_row_gets_external_panel_and_flat_category(tmp_path, monkeypatch, dynamic_path_override):
     """The install panel and nested-category inference follow the adapter too: an index row stamped
     ``source: official`` is GitHub content, not a Nous-maintained optional skill."""
     from tools import skills_hub, skills_hub_install, skills_hub_search
@@ -160,8 +160,7 @@ def test_index_stamped_official_row_gets_external_panel_and_flat_category(tmp_pa
         (skills_hub.SKILLS_DIR / name).mkdir(parents=True, exist_ok=True)
         return skills_hub.SKILLS_DIR / name
 
-    monkeypatch.setattr(skills_hub, "SKILLS_DIR", tmp_path / "skills")
-    monkeypatch.setattr(skills_hub, "HUB_DIR", tmp_path / "hub")
+    dynamic_path_override(skills_hub, SKILLS_DIR=tmp_path / "skills", HUB_DIR=tmp_path / "hub")
     monkeypatch.setattr(skills_hub, "ensure_hub_dirs", lambda: None)
     monkeypatch.setattr(skills_hub, "HubLockFile", lambda: type("L", (), {"get_installed": lambda s, n: None})())
     monkeypatch.setattr(skills_hub_search, "create_source_router", lambda auth=None: [_Index("hermes-index")])

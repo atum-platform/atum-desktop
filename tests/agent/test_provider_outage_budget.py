@@ -179,6 +179,9 @@ class _CountingMeta:
     def set(self, key, value):
         self.inner.set(key, value)
 
+    def claim(self, key, value):
+        return self.inner.claim(key, value)
+
     def replace(self, key, expected, value):
         return self.inner.replace(key, expected, value)
 

@@ -1,3 +1,11 @@
 # Files outside persistence/ allowed to keep raw state.db access: path<TAB>reason.
 # A new line needs a persistence-owner review (see Making storage changes in the session storage guide).
+agent/memory_run_lifecycle.py	Atum memory run lifecycle coordinates durable run state in state.db
+gateway/backup_restore.py	Atum backup/restore inspects and restores session_admissions in state.db
+gateway/delivery_ledger.py	Atum durable delivery ledger manages delivery_obligations in state.db
+gateway/migration_import.py	Atum migration import migrates state_meta and session_admissions in state.db
+gateway/readiness.py	Atum readiness probe checks state.db accessibility directly
+gateway/sleep_wake.py	Atum sleep/wake checks pending session_admissions in state.db before suspend
+gateway/turn_recovery.py	Atum turn recovery coordinates state_meta recovery markers in state.db
+hermes_cli/atum_home.py	Atum home migration/inspection reads sqlite_master and sessions in state.db
 hermes_cli/backup_sqlite.py	integrity check of the emergency snapshot copy; stdlib-only so Desktop runs it without app imports

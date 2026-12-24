@@ -50,6 +50,7 @@ def client(monkeypatch):
         return {"ok": True, "name": "backup"}
 
     monkeypatch.setattr(ops, "_spawn_action", _spawn)
+    monkeypatch.setattr(ops, "_start_maintenance", lambda name, *_a, **_kw: _spawn([name]))
     monkeypatch.setattr(import_ops, "_spawn_hermes_action",
                         lambda args, *_a, **_kw: _spawn(_split_profile_selector(args)[1]) and SimpleNamespace(pid=1))
     monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)

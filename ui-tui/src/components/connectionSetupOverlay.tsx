@@ -71,7 +71,11 @@ const isUnresolved = (target: ConnectionOperationTarget): boolean =>
   !RESOLVED_STATES.includes(target.state) || (target.state === 'connected' && Boolean(target.discovery_error))
 
 // The card's title verb, resolved from the active catalog at render (never at import).
-const verbOf = (T: Translations, action: ConnectionTargetAction): string => T.connection.verb[action]
+const verbOf = (T: Translations, action: ConnectionTargetAction): string => {
+  const verbs: Partial<Record<ConnectionTargetAction, string>> = T.connection.verb
+
+  return verbs[action] ?? `${action.slice(0, 1).toUpperCase()}${action.slice(1)}`
+}
 
 const titleOf = (T: Translations, target: ConnectionOperationTarget): string => {
   const title = `${verbOf(T, target.action)} ${target.name}`

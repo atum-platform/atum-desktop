@@ -29,8 +29,11 @@ def register(ctx):
 def _documented_chart_plugin():
     """The plugin RPC handler ``plugin-llm-access.md`` teaches, taken verbatim from the page."""
     from pathlib import Path
-    page = (Path(__file__).resolve().parents[2] / 'apps' / 'docs' / 'content' / 'en' / 'developer-guide'
-            / 'plugin-llm-access.md').read_text(encoding='utf-8')
+    doc = (Path(__file__).resolve().parents[2] / 'apps' / 'docs' / 'content' / 'en' / 'developer-guide'
+           / 'plugin-llm-access.md')
+    if not doc.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
+    page = doc.read_text(encoding='utf-8')
     section = page[page.index("#### From the plugin's frontend"):]
     return section[section.index('```python\n') + len('```python\n'):section.index('\n```\n')] + '\n'
 

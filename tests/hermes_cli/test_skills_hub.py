@@ -21,18 +21,21 @@ class _DummyLockFile:
 
 
 @pytest.fixture()
-def hub_env(monkeypatch, tmp_path):
-    """Set up isolated hub directory paths and return (monkeypatch, tmp_path)."""
+def hub_env(dynamic_path_override, tmp_path):
+    """Set up isolated hub directory paths and return hub_dir."""
     import tools.skills_hub as hub
 
     hub_dir = tmp_path / "skills" / ".hub"
-    monkeypatch.setattr(hub, "SKILLS_DIR", tmp_path / "skills")
-    monkeypatch.setattr(hub, "HUB_DIR", hub_dir)
-    monkeypatch.setattr(hub, "LOCK_FILE", hub_dir / "lock.json")
-    monkeypatch.setattr(hub, "QUARANTINE_DIR", hub_dir / "quarantine")
-    monkeypatch.setattr(hub, "AUDIT_LOG", hub_dir / "audit.log")
-    monkeypatch.setattr(hub, "TAPS_FILE", hub_dir / "taps.json")
-    monkeypatch.setattr(hub, "INDEX_CACHE_DIR", hub_dir / "index-cache")
+    dynamic_path_override(
+        hub,
+        SKILLS_DIR=tmp_path / "skills",
+        HUB_DIR=hub_dir,
+        LOCK_FILE=hub_dir / "lock.json",
+        QUARANTINE_DIR=hub_dir / "quarantine",
+        AUDIT_LOG=hub_dir / "audit.log",
+        TAPS_FILE=hub_dir / "taps.json",
+        INDEX_CACHE_DIR=hub_dir / "index-cache",
+    )
 
     return hub_dir
 
@@ -140,7 +143,7 @@ def test_do_list_platform_env_is_ignored(three_source_env, monkeypatch):
 
 
 
-def test_check_for_skill_updates_does_not_fall_back_across_registries(tmp_path, monkeypatch):
+def test_check_for_skill_updates_does_not_fall_back_across_registries(tmp_path, dynamic_path_override):
     """An entry whose source has no adapter reports `unavailable`.
 
     Previously `candidate_sources ... or sources` fell back to every source, so
@@ -173,7 +176,7 @@ def test_check_for_skill_updates_does_not_fall_back_across_registries(tmp_path, 
             return _ForeignBundle()
 
     from tools import skills_hub as hub
-    monkeypatch.setattr(hub, "SKILLS_DIR", tmp_path)
+    dynamic_path_override(hub, SKILLS_DIR=tmp_path)
     (tmp_path / "reddit").mkdir()
     lock = _DummyLockFile([
         {"name": "reddit", "identifier": "reddit", "source": "clawhub",
@@ -785,7 +788,7 @@ def test_do_search_json_flag_emits_full_identifiers(capsys):
 # ---------------------------------------------------------------------------
 
 
-def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
+def _update_env(monkeypatch, dynamic_path_override, tmp_path, *, edit_after_install: bool):
     """Install a fake hub skill on disk, optionally edit it, and wire mocks.
 
     Returns (console_sink, installs_list).
@@ -804,7 +807,7 @@ def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
     if edit_after_install:
         (skill_dir / "SKILL.md").write_text("# hub-skill\nuser edited\n")
 
-    monkeypatch.setattr(hub, "SKILLS_DIR", skills_dir)
+    dynamic_path_override(hub, SKILLS_DIR=skills_dir)
     monkeypatch.setattr(hub_install, "check_for_skill_updates", lambda **_kwargs: [{
         "name": "hub-skill",
         "identifier": "someone/hub-skill",
@@ -830,9 +833,9 @@ def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
     return console, sink, installs
 
 
-def test_do_update_skips_locally_edited_skill(monkeypatch, tmp_path):
+def test_do_update_skips_locally_edited_skill(monkeypatch, dynamic_path_override, tmp_path):
     """A hub skill whose on-disk hash drifted from the lockfile is skipped."""
-    console, sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=True)
+    console, sink, installs = _update_env(monkeypatch, dynamic_path_override, tmp_path, edit_after_install=True)
 
     do_update(console=console)
 
@@ -842,9 +845,9 @@ def test_do_update_skips_locally_edited_skill(monkeypatch, tmp_path):
     assert "--force" in out
 
 
-def test_do_update_force_overwrites_local_edits(monkeypatch, tmp_path):
+def test_do_update_force_overwrites_local_edits(monkeypatch, dynamic_path_override, tmp_path):
     """--force restores the destructive replace for edited skills."""
-    console, sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=True)
+    console, sink, installs = _update_env(monkeypatch, dynamic_path_override, tmp_path, edit_after_install=True)
 
     do_update(console=console, force=True)
 
@@ -852,9 +855,9 @@ def test_do_update_force_overwrites_local_edits(monkeypatch, tmp_path):
     assert "local edits" not in sink.getvalue()
 
 
-def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
+def test_do_update_unmodified_skill_updates_normally(monkeypatch, dynamic_path_override, tmp_path):
     """No local drift -> the update proceeds without --force."""
-    console, sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=False)
+    console, sink, installs = _update_env(monkeypatch, dynamic_path_override, tmp_path, edit_after_install=False)
 
     do_update(console=console)
 
@@ -986,7 +989,7 @@ def _stub_search(monkeypatch, results):
 
 
 @pytest.mark.parametrize("identifier", [
-    "computer-use", "NousResearch/hermes-agent/skills/productivity/pdf",
+    "computer-use", "NousResearch/hermes-agent/skills/productivity/maps",
     "skills-sh/nousresearch/hermes-agent/himalaya", "blender-bpy-enhanced"])
 def test_install_by_name_resolves_to_the_skill_it_names(monkeypatch, tmp_path, identifier):
     """`hermes skills install <bundled skill>` failed every time: the name resolved to a stranger's
@@ -1093,23 +1096,23 @@ def test_built_in_restore_into_a_leftover_dir_never_writes_through_links_or_over
     from tools import skill_usage, skills_sync
     from tools.skills_sync_bundled_ops import ensure_bundled_skill
 
-    src = dict(skills_sync._discover_bundled_skills(skills_sync._get_bundled_dir()))["arxiv"]
-    dest = skill_usage._skills_dir() / src.parent.name / "arxiv"
+    src = dict(skills_sync._discover_bundled_skills(skills_sync._get_bundled_dir()))["maps"]
+    dest = skill_usage._skills_dir() / src.parent.name / "maps"
     victim = tmp_path / "victim.txt"
     victim.write_text("USER SECRET\n")
     (dest / "scripts").mkdir(parents=True)
-    (dest / "scripts" / "search_arxiv.py").symlink_to(victim)
-    assert ensure_bundled_skill("arxiv")["action"] == "not_restored"
+    (dest / "scripts" / "maps_client.py").symlink_to(victim)
+    assert ensure_bundled_skill("maps")["action"] == "not_restored"
     assert victim.read_text() == "USER SECRET\n" and not (dest / "SKILL.md").exists()
 
-    (dest / "scripts" / "search_arxiv.py").unlink()
-    (dest / "scripts" / "search_arxiv.py").write_text("# my local edits\n")
-    assert ensure_bundled_skill("arxiv")["action"] == "restored"
-    assert (dest / "scripts" / "search_arxiv.py").read_text() == "# my local edits\n"
+    (dest / "scripts" / "maps_client.py").unlink()
+    (dest / "scripts" / "maps_client.py").write_text("# my local edits\n")
+    assert ensure_bundled_skill("maps")["action"] == "restored"
+    assert (dest / "scripts" / "maps_client.py").read_text() == "# my local edits\n"
     assert (dest / "SKILL.md").read_bytes() == (src / "SKILL.md").read_bytes()
 
     (dest / "SKILL.md").write_text("---\nname: my-own-thing\ndescription: x\n---\nmine\n")
-    assert ensure_bundled_skill("arxiv")["action"] == "not_restored"
+    assert ensure_bundled_skill("maps")["action"] == "not_restored"
     assert "my-own-thing" in (dest / "SKILL.md").read_text()
 
 @pytest.mark.parametrize("name, displayed", [("on", "True"), ("123", "123"), ("2025-01-02", "2025-01-02")])

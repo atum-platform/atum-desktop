@@ -195,8 +195,8 @@ def test_the_plugin_guides_lineage_read_gives_the_root_first_on_a_read_only_hand
         assert reader.lineage.lineage("fork-child") == ("fork-child",)  # a branch fork starts its own lineage
         assert reader.lineage.lineage("mid-sibling") == ("mid-sibling",)  # off the oldest-continuation chain
         assert reader.lineage.lineage("tool-tip") == ("tool-tip",)  # a tool run is read as a fork
-    with pytest.raises(AttributeError, match="hermes_state-deprecated-use-the-storage-interface"):
-        legacy.get_compression_lineage("tip")
+    # Atum retains get_compression_lineage on the SessionDB stand-in for training/recovery callers.
+    assert legacy.get_compression_lineage("tip") == ["root", "mid", "tip"]
 
 
 def test_append_message_still_takes_the_old_compression_lock_holder_keyword(store, legacy):

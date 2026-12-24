@@ -622,10 +622,10 @@ class TestCheckForSkillUpdates:
 
         assert bundle_content_hash(bundle) == content_hash(skill_dir)
 
-    def test_reports_update_when_remote_hash_differs(self, tmp_path, monkeypatch):
+    def test_reports_update_when_remote_hash_differs(self, tmp_path, dynamic_path_override):
         skills_dir = tmp_path / "skills"
         (skills_dir / "demo-skill").mkdir(parents=True)
-        monkeypatch.setattr(hub, "SKILLS_DIR", skills_dir)
+        dynamic_path_override(hub, SKILLS_DIR=skills_dir)
 
         lock = MagicMock()
         lock.list_installed.return_value = [{
@@ -653,14 +653,14 @@ class TestCheckForSkillUpdates:
         assert results[0]["status"] == "update_available"
 
     @pytest.mark.parametrize("path_kind", ["missing", "regular_file", "unsafe", "corrupt"])
-    def test_unusable_entry_reported_without_remote_fetch(self, tmp_path, monkeypatch, path_kind):
+    def test_unusable_entry_reported_without_remote_fetch(self, tmp_path, dynamic_path_override, path_kind):
         """A lock-file entry whose install directory no longer exists is
         reported ``orphaned`` without paying the remote fetch cost (#104291)."""
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
         if path_kind == "regular_file":
             (skills_dir / "demo-skill").write_text("not an installed directory")
-        monkeypatch.setattr(hub, "SKILLS_DIR", skills_dir)
+        dynamic_path_override(hub, SKILLS_DIR=skills_dir)
 
         lock = MagicMock()
         lock.list_installed.return_value = [{
@@ -702,11 +702,11 @@ class TestCheckForSkillUpdates:
     @pytest.mark.parametrize("recorded, expected_status, expected_gets",
                              [("a" * 40, "up_to_date", 0), ("b" * 40, "update_available", 3)])
     def test_unchanged_upstream_revision_skips_bundle_download(
-            self, tmp_path, monkeypatch, recorded, expected_status, expected_gets):
+            self, tmp_path, dynamic_path_override, recorded, expected_status, expected_gets):
         """A lock entry whose recorded ``source_revision`` still matches the upstream tree
         sha is reported ``up_to_date`` with zero file GETs; a moved tree pays the full fetch (#101454)."""
         (tmp_path / "skills" / "demo-skill").mkdir(parents=True)
-        monkeypatch.setattr(hub, "SKILLS_DIR", tmp_path / "skills")
+        dynamic_path_override(hub, SKILLS_DIR=tmp_path / "skills")
         lock = MagicMock()
         lock.list_installed.return_value = [{
             "name": "demo-skill", "source": "github", "identifier": "owner/repo/demo-skill",

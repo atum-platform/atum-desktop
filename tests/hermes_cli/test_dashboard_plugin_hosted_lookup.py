@@ -20,7 +20,7 @@ from tests.hermes_cli import test_plugin_api_consent_gate as consent_gate
 
 daemon = consent_gate.daemon  # the multiplexed daemon stand-in fixture
 _plugins = consent_gate._plugins
-PING = "/api/plugins/alias-tab/ping"
+PING = "/api/plugins/dash-dir/ping"
 
 
 def _install(home):
@@ -57,7 +57,7 @@ def test_hosted_requests_do_not_rescan_the_plugin_dirs(daemon, scans):
 
     assert [ping().json() for _ in range(5)] == [{"hosted": True}] * 5
     assert scans == []
-    assert daemon.hosted[-5:] == ["alias-tab"] * 5
+    assert daemon.hosted[-5:] == ["dash-dir"] * 5
 
 
 def test_hosted_requests_still_check_consent_on_every_request(daemon, scans):

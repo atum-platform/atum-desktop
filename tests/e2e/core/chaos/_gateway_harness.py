@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from tests.e2e.core.chaos import _gateway_fake_platform as fake_platform
-from tests.e2e.core.chaos._helpers import hermetic_env, kill_tagged, python_exe, write_chaos_home
+from tests.e2e.core.chaos._helpers import chaos_base_env, hermetic_env, kill_tagged, python_exe, write_chaos_home
 
 BOOT_DEADLINE_S = 180.0
 SHUTDOWN_DEADLINE_S = 60.0
@@ -68,7 +68,7 @@ class GatewayProc:
     root: Path
     base_url: str
     tag: str
-    base_env: dict[str, str]
+    base_env: Optional[dict[str, str]] = None
     cfg: dict[str, Any] = field(default_factory=dict)
     extra_config: str = ""
     extra_env: dict[str, str] = field(default_factory=dict)
@@ -99,7 +99,12 @@ class GatewayProc:
         listener.listen(1)
         listener.settimeout(1.0)
         self._listener = listener
-        env = hermetic_env(self.home, self.hermes_home, self.tag, base_env=self.base_env)
+        env = hermetic_env(
+            self.home,
+            self.hermes_home,
+            self.tag,
+            base_env=self.base_env if self.base_env is not None else chaos_base_env(),
+        )
         for key in ("NOTIFY_SOCKET", "INVOCATION_ID", "WATCHDOG_USEC", "WATCHDOG_PID", "XDG_STATE_HOME",
                     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
             env.pop(key, None)

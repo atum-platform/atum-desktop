@@ -19,7 +19,7 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 from tests.gateway.test_telegram_topic_mode import _make_event, _make_runner, _make_source
 from tests.waiting import async_wait_until
 
-CHAT = "208214988"
+CHAT = "940856520"
 THREAD = "17585"
 
 

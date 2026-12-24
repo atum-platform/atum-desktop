@@ -212,7 +212,10 @@ def test_scanner_reads_fences_the_mdx_site_renders():
 
 
 def test_plugin_docs_import_only_the_published_plugin_api():
-    scans = {doc.relative_to(_ROOT).as_posix(): scan(doc.read_text(encoding="utf-8")) for doc in _plugin_docs()}
+    docs = [doc for doc in _plugin_docs() if doc.exists()]
+    if not docs or not (_ROOT / "apps" / "docs").is_dir():
+        pytest.skip("apps/docs and plugins/AGENTS.md are excluded from this public client checkout")
+    scans = {doc.relative_to(_ROOT).as_posix(): scan(doc.read_text(encoding="utf-8")) for doc in docs}
     unparsable = [f"{page}:{line}" for page, (_, lines) in scans.items() for line in lines]
     found = {f"{page} {target}" for page, (targets, _) in scans.items() for target in targets}
     seams = set(json.loads(_SEAMS.read_text(encoding="utf-8"))["sites"])

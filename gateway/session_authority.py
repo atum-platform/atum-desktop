@@ -1717,11 +1717,12 @@ class SessionAuthority:
                 await apply_pending_workspace(self, ref, live)
                 await apply_deferred_pick(self, ref, live)
             if first is not None and live.source.platform == Platform.LOCAL:
-                from gateway.session_local_recovery import restore_local_session
+                from gateway.session_local_recovery import prepare_local_session, publish_local_session
                 # This may read state.db while another process owns the SQLite writer. Under the
-                # DELETE-journal safety fallback, that read can wait behind the writer too; keep it
-                # off the authority loop just like the reopen/claim writes below.
-                await asyncio.to_thread(restore_local_session, self, ref.session_id)
+                # DELETE-journal safety fallback, that read can wait behind the writer too; keep the
+                # blocking read off the authority loop on the store pool, then publish on the owner loop.
+                prepared_local = await store.aio.call(prepare_local_session, self, ref.session_id)
+                publish_local_session(self, ref.session_id, prepared_local)
             from gateway.session_queue_batch import claim_ready, compile_claim, ready_batch
             batch = await ready_batch(self, ref, live, pending)
             prepared = compile_claim(first, batch)

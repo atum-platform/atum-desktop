@@ -51,6 +51,15 @@ class InMemoryStateMetaRepository:
         require_key(key)
         state_meta_table(self._backend, scope)[key] = value
 
+    def claim(self, key: str, value: str) -> tuple[bool, str]:
+        scope = self._backend.scope
+        require_key(key)
+        table = state_meta_table(self._backend, scope)
+        if key in table:
+            return (False, table[key])
+        table[key] = value
+        return (True, value)
+
     def replace(self, key: str, expected: str, value: str) -> bool:
         scope = self._backend.scope
         require_key(key)

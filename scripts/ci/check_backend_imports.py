@@ -52,6 +52,12 @@ _OWNERS = ("persistence/", "persistence_assembly.py")
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "tests"}
 _ALLOWED: dict[str, str] = {
     "hermes_state_loop_guard.py": "the debug loop guard wraps the backend holder's two choke points",
+    "agent/memory_run_lifecycle.py": "Atum memory run lifecycle coordinates durable run state in state.db",
+    "gateway/backup_restore.py": "Atum backup/restore inspects and restores state.db snapshots",
+    "gateway/delivery_ledger.py": "Atum durable delivery ledger manages delivery_obligations in state.db",
+    "gateway/migration_import.py": "Atum migration import migrates state_meta and session_admissions in state.db",
+    "gateway/readiness.py": "Atum readiness probe inspects state.db health directly",
+    "gateway/turn_recovery.py": "Atum turn recovery coordinates recovery metadata in state.db",
 }
 _BACKEND_DIR = "persistence/sqlite"
 _HOME_READERS = frozenset({

@@ -44,6 +44,9 @@ def packaged_checkout(tmp_path, monkeypatch):
     monkeypatch.setattr(pm, "installed_package", lambda name, **kwargs: (
         SimpleNamespace(binary=Path(node)) if name == "node" else real(name, **kwargs)))
     monkeypatch.setattr(pm, "env_for", lambda _name, **_kwargs: dict(os.environ))
+    missing = [name for name in COPIED if not (REPOSITORY / name).exists()]
+    if missing:
+        pytest.skip(f"Atum desktop packaging omits upstream files: {', '.join(missing)}")
     root = tmp_path / "checkout"
     for name in COPIED:
         (root / name).parent.mkdir(parents=True, exist_ok=True)

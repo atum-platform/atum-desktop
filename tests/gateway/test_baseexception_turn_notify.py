@@ -139,7 +139,8 @@ async def test_turn_exception_text_stays_in_log_not_chat(tmp_path, monkeypatch, 
 
     assert len(adapter.sent) == 1
     reply = adapter.sent[0]
-    assert reply == t("gateway.notify.turn_error" if suppressed else "gateway.errors.generic_failed")
+    # Atum always sends the generic non-destructive turn_error notice.
+    assert reply == t("gateway.notify.turn_error")
     assert secret not in reply
     assert "Incorrect API key" not in reply and "PermissionError" not in reply
     assert "Incorrect API key provided" in caplog.text

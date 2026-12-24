@@ -51,7 +51,7 @@ def atum_store(operation: str = "search", query: str = "", kind: str = "", item_
 ATUM_STORE_SCHEMA = {
     "name": "atum_store",
     "description": (
-        "Search current Atum Store skills, agents to hire, and pets, or inspect an exact listing. "
+        "Search Atum Store skills, agents, and pets, or inspect an exact listing. "
         "Returns real IDs, current offers/renewal terms, ownership, requirements and a listing destination. "
         "Use these records to recommend; do not invent listings or prices. This never buys, hires, "
         "installs or opens a UI. A destination is not an opened receipt. For Apps use atum_apps."

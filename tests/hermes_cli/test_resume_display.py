@@ -289,6 +289,7 @@ class TestPreloadResumedSession:
         cli = _make_cli(resume="reopen_session")
         messages = [{"role": "user", "content": "hi"}]
         mock_db = MagicMock()
+        mock_db.messages = None
         mock_db.get_session.return_value = {"id": "reopen_session", "title": None}
         mock_db.get_resume_conversations.return_value = (messages, messages)
         mock_db.resolve_resume_session_id.return_value = "reopen_session"
@@ -339,6 +340,7 @@ class TestHandleResumeCommandRecap:
         messages = _simple_history()
 
         mock_db = MagicMock()
+        mock_db.messages = None
         mock_db.get_session.return_value = {"id": "target_session", "title": "Test Session"}
         mock_db.get_resume_conversations.return_value = (messages, messages)
         # resolve_resume_session_id passes the id through when no compression chain.
@@ -372,6 +374,7 @@ class TestHandleResumeCommandRecap:
 
         messages_b = [{"role": "user", "content": "from session B"}]
         mock_db = MagicMock()
+        mock_db.messages = None
         mock_db.get_session.return_value = {"id": "session_b", "title": "Session B"}
         mock_db.get_resume_conversations.return_value = (messages_b, messages_b)
         mock_db.resolve_resume_session_id.return_value = "session_b"

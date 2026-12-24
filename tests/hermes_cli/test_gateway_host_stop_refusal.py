@@ -169,6 +169,7 @@ def test_launch_record_owns_host_even_if_host_record_names_served_profile(
     try:
         pid = child.pid
         (root / "gateway.pid").write_text(json.dumps({
+            **current_owner_fields(pid),
             "pid": pid,
             "kind": status._GATEWAY_KIND,
             "argv": ["hermes", "gateway", "run"],

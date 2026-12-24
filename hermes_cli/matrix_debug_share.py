@@ -96,7 +96,7 @@ def _diagnostic_config(value):
 def capture_bundle(home: Path) -> dict[str, str]:
     """Child-only, read-only snapshot of this home's existing diagnostic data."""
     import yaml
-    from dotenv import load_dotenv
+    from hermes_cli.dotenv_parser import parse_dotenv_file
 
     home = home.resolve()
     for name in (".env", "config.yaml", "auth.json"):
@@ -104,7 +104,11 @@ def capture_bundle(home: Path) -> dict[str, str]:
         if p.is_symlink() or (p.exists() and (not p.is_file() or p.stat().st_size > 512_000)):
             raise ValueError("debug_share_unsafe_configuration")
     # No project .env fallback and no ambient provider credentials in this child.
-    load_dotenv(home / ".env", override=False, interpolate=False)
+    env_path = home / ".env"
+    if env_path.is_file():
+        for key, value in parse_dotenv_file(env_path):
+            if value is not None:
+                os.environ.setdefault(key, value)
     os.environ["HERMES_HOME"] = str(home)
     config_path = home / "config.yaml"
     config = yaml.safe_load(config_path.read_text(encoding="utf-8-sig")) if config_path.exists() else {}

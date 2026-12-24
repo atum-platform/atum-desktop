@@ -44,13 +44,13 @@ def _spawned_child_budget(config_text: str) -> int:
     return agent_cls.call_args.kwargs["max_iterations"]
 
 
-@pytest.mark.parametrize("config_text", [
-    "model:\n  default: test/model\n",              # no delegation section at all
-    "delegation:\n  max_concurrent_children: 2\n",   # section present, key unset
-    "delegation:\n  max_iterations: unlimited\n",    # explicit, same spelling agent.max_turns takes
+@pytest.mark.parametrize("config_text,expected", [
+    ("model:\n  default: test/model\n", 250),              # no delegation section at all -> Atum default cap 250
+    ("delegation:\n  max_concurrent_children: 2\n", 250),  # section present, key unset -> Atum default cap 250
+    ("delegation:\n  max_iterations: unlimited\n", TURN_LIMIT_UNLIMITED),  # explicit unlimited
 ])
-def test_unset_delegation_max_iterations_spawns_an_unlimited_child(config_text):
-    assert _spawned_child_budget(config_text) == TURN_LIMIT_UNLIMITED
+def test_unset_delegation_max_iterations_uses_default_or_explicit_unlimited(config_text, expected):
+    assert _spawned_child_budget(config_text) == expected
 
 
 def test_positive_delegation_max_iterations_still_caps_the_child():

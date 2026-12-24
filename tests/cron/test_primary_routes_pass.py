@@ -25,7 +25,9 @@ def root(tmp_path, monkeypatch):
     for name in SATELLITES:
         (root / "profiles" / name / "cron").mkdir(parents=True)
     monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
-    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "no-managed"))
+    no_managed = tmp_path / "no-managed"
+    no_managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(no_managed))
     managed_scope.invalidate_managed_cache()
     routes = [{"name": f"{name}-{i}", "platform": "telegram", "chat_id": f"-100{n}{i}", "profile": name}
               for n, name in enumerate(SATELLITES) for i in range(2)]

@@ -443,7 +443,7 @@ def _register_skill_command(
 
 def _profile_signature_from(signature: Optional[tuple]) -> Optional[tuple]:
     """Strip project-tier roots from *signature* so workspaces under one profile share its cache."""
-    if not (isinstance(signature, tuple) and len(signature) == 3 and isinstance(signature[0], tuple)):
+    if not (isinstance(signature, tuple) and len(signature) >= 3 and isinstance(signature[0], tuple)):
         return None
     from agent.skill_utils import TIER_PROJECT
     from tools.skills_tool import skill_search_dirs
@@ -454,7 +454,7 @@ def _profile_signature_from(signature: Optional[tuple]) -> Optional[tuple]:
     if len(roots) != len(signature[0]):
         return None
     global_roots = tuple(sig for (tier, _d), sig in zip(roots, signature[0]) if tier != TIER_PROJECT)
-    return (global_roots, signature[1], signature[2])
+    return (global_roots, *signature[1:])
 
 
 def scan_skill_commands() -> dict[str, dict[str, Any]]:

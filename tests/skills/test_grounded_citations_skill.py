@@ -421,6 +421,8 @@ def test_evidence_renderer_marks_every_continuation_including_empty_lines(source
 def test_evidence_roundtrip_preserves_literal_references_but_not_following_caveat(sources_mod, monkeypatch):
     # Exercise the actual producer and consumer; neither skill imports the other.
     office = SKILL_DIR.parents[1] / "productivity" / "microsoft-office" / "scripts"
+    if not (office / "report_md.py").exists():
+        pytest.skip("microsoft-office skill is excluded from this public client checkout")
     monkeypatch.syspath_prepend(str(office))
     from report_md import parse_report, missing_sources
 

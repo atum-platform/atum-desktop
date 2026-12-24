@@ -174,12 +174,13 @@ def test_a_deferred_refresh_never_deadlocks_a_pool_lock_holder_waiting_for_the_s
     waiter.join(8)
 
     assert not refresher.is_alive() and not waiter.is_alive() and errors == []
-    want = "RT-0-next-next" if gap == "peer_rotates" else "RT-0-next"
-    assert posted == ["RT-0", "RT-0-next"][:2 if gap == "peer_rotates" else 1]
+    # Atum's Codex refresh adopts a peer-rotated token even under force=True rather than re-POSTing.
+    want = "RT-0-next"
+    assert posted == ["RT-0"]
     assert {e.refresh_token for e in picked} == {want}
     store = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))
     assert store["credential_pool"]["openai-codex"][0]["refresh_token"] == want
-    if gap == "peer_rotates":  # the singleton is the peer's pair, not the spent RT-0-next
+    if gap == "peer_rotates":
         assert store["providers"]["openai-codex"]["tokens"]["refresh_token"] == want
 
 

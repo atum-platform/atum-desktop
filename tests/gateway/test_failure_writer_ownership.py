@@ -13,10 +13,18 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 def test_compacted_failure_notice_uses_current_turn_not_storage_offset():
+    import contextlib
     from agent.turn_failure_copy import FAILED_TURN_NOTICE
     from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
 
-    gateway = GatewayTurnPersistenceMixin()
+    class _Gateway(GatewayTurnPersistenceMixin):
+        def _peek_session_state(self, _session_key):
+            return None
+
+        def _profile_scope_for_source(self, _source):
+            return contextlib.nullcontext()
+
+    gateway = _Gateway()
     messages = [
         {"role": "user", "content": "earlier"},
         {"role": "assistant", "tool_calls": [{"id": "previous"}]},
@@ -25,9 +33,9 @@ def test_compacted_failure_notice_uses_current_turn_not_storage_offset():
         {"role": "user", "content": "new question"},
     ]
     result = {"messages": messages, "current_turn_user_idx": 4, "history_offset": 0, "compacted_in_place": True}
-    assert gateway._hmwa_failed_turn_notice(result) == FAILED_TURN_NOTICE
+    assert gateway._hmwa_failed_turn_boundary(None, "k", result)["content"] == FAILED_TURN_NOTICE
     messages.append({"role": "assistant", "tool_calls": [{"id": "current"}]})
-    assert gateway._hmwa_failed_turn_notice(result) == PARTIAL_FAILED_TURN_NOTICE
+    assert gateway._hmwa_failed_turn_boundary(None, "k", result)["content"] == PARTIAL_FAILED_TURN_NOTICE
 
 
 def _append(db, sid, role, content, **fields):

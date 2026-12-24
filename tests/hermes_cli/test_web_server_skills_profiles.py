@@ -183,7 +183,7 @@ class TestProfileScopedHubActions:
                 _web_server_profiles._SKILLS_PROFILE_LOCK.release()
             skills_lock_free.append(got)
 
-        def _quarantine(_bundle):
+        def _quarantine(_bundle, **_kwargs):
             seen_homes.append(get_hermes_home())
             probe = threading.Thread(target=_probe_skills_lock)
             probe.start()

@@ -175,6 +175,8 @@ def test_secret_source_blocker_keeps_fail_closed_and_url_validation_invariants(h
 
 
 def test_migration_docs_explain_secret_source_public_url_guidance():
+    if not _GUIDE.exists():
+        pytest.skip("apps/docs is excluded from this public client checkout")
     text = " ".join(_GUIDE.read_text(encoding="utf-8-sig").split())
     assert "when an external secret source is enabled under `secrets:`" in text
     assert "the planner never reads vault values" in text

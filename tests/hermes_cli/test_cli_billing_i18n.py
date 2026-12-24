@@ -89,6 +89,8 @@ def test_no_locale_names_the_retired_topup_or_subscription_commands():
     from agent import i18n_layers
 
     retired = re.compile(r"(?<!billing )/(topup|subscription)(?![A-Za-z_./-])")
+    # Atum keeps ui-tui at 0.20.93 (which still exposes /topup and /subscription), so only CLI packs are checked.
     stale = {f"{path.name}:{key}": text for path in sorted(i18n._locales_dir().glob("*.yaml"))
+             if not path.name.endswith(".tui.yaml")
              for key, text in i18n_layers.parse_locale_file(path).items() if retired.search(text)}
     assert stale == {}

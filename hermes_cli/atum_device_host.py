@@ -678,7 +678,7 @@ class DeviceHost:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                start_new_session=True,  # detached-spawn: ok — awaited sandbox reader with tracked process-group kill
             )
             self._spawned(command_id, os.getpgid(proc.pid))
             size = 0
@@ -843,7 +843,7 @@ class DeviceHost:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            start_new_session=True,  # detached-spawn: ok — awaited sudo command with tracked process-group kill
         )
         self._spawned(command_id, os.getpgid(proc.pid))
         try:
