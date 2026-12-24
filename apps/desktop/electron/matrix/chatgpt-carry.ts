@@ -11,7 +11,7 @@ export function carryCustody(python: string, source: string, home: string,
   action: 'begin' | 'commit' | 'rollback'): Promise<CustodyResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(python, ['-s', '-P', '-B', '-m', 'hermes_cli.chatgpt_carry'], {
-      cwd: source, env: { ...process.env, HERMES_HOME: home, ATUM_ACCOUNT_AUTH_HOME: home, PYTHONPATH: source }, stdio: ['pipe', 'pipe', 'pipe']
+      cwd: source, env: { ...process.env, HERMES_HOME: home, ATUM_ACCOUNT_AUTH_HOME: home, PYTHONPATH: source, HERMES_DISABLE_LAZY_INSTALLS: '1' }, stdio: ['pipe', 'pipe', 'pipe']
     })
     const chunks: Buffer[] = []; let size = 0
     const timer = setTimeout(() => { child.kill(); reject(new Error('carry_unavailable')) }, 30_000)

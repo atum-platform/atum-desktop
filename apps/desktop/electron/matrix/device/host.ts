@@ -64,6 +64,7 @@ export function constrainedHostEnv(base: NodeJS.ProcessEnv, proxyPort: number, p
     PYTHONUNBUFFERED: '1',
     PYTHONDONTWRITEBYTECODE: '1',
     PYTHONNOUSERSITE: '1',
+    HERMES_DISABLE_LAZY_INSTALLS: '1',
     ...(hostHome ? { HERMES_HOME: hostHome } : {})
   }
 

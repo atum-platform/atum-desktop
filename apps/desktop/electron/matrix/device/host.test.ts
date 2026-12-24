@@ -20,6 +20,7 @@ describe('constrainedHostEnv', () => {
       {
         PATH: '/usr/bin',
         HOME: '/Users/fixture',
+        HERMES_DISABLE_LAZY_INSTALLS: '0',
         SSH_AUTH_SOCK: '/private/tmp/agent.sock',
         AWS_ACCESS_KEY_ID: 'AKIA',
         GH_TOKEN: 'ghp_x',
@@ -43,6 +44,7 @@ describe('constrainedHostEnv', () => {
     expect(env.GIT_CONFIG_KEY_0).toBe('http.proxyAuthMethod')
     expect(env.GIT_CONFIG_VALUE_0).toBe('basic')
     expect(env.HERMES_HOME).toBe('/Users/fixture/Library/Application Support/Atum/device/host-home')
+    expect(env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
 
     for (const secret of ['SSH_AUTH_SOCK', 'AWS_ACCESS_KEY_ID', 'GH_TOKEN', 'NODE_OPTIONS', 'PYTHONPATH']) {
       expect(env[secret], secret).toBeUndefined()
@@ -112,6 +114,7 @@ describe('DeviceHostSupervisor', () => {
     expect(args).toEqual(['--disclaim', '1', '--', '/res/python', '-m', 'hermes_cli.atum_device_host'])
     expect(options.detached).toBe(true)
     expect(options.env.HERMES_HOME).toBe(hostHome)
+    expect(options.env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
     expect(readdirSync(options.env.GIT_TEMPLATE_DIR!)).toEqual([])
     expect(options.env.SSH_AUTH_SOCK).toBeUndefined()
   })

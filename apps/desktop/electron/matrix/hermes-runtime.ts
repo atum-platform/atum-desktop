@@ -210,9 +210,11 @@ export function forgetMatrixAccountCodexSignIn(
  *   `HERMES_SHARED_AUTH_DIR`): only the launch decides whose ChatGPT sign-in an assistant uses
  *   (the bundled pin, or the account's own folder), never a stale export in the person's shell.
  *   `CODEX_HOME` still passes on a one-account Mac, as in 0.18.2 (codex-accounts.ts).
+ * - lazy default-plugin installs (`HERMES_DISABLE_LAZY_INSTALLS`): pinned on by the launch so
+ *   an inherited `0` cannot trigger upstream catalog installs on boot.
  */
 const WITHHELD_ENV =
-  /^(ATUM_FILESYSTEM_|ATUM_MANAGED_MODEL_|ATUM_GOOGLE_|ATUM_SOURCE_POLICY_FILE$|ATUM_WORKSPACE_ROOT_MARKER$|ATUM_PORTABILITY_TICKETS_ROOT_MARKER$|HERMES_HOME$|HERMES_DASHBOARD_SESSION_TOKEN$|HERMES_DESKTOP_READY_FILE$|HERMES_TUI_TOOLSETS$|HERMES_TUI_TOOL_PROGRESS$|PYTHONHOME$|MATRIX_HOME_ROOM$|HERMES_DESKTOP_CRON$|HERMES_DESKTOP_CRON_HOLD$|HERMES_CODEX_SHARED_AUTH_DIR$|HERMES_SHARED_AUTH_DIR$)/
+  /^(ATUM_FILESYSTEM_|ATUM_MANAGED_MODEL_|ATUM_GOOGLE_|ATUM_SOURCE_POLICY_FILE$|ATUM_WORKSPACE_ROOT_MARKER$|ATUM_PORTABILITY_TICKETS_ROOT_MARKER$|HERMES_HOME$|HERMES_DASHBOARD_SESSION_TOKEN$|HERMES_DESKTOP_READY_FILE$|HERMES_TUI_TOOLSETS$|HERMES_TUI_TOOL_PROGRESS$|PYTHONHOME$|MATRIX_HOME_ROOM$|HERMES_DESKTOP_CRON$|HERMES_DESKTOP_CRON_HOLD$|HERMES_CODEX_SHARED_AUTH_DIR$|HERMES_SHARED_AUTH_DIR$|HERMES_DISABLE_LAZY_INSTALLS$)/
 
 /**
  * The Google part of one agent's launch (G2-08, G2-19). `fence` is the proxy's address:
@@ -410,6 +412,7 @@ export function matrixHermesEnvironment(
       .join(path.delimiter),
     HERMES_HOME: home,
     HERMES_DESKTOP: '1',
+    HERMES_DISABLE_LAZY_INSTALLS: '1',
     // Pets live exclusively in Work (REQ-PETS-TO-WORK-01); always gate off Hermes's pet tool
     // without modifying upstream tools/pet_tool.py.
     ATUM_PET_INTENTS: 'off',

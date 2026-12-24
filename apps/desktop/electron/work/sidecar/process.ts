@@ -91,7 +91,10 @@ export function workProvider(python: string, home: string) {
       commandPath: python,
       commandArgs: ['-P', '-B', '-X', 'utf8', '-m', 'acp_adapter.managed', '--wait-for-gateway']
     },
-    environment: [{ name: 'HERMES_HOME', value: home, sensitive: false }]
+    environment: [
+      { name: 'HERMES_HOME', value: home, sensitive: false },
+      { name: 'HERMES_DISABLE_LAZY_INSTALLS', value: '1', sensitive: false }
+    ]
   }
 }
 
@@ -112,6 +115,7 @@ export function workRuntimeEnvironment(root: string, resources: string, shellPat
     NODE_OPTIONS: withHighRttNodeOptions(),
     T3CODE_HOME: join(root, 'server'),
     ATUM_WORK_KIRO_SETUP: '1',
+    HERMES_DISABLE_LAZY_INSTALLS: '1',
     T3CODE_TELEMETRY_ENABLED: 'false',
     OTEL_SDK_DISABLED: 'true'
   }
@@ -137,6 +141,7 @@ export function companyWorkRuntimeEnvironment(companyHomeRoot: string, resources
     NO_PROXY: 'localhost,127.0.0.1,::1',
     NODE_OPTIONS: withHighRttNodeOptions(),
     T3CODE_HOME: join(companyHomeRoot, 'server'),
+    HERMES_DISABLE_LAZY_INSTALLS: '1',
     T3CODE_TELEMETRY_ENABLED: 'false',
     OTEL_SDK_DISABLED: 'true'
   }
@@ -208,7 +213,8 @@ export function buildCompanyWorkStartConfig(input: CompanyWorkLaunchConfigInput)
     ATUM_MANAGED_MODEL_BASE_URL: input.companyProxyBaseUrl,
     ATUM_MANAGED_MODEL_PROXY_TOKEN: input.companyProxyKey,
     ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
-    HERMES_HOME: profile
+    HERMES_HOME: profile,
+    HERMES_DISABLE_LAZY_INSTALLS: '1'
   }
 
   return {
@@ -460,7 +466,8 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
       ...authoring,
       ...Object.fromEntries(Object.entries(credentials).filter(([key]) => !key.startsWith('ATUM_WORK_'))),
       ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
-      HERMES_HOME: profile
+      HERMES_HOME: profile,
+      HERMES_DISABLE_LAZY_INSTALLS: '1'
     },
     connectorToken: credentials.ATUM_WORK_CONNECTOR_TOKEN,
     executable: join(resources, 'work-runtime', 't3'),

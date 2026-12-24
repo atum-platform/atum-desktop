@@ -90,6 +90,13 @@ it.each([undefined, 'off', 'reply'])('keeps the unconnected pet surface off desp
     matrixHermesEnvironment(config, '/fixture/home', '/fixture/work', { ATUM_PET_INTENTS: inherited }).ATUM_PET_INTENTS
   ).toBe('off')
 })
+
+it.each([undefined, '0', 'false', '1'])('pins HERMES_DISABLE_LAZY_INSTALLS=1 despite inherited %s', inherited => {
+  expect(
+    matrixHermesEnvironment(config, '/fixture/home', '/fixture/work', { HERMES_DISABLE_LAZY_INSTALLS: inherited })
+      .HERMES_DISABLE_LAZY_INSTALLS
+  ).toBe('1')
+})
 const controller = () => new AbortController()
 
 const input = (abort: AbortController) => ({
@@ -411,11 +418,13 @@ describe('main-owned Hermes process', () => {
     childFixture()
     vi.stubEnv('HERMES_CODEX_SHARED_AUTH_DIR', '/stale/codex-shared')
     vi.stubEnv('HERMES_SHARED_AUTH_DIR', '/stale/shared')
+    vi.stubEnv('HERMES_DISABLE_LAZY_INSTALLS', '0')
     const connection = await openMatrixHermes(config, { ...input(controller()), sharedCodex: true })
     const env = mocks.spawn.mock.calls.at(-1)![2].env as NodeJS.ProcessEnv
     // No override for the one account, and nothing the shell said: Hermes's own shared folder.
     expect(env.HERMES_CODEX_SHARED_AUTH_DIR).toBeUndefined()
     expect(env.HERMES_SHARED_AUTH_DIR).toBeUndefined()
+    expect(env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
     await connection.close()
     vi.unstubAllEnvs()
   })
