@@ -308,3 +308,79 @@ it('serves GET /native-consent only with valid connector bearer and no Origin he
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('reports slow or failing GET /native-consent without changing the normal wire contract', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'connector-native-consent-diag-'))
+
+  const service = new ConnectorService(join(dir, 'receipts'), {
+    current: () => true,
+    resolve: async () => undefined,
+    send: async () => '$never',
+    read: async () => undefined,
+    admit: async () => true
+  })
+
+  const diagnostics = vi.fn()
+  let mode: 'fast' | 'slow' | 'throw' = 'fast'
+
+  const server = new ConnectorHttp(
+    service,
+    'fixture-secret',
+    undefined,
+    () => {
+      if (mode === 'throw') {
+        throw new Error('grants_read_failed')
+      }
+
+      if (mode === 'slow') {
+        const until = performance.now() + 30
+
+        while (performance.now() < until) {
+          // Simulate slow synchronous grant read.
+        }
+      }
+
+      return []
+    },
+    undefined,
+    undefined,
+    {
+      slowNativeConsentThresholdMs: 20,
+      onSlowNativeConsent: diagnostics
+    }
+  )
+
+  try {
+    const base = new URL(await server.start()).origin
+    const headers = { authorization: 'Bearer fixture-secret' }
+
+    // Normal fast path: 200 and no diagnostic emitted.
+    const fast = await fetch(`${base}/native-consent`, { headers })
+    expect(fast.status).toBe(200)
+    expect(await fast.json()).toEqual({ grants: [] })
+    expect(diagnostics).not.toHaveBeenCalled()
+
+    // Slow path: still returns 200, and invokes diagnostic hook.
+    mode = 'slow'
+    const slow = await fetch(`${base}/native-consent`, { headers })
+    expect(slow.status).toBe(200)
+    expect(await slow.json()).toEqual({ grants: [] })
+    expect(diagnostics).toHaveBeenCalledTimes(1)
+    expect(diagnostics.mock.calls[0][0]).toMatchObject({ status: 200, error: false })
+    expect(diagnostics.mock.calls[0][0].durationMs).toBeGreaterThanOrEqual(20)
+
+    // Throwing reader: returns 503 and invokes diagnostic hook with error=true.
+    mode = 'throw'
+    diagnostics.mockImplementationOnce(() => {
+      throw new Error('log_sink_failed')
+    })
+    const failed = await fetch(`${base}/native-consent`, { headers })
+    expect(failed.status).toBe(503)
+    expect(await failed.json()).toEqual({ error: 'unavailable' })
+    expect(diagnostics).toHaveBeenCalledTimes(2)
+    expect(diagnostics.mock.calls[1][0]).toMatchObject({ status: 503, error: true })
+  } finally {
+    await server.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

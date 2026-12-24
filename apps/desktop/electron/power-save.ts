@@ -32,7 +32,10 @@ export interface AtumKeepAwake {
   /** A capability asks the one blocker to stay on; reasons never own blockers. */
   setReason(reason: AtumKeepAwakeReason, active: boolean): boolean
   /** A MacBook on battery stops holding the sleep blocker (the battery is not drained to stay awake)
-   * without changing the person's switch, and without taking the Mac out of anything else. */
+   * without changing the person's switch, and without taking the Mac out of anything else.
+   * Note: `NSAppSleepDisabled: true` in `Info.plist` disables macOS App Nap independently while the
+   * Mac is awake, so Electron's main-process event loop and local loopback HTTP stay responsive on
+   * battery even when occluded/backgrounded, while a closed lid still lets the Mac sleep normally. */
   setOnBattery(onBattery: boolean): boolean
   /** Whether this Mac answers and joins failover: the person's switch only (owner decision 2026-10-20,
    * was also "plugged in"): a MacBook on battery that is awake still answers; only the sleep blocker

@@ -248,6 +248,7 @@ import {
   readCompanyWorkRunCeilingMicroProtons,
   readCompanyWorkSystemPolicy
 } from '../work/company'
+import { type EventLoopWatchdog, startEventLoopWatchdog } from '../work/connector/loop-watchdog'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
 import { startCompanyWorkRuntime } from '../work/sidecar/process'
 import {
@@ -2395,6 +2396,7 @@ const publishEffects = new PublishEffectTracker()
 let migrationTickTimer: DemandInterval | undefined
 let healthScheduler: AdaptiveHealthScheduler | undefined
 let stopHealthWake: (() => void) | undefined
+let eventLoopWatchdog: EventLoopWatchdog | undefined
 /** Each move's abort: sign-out ends it before the switch (nothing moves for a signed-out owner). */
 const moveAborts = new Set<AbortController>()
 /** Bumped at sign-out: a move from before it never touches the agents again, not even to restore. */
@@ -12138,6 +12140,14 @@ function appUpdaterReleaseChannel(resources: string): 'latest' | 'beta' | null {
 async function start() {
   // Tagged main-process warnings to main.log for diagnosis (app-identity.ts pins the folder).
   mirrorTaggedConsole(app.getPath('logs'))
+  eventLoopWatchdog?.stop()
+  eventLoopWatchdog = startEventLoopWatchdog({
+    onStall: sample => {
+      console.warn(
+        `[Matrix] main_event_loop_stall max_ms=${sample.maxDelayMs} p99_ms=${sample.p99DelayMs} mean_ms=${sample.meanDelayMs}`
+      )
+    }
+  })
   registerAtumKeepAwake()
   deviceLaunch = process.platform === 'darwin' ? deviceLaunchFrom(app.getLoginItemSettings()) : 'interactive'
   appMenu.apply(state)
@@ -21565,6 +21575,7 @@ if (stagedRecovery === 'exiting') {
         migrationTickTimer?.stop()
         healthScheduler?.stop()
         stopHealthWake?.()
+        eventLoopWatchdog?.stop()
         void managedModel?.stop().catch(() => {})
         void googleTools?.stop().catch(() => {})
         agentComputer?.stop()
@@ -21699,6 +21710,7 @@ if (stagedRecovery === 'exiting') {
         forceCleanup: () => {
           closing = true
           resetOwnerUnlockRetry()
+          eventLoopWatchdog?.stop()
           agentComputer?.stop()
           localBrain?.killNow()
           ownedBackgroundChildren.killNow()

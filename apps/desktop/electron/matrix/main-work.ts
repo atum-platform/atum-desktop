@@ -676,6 +676,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
           // An answer for an account or child that has since gone says nothing about this one.
           return current() && session.current() ? result : 'unavailable'
+        },
+        {
+          onSlowNativeConsent: sample => {
+            deps.log(
+              `[atum-work] native_consent_slow duration_ms=${sample.durationMs} status=${sample.status}${sample.error ? ' error=true' : ''}`
+            )
+          }
         }
       )
       let endpoint: string
