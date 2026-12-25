@@ -1,5 +1,4 @@
 import type { EventEmitter } from 'node:events'
-import fs from 'node:fs'
 
 interface BackendProcess extends EventEmitter {
   stdout?: EventEmitter | null
@@ -112,90 +111,13 @@ function waitForDashboardPort(child: BackendProcess, timeoutMs = resolvePortAnno
   })
 }
 
-function readDashboardReadyFile(readyFile: fs.PathOrFileDescriptor) {
-  if (!readyFile) {
-    return null
-  }
-
-  try {
-    const parsed = JSON.parse(fs.readFileSync(readyFile, 'utf8'))
-    const port = Number(parsed?.port)
-
-    return Number.isInteger(port) && port > 0 ? port : null
-  } catch {
-    return null
-  }
-}
-
-function waitForDashboardReadyFile(readyFile: fs.PathOrFileDescriptor, child: BackendProcess, timeoutMs = resolvePortAnnounceTimeoutMs()) {
-  return new Promise<number>((resolve, reject) => {
-    let done = false
-    let interval: ReturnType<typeof setInterval> | null = null
-
-    function cleanup() {
-      if (done) {
-        return
-      }
-
-      done = true
-      clearTimeout(timer)
-
-      if (interval) {
-        clearInterval(interval)
-      }
-
-      child.off('exit', onExit)
-      child.off('error', onError)
-    }
-
-    function check() {
-      const port = readDashboardReadyFile(readyFile)
-
-      if (port) {
-        cleanup()
-        resolve(port)
-      }
-    }
-
-    function onExit(code: number | null, signal: string | null) {
-      cleanup()
-      reject(new Error(`Atum backend: exited before port announcement (${signal || code})`))
-    }
-
-    function onError(err: Error) {
-      cleanup()
-      reject(err)
-    }
-
-    const timer = setTimeout(() => {
-      cleanup()
-      reject(new Error(`Timed out waiting for Atum backend port announcement (${timeoutMs}ms)`))
-    }, timeoutMs)
-
-    child.on('exit', onExit)
-    child.on('error', onError)
-    interval = setInterval(check, 50)
-
-    if (typeof interval.unref === 'function') {
-      interval.unref()
-    }
-
-    check()
-  })
-}
-
 function waitForDashboardPortAnnouncement(
   child: BackendProcess,
   options: {
-    readyFile?: fs.PathOrFileDescriptor
     timeoutMs?: number
   } = {}
 ) {
   const timeoutMs = options.timeoutMs ?? resolvePortAnnounceTimeoutMs()
-
-  if (options.readyFile) {
-    return waitForDashboardReadyFile(options.readyFile, child, timeoutMs)
-  }
 
   return waitForDashboardPort(child, timeoutMs)
 }
@@ -203,9 +125,7 @@ function waitForDashboardPortAnnouncement(
 export {
   DEFAULT_PORT_ANNOUNCE_TIMEOUT_MS,
   MIN_PORT_ANNOUNCE_TIMEOUT_MS,
-  readDashboardReadyFile,
   resolvePortAnnounceTimeoutMs,
   waitForDashboardPort,
-  waitForDashboardPortAnnouncement,
-  waitForDashboardReadyFile
+  waitForDashboardPortAnnouncement
 }

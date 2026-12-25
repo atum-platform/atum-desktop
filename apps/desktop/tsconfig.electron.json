@@ -315,7 +315,6 @@
     "shared/skills-launcher.ts",
     "shared/atum-interaction-capability.ts",
     "shared/atum-group-conversations.ts",
-    "shared/atum-shared-group.ts",
     "shared/atum-participants.ts",
     "shared/atum-agent-portability.ts",
     "shared/atum-agent-content.ts",

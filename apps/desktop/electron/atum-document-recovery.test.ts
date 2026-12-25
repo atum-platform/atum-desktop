@@ -17,13 +17,12 @@ import { join } from 'node:path'
 
 import { afterEach, test } from 'vitest'
 
-import { AccountRootAuthority } from './account-roots.test-support'
+import { AccountRootAuthority, TestDocumentAccountAuthority } from './account-roots.test-support'
 import {
   AtumDocumentRecoveryJournal,
   DOCUMENT_RECOVERY_MAX_RECORD_BYTES,
   type DocumentRecoveryLease
 } from './atum-document-recovery'
-import { AtumFilesystemCapabilityAuthority } from './atum-filesystem-capability'
 import { WorkspaceTextFileLeaseProvider } from './workspace-text-file-lease'
 
 const ACCOUNT_A = '00000000-0000-4000-8000-bd7662a5eeb4'
@@ -42,7 +41,7 @@ function setup() {
   const roots = new AccountRootAuthority(userData)
   const paths = roots.prepare(ACCOUNT_A)
   roots.commit(ACCOUNT_A, 3)
-  const authority = new AtumFilesystemCapabilityAuthority()
+  const authority = new TestDocumentAccountAuthority()
   authority.activateAccount({ accountId: ACCOUNT_A, generation: 3, paths })
   const leases = new Map<string, DocumentRecoveryLease>()
 

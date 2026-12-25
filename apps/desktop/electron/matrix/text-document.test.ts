@@ -5,8 +5,8 @@ import { join } from 'node:path'
 
 import { afterEach, test } from 'vitest'
 
-import { AccountRootAuthority } from '../account-roots.test-support'
-import { AtumFilesystemCapabilityAuthority, type FilesystemAccountEnvelope } from '../atum-filesystem-capability'
+import { AccountRootAuthority, TestDocumentAccountAuthority } from '../account-roots.test-support'
+import type { FilesystemAccountEnvelope } from '../workspace-text-file-lease'
 
 import { matrixDocumentRecoveryRoot } from './document-recovery-root'
 import { MatrixTextDocument, type MatrixTextDocumentScope } from './text-document'
@@ -27,7 +27,7 @@ function fixture() {
   const roots = new AccountRootAuthority(userData)
   const pathsA = roots.prepare(ACCOUNT_A)
   roots.commit(ACCOUNT_A, 7)
-  const authority = new AtumFilesystemCapabilityAuthority()
+  const authority = new TestDocumentAccountAuthority()
   authority.activateAccount({ accountId: ACCOUNT_A, generation: 7, paths: pathsA })
 
   let scope: MatrixTextDocumentScope = {

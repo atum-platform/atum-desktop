@@ -6594,6 +6594,47 @@ it('invalidates a previously persisted edit preview in IndexedDB when redaction 
   }
 })
 
+it('keeps a late message out of the preview after the room redaction history fills up', async () => {
+  const storage = new IDBFactory()
+  const roomId = '!preview-redaction-rollover:test'
+  const deviceId = 'ROLLOVER'
+  const f = await fixture(undefined, alice, deviceId, false, undefined, {
+    storage,
+    prepare: async client => {
+      Object.assign(client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+      const room = previewAssistant(client, roomId)
+      client.reEmitter.reEmit(room, [RoomEvent.Timeline, RoomEvent.Redaction])
+      await room.addLiveEvents([new MatrixEvent(previewEvent(roomId, '$visible', 1000, 'Visible'))], { addToState: true })
+    }
+  })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  const preview = () => f.latest().rooms.find(r => r.id === roomId)?.preview?.text
+  await vi.waitFor(() => expect(preview()).toBe('Visible'))
+
+  for (let i = 0; i <= 32; i++) {
+    f.client.emit(ClientEvent.Event, new MatrixEvent({
+      type: EventType.RoomRedaction, room_id: roomId, sender: bob, event_id: `$remove-${i}`,
+      origin_server_ts: 3000 + i, redacts: `$late-${i}`, content: {}
+    }))
+  }
+  await f.client.getRoom(roomId)!.addLiveEvents([
+    new MatrixEvent(previewEvent(roomId, '$late-32', 2000, 'Deleted message'))
+  ], { addToState: true })
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  expect(preview()).toBe('Visible')
+  await f.sdk.stop()
+  const disk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId })
+  try {
+    const record = disk?.records.get(roomId)
+    expect(record?.redactions).toHaveLength(32)
+    expect(record?.redactions).toContain('$late-32')
+    expect(record?.redactions).not.toContain('$late-0')
+    expect(JSON.stringify(record)).not.toContain('Deleted message')
+  } finally {
+    await disk?.close()
+  }
+})
+
 it('scrubs an older persisted IndexedDB preview and persists the redaction ID when a newer deferred in-memory preview is pending (R5 P1)', async () => {
   const storage = new IDBFactory()
   const roomId = '!r5-older-durable-redacted:test'

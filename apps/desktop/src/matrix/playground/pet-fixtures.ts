@@ -1,5 +1,4 @@
 import type { MatrixPetBridge, MatrixPetCatalog, MatrixPetView } from '../../../shared/matrix-pet'
-import { BUNDLED_GIGI } from '../pet/bundled-gigi'
 
 /**
  * The companion on fixture data: an account older than the creation-time seed, with
@@ -22,7 +21,6 @@ export function playgroundPets(): MatrixPetBridge {
       visitEndsAt: null,
       serverTime: SERVER_TIME
     },
-    sprite: BUNDLED_GIGI,
     standIn: true
   })
 
@@ -48,8 +46,7 @@ export function playgroundPets(): MatrixPetBridge {
     write: async ({ agent }, revision, pet) => ({
       ...view(agent),
       selection: { ...view(agent).selection, revision: revision + 1, pet, provenance: 'explicit', access: 'owned' },
-      // Drawn at the size the person saved, as main's reader does.
-      ...(pet.enabled && pet.ref ? { sprite: { ...BUNDLED_GIGI, scale: pet.scale } } : { sprite: undefined }),
+      sprite: undefined,
       standIn: undefined
     }),
     catalog: async ({ agent }) => catalog(agent),

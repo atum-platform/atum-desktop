@@ -8,8 +8,12 @@ import type {
   AtumDocumentRecoveryWriteResult
 } from '../../shared/atum-office/document-recovery'
 import { AtumDocumentRecoveryJournal } from '../atum-document-recovery'
-import { type FilesystemAccountEnvelope } from '../atum-filesystem-capability'
-import { type DocumentAccountAuthority, WorkspaceTextFileLeaseProvider, type WorkspaceTextFileSnapshot } from '../workspace-text-file-lease'
+import {
+  type DocumentAccountAuthority,
+  type FilesystemAccountEnvelope,
+  WorkspaceTextFileLeaseProvider,
+  type WorkspaceTextFileSnapshot
+} from '../workspace-text-file-lease'
 
 /** Main-owned Matrix identity. The renderer receives neither this scope nor a path. */
 export interface MatrixTextDocumentScope {

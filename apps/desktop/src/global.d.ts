@@ -26,7 +26,6 @@ interface AtumAppViewClient {
 import type { GatewayWsUrlResult } from '@hermes/shared'
 
 import type { AtumDocumentRecoveryCapabilityV1 } from '../shared/atum-office/document-recovery'
-import type { AtumSharedGroupPersonaClient } from '../shared/atum-shared-group'
 import type {
   ConsumerBrowserNotice,
   ConsumerBrowserPopup,
@@ -238,8 +237,6 @@ declare global {
       // the connect authorize URL itself, so no token or external URL is here.
       appSurface: AtumAppSurfaceClient
       agentSync?: AtumAgentSyncBridge
-      /** Explicit local-device consent for a registered agent in shared group chats. */
-      atumSharedGroups?: AtumSharedGroupPersonaClient
       onAtumMessagingChanged?: (callback: () => void) => () => void
       onAtumMessagingTypingChanged?: (
         callback: (payload: { conversationId: string; accountId: string; typing: boolean }) => void

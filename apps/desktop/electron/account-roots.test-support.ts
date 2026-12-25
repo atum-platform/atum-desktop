@@ -2,8 +2,37 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { accountKeyFor, type AccountScopedPaths } from './account-key'
+import type { DocumentAccountAuthority, FilesystemAccountEnvelope } from './workspace-text-file-lease'
 
 const ACCOUNT_KEY_PATTERN = /^[a-f0-9]{64}$/u
+
+/** Minimal test-only account authority replacing the retired filesystem capability broker. */
+export class TestDocumentAccountAuthority implements DocumentAccountAuthority {
+  private active: FilesystemAccountEnvelope | null = null
+
+  activateAccount(input: { accountId: string; generation: number; paths?: Pick<AccountScopedPaths, 'workspaceRoot'> }): void {
+    if (input.paths?.workspaceRoot) {
+      mkdirSync(input.paths.workspaceRoot, { recursive: true, mode: 0o700 })
+      chmodSync(input.paths.workspaceRoot, 0o700)
+    }
+
+    this.active = { accountId: input.accountId, accountGeneration: input.generation }
+  }
+
+  revokeAccount(account: FilesystemAccountEnvelope): void {
+    if (
+      this.active &&
+      this.active.accountId === account.accountId &&
+      this.active.accountGeneration === account.accountGeneration
+    ) {
+      this.active = null
+    }
+  }
+
+  currentAuthority(): { account: FilesystemAccountEnvelope } | null {
+    return this.active ? { account: { ...this.active } } : null
+  }
+}
 
 /** Minimal test-only account-root fixture replacing the retired electron/atum-messaging root. */
 export class AccountRootAuthority {

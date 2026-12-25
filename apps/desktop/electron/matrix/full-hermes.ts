@@ -18,12 +18,8 @@ export async function ensureMatrixFullHermes(input: {
   const key = matrixFullHermesKey(input.executorId)
 
   try {
-    if (input.store.getItem(key) === '1') {
-      return 'already'
-    }
-  } catch {
-    // An unreadable marker: apply again; the values are the same.
-  }
+    if (input.store.getItem(key) === '1') { return 'already' }
+  } catch { /* unreadable marker: re-apply */ }
 
   try {
     await input.apply()
