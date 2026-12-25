@@ -1156,6 +1156,27 @@ describe('A4-S2D one-view container reuse, authority teardown, continuation guar
     expect(f.controller.states()).toEqual([])
   })
 
+  it('does not wipe a replacement session when an older app revocation finishes closing its guest', async () => {
+    const f = s2dFixture({ delayClose: true })
+    const { guest } = await f.openAndPaint()
+    const scope = { accountKey: 'a'.repeat(64), generation: 1, app: 'demo' }
+    const session = f.sessions.get(`persist:atum-app-${scope.accountKey}-demo`)!
+
+    // Keep the first close inside its grace period until finishClose emits destroyed.
+    f.setSleepOverride(() => new Promise<void>(() => {}))
+    const first = f.controller.revokeApp(scope)
+    await f.controller.revokeApp(scope)
+    expect(session.clearStorageData).toHaveBeenCalledTimes(1)
+
+    f.setAccount({ accountKey: scope.accountKey, generation: 2 })
+    await f.openAndPaint()
+    guest.finishClose()
+    await first
+
+    expect(session.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(session.clearCache).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores stale route A launch, did-finish-load, did-fail-load, did-navigate, and landing headers after route B starts on the reused view', async () => {
     const f = s2dFixture()
     const { viewId, guest, view } = await f.openAndPaint('home')

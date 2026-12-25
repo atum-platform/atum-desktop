@@ -908,14 +908,15 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     }
   }
 
-  const clearPartitionsWithEpochs = async (partitions: string[], unblock = false): Promise<void> => {
-    const epochs = new Map<string, number>()
+  const advancePartitionEpoch = (partition: string): number => {
+    const next = (partitionEpochs.get(partition) ?? 0) + 1
+    partitionEpochs.set(partition, next)
 
-    for (const partition of partitions) {
-      const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
-      partitionEpochs.set(partition, nextEpoch)
-      epochs.set(partition, nextEpoch)
-    }
+    return next
+  }
+
+  const clearPartitionsWithEpochs = async (partitions: string[], unblock = false): Promise<void> => {
+    const epochs = new Map(partitions.map(partition => [partition, advancePartitionEpoch(partition)]))
 
     await forEachBounded(partitions, CLEAR_CONCURRENCY, partition => clearPartition(partition, epochs.get(partition)))
 
@@ -1380,8 +1381,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     const previousLanguages = configuredSessions.get(partition)?.languages ?? null
     blockedPartitions.add(partition)
     cancelDownloads(entry => entry.partition === partition)
-    const nextEpoch = (partitionEpochs.get(partition) ?? 0) + 1
-    partitionEpochs.set(partition, nextEpoch)
+    const nextEpoch = advancePartitionEpoch(partition)
     record.partitionEpoch = nextEpoch
 
     cancelOpenings(entry => entry.accountKey === record.accountKey && entry.generation <= record.generation && entry.app === record.app)
@@ -3106,6 +3106,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       const partition = appViewPartition(accountKey, app)
       blockedPartitions.add(partition)
+      // Claim the epoch before awaiting guest teardown. A later revocation may
+      // finish first and allow a replacement to use this same partition.
+      const expectedEpoch = advancePartitionEpoch(partition)
       cancelDownloads(entry => entry.partition === partition)
       for (const record of records.values()) { if (record.partition === partition) { closeEditMenu(record.viewId) } }
       cancelOpenings(entry => entry.accountKey === accountKey && entry.generation <= generation && entry.app === app)
@@ -3116,7 +3119,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       for (const record of outgoing) { hideAndDetach(record) }
       await Promise.all(outgoing.map(record => destroyRecord(record, { telemetryOutcome: 'revoked' })))
-      await clearPartitionsWithEpochs([partition], true)
+      if (!isPartitionEpochCurrent(partition, expectedEpoch)) { return }
+      await clearPartition(partition, expectedEpoch)
+      if (isPartitionEpochCurrent(partition, expectedEpoch)) { blockedPartitions.delete(partition) }
     },
     sweepAllPartitions: async () => {
       const partitions = await discoverAppViewPartitions({
