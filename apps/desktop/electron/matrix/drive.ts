@@ -61,20 +61,9 @@ import { executeNativeDriveImport } from './drive-import-native'
 import { searchDriveNames } from './drive-search'
 import { isDrivePathVisible } from './drive-visibility'
 
-/**
- * `manual` is the person's "Turn on"; `launch` is the launch reconnect of a Drive the person turned
- * on, which never opens the browser by itself; `choose` is their "Choose another folder…", the only
- * way to the folder picker; `automatic` is Atum setting Drive up by itself (`autoConnect`); `retry`
- * is an automatic retry while Drive is being set up; `chained` is the same automatic path while its
- * authorize URL can continue an existing account browser trip.
- */
 type ConnectMode = 'manual' | 'launch' | 'choose' | 'automatic' | 'retry' | 'chained'
 
-/** The person turned Drive on: now (Turn on, Choose another folder…) or before (the launch
- * reconnect carries their earlier Turn on). */
-function turnedOn(mode: ConnectMode): boolean {
-  return mode === 'manual' || mode === 'launch' || mode === 'choose'
-}
+const turnedOn = (mode: ConnectMode) => mode === 'manual' || mode === 'launch' || mode === 'choose'
 
 interface ChainedAuthorization {
   key: string
@@ -85,16 +74,9 @@ interface ChainedAuthorization {
   timer: ReturnType<typeof setTimeout>
 }
 
-/**
- * How long an automatic connect waits for its browser sign-in before it stops, says so and leaves
- * the next try to the next launch. Since 2026-10-07 MAS skips its Continue page for Drive (one of
- * Atum's own apps), so a browser that still has the Atum sign-in comes straight back; this only
- * runs out when the person has to sign in there and doesn't.
- */
 export const MATRIX_DRIVE_AUTOMATIC_SIGN_IN_MS = 10 * 60_000
 
-/** Where a folder lives, for the person to read: `~/…` inside the home folder, only the folder's
- * name elsewhere. Never an absolute path (no user name, no volume layout) in the window. */
+/** Display label for a Drive folder: `~/…` inside home, basename elsewhere. */
 export function matrixDriveFolderLocation(root: string, home: string = homedir()): string {
   const relative = path.relative(home, root)
 
@@ -103,144 +85,144 @@ export function matrixDriveFolderLocation(root: string, home: string = homedir()
     : '~/' + relative.split(path.sep).join('/')
 }
 
-/**
- * How far one connect got with the engine, for the failure it explains: `hello` before the
- * engine answered, `start` after it got the folder and before it reached the network,
- * `authorizing` while it looks up Drive and sign-in, `authorize` once the browser was opened,
- * `connected` once it reported an account state.
- */
 type ConnectStage = 'hello' | 'start' | 'authorizing' | 'authorize' | 'connected'
 
-/**
- * How long Drive's server holds a person's first request while it creates their Drive (the
- * ingress's `provisionWaitMs`, 45 s) before it answers "still being set up". A first connect
- * that stops sooner than this after sign-in was not that wait: the server turned the account
- * away (not open for it yet).
- */
 export const MATRIX_DRIVE_SETUP_HOLD_MS = 45_000
-
-/**
- * Where a first connect's stop is classed as "being set up" rather than "not open": earlier than
- * the hold, because the server gives up when its next 2 s poll would pass the 45 s (its 503 comes
- * about 43.75–44.5 s after the request reached it), and a retry's sign-in can come straight back
- * with no click. Every refusal is immediate, so 40 s leaves room on both sides.
- */
 export const MATRIX_DRIVE_SETUP_CLASSIFY_MS = 40_000
-
-/** Past this after the sign-in page opened, a stop is a sign-in that was never finished. */
 const signInWindowMs = MATRIX_DRIVE_SETUP_HOLD_MS + 180_000
-
-/** How long an automatic setup waits before asking again whether Drive is open to every account
- * (now a reachability probe; a transient failure must not leave Drive off for an hour). */
 export const MATRIX_DRIVE_OPEN_RECHECK_MS = 60_000
-
-/** Automatic retries while Drive is being set up; the server asks for 10 s and sets up within ~10 s. */
 export const MATRIX_DRIVE_SETUP_RETRY_MS = [15_000, 30_000, 60_000] as const
-
-/**
- * How long the engine must hold `ready` or `syncing` after a renewal before the budget is
- * restored. The engine reports its state every 2 s, and a refused token still yields `offline`
- * (not signed out, no sync): counting that as success would rotate the person's grant forever.
- */
 export const MATRIX_DRIVE_RENEWAL_SETTLED_MS = 5_000
 
-/**
- * Why a first connect (nothing enrolled yet) stopped once it reached the network, from what the
- * desktop can know without the engine's credential: whether Drive's server answers at all, and
- * how long after sign-in (or after start, when no sign-in page opened) the stop came. The
- * server's refusals are fast (403 `not_allowed`, `not_provisioned`, `suspended`); its only slow
- * answer is the 503 `provisioning` after the 45 s hold.
- */
 export function matrixDriveFirstConnectProblem(
   stage: 'authorizing' | 'authorize' | 'connected',
   reachable: boolean,
   elapsedMs: number
 ): MatrixDriveProblem {
-  if (!reachable) {
-    return 'network'
-  }
-
+  if (!reachable) { return 'network' }
   if (elapsedMs >= MATRIX_DRIVE_SETUP_CLASSIFY_MS && (stage !== 'authorize' || elapsedMs <= signInWindowMs)) {
     return 'setting_up'
   }
-
-  if (stage === 'authorizing') {
-    // Before sign-in only anonymous lookups run; Drive answering doesn't make them reachable.
-    return 'network'
-  }
+  if (stage === 'authorizing') { return 'network' }
 
   return stage === 'authorize' && elapsedMs > signInWindowMs ? 'sign_in' : 'not_allowed'
 }
 
-/**
- * Whether Drive's server answers at all: one anonymous `GET /status.php` (the one route Drive
- * serves without a sign-in), no credential, no redirect. Tells a real network problem from a
- * server that is up and refused this account.
- */
+async function probeDriveEndpoint(origin: string, pathname: string, request: typeof fetch): Promise<Response | undefined> {
+  try {
+    return await request(new URL(pathname, origin), {
+      method: 'GET',
+      redirect: 'error',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5_000)
+    })
+  } catch {
+    return undefined
+  }
+}
+
+/** Anonymous `GET /status.php` reachability probe (no credentials, no redirect). */
 export async function matrixDriveReachable(origin: string, request: typeof fetch = fetch): Promise<boolean> {
-  try {
-    const response = await request(new URL('/status.php', origin), {
-      method: 'GET',
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5_000)
-    })
+  const response = await probeDriveEndpoint(origin, '/status.php', request)
+  await response?.body?.cancel().catch(() => {})
 
-    await response.body?.cancel().catch(() => {})
-
-    return response.ok
-  } catch {
-    return false
-  }
+  return response?.ok === true
 }
 
-/**
- * Whether Drive is open to every account: the server's anonymous `GET /atum/open`
- * (`{"open": true}` only while its allowlist is everyone), no credential, no redirect. Anything
- * else (owner-only, an older server without the route, no answer) is "not open": the first run
- * then waits instead of sending the person to a sign-in that would end in "not open".
- */
+/** Anonymous `GET /atum/open` probe (`{"open": true}` while allowlist is everyone). */
 export async function matrixDriveOpen(origin: string, request: typeof fetch = fetch): Promise<boolean> {
+  const response = await probeDriveEndpoint(origin, '/atum/open', request)
+
+  if (!response?.ok) {
+    await response?.body?.cancel().catch(() => {})
+
+    return false
+  }
+
   try {
-    const response = await request(new URL('/atum/open', origin), {
-      method: 'GET',
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5_000)
-    })
-
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {})
-
-      return false
-    }
-
-    const answer = (await response.json()) as { open?: unknown }
-
-    return answer?.open === true
+    return ((await response.json()) as { open?: unknown })?.open === true
   } catch {
     return false
   }
 }
 
-/**
- * Why Drive no longer turns itself on for an account on this Mac (`drive-auto:<owner>`): the
- * person turned it off here (`off`, an earlier build's Cancel/Turn off), Drive refused the account
- * (`refused`), or `~/Atum/Drive` holds files that aren't Drive's (`folder`). A retry clears it.
- */
 type AutomaticStop = 'off' | 'refused' | 'folder'
-
 const automaticStopped = new Set<string>(['off', 'refused', 'folder'] satisfies AutomaticStop[])
+const setupStopped = (value: string | null) => value !== 'off' && automaticStopped.has(value ?? '')
 
-/** `off` is an earlier build's control, not a stop: Drive is automatic, with no button to undo it. */
-function setupStopped(value: string | null): boolean {
-  return value !== 'off' && automaticStopped.has(value ?? '')
+const MANIFEST_BUDGET_MS = 60_000
+
+/** Bounded named timer registry: replaces separate `setTimeout` fields with one clear/set/unref surface. */
+class BoundedTimers<K extends string> {
+  private readonly active = new Map<K, ReturnType<typeof setTimeout>>()
+
+  has(key: K): boolean {
+    return this.active.has(key)
+  }
+
+  set(key: K, ms: number, fn: () => void, unref = true): void {
+    this.clear(key)
+    const timer = setTimeout(() => {
+      this.active.delete(key)
+      fn()
+    }, ms)
+    if (unref) { timer.unref?.() }
+    this.active.set(key, timer)
+  }
+
+  clear(key: K): void {
+    const timer = this.active.get(key)
+    if (timer) {
+      clearTimeout(timer)
+      this.active.delete(key)
+    }
+  }
 }
 
-/** The most one {@link MatrixDrive.manifestFor} call spends asking the engine. */
-const MANIFEST_BUDGET_MS = 60_000
+function isPlainRealDir(dir: string): boolean {
+  try {
+    const stat = lstatSync(dir)
+
+    return stat.isDirectory() && !stat.isSymbolicLink() && realpathSync(dir) === dir
+  } catch {
+    return false
+  }
+}
+
+function matchesBindingDirectory(binding: Binding): boolean {
+  const stat = lstatSync(binding.root)
+
+  return (
+    !stat.isSymbolicLink() &&
+    stat.isDirectory() &&
+    stat.dev === binding.dev &&
+    stat.ino === binding.ino &&
+    realpathSync(binding.root) === binding.root
+  )
+}
+
+function isValidHelloFrame(message: Record<string, unknown>, issuer: string, origin: string): boolean {
+  return (
+    message.kind === 'hello' &&
+    message.protocol === 1 &&
+    message.issuer === issuer &&
+    typeof message.origin === 'string' &&
+    message.origin.replace(/\/$/, '') === origin
+  )
+}
+
+function raceWithTimeout<T>(pending: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  return Promise.race([
+    pending,
+    new Promise<T>(resolve => {
+      timer = setTimeout(() => resolve(fallback), Math.max(0, ms))
+      timer.unref?.()
+    })
+  ]).finally(() => clearTimeout(timer))
+}
 
 interface Owner {
   issuer: string
@@ -330,12 +312,10 @@ export class MatrixDrive {
 
   private state: MatrixDriveState = 'disconnected'
   private offlineSince?: number
-  private offlineTimer?: ReturnType<typeof setTimeout>
+  private readonly timers = new BoundedTimers<'offline' | 'setup' | 'autoRetry' | 'progress'>()
   private problem?: MatrixDriveProblem
   private binding?: Binding
   private openFolder = ''
-  /** Opaque name for the open folder as the window sees it (`view.folderId`): a new one whenever the
-   * open folder changes, so a drop or paste read while the person moved on is refused, not misplaced. */
   private folderToken = randomUUID()
 
   private get folder(): string {
@@ -362,42 +342,18 @@ export class MatrixDrive {
   private listing = 0
   private cleanup: Promise<boolean> = Promise.resolve(true)
   private disconnecting?: Promise<MatrixDriveView>
-  /** Whether the disconnect now running began while the saved folder was waiting as changed. */
   private disconnectBeganChanged = false
-  /** Automatic retries spent while Drive is being set up; reset by a manual connect or success. */
   private setupRetries = 0
-  private setupTimer?: ReturnType<typeof setTimeout>
-  /** Bumped to drop a first-connect check that no longer applies. */
   private diagnosis = 0
-  /** The account whose automatic connect was already decided in this launch (main asks on every
-   * snapshot). */
   private autoDecided = ''
-  /** The same-tab Drive hop. After its short deadline, this same automatic connect falls back to
-   * opening the browser normally; it stays here until it connects, fails or is cancelled. */
   private chained?: ChainedAuthorization
-  /** Set the moment the app quits: a quit is not a sign-out, so nothing after it withdraws Drive. */
   private disposed = false
-  /** While Drive isn't open to every account: the account asked for, and when to ask again. */
   private autoWaiting = { key: '', until: 0 }
-  /** A reachability probe that failed: ask again shortly, even if no snapshot wakes us. */
-  private autoRetryTimer?: ReturnType<typeof setTimeout>
-  /** The engine's sign-in page while it waits for the browser: main-only, for "Open again". */
   private signInUrl?: string
-  /** This engine's app-credential token (`start.credential`), when the app handed one over:
-   * no browser sign-in runs, and a new token is pushed when the engine asks. */
   private credential?: { accessToken: string; expiresAt?: number }
-  /** Automatic default-folder rebinds since Drive last worked: one per working period, so a root
-   * that keeps changing cannot silently re-adopt itself in a loop. */
   private rootRebinds = 0
-  /** The engine's sign-in page is ready but was never opened: a connect nobody pressed anything
-   * for (the launch reconnect, or Drive set up here before turning itself back on) found that the
-   * saved sign-in can't be reused. The browser opens only on the person's Sign in. */
   private signInHeld = false
-  /** This connect, and the "being set up" retries that continue it, started with nobody pressing
-   * anything for a Drive this Mac already had (the launch reconnect, or an automatic connect into
-   * a folder set up here before). A retry's sign-in page waits for the person just the same. */
   private unattended = false
-  /** Engine SyncResult time when negotiated; interim main time for legacy engines. */
   private lastSyncAt?: number
   private acceptedFeatures: MatrixDriveEngineFeature[] = []
   private facts: {
@@ -408,7 +364,6 @@ export class MatrixDrive {
     localOnly?: ReturnType<typeof createDriveLocalOnlyMatcher>
   } = {}
   private displayedProgress?: MatrixDriveProgress
-  private progressTimer?: ReturnType<typeof setTimeout>
   private progressPublishedAt = Number.NEGATIVE_INFINITY
   private issueIds = new Map<MatrixDriveIssue['code'], string>()
 
@@ -420,47 +375,26 @@ export class MatrixDrive {
     private readonly options: {
       owner(): Owner | null
       engine?: MatrixDriveEngine
-      /** Optional deferred engine resolution so cold boot never blocks window creation on bundle hashing. */
       enginePromise?: Promise<MatrixDriveEngine | undefined>
       store: Pick<EncryptedStore, 'getItem' | 'setItem'>
       userData: string
       chooseFolder(): Promise<string | undefined>
-      /** The person's own "Upload files…" / "Upload a folder…" picker: what they chose, or nothing. */
       chooseUpload?(kind: 'files' | 'folder'): Promise<string[] | undefined>
-      /** `~/Atum/Drive`: the folder a first connect uses, made when missing, when it can be Drive. */
       defaultFolder?: string
-      /** Whether Drive's server answers at all (anonymous, no credential). Without it a stopped
-       * first connect is explained by its stage alone. */
       reachable?(): Promise<boolean>
-      /** Whether Drive is open to every account (`matrixDriveOpen`). The first run connects on its
-       * own only when it says so; without it (tests) the first run doesn't ask. */
       open?(): Promise<boolean>
       openExternal(url: string): Promise<unknown>
-      /** The browser sign-in this connect opened came back: Atum comes to the front, as it does
-       * after the Atum sign-in. */
       returned?(): void
-      /** The person's own short-lived Atum account token for the engine, main-only
-       * (`atum.drive-app-credential/1`). `refused` is the token the engine just had refused:
-       * rotate only while it is still the current grant, so two callers cannot rotate twice.
-       * `owner` is the identity the engine pinned at `start`, for a renewal: a handed-over
-       * token must still resolve to it. Never a refresh token: the app remains its only
-       * custodian. */
       credential?(
         refused: string | undefined,
         owner?: { issuer: string; subject: string }
       ): Promise<{ accessToken: string; expiresAt?: number } | null>
       openPath(file: string): Promise<string>
-      /** The folder panel's Share: the system share menu over a folder main resolved (never a window path). */
       shareFolder?(folder: string): void
-      /** The owned stdlib Python that runs the native fd-relative helper (drops and pastes); absent
-       * refuses them. */
       python?(): string | undefined
-      /** Native PDF views are main-owned and must end with their Drive lease. */
       closeNativePreview?(token: string): void
       changed(view: MatrixDriveView): void
       spawn?: typeof spawnMatrixDriveEngine
-      /** One diagnostic line per connect step or failure: closed codes only, never a path,
-       * URL, subject or engine output. */
       log?(line: string): void
     }
   ) {
@@ -522,35 +456,19 @@ export class MatrixDrive {
     }
   }
 
-  /** Why the saved root no longer validates: its directory was replaced (`identity`), is gone
-   * (`missing`), or its owner marker no longer belongs to this root (`marker`). Undefined while
-   * the approved identity and marker still hold. */
   private savedRootChange(): 'identity' | 'missing' | 'marker' | undefined {
-    const binding = this.binding
-    const owner = this.owner
+    const { binding, owner } = this
 
-    if (!binding || !owner || !this.engine) {
-      return undefined
-    }
-
-    let stat: ReturnType<typeof lstatSync>
+    if (!binding || !owner || !this.engine) { return undefined }
 
     try {
-      stat = lstatSync(binding.root)
+      lstatSync(binding.root)
     } catch {
       return 'missing'
     }
 
     try {
-      if (
-        stat.isSymbolicLink() ||
-        !stat.isDirectory() ||
-        stat.dev !== binding.dev ||
-        stat.ino !== binding.ino ||
-        realpathSync(binding.root) !== binding.root
-      ) {
-        return 'identity'
-      }
+      if (!matchesBindingDirectory(binding)) { return 'identity' }
     } catch {
       return 'missing'
     }
@@ -564,45 +482,26 @@ export class MatrixDrive {
     return undefined
   }
 
-  /** True when the saved root's approved filesystem identity no longer holds, or the directory is
-   * gone. A marker that is simply missing keeps its own, plainer outcome; a marker that was
-   * replaced or now belongs to another root is a changed folder like a moved directory. */
   private savedRootChanged(): boolean {
     const change = this.savedRootChange()
 
-    if (change === 'marker') {
-      return !this.onlyMarkerMissing()
-    }
-
-    return change === 'identity' || change === 'missing'
+    return change === 'marker' ? !this.onlyMarkerMissing() : change === 'identity' || change === 'missing'
   }
 
-  /**
-   * The app's own default folder (`~/Atum/Drive`) is the one folder no person chose: when its
-   * directory is replaced under a running install (an app update may re-create it), its current
-   * device/inode is adopted without asking. Every other root, and any change to the folder's
-   * owner marker, keeps the person in charge. At most one automatic rebind per working period:
-   * a root that changes again before Drive reaches a working state waits for the person.
-   */
   private rebindOwnDefaultFolder(): boolean {
     const binding = this.binding
     const folder = this.options.defaultFolder
 
     if (
-      !binding ||
-      !folder ||
-      this.rootRebinds > 0 ||
-      binding.root !== path.resolve(folder) ||
-      this.savedRootChange() !== 'identity'
+      !binding || !folder || this.rootRebinds > 0 ||
+      binding.root !== path.resolve(folder) || this.savedRootChange() !== 'identity'
     ) {
       return false
     }
 
     const directory = matrixDriveResolveDirectory(folder)
 
-    if (!directory || directory.root !== binding.root) {
-      return false
-    }
+    if (!directory || directory.root !== binding.root) { return false }
 
     this.binding = { root: directory.root, dev: directory.dev, ino: directory.ino }
     this.rootRebinds += 1
@@ -611,37 +510,39 @@ export class MatrixDrive {
     return true
   }
 
-  /** A default folder rebound at runtime is reconnected by the same app, with no person involved. */
-  private reconnectAfterRebind(): void {
-    const revision = this.revision
-
-    queueMicrotask(() => {
-      if (!this.current(revision) || this.busy || this.disconnecting || this.state !== 'disconnected' || this.problem) {
-        return
+  private connectInBackground(mode: ConnectMode, revision: number): void {
+    void this.connect(mode).catch(() => {
+      if (this.current(revision)) {
+        this.state = 'error'
+        this.publish()
       }
-
-      void this.connect('automatic').catch(() => {
-        if (this.current(revision)) {
-          this.state = 'error'
-          this.publish()
-        }
-      })
     })
   }
 
-  /** Withdraw every capability backed by a changed root, but keep its binding long enough for the
-   * person to re-select or forget it. The app's own default folder is rebound instead. Neither
-   * path ever changes files in that folder. Returns whether the folder was rebound. */
+  private detachEngine(child = this.process): ChildProcessWithoutNullStreams | undefined {
+    this.cancelMetadata(child)
+    this.process = undefined
+    this.taskFiles = false
+
+    return child
+  }
+
+  private reconnectAfterRebind(): void {
+    const revision = this.revision
+    queueMicrotask(() => {
+      if (this.current(revision) && !this.busy && !this.disconnecting && this.state === 'disconnected' && !this.problem) {
+        this.connectInBackground('automatic', revision)
+      }
+    })
+  }
+
   private waitForFolderRecovery(source: 'launch' | 'connect' | 'runtime'): boolean {
     const change = this.savedRootChange()
     const rebound = change === 'identity' && this.rebindOwnDefaultFolder()
     const first = !rebound && this.problem !== 'folder_changed'
     this.clearLocalBrowseState()
     this.clearFacts()
-    const child = this.process
-    this.cancelMetadata(child)
-    this.process = undefined
-    this.taskFiles = false
+    const child = this.detachEngine()
     this.state = 'disconnected'
 
     if (rebound) {
@@ -649,35 +550,19 @@ export class MatrixDrive {
       this.log(`saved default folder rebound automatically source=${source} reason=${change}`)
     } else {
       this.problem = 'folder_changed'
-
       if (first) {
         this.log(`saved folder changed source=${source}; waiting for the person reason=${change ?? 'unknown'}`)
       }
     }
 
     child?.kill('SIGTERM')
-
-    if (rebound && source === 'runtime') {
-      this.reconnectAfterRebind()
-    }
+    if (rebound && source === 'runtime') { this.reconnectAfterRebind() }
 
     return rebound
   }
 
-  /**
-   * A folder Drive can't use is never kept: the next Connect asks for another one. Only a folder
-   * that was never enrolled gets here, so nothing synced is at stake; any account the engine kept
-   * for it is deleted before another folder is bound (the same cleanup Disconnect runs). A picker
-   * choice that is refused leaves whatever folder was saved before as it was.
-   */
-  private refuseFolder(
-    problem: MatrixDriveProblem,
-    source: 'picker' | 'default' | 'saved' | 'engine'
-  ): MatrixDriveView {
-    if (source !== 'picker') {
-      this.forgetSavedFolder()
-    }
-
+  private refuseFolder(problem: MatrixDriveProblem, source: 'picker' | 'default' | 'saved' | 'engine'): MatrixDriveView {
+    if (source !== 'picker') { this.forgetSavedFolder() }
     this.folder = ''
     this.problem = problem
     this.state = 'disconnected'
@@ -686,14 +571,8 @@ export class MatrixDrive {
     return this.publish()
   }
 
-  /**
-   * Stops using the saved folder (its files stay where they are): nothing reconnects into it, and
-   * an account the engine kept for it is deleted before another folder is bound.
-   */
   private forgetSavedFolder(): void {
-    if (!this.binding) {
-      return
-    }
+    if (!this.binding) { return }
 
     this.clearLocalBrowseState()
     this.binding = undefined
@@ -712,69 +591,35 @@ export class MatrixDrive {
     }
   }
 
-  /** Called synchronously when the canonical account changes or signs out. */
   activate(active = true): void {
-    // At quit main's owner() is already null, but quitting is not signing out: Drive keeps its
-    // sign-in and reconnects at the next launch. Nothing after dispose() withdraws or cleans up.
-    if (this.disposed) {
-      return
-    }
+    if (this.disposed) { return }
 
     const next = active ? this.options.owner() : null
+    const key = next ? createHash('sha256').update(JSON.stringify([next.issuer, next.subject])).digest('hex') : ''
 
-    const key = next
-      ? createHash('sha256')
-          .update(JSON.stringify([next.issuer, next.subject]))
-          .digest('hex')
-      : ''
+    if (key === this.key && next?.generation === this.owner?.generation) { return }
+    if (key && key === this.key && next && this.owner) { this.owner = next; return }
 
-    if (key === this.key && next?.generation === this.owner?.generation) {
-      return
-    }
-
-    if (key && key === this.key && next && this.owner) {
-      // The same person, a new generation of their Atum sign-in (a sign-in step cancelled, the
-      // Atum account connected again): not an account change. Drive's engine holds its own
-      // sign-in, so nothing is withdrawn and nothing is cleaned up.
-      this.owner = next
-
-      return
-    }
-
-    if (this.chained) {
-      this.settleChained(this.chained)
-    }
+    if (this.chained) { this.settleChained(this.chained) }
 
     this.revision++
     this.autoDecided = ''
     this.rootRebinds = 0
-    this.cancelMetadata()
     this.stopSetupRetry()
     this.setupRetries = 0
     const previousOwner = this.owner
     const previousKey = this.key
-    const child = this.process
-    this.process = undefined
-    this.taskFiles = false
+    const child = this.detachEngine()
 
-    // Withdraw renderer authority immediately; cleanup remains bound to the old owner.
     if (previousOwner && previousKey) {
       const stopped = child
         ? new Promise<void>(resolve => {
-            child.once('close', () => resolve())
-
-            const timer = setTimeout(() => {
-              child.kill('SIGKILL')
-              resolve()
-            }, 12_000).unref()
-
-            child.once('close', () => clearTimeout(timer))
+            const timer = setTimeout(() => { child.kill('SIGKILL'); resolve() }, 12_000).unref()
+            child.once('close', () => { clearTimeout(timer); resolve() })
             child.kill('SIGTERM')
           })
         : Promise.resolve()
 
-      // An explicit disconnect already owns the old credential deletion. It
-      // must finish before reconnect; account withdrawal only stops its child.
       const needsCleanup =
         child ||
         this.options.store.getItem('drive-enabled:' + previousKey) ||
@@ -787,20 +632,13 @@ export class MatrixDrive {
           .then(async () => {
             await stopped
             const clean = await this.forgetStored(previousOwner, previousKey)
-
-            if (clean) {
-              this.options.store.setItem('drive-cleanup:' + previousKey, '')
-            }
+            if (clean) { this.options.store.setItem('drive-cleanup:' + previousKey, '') }
 
             return clean
           })
           .catch(() => false)
       } else {
-        this.cleanup = this.cleanup.then(async clean => {
-          await stopped
-
-          return clean
-        })
+        this.cleanup = this.cleanup.then(async clean => { await stopped; return clean })
       }
     }
 
@@ -870,32 +708,32 @@ export class MatrixDrive {
       this.options.store.getItem('drive-enabled:' + key) === 'yes'
     ) {
       queueMicrotask(() => {
-        if (!this.current(revision) || this.busy || this.disconnecting || this.state !== 'disconnected') {
-          return
+        if (this.current(revision) && !this.busy && !this.disconnecting && this.state === 'disconnected') {
+          this.connectInBackground('launch', revision)
         }
-
-        // connect() logs why it stopped; the panel offers Try again.
-        void this.connect('launch').catch(() => {
-          if (this.current(revision)) {
-            this.state = 'error'
-            this.publish()
-          }
-        })
       })
     }
   }
 
-  /**
-   * Drive turns itself on, with no Turn on to press: once the account is ready, and again at every
-   * launch until Drive reports an account (from then on the launch reconnect in `activate` keeps
-   * it on). It runs when this Mac already has this account's Drive folder (set up here before:
-   * nothing to ask), or when Drive's server says it is open to every account. Into the saved folder
-   * or `~/Atum/Drive`; the engine opens its one browser sign-in when it has none, which comes
-   * straight back while the browser still holds the Atum sign-in. Never after the person turned
-   * Drive off here (Cancel, Turn off Drive), after Drive refused the account, or over a
-   * `~/Atum/Drive` that already holds someone else's files: those wait for the person's Turn on.
-   * At most once per launch.
-   */
+  private canAutoStart(key: string, respectOff: boolean): boolean {
+    const auto = this.options.store.getItem('drive-auto:' + key)
+
+    return Boolean(
+      key &&
+      !this.disposed &&
+      this.autoDecided !== key &&
+      this.owner &&
+      this.engine &&
+      this.options.defaultFolder &&
+      !this.busy &&
+      !this.disconnecting &&
+      this.state === 'disconnected' &&
+      !this.problem &&
+      !(respectOff ? automaticStopped.has(auto ?? '') : setupStopped(auto)) &&
+      this.options.store.getItem('drive-enabled:' + key) !== 'yes'
+    )
+  }
+
   autoConnect(): void {
     this.activate()
     const key = this.key
@@ -906,159 +744,62 @@ export class MatrixDrive {
       return
     }
 
-    if (
-      !key ||
-      this.disposed ||
-      this.autoDecided === key ||
-      !this.owner ||
-      !this.engine ||
-      !this.options.defaultFolder ||
-      this.busy ||
-      this.disconnecting ||
-      this.state !== 'disconnected' ||
-      this.problem
-    ) {
+    if (!key || this.disposed || this.autoDecided === key || !this.owner || !this.engine || !this.options.defaultFolder ||
+      this.busy || this.disconnecting || this.state !== 'disconnected' || this.problem) {
       return
     }
 
-    // Earlier builds' `drive-auto: yes` (a first run tried once) no longer stops anything;
-    // `drive-enabled` means the launch reconnect already has it.
-    if (
-      setupStopped(this.options.store.getItem('drive-auto:' + key)) ||
-      this.options.store.getItem('drive-enabled:' + key) === 'yes'
-    ) {
+    if (setupStopped(this.options.store.getItem('drive-auto:' + key)) || this.options.store.getItem('drive-enabled:' + key) === 'yes') {
       this.autoDecided = key
 
       return
     }
 
     const revision = this.revision
-
     const start = (why: string) => {
       this.autoDecided = key
-
-      if (this.autoRetryTimer) {
-        clearTimeout(this.autoRetryTimer)
-        this.autoRetryTimer = undefined
-      }
-
+      this.timers.clear('autoRetry')
       this.log(`connect started automatically: ${why}`)
-
-      void this.connect('automatic').catch(() => {
-        if (this.current(revision)) {
-          this.state = 'error'
-          this.publish()
-        }
-      })
+      this.connectInBackground('automatic', revision)
     }
 
-    if (this.enrolledHere()) {
-      start('set up here before')
+    if (this.enrolledHere()) { start('set up here before'); return }
+    if (this.autoWaiting.key === key && Date.now() < this.autoWaiting.until) { return }
 
-      return
-    }
-
-    if (this.autoWaiting.key === key && Date.now() < this.autoWaiting.until) {
-      return
-    }
-
-    // One question in flight per account; asked again shortly while the probe keeps failing.
     this.autoWaiting = { key, until: Date.now() + MATRIX_DRIVE_OPEN_RECHECK_MS }
     const open = this.options.open ? this.options.open().catch(() => false) : Promise.resolve(true)
 
     void open.then(isOpen => {
       if (!isOpen) {
-        // A transient probe failure must not leave automatic Drive off until the next snapshot:
-        // ask again shortly unless setup was decided or withdrawn meanwhile.
         this.log("first connect waits: Drive's server has not answered yet")
 
         if (!this.disposed && this.autoDecided !== key) {
-          this.autoRetryTimer = setTimeout(() => {
-            this.autoRetryTimer = undefined
-            this.autoConnect()
-          }, MATRIX_DRIVE_OPEN_RECHECK_MS)
-          this.autoRetryTimer.unref?.()
+          this.timers.set('autoRetry', MATRIX_DRIVE_OPEN_RECHECK_MS, () => this.autoConnect())
         }
 
         return
       }
 
-      if (
-        !this.current(revision) ||
-        this.disposed ||
-        this.autoDecided === key ||
-        this.busy ||
-        this.disconnecting ||
-        this.state !== 'disconnected' ||
-        this.problem ||
-        setupStopped(this.options.store.getItem('drive-auto:' + key)) ||
-        this.options.store.getItem('drive-enabled:' + key) === 'yes'
-      ) {
-        return
-      }
-
-      start('Drive is open')
+      if (this.current(revision) && this.canAutoStart(key, false)) { start('Drive is open') }
     })
   }
 
-  /**
-   * Prepare Drive's authorization as the next URL in the account's existing browser tab. The
-   * normal automatic-connect path does all folder and engine work; this method only captures its
-   * first safe authorize frame. If the three-second continuation window closes, the same connect
-   * carries on and opens the browser normally when it is ready.
-   */
   async prepareChainedAuthorization(): Promise<string | undefined> {
     this.activate()
     if (!this.engine && this.engineReady) {
       const revision = this.revision
       await this.engineReady
-      if (this.disposed || !this.current(revision)) {return undefined}
+      if (this.disposed || !this.current(revision)) { return undefined }
     }
     const key = this.key
 
-    if (
-      !key ||
-      this.disposed ||
-      this.autoDecided === key ||
-      !this.owner ||
-      !this.engine ||
-      !this.options.defaultFolder ||
-      !this.options.open ||
-      this.busy ||
-      this.disconnecting ||
-      this.state !== 'disconnected' ||
-      this.problem ||
-      automaticStopped.has(this.options.store.getItem('drive-auto:' + key) ?? '') ||
-      this.options.store.getItem('drive-enabled:' + key) === 'yes'
-    ) {
-      return undefined
-    }
+    if (!this.options.open || !this.canAutoStart(key, true)) { return undefined }
 
     const revision = this.revision
     const deadline = Date.now() + MATRIX_DRIVE_CHAIN_WAIT_MS
-    let openTimer: ReturnType<typeof setTimeout> | undefined
+    const open = await raceWithTimeout(this.options.open().catch(() => false), MATRIX_DRIVE_CHAIN_WAIT_MS, false)
 
-    const open = await Promise.race([
-      this.options.open().catch(() => false),
-      new Promise<false>(resolve => (openTimer = setTimeout(() => resolve(false), MATRIX_DRIVE_CHAIN_WAIT_MS)))
-    ])
-
-    clearTimeout(openTimer)
-
-    if (
-      !open ||
-      !this.current(revision) ||
-      this.disposed ||
-      this.autoDecided === key ||
-      this.busy ||
-      this.disconnecting ||
-      this.state !== 'disconnected' ||
-      this.problem ||
-      automaticStopped.has(this.options.store.getItem('drive-auto:' + key) ?? '') ||
-      this.options.store.getItem('drive-enabled:' + key) === 'yes'
-    ) {
-      return undefined
-    }
+    if (!open || !this.current(revision) || !this.canAutoStart(key, true)) { return undefined }
 
     this.autoDecided = key
     this.log('connect started in the sign-in trip')
@@ -1070,18 +811,12 @@ export class MatrixDrive {
         resolve,
         settled: false,
         timedOut: false,
-        timer: setTimeout(
-          () => {
-            if (this.chained !== attempt || attempt.settled) {
-              return
-            }
-
-            attempt.timedOut = true
-            this.settleChained(attempt, undefined, true)
-            this.log('sign-in trip timed out; continuing automatically')
-          },
-          Math.max(0, deadline - Date.now())
-        )
+        timer: setTimeout(() => {
+          if (this.chained !== attempt || attempt.settled) { return }
+          attempt.timedOut = true
+          this.settleChained(attempt, undefined, true)
+          this.log('sign-in trip timed out; continuing automatically')
+        }, Math.max(0, deadline - Date.now()))
       }
 
       attempt.timer.unref?.()
@@ -1181,78 +916,40 @@ export class MatrixDrive {
     this.options.store.setItem('drive-stop:' + this.key, '')
   }
 
-  /**
-   * A stop that outlived the process (`drive-auto` is `refused` or `folder`) is shown again as
-   * its status row with Try again. `problem` is only in memory, so without this a relaunch over a
-   * persisted stop sits on "Getting ready" for good: `autoConnect` returns early on the stop and
-   * nothing ever sets a problem again. The stop stands even when the folder that caused it has
-   * become usable: a folder conflict is retried by the person's Try again, not by the next launch.
-   */
   private restoreAutomaticStop(): void {
-    if (!this.key || !this.engine || this.state !== 'disconnected' || this.problem) {
-      return
-    }
-
-    if (this.options.store.getItem('drive-enabled:' + this.key) === 'yes') {
+    if (!this.key || !this.engine || this.state !== 'disconnected' || this.problem ||
+      this.options.store.getItem('drive-enabled:' + this.key) === 'yes') {
       return
     }
 
     const stop = this.options.store.getItem('drive-auto:' + this.key)
 
-    if (stop !== 'refused' && stop !== 'folder') {
-      return
-    }
+    if (stop !== 'refused' && stop !== 'folder') { return }
 
     const stored = this.options.store.getItem('drive-stop:' + this.key)
+    const problem: MatrixDriveProblem =
+      stored === 'not_allowed' || (stored && matrixDriveFolderIssue(stored as MatrixDriveProblem))
+        ? (stored as MatrixDriveProblem)
+        : stop === 'refused'
+          ? 'not_allowed'
+          : 'folder_refused'
 
-    if (stored === 'not_allowed' || (stored && matrixDriveFolderIssue(stored as MatrixDriveProblem))) {
-      this.problem = stored as MatrixDriveProblem
-      this.log(`automatic stop restored ${stop} problem=${stored}`)
-
-      return
-    }
-
-    if (stop === 'refused') {
-      // The only stop stored as `refused` is a first connect Drive turned away (`not_allowed`).
-      this.problem = 'not_allowed'
-      this.log('automatic stop restored refused problem=not_allowed')
-
-      return
-    }
-
-    // An older folder stop has no stored reason. Its folder is still the one the person should
-    // look at, so say that; choosing another (or Try again) clears the stop as before.
-    this.problem = 'folder_refused'
-    this.log('automatic stop restored folder problem=folder_refused')
+    this.problem = problem
+    this.log(`automatic stop restored ${stop} problem=${problem}`)
   }
 
-  /**
-   * A first connect that ended before Drive set the folder up, with nothing that will reconnect
-   * into it (an automatic run, or a refusal), frees the default folder: removed while still empty
-   * (rmdir refuses anything else), and unbound. The next Connect makes it again.
-   */
   private releaseUnusedDefault(): void {
     const binding = this.binding
     const folder = this.options.defaultFolder
 
-    if (!binding || !folder || !path.isAbsolute(folder) || !this.owner || !this.key || !this.engine) {
-      return
-    }
+    if (!binding || !folder || !path.isAbsolute(folder) || !this.owner || !this.key || !this.engine) { return }
 
     try {
-      if (this.savedFolderEnrolled()) {
-        return
-      }
-
+      if (this.savedFolderEnrolled()) { return }
       const stat = lstatSync(folder)
 
-      if (
-        stat.isSymbolicLink() ||
-        !stat.isDirectory() ||
-        realpathSync(folder) !== binding.root ||
-        stat.dev !== binding.dev ||
-        stat.ino !== binding.ino
-      ) {
+      if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(folder) !== binding.root ||
+        stat.dev !== binding.dev || stat.ino !== binding.ino) {
         return
       }
 
@@ -1269,18 +966,12 @@ export class MatrixDrive {
 
   private stopSetupRetry(): void {
     this.diagnosis++
-
-    if (this.setupTimer) {
-      clearTimeout(this.setupTimer)
-      this.setupTimer = undefined
-    }
+    this.timers.clear('setup')
   }
 
   private current(revision: number): boolean {
     const next = this.options.owner()
 
-    // The same person, whatever generation their Atum sign-in is on (activate adopts a new one):
-    // the engine's frames keep counting in between. A sign-out or another person is a change.
     return (
       revision === this.revision &&
       Boolean(next && this.owner && next.issuer === this.owner.issuer && next.subject === this.owner.subject)
@@ -1289,19 +980,11 @@ export class MatrixDrive {
 
   private clearFacts(): void {
     this.fileStatuses.clear()
-    clearTimeout(this.offlineTimer)
-    this.offlineTimer = undefined
+    this.timers.clear('offline')
+    this.timers.clear('progress')
     this.offlineSince = undefined
 
-    if (this.progressTimer) {
-      clearTimeout(this.progressTimer)
-    }
-
-    this.progressTimer = undefined
-
-    if (this.acceptedFeatures.includes('sync')) {
-      this.lastSyncAt = undefined
-    }
+    if (this.acceptedFeatures.includes('sync')) { this.lastSyncAt = undefined }
 
     this.acceptedFeatures = []
     this.facts = {}
@@ -1310,78 +993,37 @@ export class MatrixDrive {
     this.issueIds.clear()
   }
 
-  /** Presentation changes keep the directory's existing capability handles intact. */
   private publishFacts(): void {
-    const view = { ...this.view }
+    const view: MatrixDriveView = { ...this.view, rows: this.view.rows.map(row => this.rowFacts(row, this.rows.get(row.id))) }
     delete view.fileStatusAvailable
-
-    if (this.acceptedFeatures.includes('file_status')) {
-      view.fileStatusAvailable = true
-    }
-
-    view.rows = view.rows.map(row => this.rowFacts(row, this.rows.get(row.id)))
     delete view.searchResult
+    for (const key of ['progress', 'quota', 'issues', 'factsStale', 'lastSyncAt'] as const) { delete view[key] }
 
+    if (this.acceptedFeatures.includes('file_status')) { view.fileStatusAvailable = true }
     if (this.searchResult) {
-      this.searchResult = {
-        ...this.searchResult,
-        rows: this.searchResult.rows.map(row => this.rowFacts(row, this.searchRows.get(row.id)))
-      }
+      this.searchResult = { ...this.searchResult, rows: this.searchResult.rows.map(row => this.rowFacts(row, this.searchRows.get(row.id))) }
       view.searchResult = this.searchResult
     }
-
-    for (const key of ['progress', 'quota', 'issues', 'factsStale', 'lastSyncAt'] as const) {
-      delete view[key]
-    }
-
-    if (this.lastSyncAt) {
-      view.lastSyncAt = this.lastSyncAt
-    }
+    if (this.lastSyncAt) { view.lastSyncAt = this.lastSyncAt }
 
     if (this.acceptedFeatures.length) {
-      if (this.displayedProgress) {
-        view.progress = structuredClone(this.displayedProgress)
-      }
-
-      if (this.facts.quota) {
-        view.quota = { ...this.facts.quota }
-      }
+      if (this.displayedProgress) { view.progress = structuredClone(this.displayedProgress) }
+      if (this.facts.quota) { view.quota = { ...this.facts.quota } }
 
       const issues: MatrixDriveIssue[] = []
-
       const add = (code: MatrixDriveIssue['code'], count?: number) => {
-        if (!this.issueIds.has(code)) {
-          this.issueIds.set(code, randomUUID())
-        }
-
+        if (!this.issueIds.has(code)) { this.issueIds.set(code, randomUUID()) }
         issues.push({ id: this.issueIds.get(code)!, code, ...(count ? { count } : {}) })
       }
 
-      if (this.facts.quota?.state === 'exceeded') {
-        add('drive_full')
-      }
-
-      if (this.facts.sync?.conflicts) {
-        add('conflicts', this.facts.sync.conflicts)
-      }
-
-      if (this.facts.sync?.errors) {
-        add('errors', this.facts.sync.errors)
-      }
-
-      if (this.facts.sync?.excluded) {
-        add('excluded', this.facts.sync.excluded)
-      }
-
-      if (this.state === 'reauthenticate') {
-        add('signed_out')
-      }
+      if (this.facts.quota?.state === 'exceeded') { add('drive_full') }
+      if (this.facts.sync?.conflicts) { add('conflicts', this.facts.sync.conflicts) }
+      if (this.facts.sync?.errors) { add('errors', this.facts.sync.errors) }
+      if (this.facts.sync?.excluded) { add('excluded', this.facts.sync.excluded) }
+      if (this.state === 'reauthenticate') { add('signed_out') }
 
       view.issues = issues
-
-      if (!this.process || !['ready', 'syncing'].includes(this.state)) {
-        view.factsStale = true
-      }
+      if (!this.process || !['ready', 'syncing'].includes(this.state)) { view.factsStale = true }
     }
 
     this.view = view
@@ -1405,18 +1047,12 @@ export class MatrixDrive {
       this.facts.progress = { active, files: { ...files }, bytes: { ...bytes }, etaSeconds, direction }
 
       const flush = () => {
-        this.progressTimer = undefined
-
-        if (!this.current(revision) || this.process !== child) {
-          return
-        }
+        if (!this.current(revision) || this.process !== child) { return }
 
         try {
           this.root()
         } catch (error) {
           if (isRootChanged(error)) {
-            // The folder being synced is no longer the one the person approved: the same recovery
-            // as every other path, whether or not its files were ever listed.
             this.waitForFolderRecovery('runtime')
             this.publish()
 
@@ -1424,9 +1060,7 @@ export class MatrixDrive {
           }
 
           this.clearFacts()
-          this.cancelMetadata(child)
-          this.process = undefined
-          this.taskFiles = false
+          this.detachEngine(child)
           this.state = 'error'
           child.kill('SIGTERM')
           this.publish()
@@ -1443,8 +1077,8 @@ export class MatrixDrive {
 
       if (!wait) {
         flush()
-      } else if (!this.progressTimer) {
-        this.progressTimer = setTimeout(flush, wait).unref()
+      } else if (!this.timers.has('progress')) {
+        this.timers.set('progress', wait, flush)
       }
     } else if (message.kind === 'sync') {
       const { lastSyncAt, conflicts, errors, excluded } = message as unknown as MatrixDriveSync
@@ -1593,43 +1227,20 @@ export class MatrixDrive {
   }
 
   private root(enrolled = true): string {
-    const binding = this.binding
-    const owner = this.owner
+    const { binding, owner } = this
 
-    if (!binding || !owner || !this.current(this.revision)) {
-      throw new Error('matrix_drive_unavailable')
-    }
-
-    const stat = lstatSync(binding.root)
-
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isDirectory() ||
-      stat.dev !== binding.dev ||
-      stat.ino !== binding.ino ||
-      realpathSync(binding.root) !== binding.root
-    ) {
-      throw new Error('matrix_drive_root_changed')
-    }
-
-    if (enrolled) {
-      this.bindingSpace(binding, owner)
-    }
+    if (!binding || !owner || !this.current(this.revision)) { throw new Error('matrix_drive_unavailable') }
+    if (!matchesBindingDirectory(binding)) { throw new Error('matrix_drive_root_changed') }
+    if (enrolled) { this.bindingSpace(binding, owner) }
 
     return binding.root
   }
 
-  /**
-   * Local browsing has a distinct authority from the sync child. The marker, owner and root
-   * identity are checked on every native entry point; sync status alone never grants it.
-   */
   private localBrowseRoot(): string | undefined {
     if (
       !this.binding ||
       !this.owner ||
-      !['authorizing', 'connecting', 'syncing', 'ready', 'offline', 'paused', 'reauthenticate', 'error'].includes(
-        this.state
-      )
+      !['authorizing', 'connecting', 'syncing', 'ready', 'offline', 'paused', 'reauthenticate', 'error'].includes(this.state)
     ) {
       return undefined
     }
@@ -1637,14 +1248,9 @@ export class MatrixDrive {
     try {
       return this.root()
     } catch {
-      // A binding that was never enrolled is expected while first connecting. Once it has backed
-      // a displayed list, however, a broken marker/root is a capability withdrawal, not a stale
-      // listing failure.
       if (this.view.canBrowseLocally || this.rows.size) {
         this.invalidateLocalRoot()
       } else {
-        // Nothing was ever listed from this root, but a folder the person had stepped into must
-        // not outlive the root that held it: no stale label, token, or Back button in the next view.
         this.openFolder = ''
         this.folderToken = randomUUID()
       }
@@ -1653,7 +1259,6 @@ export class MatrixDrive {
     }
   }
 
-  /** Withdraw local handles when their owner/root boundary no longer validates. */
   private clearLocalBrowseState(): void {
     this.cancelSearch()
     this.listing++
@@ -1661,33 +1266,18 @@ export class MatrixDrive {
     this.folderToken = randomUUID()
     this.rows.clear()
     this.closePreviews()
-    this.view = {
-      ...this.view,
-      canBrowseLocally: false,
-      rows: [],
-      truncated: false,
-      canGoBack: false
-    }
+    this.view = { ...this.view, canBrowseLocally: false, rows: [], truncated: false, canGoBack: false }
     delete this.view.folderId
     delete this.view.folderLabel
     delete this.view.listingStatus
     delete this.view.listedAt
   }
 
-  /** A replaced/symlinked root or owner-bound marker needs explicit root recovery, not a list retry. */
   private invalidateLocalRoot(): void {
     if (this.onlyMarkerMissing()) {
-      // The folder is the one the person chose; only its hidden owner marker is gone. Asking them
-      // to "choose that folder again" would nest a new folder inside it, so this stays the plain
-      // error it always was. The engine cannot re-enroll a non-empty folder, so the next connect
-      // is refused with `folder_not_empty` and releases the saved folder (its files stay): the
-      // person then chooses another folder or leaves Drive off. Nothing re-adopts this folder.
       this.clearLocalBrowseState()
       this.clearFacts()
-      const child = this.process
-      this.cancelMetadata(child)
-      this.process = undefined
-      this.taskFiles = false
+      const child = this.detachEngine()
       this.state = 'error'
       child?.kill('SIGTERM')
 
@@ -2487,9 +2077,7 @@ export class MatrixDrive {
       const configDir = path.join(this.options.userData, 'drive-engine', this.key)
       mkdirSync(configDir, { recursive: true, mode: 0o700 })
 
-      if (lstatSync(configDir).isSymbolicLink() || realpathSync(configDir) !== configDir) {
-        throw new Error('matrix_drive_custody_invalid')
-      }
+      if (!isPlainRealDir(configDir)) { throw new Error('matrix_drive_custody_invalid') }
 
       const child = (this.options.spawn ?? spawnMatrixDriveEngine)(this.engine)
       this.clearFacts()
@@ -2499,100 +2087,51 @@ export class MatrixDrive {
       this.signInHeld = false
       this.credential = credential
 
-      // The person's own Turn on reconnects at every launch from now on. An automatic run (the
-      // first run, or a retry of it) waits until Drive reports an account: a consent ignored or
-      // closed is never reopened at the next launch.
-      if (turnedOn(mode)) {
-        this.options.store.setItem('drive-enabled:' + this.key, 'yes')
-      }
+      if (turnedOn(mode)) { this.options.store.setItem('drive-enabled:' + this.key, 'yes') }
 
       this.state = 'connecting'
       this.publish()
-      // A saved, enrolled root is the offline source of truth. Populate it immediately instead
-      // of waiting for the engine's first network-dependent state frame.
       void this.read()
       const reader = new MatrixDriveFrameReader()
       let hello = false
       let stage: ConnectStage = 'hello'
       const spawned = Date.now()
-      // When the engine got the folder and when it opened the sign-in page: how long a first
-      // connect ran before it stopped tells Drive's slow "being set up" from a refusal.
       let started = spawned
       let authorized: number | undefined
-      // Whether this engine ever reported an account: a later sign-in it asks for is "Sign in
-      // again", never the automatic connect's unfinished first sign-in.
       let reached = false
-      // A renewal's working-state hold (see `settleRenewals`).
-      let settledRenewals: ReturnType<typeof setTimeout> | undefined
+      const sessionTimers = new BoundedTimers<'hello' | 'renewals' | 'signIn'>()
       this.log('engine started')
 
-      // The first failure of this process explains it; later echoes find it detached.
       const fail = (reason: string, exit?: string) => {
-        if (!this.current(revision) || this.process !== child) {
-          return
-        }
-
-        if (settledRenewals) {
-          clearTimeout(settledRenewals)
-          settledRenewals = undefined
-        }
-
-        if (this.chained?.revision === revision) {
-          this.settleChained(this.chained)
-        }
-
-        this.cancelMetadata(child)
-        this.taskFiles = false
-        this.process = undefined
+        if (!this.current(revision) || this.process !== child) { return }
+        sessionTimers.clear('hello')
+        sessionTimers.clear('renewals')
+        sessionTimers.clear('signIn')
+        if (this.chained?.revision === revision) { this.settleChained(this.chained) }
+        this.detachEngine(child)
         child.kill('SIGTERM')
         this.explain(stage, reason, exit, authorized ?? started)
       }
 
-      // The engine asks for a fresh app token at expiry or after Drive refused its token.
-      // This process only ever hands over access tokens; the refresh token never leaves it.
       let renewing = false
-
-      // Two attempts without the engine reaching a working account is a refusal (a deployment
-      // that does not accept the app's client, a revoke that persists): stop, never loop rotating.
       let renewals = 0
-
-      // A renewal that could not produce a token: one transient failure waits for the engine's
-      // next ask, a second consecutive one stops the connect.
       let renewalFailures = 0
 
-      // `ready`/`syncing` only repays the budget after it holds for a few seconds. The engine
-      // reports every 2 s and a refused token still gives `offline`, which is not success: a
-      // token that resolves offline forever must not reset the cap on every report.
       const settleRenewals = (next: MatrixDriveState) => {
-        if (next !== 'ready' && next !== 'syncing') {
-          if (settledRenewals) {
-            clearTimeout(settledRenewals)
-            settledRenewals = undefined
-          }
+        if (next !== 'ready' && next !== 'syncing') { sessionTimers.clear('renewals'); return }
+        if (sessionTimers.has('renewals') || renewals === 0) { return }
 
-          return
-        }
-
-        if (settledRenewals || renewals === 0) {
-          return
-        }
-
-        settledRenewals = setTimeout(() => {
-          settledRenewals = undefined
-
+        sessionTimers.set('renewals', MATRIX_DRIVE_RENEWAL_SETTLED_MS, () => {
           if (this.process === child && (this.state === 'ready' || this.state === 'syncing')) {
             renewals = 0
             renewalFailures = 0
             this.log('credential renewal budget restored')
           }
-        }, MATRIX_DRIVE_RENEWAL_SETTLED_MS)
-        settledRenewals.unref?.()
+        })
       }
 
       const renewCredential = async () => {
-        if (!this.options.credential || renewing) {
-          return
-        }
+        if (!this.options.credential || renewing) { return }
 
         if (renewals >= 2) {
           this.log('credential renewal budget spent; stopping')
@@ -2605,39 +2144,19 @@ export class MatrixDrive {
         renewals += 1
 
         try {
-          // Only the token the engine just had refused may be rotated: if another caller on this
-          // Mac rotated meanwhile, the current grant is the better token and is handed over as is.
-          const next = await this.options
-            .credential(this.credential?.accessToken, pinnedOwner)
-            .catch(() => undefined)
-
-          if (!this.current(revision) || this.process !== child) {
-            return
-          }
+          const next = await this.options.credential(this.credential?.accessToken, pinnedOwner).catch(() => undefined)
+          if (!this.current(revision) || this.process !== child) { return }
 
           if (!next) {
-            // A renewal can fail transiently (the platform's token endpoint or `/me` did not
-            // answer). The engine keeps its working token until expiry and asks again after its
-            // cool-down: one failure is not a lost sign-in, and the bounded budget below still
-            // stops a grant that is really gone.
             renewalFailures += 1
-
-            if (renewalFailures >= 2) {
-              fail('credential_unavailable')
-            } else {
-              this.log('credential renewal unavailable; waiting for the next request')
-            }
+            if (renewalFailures >= 2) { fail('credential_unavailable') }
+            else { this.log('credential renewal unavailable; waiting for the next request') }
 
             return
           }
 
           renewalFailures = 0
-
-          if (settledRenewals) {
-            clearTimeout(settledRenewals)
-            settledRenewals = undefined
-          }
-
+          sessionTimers.clear('renewals')
           const rotated = next.accessToken !== this.credential?.accessToken
           this.credential = next
           child.stdin.write(
@@ -2648,16 +2167,13 @@ export class MatrixDrive {
             }) + '\n'
           )
           settleRenewals(this.state)
-          // The engine asks at its five-minute cap as well as after a refusal, so every request
-          // rotates the grant: say whether the person's sign-in was actually rotated, not just
-          // handed back.
           this.log(rotated ? 'credential renewed' : 'credential handed over unchanged')
         } finally {
           renewing = false
         }
       }
 
-      child.stderr.resume() // Diagnostics may include OAuth details; never relay or log them.
+      child.stderr.resume()
       child.on('error', (error: NodeJS.ErrnoException) =>
         fail('spawn_failed', /^E[A-Z]+$/.test(error?.code ?? '') ? `code=${error.code}` : undefined)
       )
@@ -2665,22 +2181,12 @@ export class MatrixDrive {
       child.stdout.on('error', () => fail('io'))
       child.stderr.on('error', () => fail('io'))
       child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-        if (!this.current(revision) || this.process !== child) {
-          return
-        }
-
-        if (this.chained?.revision === revision) {
-          this.settleChained(this.chained)
-        }
-
-        if (settledRenewals) {
-          clearTimeout(settledRenewals)
-          settledRenewals = undefined
-        }
-
-        this.cancelMetadata(child)
-        this.process = undefined
-        this.taskFiles = false
+        if (!this.current(revision) || this.process !== child) { return }
+        if (this.chained?.revision === revision) { this.settleChained(this.chained) }
+        sessionTimers.clear('hello')
+        sessionTimers.clear('renewals')
+        sessionTimers.clear('signIn')
+        this.detachEngine(child)
 
         if (this.state !== 'disconnected' && this.state !== 'cleanup_failed') {
           this.explain(stage, 'exit', signal ? `signal=${signal}` : `code=${code}`, authorized ?? started)
@@ -2691,31 +2197,16 @@ export class MatrixDrive {
         this.publish()
       })
 
-      const timer = setTimeout(() => {
-        if (!hello) {
-          fail('hello_timeout')
-        }
-      }, 10_000).unref()
+      sessionTimers.set('hello', 10_000, () => { if (!hello) { fail('hello_timeout') } })
 
       child.stdout.on('data', (chunk: Buffer) => {
-        if (!this.current(revision) || this.process !== child) {
-          return
-        }
+        if (!this.current(revision) || this.process !== child) { return }
 
         try {
           for (const message of reader.push(chunk)) {
-            if (!this.current(revision) || this.process !== child) {
-              return
-            }
+            if (!this.current(revision) || this.process !== child) { return }
 
-            if (
-              !hello &&
-              message.kind === 'hello' &&
-              message.protocol === 1 &&
-              message.issuer === this.owner!.issuer &&
-              typeof message.origin === 'string' &&
-              message.origin.replace(/\/$/, '') === this.engine!.origin
-            ) {
+            if (!hello && isValidHelloFrame(message, this.owner!.issuer, this.engine!.origin)) {
               validateMatrixDriveFrame(message, {
                 phase: 'awaiting_hello',
                 offered: [],
@@ -2733,13 +2224,11 @@ export class MatrixDrive {
                   MATRIX_DRIVE_FACT_FEATURES.includes(feature as (typeof MATRIX_DRIVE_FACT_FEATURES)[number])
                 ) ?? []
 
-              if (this.acceptedFeatures.includes('sync')) {
-                this.lastSyncAt = undefined
-              }
+              if (this.acceptedFeatures.includes('sync')) { this.lastSyncAt = undefined }
 
               hello = true
               this.taskFiles = message.taskFiles === true
-              clearTimeout(timer)
+              sessionTimers.clear('hello')
               this.log(`engine answered ms=${Date.now() - spawned}`)
               stage = 'start'
               started = Date.now()
@@ -2754,9 +2243,7 @@ export class MatrixDrive {
                     ? {
                         credential: {
                           accessToken: this.credential.accessToken,
-                          ...(this.credential.expiresAt !== undefined
-                            ? { expiresAt: this.credential.expiresAt }
-                            : {})
+                          ...(this.credential.expiresAt !== undefined ? { expiresAt: this.credential.expiresAt } : {})
                         }
                       }
                     : {}),
@@ -2773,37 +2260,18 @@ export class MatrixDrive {
             ) {
               this.receiveFact(child, revision, message)
             } else if (message.kind === 'credential_request') {
-              // The engine only asks in app-credential mode; anything else is a protocol slip.
-              if (Object.keys(message).length !== 1 || !this.credential) {
-                throw new Error('protocol')
-              }
-
+              if (Object.keys(message).length !== 1 || !this.credential) { throw new Error('protocol') }
               void renewCredential()
             } else if (message.kind === 'authorize' && typeof message.url === 'string') {
               const url = new URL(message.url)
 
-              if (
-                url.origin !== new URL(this.owner!.issuer).origin ||
-                url.protocol !== 'https:' ||
-                url.username ||
-                url.password
-              ) {
+              if (url.origin !== new URL(this.owner!.issuer).origin || url.protocol !== 'https:' || url.username || url.password) {
                 throw new Error('authorize_invalid')
               }
 
-              // An engine that ignores the app's own token is older than the handoff: fail closed.
-              // Without the credential option (a legacy caller), the engine's own page is used.
-              if (this.credential) {
-                throw new Error('credential_refused')
-              }
+              if (this.credential) { throw new Error('credential_refused') }
 
               const first = authorized === undefined
-
-              // Nobody pressed anything and this Mac already had this Drive (the launch reconnect,
-              // or a folder set up here before turning itself back on): its saved sign-in can't be
-              // reused, and the browser never opens by itself for that. The page waits for the
-              // person's Sign in; only a first run's one sign-in opens on its own. A "being set up"
-              // retry of such a connect holds it too.
               const hold =
                 this.signInHeld ||
                 (first &&
@@ -2812,13 +2280,9 @@ export class MatrixDrive {
                     (mode === 'retry' && this.unattended)))
 
               if (first && !hold && (mode === 'automatic' || mode === 'retry' || mode === 'chained')) {
-                // Nobody pressed anything: a sign-in the browser doesn't finish is not left
-                // waiting all session. It stops, says so, and the next launch tries again.
-                setTimeout(() => {
-                  if (stage === 'authorize' && !reached) {
-                    fail('sign_in_timeout')
-                  }
-                }, MATRIX_DRIVE_AUTOMATIC_SIGN_IN_MS).unref()
+                sessionTimers.set('signIn', MATRIX_DRIVE_AUTOMATIC_SIGN_IN_MS, () => {
+                  if (stage === 'authorize' && !reached) { fail('sign_in_timeout') }
+                })
               }
 
               stage = 'authorize'
@@ -2829,8 +2293,6 @@ export class MatrixDrive {
               if (hold) {
                 if (!this.signInHeld) {
                   this.signInHeld = true
-                  // Why the saved sign-in can't be reused (a Keychain read that failed, a refresh
-                  // Drive refused) isn't in the engine's frames; whether it kept an account is.
                   this.log(
                     `sign-in needed at launch; browser waits for the person account=${this.savedFolderEnrolled() ? 'kept' : 'none'}`
                   )
@@ -2845,9 +2307,7 @@ export class MatrixDrive {
 
               this.publish()
             } else if (message.kind === 'file_metadata') {
-              if (!this.receiveMetadata(child, message)) {
-                throw new Error('protocol')
-              }
+              if (!this.receiveMetadata(child, message)) { throw new Error('protocol') }
             } else if (
               message.kind === 'state' &&
               typeof message.state === 'string' &&
@@ -2856,13 +2316,10 @@ export class MatrixDrive {
               const next = message.state as MatrixDriveState
               const wasConnected = stage === 'connected'
               const previousState = this.state
+              const connectedState = ['connecting', 'syncing', 'ready', 'offline', 'paused'].includes(next)
 
-              // Only a held `ready`/`syncing` repays the renewal budget: `offline` right after a
-              // handed-over token is the refused-token case, not a working account.
               settleRenewals(next)
 
-              // Before an account exists, or before its first enrollment of the folder, the engine
-              // can't recover from an error on its own: say why, stop it, and start a fresh one.
               if (next === 'error' && (stage !== 'connected' || !this.savedFolderEnrolled())) {
                 throw new Error('engine_error')
               }
@@ -2872,35 +2329,20 @@ export class MatrixDrive {
                   stage = 'authorizing'
                   this.log('engine looking up Drive and sign-in')
                 }
-              } else if (
-                ['connecting', 'syncing', 'ready', 'offline', 'paused'].includes(next) &&
-                stage !== 'connected'
-              ) {
-                // An account exists from here on; `reauthenticate` (a kept account signed out)
-                // leaves the sign-in stages as they are.
+              } else if (connectedState && stage !== 'connected') {
                 stage = 'connected'
                 reached = true
                 this.log(`engine connected state=${next}`)
                 this.options.store.setItem('drive-enabled:' + this.key, 'yes')
-
-                if (this.chained?.revision === revision) {
-                  this.settleChained(this.chained)
-                }
-
-                if (authorized !== undefined) {
-                  // Back from the browser: "Atum OAuth, then right back to Atum".
-                  this.options.returned?.()
-                }
+                if (this.chained?.revision === revision) { this.settleChained(this.chained) }
+                if (authorized !== undefined) { this.options.returned?.() }
               }
 
-              // An account state ends the wait for the browser (a kept account that is asked to
-              // sign in again reports `reauthenticate`, which keeps waiting).
-              if (['connecting', 'syncing', 'ready', 'offline', 'paused'].includes(next)) {
+              if (connectedState) {
                 this.signInUrl = undefined
                 this.signInHeld = false
               }
 
-              // "Up to date · 14:32": the moment a sync finished, until the engine reports its own.
               if (!this.acceptedFeatures.includes('sync') && this.state === 'syncing' && next === 'ready') {
                 this.lastSyncAt = Date.now()
               }
@@ -2911,56 +2353,34 @@ export class MatrixDrive {
               if (next === 'offline') {
                 if (this.offlineSince === undefined) {
                   this.offlineSince = Date.now()
-                  this.offlineTimer = setTimeout(() => {
-                    this.offlineTimer = undefined
-
+                  this.timers.set('offline', 10_000, () => {
                     if (this.process === child && this.state === 'offline') { this.publish() }
-                  }, 10_000)
-                  this.offlineTimer.unref()
+                  })
                 }
               } else {
-                clearTimeout(this.offlineTimer)
-                this.offlineTimer = undefined
+                this.timers.clear('offline')
                 this.offlineSince = undefined
               }
 
               this.state = next
 
-              // The first account state is already reported above ("engine connected state=…").
-              // Later changes are not: without them a transient first `offline` looks permanent.
-              if (wasConnected && previousState !== next) {
-                this.log(`engine state=${next}`)
-              }
-
-              if (next === 'ready' || next === 'syncing') {
-                this.rootRebinds = 0
-              }
+              if (wasConnected && previousState !== next) { this.log(`engine state=${next}`) }
+              if (next === 'ready' || next === 'syncing') { this.rootRebinds = 0 }
 
               if (!['ready', 'syncing'].includes(next)) {
-                // A reconnect must report fresh per-file facts, never resurrect an old upload.
                 this.fileStatuses.clear()
-
-                if (this.progressTimer) {
-                  clearTimeout(this.progressTimer)
-                }
-
-                this.progressTimer = undefined
+                this.timers.clear('progress')
                 this.displayedProgress = undefined
               }
 
-              if (this.state !== 'ready') {
-                this.cancelMetadata(child)
-              }
+              if (this.state !== 'ready') { this.cancelMetadata(child) }
 
               if (['ready', 'syncing', 'paused', 'offline'].includes(this.state)) {
                 this.root()
                 this.setupRetries = 0
               }
 
-              if (!unchanged) {
-                this.publish()
-              }
-
+              if (!unchanged) { this.publish() }
               void this.read()
             } else {
               throw new Error('protocol')
@@ -2970,9 +2390,7 @@ export class MatrixDrive {
           const reason = error instanceof Error ? error.message : ''
           const legacy = ['hello_mismatch', 'authorize_invalid', 'engine_error', 'credential_refused']
 
-          if (reason.startsWith('matrix_drive_')) {
-            this.clearFacts()
-          }
+          if (reason.startsWith('matrix_drive_')) { this.clearFacts() }
 
           fail(reason.startsWith('matrix_drive_') ? 'root_changed' : legacy.includes(reason) ? reason : 'protocol')
         }
@@ -2984,16 +2402,7 @@ export class MatrixDrive {
     }
   }
 
-  /**
-   * The one diagnosis of a failed connect: a log line, a problem the panel can put in words, and,
-   * when the engine refused a folder that was never enrolled, a fresh folder choice next time.
-   * `since` is when the engine opened the sign-in page, or got the folder when it opened none.
-   */
   private explain(stage: ConnectStage, reason: string, exit?: string, since?: number): void {
-    // The folder this engine was syncing stopped being the one the person approved (replaced,
-    // moved, someone else's marker). That is the folder recovery, never the generic stop, whether
-    // or not its files were ever listed. Only a folder the engine had enrolled counts: a first
-    // connect that never got that far keeps the diagnosis below, which releases the folder.
     if (reason === 'root_changed' && (stage === 'connected' || this.savedFolderEnrolled()) && this.savedRootChanged()) {
       const rebound = this.waitForFolderRecovery('runtime')
       this.log(`connect failed stage=${stage} reason=${reason} problem=${rebound ? 'none' : 'folder_changed'}`)
@@ -3004,31 +2413,15 @@ export class MatrixDrive {
 
     const failedAt = Date.now()
     const unenrolled = stage === 'start' && Boolean(this.binding) && !this.savedFolderEnrolled()
-
-    // Refused before the network: the folder is the likely cause. Our own check names it; the
-    // engine's further rules (another app's sync folder, an account kept for another folder)
-    // come back as a plain refusal of an explicit error.
-    const folder = unenrolled
-      ? (this.savedFolderProblem() ?? (reason === 'engine_error' ? 'folder_refused' : undefined))
-      : undefined
-
-    // A first connect (the folder not enrolled yet) that the engine itself called failed after it
-    // reached the network: Drive's server may be up and have refused this account, or still be
-    // setting it up. Asked, not guessed. Local faults (no browser, a crash, a protocol slip) keep
-    // the stage's own explanation below.
-    // An engine that is refused and just exits (code 0) at the sign-in or account stage is read
-    // the same way as one that reports an error.
+    const folder = unenrolled ? (this.savedFolderProblem() ?? (reason === 'engine_error' ? 'folder_refused' : undefined)) : undefined
     const refusedOrFailed =
       reason === 'engine_error' ||
       (reason === 'exit' && exit === 'code=0' && (stage === 'authorize' || stage === 'connected'))
 
     if (
-      !folder &&
-      refusedOrFailed &&
-      this.options.reachable &&
+      !folder && refusedOrFailed && this.options.reachable &&
       (stage === 'authorizing' || stage === 'authorize' || stage === 'connected') &&
-      this.binding &&
-      !this.savedFolderEnrolled()
+      this.binding && !this.savedFolderEnrolled()
     ) {
       this.log(`connect failed stage=${stage} reason=${reason}${exit ? ' ' + exit : ''} problem=checking`)
       this.checkFirstConnect(stage, failedAt - (since ?? failedAt))
@@ -3038,21 +2431,11 @@ export class MatrixDrive {
 
     const problem: MatrixDriveProblem | undefined =
       folder ??
-      (stage === 'hello' || stage === 'start'
-        ? 'engine'
-        : stage === 'authorizing'
-          ? 'network'
-          : stage === 'authorize'
-            ? 'sign_in'
-            : undefined)
+      (stage === 'hello' || stage === 'start' ? 'engine' : stage === 'authorizing' ? 'network' : stage === 'authorize' ? 'sign_in' : undefined)
 
     this.log(`connect failed stage=${stage} reason=${reason}${exit ? ' ' + exit : ''} problem=${problem ?? 'none'}`)
 
-    if (folder && matrixDriveFolderIssue(folder)) {
-      this.refuseFolder(folder, 'engine')
-
-      return
-    }
+    if (folder && matrixDriveFolderIssue(folder)) { this.refuseFolder(folder, 'engine'); return }
 
     this.recoveryDue = reason === 'credential_unavailable' || reason === 'network'
     this.problem = problem
@@ -3061,28 +2444,18 @@ export class MatrixDrive {
     this.publish()
   }
 
-  /** A first connect is over without a folder set up: free the default folder unless something
-   * will reconnect into it (the person's own Connect left `drive-enabled` on). */
   private endFirstConnect(): void {
     if (this.binding && this.options.store.getItem('drive-enabled:' + this.key) !== 'yes') {
       this.releaseUnusedDefault()
     }
   }
 
-  /**
-   * Whether Drive's server answers decides `network` (it doesn't) from a refusal; then the stop's
-   * timing names the refusal (see `matrixDriveFirstConnectProblem`). "Being set up" retries on its
-   * own with backoff; "not open for this account" stops the launch reconnect and the automatic
-   * connect, so a refused account isn't sent to the browser at every launch (Connect still tries
-   * again).
-   */
   private checkFirstConnect(stage: 'authorizing' | 'authorize' | 'connected', elapsedMs: number): void {
     this.stopSetupRetry()
     const token = this.diagnosis
     const revision = this.revision
     const key = this.key
 
-    // Until the check answers, the page keeps saying it is connecting.
     this.problem = undefined
     this.state = 'connecting'
     this.publish()
@@ -3090,9 +2463,7 @@ export class MatrixDrive {
     void this.options.reachable!()
       .catch(() => false)
       .then(reachable => {
-        if (token !== this.diagnosis || !this.current(revision) || this.process || this.busy || this.disconnecting) {
-          return
-        }
+        if (token !== this.diagnosis || !this.current(revision) || this.process || this.busy || this.disconnecting) { return }
 
         const problem = matrixDriveFirstConnectProblem(stage, reachable, elapsedMs)
         const retry = problem === 'setting_up' ? MATRIX_DRIVE_SETUP_RETRY_MS[this.setupRetries] : undefined
@@ -3105,8 +2476,6 @@ export class MatrixDrive {
         this.problem = problem
 
         if (problem === 'not_allowed') {
-          // Neither the launch reconnect nor an automatic connect sends a refused account to the
-          // browser again; the person's Try again still does.
           this.options.store.setItem('drive-enabled:' + key, '')
           this.stopAutomatic('refused')
         }
@@ -3122,34 +2491,17 @@ export class MatrixDrive {
         this.setupRetries++
         this.state = 'connecting'
         this.publish()
-        this.setupTimer = setTimeout(() => {
-          this.setupTimer = undefined
-
-          if (token !== this.diagnosis || !this.current(revision) || this.process || this.busy || this.disconnecting) {
-            return
-          }
-
-          void this.connect('retry').catch(() => {
-            if (this.current(revision)) {
-              this.state = 'error'
-              this.publish()
-            }
-          })
-        }, retry)
-        this.setupTimer.unref?.()
+        this.timers.set('setup', retry, () => {
+          if (token !== this.diagnosis || !this.current(revision) || this.process || this.busy || this.disconnecting) { return }
+          this.connectInBackground('retry', revision)
+        })
       })
   }
 
   private async stop(forget: boolean): Promise<boolean> {
-    const child = this.process
+    const child = this.detachEngine()
 
-    if (!child) {
-      return !forget
-    }
-
-    this.cancelMetadata(child)
-    this.process = undefined
-    this.taskFiles = false
+    if (!child) { return !forget }
     this.clearFacts()
 
     return new Promise<boolean>(resolve => {
@@ -3159,9 +2511,7 @@ export class MatrixDrive {
       const receive = (chunk: Buffer) => {
         try {
           for (const message of reader.push(chunk)) {
-            if (message.kind === 'state' && message.state === 'disconnected') {
-              acknowledged = true
-            }
+            if (message.kind === 'state' && message.state === 'disconnected') { acknowledged = true }
           }
         } catch {
           child.kill('SIGTERM')
@@ -3169,11 +2519,7 @@ export class MatrixDrive {
       }
 
       child.stdout.on('data', receive)
-
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        resolve(false)
-      }, forget ? 45_000 : 12_000).unref()
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false) }, forget ? 45_000 : 12_000).unref()
 
       child.once('close', code => {
         clearTimeout(timer)
@@ -3181,33 +2527,20 @@ export class MatrixDrive {
         resolve(acknowledged && code === 0)
       })
       child.stdin.write(JSON.stringify({ kind: forget ? 'forget' : 'stop' }) + '\n', error => {
-        if (error) {
-          child.kill('SIGTERM')
-        }
+        if (error) { child.kill('SIGTERM') }
       })
     })
   }
 
-  /** Credential cleanup is independent of a missing or moved local root. */
   private async forgetStored(owner: Owner, key: string): Promise<boolean> {
-    if (!this.engine) {await this.engineReady}
+    if (!this.engine) { await this.engineReady }
     const engine = this.engine
 
-    if (!engine) {
-      return false
-    }
+    if (!engine) { return false }
 
     const configDir = path.join(this.options.userData, 'drive-engine', key)
-
-    if (!existsSync(configDir)) {
-      return true
-    }
-
-    const stat = lstatSync(configDir)
-
-    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(configDir) !== configDir) {
-      return false
-    }
+    if (!existsSync(configDir)) { return true }
+    if (!isPlainRealDir(configDir)) { return false }
 
     const child = (this.options.spawn ?? spawnMatrixDriveEngine)(engine)
 
@@ -3215,41 +2548,20 @@ export class MatrixDrive {
       const reader = new MatrixDriveFrameReader()
       let hello = false
       let acknowledged = false
-
-      // Keychain deletion has its own 30-second bound in the companion.
-      // Allow completion and clean exit; ordinary process shutdown stays shorter.
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        resolve(false)
-      }, 45_000).unref()
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false) }, 45_000).unref()
 
       child.stderr.resume()
-
-      const failed = () => {
-        clearTimeout(timer)
-        child.kill('SIGTERM')
-        resolve(false)
-      }
+      const failed = () => { clearTimeout(timer); child.kill('SIGTERM'); resolve(false) }
 
       child.on('error', failed)
       child.stdin.on('error', failed)
       child.stdout.on('error', failed)
       child.stderr.on('error', failed)
-      child.on('close', code => {
-        clearTimeout(timer)
-        resolve(acknowledged && code === 0)
-      })
+      child.on('close', code => { clearTimeout(timer); resolve(acknowledged && code === 0) })
       child.stdout.on('data', (chunk: Buffer) => {
         try {
           for (const message of reader.push(chunk)) {
-            if (
-              !hello &&
-              message.kind === 'hello' &&
-              message.protocol === 1 &&
-              message.issuer === owner.issuer &&
-              typeof message.origin === 'string' &&
-              message.origin.replace(/\/$/, '') === engine.origin
-            ) {
+            if (!hello && isValidHelloFrame(message, owner.issuer, engine.origin)) {
               validateMatrixDriveFrame(message, {
                 phase: 'awaiting_hello',
                 offered: [],
@@ -3258,9 +2570,7 @@ export class MatrixDrive {
                 origin: engine.origin
               })
               hello = true
-              child.stdin.write(
-                JSON.stringify({ kind: 'cleanup', issuer: owner.issuer, subject: owner.subject, configDir }) + '\n'
-              )
+              child.stdin.write(JSON.stringify({ kind: 'cleanup', issuer: owner.issuer, subject: owner.subject, configDir }) + '\n')
             } else if (hello && message.kind === 'state' && message.state === 'disconnected') {
               acknowledged = true
             } else if (!hello || message.kind !== 'state') {
@@ -3372,31 +2682,15 @@ export class MatrixDrive {
     return this.publish()
   }
 
-  /**
-   * The app quits. Quitting is not signing out: the engine stops, and its sign-in, the folder and
-   * `drive-enabled` stay, so the next launch reconnects with no browser. Main calls this before it
-   * marks itself closing; from here on `activate` changes nothing.
-   */
   async dispose(): Promise<void> {
     this.disposed = true
     this.pendingAutoConnect = false
     this.closePreviews()
-
-    if (this.autoRetryTimer) {
-      clearTimeout(this.autoRetryTimer)
-      this.autoRetryTimer = undefined
-    }
-
-    if (this.chained) {
-      this.settleChained(this.chained)
-    }
-
+    this.timers.clear('autoRetry')
+    if (this.chained) { this.settleChained(this.chained) }
     this.stopSetupRetry()
     await this.stop(false)
     await this.cleanup
-    // Quit during an automatic first run (nothing set to reconnect): the folder Drive never set
-    // up goes, while it is still empty. At quit main's owner() is already null: this instance's
-    // last owner is the one that counts.
     this.endFirstConnect()
   }
 
@@ -3582,22 +2876,16 @@ export class MatrixDrive {
       return null
     }
 
-    let timer: ReturnType<typeof setTimeout> | undefined
-
     try {
       const answer = this.request(null, row, 'read', relativePath, this.bindingSpace(this.binding, this.owner))
-      // A late answer is dropped; the request's own 10 s timeout still clears its pending entry.
       answer.catch(() => undefined)
 
-      return await Promise.race([answer, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now())) })])
+      return await raceWithTimeout<MetadataResult | null>(answer, deadline - Date.now(), null)
     } catch {
       return null
-    } finally {
-      clearTimeout(timer)
     }
   }
 
-  /** One `file_metadata` request to the engine; its answer is checked by receiveMetadata. */
   private request(id: string | null, row: Row, mode: MetadataMode, relativePath: string, personalSpace: string): Promise<MetadataResult> {
     const process = this.process
     const requestId = randomUUID()
@@ -3607,42 +2895,7 @@ export class MatrixDrive {
 
     return new Promise<MetadataResult>((resolve, reject) => {
       const rejectUnavailable = () => reject(new Error('matrix_drive_file_unavailable'))
-
-      const timer = setTimeout(() => {
-        const pending = this.metadataPending.get(requestId)
-
-        if (pending?.process === process) {
-          this.metadataPending.delete(requestId)
-          rejectUnavailable()
-        }
-      }, 10_000).unref()
-
-      this.metadataPending.set(requestId, {
-        resolve,
-        reject: rejectUnavailable,
-        timer,
-        revision,
-        process,
-        id,
-        mode,
-        row: rowBinding,
-        root: binding,
-        personalSpace
-      })
-
-      try {
-        process.stdin.write(JSON.stringify({ kind: 'file_metadata', requestId, mode, relativePath }) + '\n', error => {
-          if (error) {
-            const pending = this.metadataPending.get(requestId)
-
-            if (pending?.process === process) {
-              this.metadataPending.delete(requestId)
-              clearTimeout(pending.timer)
-              pending.reject()
-            }
-          }
-        })
-      } catch {
+      const abortPending = () => {
         const pending = this.metadataPending.get(requestId)
 
         if (pending?.process === process) {
@@ -3650,6 +2903,19 @@ export class MatrixDrive {
           clearTimeout(pending.timer)
           pending.reject()
         }
+      }
+
+      const timer = setTimeout(abortPending, 10_000).unref()
+      this.metadataPending.set(requestId, {
+        resolve, reject: rejectUnavailable, timer, revision, process, id, mode, row: rowBinding, root: binding, personalSpace
+      })
+
+      try {
+        process.stdin.write(JSON.stringify({ kind: 'file_metadata', requestId, mode, relativePath }) + '\n', error => {
+          if (error) { abortPending() }
+        })
+      } catch {
+        abortPending()
       }
     })
   }
@@ -4033,85 +3299,45 @@ export function validDriveEntryName(value: unknown): value is string {
   )
 }
 
-/**
- * One drop or paste from the window, checked whole before anything is written: a bounded list of
- * `{ pathSegments, bytes }` with plain NFC names, bounded depth, count and bytes, and no path inside a
- * dropped folder that is both a file and a folder. Shape problems are `request_invalid`; too much is `upload_too_large`.
- */
 export function parseDriveUploadItems(value: unknown): MatrixDriveUploadItem[] {
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error('matrix_drive_request_invalid')
-  }
-
-  if (value.length > MATRIX_DRIVE_UPLOAD_LIMITS.items) {
-    throw new Error('matrix_drive_upload_too_large')
-  }
+  if (!Array.isArray(value) || value.length === 0) { throw new Error('matrix_drive_request_invalid') }
+  if (value.length > MATRIX_DRIVE_UPLOAD_LIMITS.items) { throw new Error('matrix_drive_upload_too_large') }
 
   const files = new Set<string>()
   const folders = new Set<string>()
   const items: MatrixDriveUploadItem[] = []
   let total = 0
 
-  // Indexed loops, never map/every: a hole in a sparse array is refused instead of skipped.
   for (let index = 0; index < value.length; index++) {
-    if (!(index in value)) {
-      throw new Error('matrix_drive_request_invalid')
-    }
+    if (!(index in value)) { throw new Error('matrix_drive_request_invalid') }
 
     const item: unknown = value[index]
-
     if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'bytes,pathSegments') {
       throw new Error('matrix_drive_request_invalid')
     }
 
     const { pathSegments, bytes } = item as Record<string, unknown>
-
-    if (
-      !Array.isArray(pathSegments) ||
-      pathSegments.length === 0 ||
-      pathSegments.length > MATRIX_DRIVE_UPLOAD_LIMITS.depth ||
-      !(bytes instanceof Uint8Array)
-    ) {
+    if (!Array.isArray(pathSegments) || !pathSegments.length || pathSegments.length > MATRIX_DRIVE_UPLOAD_LIMITS.depth || !(bytes instanceof Uint8Array)) {
       throw new Error('matrix_drive_request_invalid')
     }
 
     const segments: string[] = []
-
     for (let part = 0; part < pathSegments.length; part++) {
       const segment: unknown = pathSegments[part]
-
-      if (!(part in pathSegments) || !validDriveUploadSegment(segment)) {
-        throw new Error('matrix_drive_request_invalid')
-      }
-
+      if (!(part in pathSegments) || !validDriveUploadSegment(segment)) { throw new Error('matrix_drive_request_invalid') }
       segments.push(segment)
     }
 
-    if (bytes.byteLength > MATRIX_DRIVE_UPLOAD_LIMITS.fileBytes) {
+    if (bytes.byteLength > MATRIX_DRIVE_UPLOAD_LIMITS.fileBytes || (total += bytes.byteLength) > MATRIX_DRIVE_UPLOAD_LIMITS.totalBytes) {
       throw new Error('matrix_drive_upload_too_large')
     }
 
-    total += bytes.byteLength
-
-    if (total > MATRIX_DRIVE_UPLOAD_LIMITS.totalBytes) {
-      throw new Error('matrix_drive_upload_too_large')
-    }
-
-    // A top-level file and a dropped folder never meet: each top name is allocated fresh.
-    if (segments.length > 1) {
-      files.add(segments.join('/'))
-    }
-
-    for (let end = 1; end < segments.length; end++) {
-      folders.add(segments.slice(0, end).join('/'))
-    }
-
+    if (segments.length > 1) { files.add(segments.join('/')) }
+    for (let end = 1; end < segments.length; end++) { folders.add(segments.slice(0, end).join('/')) }
     items.push({ pathSegments: segments, bytes })
   }
 
-  if ([...files].some(file => folders.has(file))) {
-    throw new Error('matrix_drive_request_invalid')
-  }
+  if ([...files].some(file => folders.has(file))) { throw new Error('matrix_drive_request_invalid') }
 
   return items
 }
