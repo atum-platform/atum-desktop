@@ -14,10 +14,7 @@ import {
 import { sanitizeMatrixSnapshotForUi, sanitizeMatrixSnapshotUpdateForUi } from '../../shared/matrix-security-sheet'
 import { createMatrixSnapshotDecoder, matrixSnapshotUpdate } from '../../shared/matrix-snapshot-lanes'
 
-/** How long an asked-for full snapshot may take before a refused delta may ask again. */
 export const MATRIX_SNAPSHOT_RESYNC_WAIT_MS = 5_000
-
-/** How long a direct-port personal-room pagination call may wait before timing out. */
 export const MATRIX_DIRECT_PAGINATE_TIMEOUT_MS = 30_000
 
 interface DirectPersonalPaginator {
@@ -25,26 +22,10 @@ interface DirectPersonalPaginator {
   paginate(roomId: string): Promise<MatrixTimelinePagePayload>
 }
 
-let activeDirectPaginator: DirectPersonalPaginator | null = null
-
-/**
- * True when the current desktop UI display decision designates `roomId` as an admitted
- * ordinary personal room served by the direct `sdk-host <-> ui` display port (§3.4).
- */
-export function isDirectPersonalPaginationRoom(roomId: string): boolean {
-  return Boolean(activeDirectPaginator?.eligible(roomId))
-}
-
-/**
- * Runs bounded `paginateTimeline` directly over the validated `sdk-host <-> ui` MessagePort.
- * Callers must NEVER retry a rejection from this function over another transport (§3.4).
- */
-export function paginateDirectPersonalTimeline(roomId: string): Promise<MatrixTimelinePagePayload> {
-  if (!activeDirectPaginator) {
-    return Promise.reject(new Error('matrix_display_port_closed'))
-  }
-
-  return activeDirectPaginator.paginate(roomId)
+interface PendingPaginate {
+  resolve: (page: MatrixTimelinePagePayload) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
 }
 
 export interface DirectUiSubscriptionTelemetry {
@@ -57,20 +38,61 @@ export interface DirectUiSubscriptionTelemetry {
   revokesHandled: number
 }
 
+let activeDirectPaginator: DirectPersonalPaginator | null = null
+
+export function isDirectPersonalPaginationRoom(roomId: string): boolean {
+  return Boolean(activeDirectPaginator?.eligible(roomId))
+}
+
+export function paginateDirectPersonalTimeline(roomId: string): Promise<MatrixTimelinePagePayload> {
+  return activeDirectPaginator
+    ? activeDirectPaginator.paginate(roomId)
+    : Promise.reject(new Error('matrix_display_port_closed'))
+}
+
+function closePorts(ports: readonly MessagePort[] | undefined) {
+  if (!ports) { return }
+
+  for (const port of ports) {
+    try { port.close() } catch { /* already closed */ }
+  }
+}
+
+function subscribeLegacyHost(
+  bridge: Pick<MatrixUiBridge, 'subscribe' | 'subscribeUpdates' | 'snapshotResync'>,
+  listener: (snapshot: MatrixSnapshot) => void
+): () => void {
+  if (!bridge.subscribeUpdates || !bridge.snapshotResync) { return bridge.subscribe(listener) }
+  const resync = bridge.snapshotResync.bind(bridge)
+  const lanes = createMatrixSnapshotDecoder()
+  let asking: ReturnType<typeof setTimeout> | undefined
+
+  const settle = () => { clearTimeout(asking); asking = undefined }
+
+  const ask = () => {
+    if (asking) { return }
+    asking = setTimeout(settle, MATRIX_SNAPSHOT_RESYNC_WAIT_MS)
+    void resync().catch(settle)
+  }
+
+  const unsubscribe = bridge.subscribeUpdates(update => {
+    const safe = matrixSnapshotUpdate(update) ? sanitizeMatrixSnapshotUpdateForUi(update) : null
+    const snapshot = safe ? lanes.apply(safe) : null
+
+    if (snapshot) {
+      if (update.kind === 'full') { settle() }
+      listener(sanitizeMatrixSnapshotForUi(snapshot))
+    } else if (snapshot === null) { ask() }
+  })
+
+  ask()
+
+  return () => { settle(); unsubscribe() }
+}
+
 /**
- * The window's side of split snapshot delivery (M-C2 + C4B-1).
- *
- * In desktop production (`bridge.displayPort` present):
- * - Host-domain state (signed-out/startup, sanitized security status, cached roster, Work,
- *   apps, agents, wallet, etc.) arrives independently from main via `onControlState`.
- * - Projected chat rooms, open-room timeline, and ephemeral typing/read ticks arrive DIRECTLY
- *   from the human SDK over the validated `MessageChannelMain` `MessagePort`.
- * - Both are composed in one atomic update against the active generation, scopeKey, and
- *   decisionRevision. On revocation/sign-out/switch, the port closes, pending RPCs reject,
- *   in-memory display buffers clear immediately, and the window acknowledges teardown.
- *
- * In non-desktop, playground, and unit-test hosts without `displayPort`, preserves the
- * existing `subscribeUpdates` + `snapshotResync` / `subscribe` contract unchanged.
+ * Post-C4B-1 display subscription: direct `MessageChannelMain` `MessagePort` for human desktop
+ * chat composed with main's sanitized `onControlState` lane; minimal fallback for non-desktop/test hosts.
  */
 export function subscribeMatrixSnapshots(
   bridge: Pick<MatrixUiBridge, 'subscribe' | 'subscribeUpdates' | 'snapshotResync' | 'displayPort'>,
@@ -78,52 +100,7 @@ export function subscribeMatrixSnapshots(
 ): () => void {
   const displayBridge = bridge.displayPort
 
-  if (!displayBridge) {
-    if (!bridge.subscribeUpdates || !bridge.snapshotResync) {
-      return bridge.subscribe(listener)
-    }
-
-    const resync = bridge.snapshotResync.bind(bridge)
-    const lanes = createMatrixSnapshotDecoder()
-    let asking: ReturnType<typeof setTimeout> | undefined
-
-    const settle = () => {
-      clearTimeout(asking)
-      asking = undefined
-    }
-
-    const ask = () => {
-      if (asking) {
-        return
-      }
-
-      asking = setTimeout(settle, MATRIX_SNAPSHOT_RESYNC_WAIT_MS)
-      // A failed ask lets the next refused delta ask again.
-      void resync().catch(settle)
-    }
-
-    const unsubscribe = bridge.subscribeUpdates(update => {
-      const safe = matrixSnapshotUpdate(update) ? sanitizeMatrixSnapshotUpdateForUi(update) : null
-      const snapshot = safe ? lanes.apply(safe) : null
-
-      if (snapshot) {
-        if (update.kind === 'full') {
-          settle()
-        }
-
-        listener(sanitizeMatrixSnapshotForUi(snapshot))
-      } else if (snapshot === null) {
-        ask()
-      }
-    })
-
-    ask()
-
-    return () => {
-      settle()
-      unsubscribe()
-    }
-  }
+  if (!displayBridge) { return subscribeLegacyHost(bridge, listener) }
 
   let disposed = false
   let controlState: MatrixUiControlState | null = null
@@ -139,12 +116,7 @@ export function subscribeMatrixSnapshots(
   let outboundSequence = 0
   let resyncTimer: ReturnType<typeof setTimeout> | undefined
   let requestCounter = 0
-
-  interface PendingPaginate {
-    resolve: (page: MatrixTimelinePagePayload) => void
-    reject: (error: Error) => void
-    timer: ReturnType<typeof setTimeout>
-  }
+  let oneShotListenerInstalled = false
 
   const pendingPaginations = new Map<string, PendingPaginate>()
 
@@ -159,18 +131,14 @@ export function subscribeMatrixSnapshots(
   }
 
   if (typeof window !== 'undefined') {
-    ;(window as unknown as { __atumUiDisplayTelemetry?: () => DirectUiSubscriptionTelemetry }).__atumUiDisplayTelemetry = () => ({
-      ...telemetry
-    })
+    ;(window as unknown as { __atumUiDisplayTelemetry?: () => DirectUiSubscriptionTelemetry }).__atumUiDisplayTelemetry =
+      () => ({ ...telemetry })
   }
 
-  const clearResyncTimer = () => {
-    clearTimeout(resyncTimer)
-    resyncTimer = undefined
-  }
+  const clearResyncTimer = () => { clearTimeout(resyncTimer); resyncTimer = undefined }
 
   const rejectAllPendingPaginations = (code: string) => {
-    for (const [, pending] of pendingPaginations) {
+    for (const pending of pendingPaginations.values()) {
       clearTimeout(pending.timer)
       pending.reject(new Error(code))
     }
@@ -179,42 +147,25 @@ export function subscribeMatrixSnapshots(
   }
 
   const postToSdk = (message: MatrixDisplayPortUiMessage): boolean => {
-    if (!activePort || !portActivated || !activeGeneration || message.generation !== activeGeneration) {
-      return false
-    }
+    if (!activePort || !portActivated || !activeGeneration || message.generation !== activeGeneration) { return false }
 
-    try {
-      activePort.postMessage(message)
+    try { activePort.postMessage(message);
 
-      return true
-    } catch {
-      return false
-    }
+ return true }
+    catch { return false }
   }
 
   const askDirectResync = () => {
-    if (resyncTimer || !activePort || !portActivated || !activeGeneration) {
-      return
-    }
-
+    if (resyncTimer || !activePort || !portActivated || !activeGeneration) { return }
     resyncTimer = setTimeout(clearResyncTimer, MATRIX_SNAPSHOT_RESYNC_WAIT_MS)
-    const sent = postToSdk({
-      kind: 'resync',
-      generation: activeGeneration,
-      sequence: ++outboundSequence
-    })
 
-    if (sent) {
+    if (postToSdk({ kind: 'resync', generation: activeGeneration, sequence: ++outboundSequence })) {
       telemetry.directResyncsSent += 1
-    } else {
-      clearResyncTimer()
-    }
+    } else { clearResyncTimer() }
   }
 
   const commitComposed = () => {
-    if (disposed || !controlState) {
-      return
-    }
+    if (disposed || !controlState) { return }
 
     const matchingDisplay =
       !controlState.clearChat &&
@@ -226,19 +177,13 @@ export function subscribeMatrixSnapshots(
         ? displaySnapshot
         : undefined
 
-    const composed = sanitizeMatrixSnapshotForUi(composeUiSnapshot(controlState, matchingDisplay))
-    listener(composed)
+    listener(sanitizeMatrixSnapshotForUi(composeUiSnapshot(controlState, matchingDisplay)))
   }
 
   const clearChatBuffers = (keepSameOwnerCarry: boolean) => {
     clearResyncTimer()
 
-    if (!keepSameOwnerCarry) {
-      displaySnapshot = undefined
-      displayScopeKey = null
-      displayDecisionRevision = -1
-    }
-
+    if (!keepSameOwnerCarry) { displaySnapshot = undefined; displayScopeKey = null; displayDecisionRevision = -1 }
     displayDecoder = createMatrixSnapshotDecoder()
   }
 
@@ -257,36 +202,18 @@ export function subscribeMatrixSnapshots(
     if (closingPort) {
       closingPort.onmessage = null
       closingPort.onmessageerror = null
-
-      try {
-        closingPort.close()
-      } catch {
-        // Already closed.
-      }
+      closePorts([closingPort])
     }
 
     const generationToAck = ackGeneration ?? prevGeneration
 
-    if (generationToAck) {
-      displayBridge.ackRevoke(generationToAck)
-    }
+    if (generationToAck) { displayBridge.ackRevoke(generationToAck) }
   }
 
   const handleSdkPortMessage = (event: MessageEvent) => {
-    // Reject unexpected transfer lists on SDK -> UI port messages (§3.4).
-    if (event.ports && event.ports.length > 0) {
-      for (const port of event.ports) {
-        try {
-          port.close()
-        } catch {
-          // Ignore.
-        }
-      }
+    if (event.ports?.length) { closePorts(event.ports); telemetry.directUpdatesDropped += 1;
 
-      telemetry.directUpdatesDropped += 1
-
-      return
-    }
+ return }
 
     const parsed = parseDisplayPortSdkMessage(event.data)
 
@@ -299,67 +226,39 @@ export function subscribeMatrixSnapshots(
     if (parsed.kind === 'paginateResult') {
       const pending = pendingPaginations.get(parsed.requestId)
 
-      if (!pending) {
-        return
-      }
-
+      if (!pending) { return }
       pendingPaginations.delete(parsed.requestId)
       clearTimeout(pending.timer)
 
-      if (parsed.ok) {
-        pending.resolve(parsed.page)
-      } else {
-        pending.reject(new Error(parsed.code))
-      }
+      if (parsed.ok) { pending.resolve(parsed.page) } else { pending.reject(new Error(parsed.code)) }
 
       return
     }
 
-    // Reject updates only when controlState explicitly cleared chat; if controlState is still
-    // catching up via main IPC to our already-accepted `activeGeneration`, buffer the decoded
-    // display snapshot and commit it the moment matching controlState arrives.
-    if (controlState?.clearChat) {
-      telemetry.directUpdatesDropped += 1
-
-      return
-    }
-
-    if (displayScopeKey === parsed.scopeKey && parsed.decisionRevision < displayDecisionRevision) {
+    if (controlState?.clearChat || (displayScopeKey === parsed.scopeKey && parsed.decisionRevision < displayDecisionRevision)) {
       telemetry.directUpdatesDropped += 1
 
       return
     }
 
     if (displayScopeKey !== parsed.scopeKey) {
-      // Scope changed: require a full base before applying any delta.
-      if (parsed.update.kind !== 'full') {
-        telemetry.directUpdatesDropped += 1
-        askDirectResync()
+      if (parsed.update.kind !== 'full') { telemetry.directUpdatesDropped += 1; askDirectResync();
 
-        return
-      }
+ return }
 
       displayDecoder = createMatrixSnapshotDecoder()
     }
 
     const applied = displayDecoder.apply(parsed.update)
 
-    if (applied === undefined) {
-      // Delayed update from an older generation of the same SDK encoder: ignore cleanly.
-      return
-    }
+    if (applied === undefined) { return }
 
-    if (applied === null) {
-      // Gap or missing base: ask for a fresh full display base over the direct port.
-      telemetry.directUpdatesDropped += 1
-      askDirectResync()
+    if (applied === null) { telemetry.directUpdatesDropped += 1; askDirectResync();
 
-      return
-    }
+ return }
 
-    if (parsed.update.kind === 'full') {
-      clearResyncTimer()
-    } else if (parsed.update.ephemeral && !parsed.update.roster && !parsed.update.openRoom) {
+    if (parsed.update.kind === 'full') { clearResyncTimer() }
+    else if (parsed.update.ephemeral && !parsed.update.roster && !parsed.update.openRoom) {
       telemetry.directEphemeralUpdates += 1
     }
 
@@ -371,139 +270,85 @@ export function subscribeMatrixSnapshots(
     commitComposed()
   }
 
-  let oneShotListenerInstalled = false
+  const setWindowListener = (installed: boolean) => {
+    if (typeof window === 'undefined' || oneShotListenerInstalled === installed) { return }
+    oneShotListenerInstalled = installed
+
+    if (installed) { window.addEventListener('message', onWindowMessage) }
+    else { window.removeEventListener('message', onWindowMessage) }
+  }
 
   const onWindowMessage = (event: MessageEvent) => {
     const incomingPorts = event.ports
 
-    // Strict §3.2.5 checks: top frame, exact URL, exact own origin, trusted event, announced envelope, single port.
     if (
-      typeof window === 'undefined' ||
-      window !== window.top ||
-      window.location.href !== MATRIX_UI_URL ||
-      event.source !== window ||
-      event.origin !== MATRIX_UI_ORIGIN ||
-      event.isTrusted !== true ||
-      !expectedEnvelope ||
-      !Array.isArray(incomingPorts) ||
-      incomingPorts.length !== 1
+      typeof window === 'undefined' || window !== window.top || window.location.href !== MATRIX_UI_URL ||
+      event.source !== window || event.origin !== MATRIX_UI_ORIGIN || event.isTrusted !== true ||
+      !expectedEnvelope || !Array.isArray(incomingPorts) || incomingPorts.length !== 1
     ) {
-      if (incomingPorts) {
-        for (const p of incomingPorts) {
-          try {
-            p.close()
-          } catch {
-            // Ignore.
-          }
-        }
-      }
+      closePorts(incomingPorts)
 
       return
     }
 
     const envelope = parseDisplayPortEnvelope(event.data, 'ui')
 
-    if (
-      !envelope ||
-      envelope.generation !== expectedEnvelope.generation ||
-      envelope.challengeId !== expectedEnvelope.challengeId ||
-      envelope.docNonce !== expectedEnvelope.docNonce
-    ) {
-      for (const p of incomingPorts) {
-        try {
-          p.close()
-        } catch {
-          // Ignore.
-        }
-      }
+    if (!envelope || envelope.generation !== expectedEnvelope.generation ||
+        envelope.challengeId !== expectedEnvelope.challengeId || envelope.docNonce !== expectedEnvelope.docNonce) {
+      closePorts(incomingPorts)
 
       return
     }
 
     const acceptedEnvelope = expectedEnvelope
-    expectedEnvelope = null
-    uninstallWindowListener()
 
-    if (activePort) {
-      detachActivePort(undefined, false)
-    }
+    expectedEnvelope = null
+    setWindowListener(false)
+
+    if (activePort) { detachActivePort(undefined, false) }
 
     const port = incomingPorts[0]!
+
     activePort = port
     activeGeneration = acceptedEnvelope.generation
     portActivated = false
     outboundSequence = 0
     displayDecoder = createMatrixSnapshotDecoder()
 
+    const lost = () => { if (activePort === port) { detachActivePort(undefined, true); commitComposed() } }
+
     port.onmessage = handleSdkPortMessage
-    const lost = () => {
-      if (activePort !== port) { return }
-      detachActivePort(undefined, true)
-      commitComposed()
-    }
     port.onmessageerror = lost
     port.addEventListener('close', lost, { once: true })
     port.start()
 
-    void displayBridge
-      .acceptPort(acceptedEnvelope.generation, acceptedEnvelope.docNonce)
-      .then(accepted => {
+    void displayBridge.acceptPort(acceptedEnvelope.generation, acceptedEnvelope.docNonce).then(
+      accepted => {
         if (disposed || !accepted || activePort !== port || activeGeneration !== acceptedEnvelope.generation) {
-          if (activePort === port) {
-            detachActivePort(undefined, false)
-          }
+          if (activePort === port) { detachActivePort(undefined, false) }
 
           return
         }
 
         portActivated = true
         askDirectResync()
-      })
-      .catch(() => {
-        if (activePort === port) {
-          detachActivePort(undefined, false)
-        }
-      })
-  }
-
-  const installWindowListener = () => {
-    if (typeof window === 'undefined' || oneShotListenerInstalled) {
-      return
-    }
-
-    oneShotListenerInstalled = true
-    window.addEventListener('message', onWindowMessage)
-  }
-
-  const uninstallWindowListener = () => {
-    if (typeof window === 'undefined' || !oneShotListenerInstalled) {
-      return
-    }
-
-    oneShotListenerInstalled = false
-    window.removeEventListener('message', onWindowMessage)
+      },
+      () => { if (activePort === port) { detachActivePort(undefined, false) } }
+    )
   }
 
   const armForChallenge = (challenge: { challengeId: string; docNonce: string }) => {
-    if (disposed) {
-      return
-    }
-
-    installWindowListener()
+    if (disposed) { return }
+    setWindowListener(true)
     void displayBridge.signalReady(challenge.challengeId, challenge.docNonce).catch(() => {})
   }
 
   const paginator: DirectPersonalPaginator = {
     eligible: roomId =>
       Boolean(
-        !disposed &&
-          portActivated &&
-          activePort &&
-          activeGeneration &&
-          controlState &&
-          !controlState.clearChat &&
-          controlState.displayGeneration === activeGeneration &&
-          controlState.personalPaginateRoomId === roomId
+        !disposed && portActivated && activePort && activeGeneration && controlState &&
+        !controlState.clearChat && controlState.displayGeneration === activeGeneration &&
+        controlState.personalPaginateRoomId === roomId
       ),
     paginate: roomId => {
       if (!paginator.eligible(roomId) || !activeGeneration || !controlState) {
@@ -517,6 +362,7 @@ export function subscribeMatrixSnapshots(
       const requestId = `pg-${++requestCounter}-${Date.now().toString(36)}`
       const generation = activeGeneration
       const selectionRevision = controlState.selectionRevision
+
       telemetry.directPaginateCalls += 1
 
       return new Promise<MatrixTimelinePagePayload>((resolve, reject) => {
@@ -527,16 +373,7 @@ export function subscribeMatrixSnapshots(
 
         pendingPaginations.set(requestId, { resolve, reject, timer })
 
-        const sent = postToSdk({
-          kind: 'paginateTimeline',
-          generation,
-          requestId,
-          sequence: ++outboundSequence,
-          roomId,
-          selectionRevision
-        })
-
-        if (!sent) {
+        if (!postToSdk({ kind: 'paginateTimeline', generation, requestId, sequence: ++outboundSequence, roomId, selectionRevision })) {
           clearTimeout(timer)
           pendingPaginations.delete(requestId)
           reject(new Error('matrix_display_port_closed'))
@@ -547,56 +384,29 @@ export function subscribeMatrixSnapshots(
 
   activeDirectPaginator = paginator
 
-  const offChallenge = displayBridge.onChallenge(challenge => {
-    armForChallenge(challenge)
-  })
-
-  const offExpected = displayBridge.onPortExpected(envelope => {
-    if (disposed) {
-      return
-    }
-
-    expectedEnvelope = envelope
-    installWindowListener()
-  })
-
-  const offRevoke = displayBridge.onRevoke(revoke => {
-    telemetry.revokesHandled += 1
-    uninstallWindowListener()
-    const ended = /sign_out|account|device_replaced|revoked|session_ended|expired|quitting/.test(revoke.reason)
-    // Clear the listener's account stores before acknowledging the old binding.
-    controlState = null
-    listener({ state: ended ? 'signed_out' : 'connecting', identity: null, rooms: [], messages: [], roomId: null, error: null })
-    detachActivePort(revoke.generation, true)
-  })
-
   const applyControlState = (next: MatrixUiControlState) => {
-    if (disposed) {
-      return
-    }
+    if (disposed || (controlState && next.decisionRevision < controlState.decisionRevision)) { return }
 
-    if (controlState && next.decisionRevision < controlState.decisionRevision) { return }
     if (controlState && (controlState.selectionRevision !== next.selectionRevision ||
         controlState.personalPaginateRoomId !== next.personalPaginateRoomId)) {
       rejectAllPendingPaginations('matrix_display_port_stale')
     }
+
     telemetry.controlStatesReceived += 1
-    const prevIdentity = controlState?.host.identity
-    const nextIdentity = next.host.identity
+    const prevId = controlState?.host.identity
+    const nextId = next.host.identity
+
     const ownerChanged =
-      Boolean(prevIdentity && nextIdentity && (prevIdentity.userId !== nextIdentity.userId || prevIdentity.deviceId !== nextIdentity.deviceId)) ||
-      (Boolean(prevIdentity) && !nextIdentity)
+      Boolean(prevId && nextId && (prevId.userId !== nextId.userId || prevId.deviceId !== nextId.deviceId)) ||
+      (Boolean(prevId) && !nextId)
 
     controlState = next
 
     if (next.clearChat || ownerChanged) {
       clearChatBuffers(false)
       rejectAllPendingPaginations('matrix_display_port_stale')
-    } else if (
-      next.displayGeneration &&
-      activeGeneration === next.displayGeneration &&
-      (!displaySnapshot || displayScopeKey !== next.scopeKey)
-    ) {
+    } else if (next.displayGeneration && activeGeneration === next.displayGeneration &&
+        (!displaySnapshot || displayScopeKey !== next.scopeKey)) {
       clearResyncTimer()
       askDirectResync()
     }
@@ -604,55 +414,38 @@ export function subscribeMatrixSnapshots(
     commitComposed()
   }
 
+  const offChallenge = displayBridge.onChallenge(armForChallenge)
+
+  const offExpected = displayBridge.onPortExpected(envelope => {
+    if (!disposed) { expectedEnvelope = envelope; setWindowListener(true) }
+  })
+
+  const offRevoke = displayBridge.onRevoke(revoke => {
+    telemetry.revokesHandled += 1
+    setWindowListener(false)
+    const ended = /sign_out|account|device_replaced|revoked|session_ended|expired|quitting/.test(revoke.reason)
+
+    controlState = null
+    listener({ state: ended ? 'signed_out' : 'connecting', identity: null, rooms: [], messages: [], roomId: null, error: null })
+    detachActivePort(revoke.generation, true)
+  })
+
   const offControlState = displayBridge.onControlState(applyControlState)
 
-  const onPageHide = () => {
-    uninstallWindowListener()
-    detachActivePort(undefined, true)
-  }
+  const onPageHide = () => { setWindowListener(false); detachActivePort(undefined, true) }
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('pagehide', onPageHide)
-  }
-
-  // Pull initial sanitized host-domain state (so signed-out/connecting renders immediately without a port)
-  // AND request challenge replay (handles both UI-first and SDK-first startup orders).
-  void displayBridge
-    .readControlState()
-    .then(initial => {
-      if (!disposed && !controlState && initial) {
-        applyControlState(initial)
-      }
-    })
-    .catch(() => {})
-
-  installWindowListener()
-  void displayBridge
-    .requestChallenge()
-    .then(challenge => {
-      if (challenge) {
-        armForChallenge(challenge)
-      }
-    })
-    .catch(() => {})
+  if (typeof window !== 'undefined') { window.addEventListener('pagehide', onPageHide) }
+  void displayBridge.readControlState().then(initial => { if (!disposed && !controlState && initial) { applyControlState(initial) } }).catch(() => {})
+  setWindowListener(true)
+  void displayBridge.requestChallenge().then(challenge => { if (challenge) { armForChallenge(challenge) } }).catch(() => {})
 
   return () => {
     disposed = true
 
-    if (activeDirectPaginator === paginator) {
-      activeDirectPaginator = null
-    }
+    if (activeDirectPaginator === paginator) { activeDirectPaginator = null }
+    offChallenge(); offExpected(); offRevoke(); offControlState(); setWindowListener(false)
 
-    offChallenge()
-    offExpected()
-    offRevoke()
-    offControlState()
-    uninstallWindowListener()
-
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pagehide', onPageHide)
-    }
-
+    if (typeof window !== 'undefined') { window.removeEventListener('pagehide', onPageHide) }
     detachActivePort(undefined, true)
   }
 }

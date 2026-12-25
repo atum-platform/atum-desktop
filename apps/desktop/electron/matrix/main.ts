@@ -16409,100 +16409,51 @@ async function start() {
     }
   })
   ipcMain.on(channel.sdkSnapshotUpdate, (event, update: unknown) => {
-    // Non-human hosts (agent, app:*) continue using split snapshot updates.
-    // The human desktop host is cut over to `channel.sdkControlFacts` + direct MessagePort (§3.5.4).
-    let merged: { snapshot: MatrixSnapshot } | undefined
-
+    // Non-human hosts (agent, app:*) continue using split snapshot updates; human uses sdkControlFacts + direct port (§3.5.4).
+    let snapshot: MatrixSnapshot | null | undefined
     try {
       const [role, host] = requireHost(event)
-
-      if (role === 'human' || !matrixSnapshotUpdate(update)) {
-        return
-      }
-
-      const lanes = (host.lanes ??= createMatrixSnapshotDecoder())
-      const snapshot = lanes.apply(update)
-
-      if (snapshot === undefined) {
-        return
-      }
-
+      if (role === 'human' || !matrixSnapshotUpdate(update)) { return }
+      snapshot = (host.lanes ??= createMatrixSnapshotDecoder()).apply(update)
+      if (snapshot === undefined) { return }
       if (!snapshot) {
         if (!host.lanesResync) {
           host.lanesResync = true
-          void host.queue
-            .command({ kind: 'snapshotFull' }, 30_000)
-            .catch(() => {})
-            .finally(() => {
-              host.lanesResync = false
-            })
+          void host.queue.command({ kind: 'snapshotFull' }, 30_000).catch(() => {}).finally(() => { host.lanesResync = false })
         }
-
         return
       }
-
-      if (matrixEphemeralOnly(update)) {
-        return
-      }
-
-      merged = { snapshot }
-    } catch {
-      return
-    }
-
-    ipcMain.emit(channel.sdkSnapshot, event, merged.snapshot)
+      if (matrixEphemeralOnly(update)) { return }
+    } catch { return }
+    ipcMain.emit(channel.sdkSnapshot, event, snapshot)
   })
   ipcMain.on(channel.sdkSnapshot, (event, snapshot: MatrixSnapshot) => {
     try {
       const [role, host] = requireHost(event)
-
       // Human desktop display snapshots never cross main IPC (C4B-1 §3.5.4).
-      if (role === 'human') {
-        return
-      }
-
+      if (role === 'human') { return }
       const agentRuntime = agentOfRole(role)
-      const previousProfile = host.profile
       const nextProfile = snapshot.ownProfile?.userId === host.identity.userId ? snapshot.ownProfile : undefined
-      const profileChanged = !hostProfilesEqual(previousProfile, nextProfile)
+      const profileChanged = !hostProfilesEqual(host.profile, nextProfile)
       host.profile = nextProfile
-
       const liveness = matrixHostLiveness(snapshot)
       const degradedChanged = (host.degraded === true) !== (liveness === 'degraded')
       host.degraded = liveness === 'degraded'
-
-      if (agentRuntime && profileChanged) {
-        observeAssistantNames()
-      }
-
+      if (agentRuntime && profileChanged) { observeAssistantNames() }
       const endedTurns = matrixHostEndsTurns(liveness, false)
-
       if (endedTurns) {
-        for (const turn of matrixTurnsNeedingHost(role, allAgents())) {
-          turn.abort.abort()
-        }
+        for (const turn of matrixTurnsNeedingHost(role, allAgents())) { turn.abort.abort() }
       }
-
       const wasReady = Boolean(host.ready)
       host.ready = snapshot.state === 'ready'
       const readyChanged = wasReady !== host.ready
-
       if (agentRuntime && host.ready && !wasReady) {
-        void resumeAfterAgentTrust(
-          () => ensureAgentTrust(agentRuntime),
-          agentMainRoomPlain(agentRuntime),
-          () => undefined
-        )
+        void resumeAfterAgentTrust(() => ensureAgentTrust(agentRuntime), agentMainRoomPlain(agentRuntime), () => undefined)
       }
-
-      const errorState = Boolean(agentRuntime && snapshot.state === 'error')
-
-      if (shouldPublishNonHumanHostUpdate({ readyChanged, degradedChanged, profileChanged, endedTurns, errorState })) {
+      if (shouldPublishNonHumanHostUpdate({ readyChanged, degradedChanged, profileChanged, endedTurns, errorState: Boolean(agentRuntime && snapshot.state === 'error') })) {
         publish(state)
       }
-    } catch {
-      /* Reject foreign senders without logging their payload. */
-    }
+    } catch { /* Reject foreign senders without logging their payload. */ }
   })
   ipcMain.on(channel.sdkControlFacts, (event, facts: unknown) => {
     try {
@@ -17967,12 +17918,6 @@ async function start() {
         }
 
         return pets.write(request.target, request.revision, request.pet)
-      }
-
-      if (request?.kind === 'snapshotResync') {
-        emitUiControlStateAndDecision(companyProjection(state), isDisplayCleared(state))
-
-        return null
       }
 
       if (request?.kind === 'snapshot') {

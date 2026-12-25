@@ -885,9 +885,8 @@ export async function startMatrixSdk(
   })
 
   const isSchedulerTracked = (event: MatrixEvent): boolean => {
-    if (!client.scheduler) { return false }
     const localId = event.getId()
-    return Boolean(client.scheduler.getQueueForEvent(event)?.some(e => e === event || (localId !== undefined && e.getId() === localId)))
+    return Boolean(client.scheduler?.getQueueForEvent(event)?.some(e => e === event || (localId !== undefined && e.getId() === localId)))
   }
   const isActivePendingEvent = (event: MatrixEvent): boolean =>
     event.status === EventStatus.ENCRYPTING || isSchedulerTracked(event)
@@ -904,27 +903,23 @@ export async function startMatrixSdk(
 
   const reconcileDeliveredPendingEvent = (room: Room, event: MatrixEvent, deliveredId?: string): boolean => {
     if (!detachedPendingEvents || isActivePendingEvent(event)) { return false }
-    const isMatch = (candidate?: MatrixEvent): candidate is MatrixEvent =>
-      Boolean(
-        candidate && candidate !== event && candidate.getId()?.startsWith('$') &&
-        (candidate.status === null || candidate.status === EventStatus.SENT) &&
-        room.findEventById(candidate.getId()!) === candidate
-      )
     const ownUserId = client.getUserId()
     const txnId = event.getTxnId()
-    const deliveredEvent =
+    const delivered =
       (deliveredId?.startsWith('$') ? room.findEventById(deliveredId) : undefined) ??
       (event.getId()?.startsWith('$') ? room.findEventById(event.getId()!) : undefined) ??
       (txnId && ownUserId ? findDeliveredEventForTxn(room, txnId, ownUserId) : undefined)
-    if (!isMatch(deliveredEvent)) { return false }
+    if (!delivered || delivered === event || !delivered.getId()?.startsWith('$') ||
+        (delivered.status !== null && delivered.status !== EventStatus.SENT) ||
+        room.findEventById(delivered.getId()!) !== delivered) { return false }
     const pendingId = event.getId()
     let removed = false
     if (pendingId && room.getPendingEvent(pendingId)) {
       try { removed = room.removePendingEvent(pendingId) } catch { /* already reconciled */ }
     }
-    const resolvedId = deliveredEvent.getId()
-    if (txnId && deliveredEvent.getSender() === ownUserId && !deliveredEvent.getTxnId() && !deliveredEvent.getUnsigned()?.transaction_id) {
-      deliveredEvent.setTxnId(txnId)
+    const resolvedId = delivered.getId()
+    if (txnId && delivered.getSender() === ownUserId && !delivered.getTxnId() && !delivered.getUnsigned()?.transaction_id) {
+      delivered.setTxnId(txnId)
     }
     if (removed && resolvedId?.startsWith('$')) {
       if (pendingId?.startsWith('~')) { event.replaceLocalEventId(resolvedId) }
@@ -944,36 +939,38 @@ export async function startMatrixSdk(
   const pruneDeliveredPendingEvents = (room: Room) => {
     if (!detachedPendingEvents) { return }
     const ownUserId = client.getUserId()
-    for (const pendingEvent of [...(matrixPendingEvents(room) ?? [])]) {
-      if (isActivePendingEvent(pendingEvent)) { continue }
-      const localId = pendingEvent.getId()
-      const txnId = pendingEvent.getTxnId()
-      if (
-        (localId?.startsWith('$') && room.findEventById(localId)) ||
-        (localId?.startsWith('~') && txnId && ownUserId && findDeliveredEventForTxn(room, txnId, ownUserId))
-      ) {
-        reconcileDeliveredPendingEvent(room, pendingEvent)
-      } else if (pendingEvent.status === EventStatus.NOT_SENT && !isRetryablePendingBubbleEvent(pendingEvent, ownUserId)) {
-        try { client.cancelPendingEvent(pendingEvent) } catch { /* already reconciled */ }
+    for (const pending of [...(matrixPendingEvents(room) ?? [])]) {
+      if (isActivePendingEvent(pending)) { continue }
+      const id = pending.getId()
+      const txnId = pending.getTxnId()
+      if ((id?.startsWith('$') && room.findEventById(id)) ||
+          (id?.startsWith('~') && txnId && ownUserId && findDeliveredEventForTxn(room, txnId, ownUserId))) {
+        reconcileDeliveredPendingEvent(room, pending)
+      } else if (pending.status === EventStatus.NOT_SENT && !isRetryablePendingBubbleEvent(pending, ownUserId)) {
+        try { client.cancelPendingEvent(pending) } catch { /* already reconciled */ }
       }
     }
   }
 
-  const awaitInFlightPendingEvent = (
+  async function waitInFlightPendingEvent(
     room: Room,
     event: MatrixEvent,
-    transactionId: string
-  ): Promise<{ kind: 'delivered'; eventId: string } | { kind: 'not_sent' } | { kind: 'cancelled' } | { kind: 'timeout' }> =>
-    new Promise(resolve => {
+    transactionId: string,
+    operation: 'send' | 'resend',
+    startedAt: number
+  ): Promise<string> {
+    snapshot()
+    type WaitResult = { kind: 'delivered'; eventId: string } | { kind: 'not_sent' } | { kind: 'cancelled' } | { kind: 'timeout' }
+    const result = await new Promise<WaitResult>(resolve => {
       const ownUserId = client.getSafeUserId()
       let settled = false
-      const finish = (result: { kind: 'delivered'; eventId: string } | { kind: 'not_sent' } | { kind: 'cancelled' } | { kind: 'timeout' }) => {
+      const finish = (value: WaitResult) => {
         if (settled) { return }
         settled = true
         clearTimeout(timer)
         event.off(MatrixEventEvent.Status, check)
         room.off(RoomEvent.LocalEchoUpdated, check)
-        resolve(result)
+        resolve(value)
       }
       const check = () => {
         if (stopped) { return finish({ kind: 'cancelled' }) }
@@ -989,6 +986,31 @@ export async function startMatrixSdk(
       room.on(RoomEvent.LocalEchoUpdated, check)
       check()
     })
+
+    if (result.kind === 'delivered') {
+      reconcileDeliveredPendingEvent(room, event, result.eventId)
+      snapshot()
+      return result.eventId
+    }
+    const cause = result.kind === 'not_sent' ? event.error : undefined
+    if (result.kind === 'cancelled') {
+      emitSendDiagnostic({ roomId: room.roomId, operation, phase: 'scheduler', outcome: 'failed_terminal', ...(cause !== undefined ? { error: cause } : {}), event, code: 'matrix_unsent_message_changed', startedAt })
+      snapshot()
+      throw new Error('matrix_unsent_message_changed')
+    }
+    const code =
+      operation === 'resend' && cause instanceof ConnectionError
+        ? 'matrix_send_connection_failed'
+        : operation === 'resend' && cause instanceof MatrixError && cause.errcode === 'M_RESOURCE_LIMIT_EXCEEDED'
+          ? 'matrix_send_server_limit'
+          : 'matrix_send_failed_pending'
+    emitSendDiagnostic({
+      roomId: room.roomId, operation, phase: result.kind === 'not_sent' ? 'http' : 'scheduler',
+      outcome: 'failed_pending', ...(cause !== undefined ? { error: cause } : {}), event, code, startedAt
+    })
+    snapshot()
+    throw new MatrixSdkSendError(code, cause !== undefined ? { cause } : undefined)
+  }
 
   const listener = watchMatrixInvocations(client, offerInvocation)
   const agentTasks = watchAgentTasks(client, offerInvocation)
@@ -2197,33 +2219,38 @@ export async function startMatrixSdk(
     const targetRoomId = room?.roomId ?? redaction.getRoomId()
     const targetRoom = room ?? (targetRoomId ? client.getRoom(targetRoomId) : undefined)
     const saved = targetRoomId ? rememberedPreviews.get(targetRoomId) : undefined
-    const summary = saved?.summary
-    const evicted = Boolean(summary && (summary.rootId === redacted || summary.replacementId === redacted))
+    const isTransient = (senderId: string) =>
+      redaction.getSender() === senderId && redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
+    const matchesSummary = (s?: RoomPreviewRecord['summary']) =>
+      Boolean(s && (s.rootId === redacted || s.replacementId === redacted))
+    const evicted = matchesSummary(saved?.summary)
 
-    if (targetRoomId && saved && summary && evicted) {
-      const transient = redaction.getSender() === summary.senderId && redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
-      const becameEncrypted = !saved.encrypted && isRoomEncryptedNow(targetRoomId, targetRoom)
-      const nextRec: RoomPreviewRecord = {
-        ...saved,
-        encrypted: Boolean(saved.encrypted || becameEncrypted),
-        redactions: [...new Set([...saved.redactions, redacted])].slice(-32),
-        summary: invalidatedPreview(summary, redacted, transient)
+    if (targetRoomId && saved) {
+      const nextRedactions = [...new Set([...saved.redactions, redacted])].slice(-32)
+      if (saved.summary && evicted) {
+        const becameEncrypted = !saved.encrypted && isRoomEncryptedNow(targetRoomId, targetRoom)
+        const nextRec: RoomPreviewRecord = {
+          ...saved,
+          encrypted: Boolean(saved.encrypted || becameEncrypted),
+          redactions: nextRedactions,
+          summary: invalidatedPreview(saved.summary, redacted, isTransient(saved.summary.senderId))
+        }
+        rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRec) : nextRec, true, targetRoom, true)
+      } else if (nextRedactions.length !== saved.redactions.length) {
+        rememberedPreviews.set(targetRoomId, { ...saved, redactions: nextRedactions })
       }
-      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRec) : nextRec, true, targetRoom, true)
-    } else if (targetRoomId && saved && !saved.redactions.includes(redacted)) {
-      rememberedPreviews.set(targetRoomId, { ...saved, redactions: [...saved.redactions, redacted].slice(-32) })
     }
 
     const durable = targetRoomId ? durablePreviews.get(targetRoomId) : undefined
     if (targetRoomId && durable) {
-      const ds = durable.summary
       const nextRedactions = [...new Set([...durable.redactions, redacted])].slice(-32)
-      const durableMatches = Boolean(ds && (ds.rootId === redacted || ds.replacementId === redacted))
+      const durableMatches = matchesSummary(durable.summary)
       if (durableMatches || nextRedactions.length !== durable.redactions.length) {
         const enc = Boolean(durable.encrypted || isRoomEncryptedNow(targetRoomId, targetRoom))
         const plainOk = !enc && isRoomConfirmedPlain(targetRoomId, targetRoom)
+        const ds = durable.summary
         const nextSummary = durableMatches
-          ? (plainOk && ds ? invalidatedPreview(ds, redacted, redaction.getSender() === ds.senderId && redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON) : undefined)
+          ? (plainOk && ds ? invalidatedPreview(ds, redacted, isTransient(ds.senderId)) : undefined)
           : (enc || plainOk ? ds : undefined)
         writeDurablePreview(targetRoomId, { encrypted: enc, redactions: nextRedactions, summary: nextSummary })
       }
@@ -2671,14 +2698,19 @@ export async function startMatrixSdk(
     }
   }
 
-  // Standard m.direct + room tag/marker AppBot DM resolution (replaces bespoke multi-round-trip labyrinth).
+  // Native m.direct + getJoinedRooms() AppBot DM resolution & race-safe pointer management.
+  const directIdsFor = (botUserId: string): string[] => {
+    const raw = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>()?.[botUserId]
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string' && id.startsWith('!') && id.length <= 1024) : []
+  }
+
   async function selectAppBotDirectRoom(id: string, revision: number) {
     if (stopped || selectionRevision !== revision) { return }
     if (!client.getRoom(id)) {
       const wait = waitForRoom({
         has: v => Boolean(client.getRoom(v)),
-        watch: listener => {
-          const onRoom = (r: Room) => listener(r.roomId)
+        watch: fn => {
+          const onRoom = (r: Room) => fn(r.roomId)
           client.on(ClientEvent.Room, onRoom)
           return () => { client.off(ClientEvent.Room, onRoom) }
         }
@@ -2693,14 +2725,8 @@ export async function startMatrixSdk(
     snapshot()
   }
 
-  async function repairAppBotDirectPointer(pointerType: `io.atum.app_bot.dm.${string}`, botUserId: string, id: string): Promise<boolean> {
-    try {
-      await client.setAccountData(pointerType, { v: 1, room_id: id, bot_user_id: botUserId })
-      return true
-    } catch {
-      return false
-    }
-  }
+  const repairAppBotDirectPointer = (pointerType: `io.atum.app_bot.dm.${string}`, botUserId: string, id: string) =>
+    client.setAccountData(pointerType, { v: 1, room_id: id, bot_user_id: botUserId }).then(() => true, () => false)
 
   async function markAppBotRoomMoved(id: string, appId: string, botUserId: string, movedAt: number) {
     const content = { v: 1, app_id: appId, bot_user_id: botUserId, moved_at: movedAt }
@@ -2711,18 +2737,15 @@ export async function startMatrixSdk(
 
   async function plainAppBotDmCandidates(appId: string, botUserId: string, pointedId: string | undefined) {
     const ownerId = client.getSafeUserId()
-    const ids = new Set<string>()
-    for (const room of client.getRooms()) {
-      const marker = appBotDmMarker(room, ownerId)
-      if (marker?.appId === appId && marker.botUserId === botUserId) { ids.add(room.roomId) }
+    const ids = new Set<string>(directIdsFor(botUserId))
+    for (const r of client.getRooms()) {
+      const marker = appBotDmMarker(r, ownerId)
+      if (marker?.appId === appId && marker.botUserId === botUserId) { ids.add(r.roomId) }
     }
     if (pointedId) { ids.add(pointedId) }
-    const direct = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>()?.[botUserId]
-    for (const id of Array.isArray(direct) ? direct : []) {
-      if (typeof id === 'string' && id.startsWith('!') && id.length <= 1024) { ids.add(id) }
-    }
     const created = createdAppBotDms.get(appId)
-    const pending = created?.botUserId === botUserId && !restoredAppBotDms.has(appId) && !client.getRoom(created.roomId) ? created.roomId : undefined
+    const pending = created?.botUserId === botUserId && !restoredAppBotDms.has(appId) && !client.getRoom(created.roomId)
+      ? created.roomId : undefined
     if (pending) { ids.add(pending) }
 
     return Promise.all([...ids].map(async id => {
@@ -2730,30 +2753,21 @@ export async function startMatrixSdk(
         return { roomId: id, membership: 'join' as const, usable: true, invitedByBot: false, encrypted: false, lastMessageAt: 0, lastActiveAt: Date.now() }
       }
       const candidate = appBotDmCandidate(client, id, appId, botUserId)
-      const room = candidate.membership === 'join' && !candidate.encrypted ? client.getRoom(candidate.roomId) : null
-      return room && (await plainRoomAnswer(client, room)) === false ? { ...candidate, encrypted: true } : candidate
+      const r = candidate.membership === 'join' && !candidate.encrypted ? client.getRoom(candidate.roomId) : null
+      return r && (await plainRoomAnswer(client, r)) === false ? { ...candidate, encrypted: true } : candidate
     }))
   }
 
-  /** The bot's new plain one-to-one chat: `is_direct`, the bot invited, this account's marker in
-   * its initial state. Nothing is selected and no pointer is written. The room is the bot's in the
-   * roster from here on: sync can bring it before `createRoom` answers, and long before the pointer. */
   async function createAppBotRoom(appId: string, botUserId: string) {
     const marker = { appId, botUserId }
     const making = globalThis.crypto.randomUUID()
     makingAppBotRooms.set(making, marker)
-
     try {
       const room = await createConversation(client, {
-        name: '',
-        direct: true,
-        botDmCreateId: making,
-        invite: [botUserId],
+        name: '', direct: true, botDmCreateId: making, invite: [botUserId],
         initialState: [{ type: APP_BOT_DM_MARKER, state_key: '', content: { v: 1, app_id: appId, bot_user_id: botUserId } }]
       })
-
       madeAppBotRooms.set(room.room_id, marker)
-
       return room
     } finally {
       makingAppBotRooms.delete(making)
@@ -2761,295 +2775,136 @@ export async function startMatrixSdk(
     }
   }
 
-  /** The room the account's pointer names on the server right now, never this device's sync cache
-   * (which lags a write another device, or this one, made a moment ago). `undefined` when it names
-   * none; throws when the server cannot say. */
-  async function serverAppBotPointerRoom(
-    pointerType: `io.atum.app_bot.dm.${string}`,
-    botUserId: string
-  ): Promise<string | undefined> {
+  async function serverAppBotPointerRoom(pointerType: `io.atum.app_bot.dm.${string}`, botUserId: string): Promise<string | undefined> {
     try {
-      const pointer = await client.http.authedRequest<Record<string, unknown>>(
-        Method.Get,
-        `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${encodeURIComponent(pointerType)}`
+      const p = await client.http.authedRequest<Record<string, unknown>>(
+        Method.Get, `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${encodeURIComponent(pointerType)}`
       )
-
-      return pointer?.v === 1 &&
-        pointer.bot_user_id === botUserId &&
-        typeof pointer.room_id === 'string' &&
-        pointer.room_id.startsWith('!') &&
-        pointer.room_id.length <= 1024
-        ? pointer.room_id
-        : undefined
+      return p?.v === 1 && p.bot_user_id === botUserId && typeof p.room_id === 'string' && p.room_id.startsWith('!') && p.room_id.length <= 1024
+        ? p.room_id : undefined
     } catch (error) {
-      if ((error as { errcode?: unknown } | null)?.errcode === 'M_NOT_FOUND') {
-        return undefined
-      }
-
+      if ((error as { errcode?: unknown } | null)?.errcode === 'M_NOT_FOUND') { return undefined }
       throw error
     }
   }
 
-  /**
-   * The bot's chat as the server's pointer names it right now, when that room works as the bot's
-   * plain chat: one another of this person's Macs made while this one was choosing (each Mac
-   * writes the pointer right after making the room). Read from the server, never the sync cache
-   * (which lags another Mac's write); the room too when this device has not synced it yet. Any
-   * failure is "none", and the open goes on as chosen.
-   */
-  async function serverAppBotDm(
-    pointerType: `io.atum.app_bot.dm.${string}`,
-    appId: string,
-    botUserId: string
-  ): Promise<string | undefined> {
+  function inspectAppBotRoomState(roomState: Awaited<ReturnType<MatrixClient['roomState']>>, appId: string, botUserId: string) {
     const ownerId = client.getSafeUserId()
+    const encrypted = roomState.some(e => e.type === EventType.RoomEncryption)
+    const present = roomState.filter(e => e.type === EventType.RoomMember && ['join', 'invite'].includes(String(e.content?.membership ?? '')))
+    const ownerJoined = present.some(e => e.state_key === ownerId && e.content?.membership === 'join')
+    const validAudience = present.some(e => e.state_key === botUserId) && present.every(e => e.state_key === ownerId || e.state_key === botUserId)
+    const marker = roomState.find(e => e.type === APP_BOT_DM_MARKER && e.state_key === '')
+    const markerMatches =
+      marker?.sender === ownerId && marker.content?.v === 1 && marker.content.app_id === appId && marker.content.bot_user_id === botUserId
+    const markerConflict =
+      (marker?.content?.app_id !== undefined && marker.content.app_id !== appId) ||
+      (marker?.content?.bot_user_id !== undefined && marker.content.bot_user_id !== botUserId)
+    return { ownerId, encrypted, ownerJoined, validAudience, markerMatches, markerConflict }
+  }
 
+  async function serverAppBotRoomWorks(id: string, appId: string, botUserId: string): Promise<boolean> {
+    const info = inspectAppBotRoomState(await client.roomState(id), appId, botUserId)
+    return !info.encrypted && info.validAudience && info.markerMatches
+  }
+
+  async function serverAppBotDm(pointerType: `io.atum.app_bot.dm.${string}`, appId: string, botUserId: string): Promise<string | undefined> {
+    const ownerId = client.getSafeUserId()
     try {
       const id = await serverAppBotPointerRoom(pointerType, botUserId)
-
-      if (!id || stopped) {
-        return undefined
-      }
-
+      if (!id || stopped) { return undefined }
       const synced = client.getRoom(id)
-
-      // A room this device holds is plain only when the crypto store agrees (`confirmedPlainRoom`):
-      // an encrypted chat made before 0.20 whose encryption state has not synced is never reused.
       if (synced?.getMyMembership() === 'join') {
-        return appBotDmUsable(synced, ownerId, appId, botUserId) && (await confirmedPlainRoom(client, synced))
-          ? id
-          : undefined
+        return appBotDmUsable(synced, ownerId, appId, botUserId) && (await confirmedPlainRoom(client, synced)) ? id : undefined
       }
-
-      if (!(await client.getJoinedRooms()).joined_rooms.includes(id)) {
-        return undefined
-      }
-
-      return (await serverAppBotRoomWorks(id, appId, botUserId)) ? id : undefined
-    } catch {
-      return undefined
-    }
+      return (await client.getJoinedRooms()).joined_rooms.includes(id) && (await serverAppBotRoomWorks(id, appId, botUserId)) ? id : undefined
+    } catch { return undefined }
   }
 
-  /** Whether a room the account is in works as the bot's plain chat, from the room's own state on
-   * the server: this account's marker for this bot, no encryption, the bot in it and nobody else but
-   * the account. Throws when the server cannot say. */
-  async function serverAppBotRoomWorks(id: string, appId: string, botUserId: string): Promise<boolean> {
-    const ownerId = client.getSafeUserId()
-    const state = await client.roomState(id)
-    const marker = state.find(event => event.type === APP_BOT_DM_MARKER && event.state_key === '')
-
-    const present = state.filter(
-      event =>
-        event.type === EventType.RoomMember && ['join', 'invite'].includes(String(event.content?.membership ?? ''))
-    )
-
-    return (
-      marker?.sender === ownerId &&
-      marker.content?.v === 1 &&
-      marker.content.app_id === appId &&
-      marker.content.bot_user_id === botUserId &&
-      !state.some(event => event.type === EventType.RoomEncryption) &&
-      present.some(event => event.state_key === botUserId) &&
-      present.every(event => event.state_key === ownerId || event.state_key === botUserId)
-    )
-  }
-
-  /**
-   * The chat the account already has with the bot that this device's store does not hold yet: a room
-   * this device made before a restart and never saw arrive (the record), or any room the server shows the
-   * account is in that carries its marker for this bot. Asked before a second chat is made, because
-   * the store only knows what sync has brought: `createRoom` answers before sync does, and when the
-   * pointer write failed too, nothing else names the room after a restart. Read from the server's
-   * list of rooms the account is in (never the sync cache), only the rooms the store lacks, a bounded
-   * few (`APP_BOT_UNSYNCED_PROBES`), the record's room and the `m.direct` ones first.
-   *
-   * Throws `matrix_app_bot_syncing` when the server cannot say: a chat made on a guess cannot be taken
-   * back, and the retry asks again. A room the server refuses to show is not the bot's chat.
-   */
   async function unsyncedAppBotDm(appId: string, botUserId: string): Promise<string | undefined> {
-    let joined: string[]
-
-    try {
-      joined = (await client.getJoinedRooms()).joined_rooms
-    } catch {
-      throw new Error('matrix_app_bot_syncing')
-    }
-
-    if (stopped) {
-      throw new Error('matrix_sdk_stopped')
-    }
-
+    const joined = await client.getJoinedRooms().then(r => r.joined_rooms, () => { throw new Error('matrix_app_bot_syncing') })
+    if (stopped) { throw new Error('matrix_sdk_stopped') }
     const kept = createdAppBotDms.get(appId)
     const restored = kept?.botUserId === botUserId && restoredAppBotDms.has(appId) ? kept.roomId : undefined
-    const direct = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>()?.[botUserId]
-    const likely = new Set<unknown>([restored, ...(Array.isArray(direct) ? direct : [])])
+    const likely = new Set<unknown>([restored, ...directIdsFor(botUserId)])
     const unsynced = joined.filter(id => !client.getRoom(id))
-
-    const order = [...unsynced.filter(id => likely.has(id)), ...unsynced.filter(id => !likely.has(id))].slice(
-      0,
-      APP_BOT_UNSYNCED_PROBES
-    )
+    const order = [...unsynced.filter(id => likely.has(id)), ...unsynced.filter(id => !likely.has(id))].slice(0, APP_BOT_UNSYNCED_PROBES)
 
     for (const id of order) {
       let works: boolean
-
-      try {
-        works = await serverAppBotRoomWorks(id, appId, botUserId)
-      } catch (error) {
-        const errcode = (error as { errcode?: unknown } | null)?.errcode
-
-        if (errcode === 'M_FORBIDDEN' || errcode === 'M_NOT_FOUND') {
-          continue
-        }
-
+      try { works = await serverAppBotRoomWorks(id, appId, botUserId) }
+      catch (error) {
+        const code = (error as { errcode?: unknown } | null)?.errcode
+        if (code === 'M_FORBIDDEN' || code === 'M_NOT_FOUND') { continue }
         throw new Error('matrix_app_bot_syncing')
       }
-
-      if (stopped) {
-        throw new Error('matrix_sdk_stopped')
-      }
-
+      if (stopped) { throw new Error('matrix_sdk_stopped') }
       if (works) {
-        // Confirmed by the server: from here it is this run's own pending room.
-        if (id === restored) {
-          restoredAppBotDms.delete(appId)
-        }
-
+        if (id === restored) { restoredAppBotDms.delete(appId) }
         return id
       }
     }
-
-    // What a previous run made is not among the rooms the account is in (or no longer works as the
-    // bot's chat): nothing is waiting for it any more, unless a newer chat has replaced it meanwhile.
-    if (restored && createdAppBotDms.get(appId)?.roomId === restored) {
-      forgetCreatedAppBotDm(appId)
-    }
-
+    if (restored && createdAppBotDms.get(appId)?.roomId === restored) { forgetCreatedAppBotDm(appId) }
     return undefined
   }
 
-  /** Open the bot's one chat (app-bot-dm.ts `chooseAppBotDm`): reuse, recover or rejoin a room
-   * the person has with it, and make a new one only when none can be used.
-   *
-   * Two Macs opening the bot at once must not leave two chats: before making a room, just before
-   * writing the pointer to one it made, and again right after that write, the server's pointer is
-   * read (`serverAppBotDm`). A working room another Mac made meanwhile is opened instead, and the
-   * room this Mac made in the same moment is left while it is still empty
-   * (`leaveEmptyCreatedRoom`), so both end in the same chat. A room with messages is never left. */
   async function performOpenAppBotDm(appId: string, botUserId: string): Promise<AppBotDmOpened> {
     const pointerType: `io.atum.app_bot.dm.${string}` = `io.atum.app_bot.dm.${appId}`
     const revision = selectionRevision
     const pointedId = appBotDmPointer(client, appId, botUserId)
-
     const candidates = await plainAppBotDmCandidates(appId, botUserId, pointedId)
     let choice = chooseAppBotDm(pointedId, candidates)
-    // The server's pointer already names the room opened: nothing to write.
     let serverPointed = false
-    // This Mac made the room opened, and points the account at it.
     let made = false
-    // The server shows a chat this device's store lacks (`unsyncedAppBotDm`): opened, its pointer written.
     let unsynced = false
     let id: string
 
     if (choice.action === 'create') {
-      const made = await serverAppBotDm(pointerType, appId, botUserId)
-
-      if (made) {
-        choice = { action: 'open', roomId: made, outcome: 'recovered', reason: 'pointer' }
-        serverPointed = true
-      }
+      const existing = await serverAppBotDm(pointerType, appId, botUserId)
+      if (existing) { choice = { action: 'open', roomId: existing, outcome: 'recovered', reason: 'pointer' }; serverPointed = true }
     }
-
     if (choice.action === 'create') {
-      // Before a second chat: one the store does not hold yet (made here before a restart, or by a
-      // client whose room has not synced) is the person's chat, and opens when sync brings it.
       const found = await unsyncedAppBotDm(appId, botUserId)
-
-      if (found) {
-        choice = { action: 'open', roomId: found, outcome: 'recovered', reason: 'pointer_missing' }
-        unsynced = true
-      }
+      if (found) { choice = { action: 'open', roomId: found, outcome: 'recovered', reason: 'pointer_missing' }; unsynced = true }
     }
-
     if (choice.action === 'create') {
-      if (choice.retire) {
-        // Moving out of an encrypted chat (before 0.20): mark it moved first, while the
-        // pointer may still name it. The note is display only, so a failed write does not stop
-        // the move; the next open finds the plain room and reuses it.
-        await markAppBotRoomMoved(choice.retire, appId, botUserId, Date.now()).catch(() => {})
-      }
-
+      if (choice.retire) { await markAppBotRoomMoved(choice.retire, appId, botUserId, Date.now()).catch(() => {}) }
       const room = await createAppBotRoom(appId, botUserId)
       const raced = await serverAppBotDm(pointerType, appId, botUserId)
-
       if (raced && raced !== room.room_id) {
-        // Another Mac made the bot's chat in the same moment and its pointer landed first: use
-        // that one, and leave the room made here while it is empty so only one chat remains.
         await leaveEmptyCreatedRoom(room.room_id)
         id = raced
         serverPointed = true
       } else {
-        // Remember the committed room before either optional m.direct metadata or the canonical
-        // pointer can fail. A retry in this SDK session opens this exact room.
         rememberCreatedAppBotDm(appId, { botUserId, roomId: room.room_id })
         id = room.room_id
         made = true
       }
     } else {
-      if (choice.action === 'join') {
-        await client.joinRoom(choice.roomId)
-      }
-
+      if (choice.action === 'join') { await client.joinRoom(choice.roomId) }
       id = choice.roomId
     }
 
     let pointer: AppBotDmPointer = 'kept'
-
     if (pointedId !== id) {
-      if (!serverPointed) {
-        pointer = (await repairAppBotDirectPointer(pointerType, botUserId, id)) ? 'written' : 'write_failed'
-      }
-
-      // Read back: another Mac that made its room in the same moment may have written its pointer
-      // just after this one. The last write names the chat both open; the room made here is left
-      // while it is empty, and kept (never left) once anyone has written in it.
+      if (!serverPointed) { pointer = (await repairAppBotDirectPointer(pointerType, botUserId, id)) ? 'written' : 'write_failed' }
       const winner = made ? await serverAppBotDm(pointerType, appId, botUserId) : undefined
-
       if (winner && winner !== id) {
         await leaveEmptyCreatedRoom(id)
-
-        if (createdAppBotDms.get(appId)?.roomId === id) {
-          forgetCreatedAppBotDm(appId)
-        }
-
+        if (createdAppBotDms.get(appId)?.roomId === id) { forgetCreatedAppBotDm(appId) }
         id = winner
         pointer = 'kept'
       }
-
       rememberDirect(botUserId, id)
     }
 
-    // Delete chat kept this room out of sight; opening the bot shows the same room again. A
-    // failed write leaves it flagged (main logs `shown=failed`), and the room still opens.
-    const shown: AppBotDmShown = await showAppBotDm(client, id).then(
-      showed => (showed ? 'shown' : 'none'),
-      () => 'failed'
-    )
-
+    const shown: AppBotDmShown = await showAppBotDm(client, id).then(s => (s ? 'shown' : 'none'), () => 'failed')
     await selectAppBotDirectRoom(id, revision)
-
     return {
-      roomId: id,
-      outcome: choice.outcome,
-      reason: choice.reason,
-      // Plain chats only: an encrypted one made before 0.20 is no longer opened as the bot's chat.
-      joined:
-        candidates.filter(candidate => candidate.usable && !candidate.encrypted).length +
-        (choice.action === 'open' && !serverPointed && !unsynced ? 0 : 1),
-      left: candidates.filter(candidate => candidate.membership === 'gone').length,
-      pointer,
-      shown
+      roomId: id, outcome: choice.outcome, reason: choice.reason,
+      joined: candidates.filter(c => c.usable && !c.encrypted).length + (choice.action === 'open' && !serverPointed && !unsynced ? 0 : 1),
+      left: candidates.filter(c => c.membership === 'gone').length,
+      pointer, shown
     }
   }
 
@@ -3058,27 +2913,18 @@ export async function startMatrixSdk(
     const pending = openingAppBotDms.get(key)
     if (pending) { return pending }
     const opening = performOpenAppBotDm(appId, botUserId)
-    openingAppBotDms.set(key, opening)
     const clear = () => { if (openingAppBotDms.get(key) === opening) { openingAppBotDms.delete(key) } }
+    openingAppBotDms.set(key, opening)
     void opening.then(clear, clear)
     return opening
   }
 
   async function findAppBotDm(appId: string, botUserId: string): Promise<AppBotDmFound> {
-    const selection = selectionRevision
+    const sel = selectionRevision
     const pointedId = appBotDmPointer(client, appId, botUserId)
     const choice = chooseAppBotDm(pointedId, await plainAppBotDmCandidates(appId, botUserId, pointedId))
-
-    // Where this device's store has none: a chat it lacks (made here before a restart) is the one to
-    // offer, not nothing. An invitation back is not offered.
-    const roomId =
-      choice.action === 'open'
-        ? choice.roomId
-        : choice.action === 'create'
-          ? await unsyncedAppBotDm(appId, botUserId)
-          : undefined
-
-    return { roomId: roomId && isCanonicalMatrixRoomId(roomId) ? roomId : null, selection }
+    const found = choice.action === 'open' ? choice.roomId : choice.action === 'create' ? await unsyncedAppBotDm(appId, botUserId) : undefined
+    return { roomId: found && isCanonicalMatrixRoomId(found) ? found : null, selection: sel }
   }
 
   async function makeAppBotDm(appId: string, botUserId: string): Promise<AppBotDmMade> {
@@ -3097,27 +2943,17 @@ export async function startMatrixSdk(
 
   async function openAppBotRoom(appId: string, botUserId: string, id: string, sel: number | undefined): Promise<AppBotDmOpened> {
     const revision = sel ?? selectionRevision
-    const ownerId = client.getSafeUserId()
     const pointerType: `io.atum.app_bot.dm.${string}` = `io.atum.app_bot.dm.${appId}`
     const pointedId = appBotDmPointer(client, appId, botUserId)
     const roomState = await client.roomState(id).catch((err: unknown) => { throw appBotRoomRefusal(err) })
     if (stopped) { throw new Error('matrix_sdk_stopped') }
-    if (roomState.some(e => e.type === EventType.RoomEncryption)) { throw new Error('matrix_app_bot_dm_encrypted') }
-    const present = roomState.filter(e => e.type === EventType.RoomMember && ['join', 'invite'].includes(String(e.content?.membership ?? '')))
-    if (!present.some(e => e.state_key === ownerId && e.content?.membership === 'join') ||
-        !present.some(e => e.state_key === botUserId) ||
-        !present.every(e => e.state_key === ownerId || e.state_key === botUserId)) {
-      throw new Error('matrix_app_bot_dm_invalid')
-    }
-    const marker = roomState.find(e => e.type === APP_BOT_DM_MARKER && e.state_key === '')
-    if ((marker?.content?.app_id !== undefined && marker.content.app_id !== appId) ||
-        (marker?.content?.bot_user_id !== undefined && marker.content.bot_user_id !== botUserId)) {
-      throw new Error('matrix_app_bot_dm_invalid')
-    }
-    if (!(marker?.sender === ownerId && marker.content?.v === 1 && marker.content.app_id === appId && marker.content.bot_user_id === botUserId)) {
+    const info = inspectAppBotRoomState(roomState, appId, botUserId)
+    if (info.encrypted) { throw new Error('matrix_app_bot_dm_encrypted') }
+    if (!info.ownerJoined || !info.validAudience || info.markerConflict) { throw new Error('matrix_app_bot_dm_invalid') }
+    if (!info.markerMatches) {
       const content = { v: 1, app_id: appId, bot_user_id: botUserId }
       await client.sendStateEvent(id, APP_BOT_DM_MARKER as never, content as never, '').catch((err: unknown) => { throw appBotRoomRefusal(err) })
-      client.getRoom(id)?.currentState.setStateEvents([new MatrixEvent({ type: APP_BOT_DM_MARKER, state_key: '', room_id: id, sender: ownerId, content })])
+      client.getRoom(id)?.currentState.setStateEvents([new MatrixEvent({ type: APP_BOT_DM_MARKER, state_key: '', room_id: id, sender: info.ownerId, content })])
     }
     let pointer: AppBotDmPointer = 'kept'
     if (pointedId !== id) {
@@ -3133,20 +2969,14 @@ export async function startMatrixSdk(
       reason: 'canonical',
       joined: candidates.filter(c => c.usable && !c.encrypted).length + (candidates.some(c => c.roomId === id && c.usable && !c.encrypted) ? 0 : 1),
       left: candidates.filter(c => c.membership === 'gone').length,
-      pointer,
-      shown
+      pointer, shown
     }
   }
 
   async function leaveAppBotDm(appId: string, botUserId: string, id: string): Promise<AppBotDmLeft> {
-    const pointerType: `io.atum.app_bot.dm.${string}` = `io.atum.app_bot.dm.${appId}`
-    const pointed = await serverAppBotPointerRoom(pointerType, botUserId).then(room => room === id, () => true)
+    const pointed = await serverAppBotPointerRoom(`io.atum.app_bot.dm.${appId}`, botUserId).then(room => room === id, () => true)
     const left = pointed ? false : await leaveEmptyCreatedRoom(id)
-
-    if (createdAppBotDms.get(appId)?.roomId === id) {
-      forgetCreatedAppBotDm(appId)
-    }
-
+    if (createdAppBotDms.get(appId)?.roomId === id) { forgetCreatedAppBotDm(appId) }
     return { left }
   }
 
@@ -3156,8 +2986,7 @@ export async function startMatrixSdk(
     const botUserId = typeof pointer?.bot_user_id === 'string' ? pointer.bot_user_id : undefined
     const room = client.getRoom(candidateId)
     return botUserId && appBotDmPointer(client, appId, botUserId) === candidateId && room && appBotDmUsable(room, userId, appId, botUserId)
-      ? botUserId
-      : null
+      ? botUserId : null
   }
 
   const preSendGuard = async (targetRoomId: string) => {
@@ -3287,8 +3116,6 @@ export async function startMatrixSdk(
       case 'awarenessControl': return (await import('./awareness-controls')).sendAwarenessControl(client, cmd.control, isReady)
       case 'awarenessRooms': return (await import('./awareness-controls')).readAwarenessRooms(client, isReady)
       case 'awarenessRoomChange': return (await import('./awareness-controls')).changeAwarenessRoom(client, cmd.roomId, cmd.action, isReady)
-      case 'deviceIsolation':
-      case 'peerIdentity': throw new Error('matrix_command_invalid')
       case 'agentVerificationStart':
       case 'peerIdentityRead':
       case 'peerIdentityStart':
@@ -3806,25 +3633,7 @@ export async function startMatrixSdk(
           room.updatePendingEvent(event, EventStatus.NOT_SENT)
         }
         if (event.status === EventStatus.SENDING || event.status === EventStatus.ENCRYPTING || event.status === EventStatus.QUEUED) {
-          snapshot()
-          const inFlight = await awaitInFlightPendingEvent(room, event, transactionId)
-          if (inFlight.kind === 'delivered') {
-            reconcileDeliveredPendingEvent(room, event, inFlight.eventId)
-            snapshot()
-            return inFlight.eventId
-          }
-          const cause = inFlight.kind === 'not_sent' ? event.error : undefined
-          if (inFlight.kind === 'cancelled') {
-            emitSendDiagnostic({ roomId: cmd.roomId, operation: 'resend', phase: 'scheduler', outcome: 'failed_terminal', error: cause, event, code: 'matrix_unsent_message_changed', startedAt })
-            snapshot()
-            throw new Error('matrix_unsent_message_changed')
-          }
-          const code = cause instanceof ConnectionError ? 'matrix_send_connection_failed'
-            : cause instanceof MatrixError && cause.errcode === 'M_RESOURCE_LIMIT_EXCEEDED' ? 'matrix_send_server_limit'
-            : 'matrix_send_failed_pending'
-          emitSendDiagnostic({ roomId: cmd.roomId, operation: 'resend', phase: inFlight.kind === 'not_sent' ? 'http' : 'scheduler', outcome: 'failed_pending', error: cause, event, code, startedAt })
-          snapshot()
-          throw new MatrixSdkSendError(code, cause !== undefined ? { cause } : undefined)
+          return await waitInFlightPendingEvent(room, event, transactionId, 'resend', startedAt)
         }
         if (event.status !== EventStatus.NOT_SENT) {
           emitSendDiagnostic({ roomId: cmd.roomId, operation: 'resend', phase: 'precheck', outcome: 'failed_terminal', event, code: 'matrix_unsent_message_changed', attempts: 0, startedAt })
@@ -4454,24 +4263,7 @@ export async function startMatrixSdk(
               room.updatePendingEvent(existingPending, EventStatus.NOT_SENT)
             }
             if ([EventStatus.SENDING, EventStatus.ENCRYPTING, EventStatus.QUEUED].includes(existingPending.status!)) {
-              snapshot()
-              const inFlight = await awaitInFlightPendingEvent(room, existingPending, cmd.transactionId)
-              if (inFlight.kind === 'delivered') {
-                reconcileDeliveredPendingEvent(room, existingPending, inFlight.eventId)
-                snapshot()
-                return inFlight.eventId
-              }
-              const isPendingFail = inFlight.kind === 'not_sent' || inFlight.kind === 'timeout'
-              const cause = inFlight.kind === 'not_sent' ? existingPending.error : undefined
-              emitSendDiagnostic({
-                roomId: cmd.roomId, operation: 'send', phase: inFlight.kind === 'not_sent' ? 'http' : 'scheduler',
-                outcome: isPendingFail ? 'failed_pending' : 'failed_terminal', ...(cause !== undefined ? { error: cause } : {}),
-                event: existingPending, code: isPendingFail ? 'matrix_send_failed_pending' : 'matrix_unsent_message_changed', startedAt
-              })
-              snapshot()
-              throw isPendingFail
-                ? new MatrixSdkSendError('matrix_send_failed_pending', cause !== undefined ? { cause } : undefined)
-                : new Error('matrix_unsent_message_changed')
+              return await waitInFlightPendingEvent(room, existingPending, cmd.transactionId, 'send', startedAt)
             }
             const existingId = existingPending.getId() ?? ''
             if (existingPending.status === EventStatus.NOT_SENT && (room.getPendingEvent(existingId) || room.findEventById(existingId) === existingPending)) {
