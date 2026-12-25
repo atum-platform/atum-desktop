@@ -189,6 +189,16 @@ def build_models_payload(
 
     drop_unofferable_model_ids(rows)
 
+    from hermes_cli.model_switch import model_display_names_for_provider
+
+    for row in rows:
+        if not row.get("is_user_defined"):
+            names = model_display_names_for_provider(
+                row.get("slug"), [ctx.current_model, *(row.get("models") or [])]
+            )
+            if names is not None:
+                row["model_display_names"] = names
+
     return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
 
 

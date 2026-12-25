@@ -39,11 +39,14 @@ from urllib.parse import urlsplit
 from agent import retry_utils
 from agent.error_classifier import FailoverReason, TRANSIENT_REASONS
 from agent.turn_interrupt_exit import is_interrupt_requested
+from gateway.warning_notifications import ProviderRecoveryText
 
 logger = logging.getLogger("agent.conversation_loop")
 
 # Transient upstream verdicts. Account/plan rate limits can outlast the entire ladder.
 _LADDER_REASONS = TRANSIENT_REASONS | frozenset({FailoverReason.upstream_rate_limit})
+PROVIDER_RECOVERY_INTERRUPTED = "provider_recovery_interrupted"
+_LADDER_REASON_VALUES = frozenset(reason.value for reason in _LADDER_REASONS)
 
 _LADDER_BASE_DELAY_S = 15.0
 _LADDER_CAP_S = 60.0
@@ -59,6 +62,27 @@ _STOP_HINTS = {
     "cron": "",
 }
 _DEFAULT_STOP_HINT = "send /stop to cancel"
+
+
+def is_provider_outage(reason: FailoverReason | str | None) -> bool:
+    return getattr(reason, "value", reason) in _LADDER_REASON_VALUES
+
+
+def is_provider_recovery(reason: FailoverReason | str | None) -> bool:
+    return is_provider_outage(reason) or getattr(reason, "value", reason) == FailoverReason.rate_limit.value
+
+
+def messaging_recovery(agent: Any) -> bool:
+    from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
+
+    platform = getattr(agent, "platform", "")
+    return str(getattr(platform, "value", platform) or "").strip().lower() not in (
+        NON_MESSAGING_SESSION_SURFACES | {"cron", "acp"}
+    )
+
+
+def recovery_diagnostic(text: str, reason: FailoverReason | None) -> str:
+    return ProviderRecoveryText(text) if is_provider_recovery(reason) else text
 
 
 def auto_recovery_cycles(agent: Any) -> int:
@@ -90,7 +114,7 @@ def ladder_eligible(agent: Any, classified: Any) -> bool:
     """True when the ladder may engage: cycles configured, a transient transport verdict (auth, format,
     policy, billing, overflow ... are deterministic for this request), and no answer text streamed to
     the user yet (delivered text is never replayed by this path)."""
-    if auto_recovery_cycles(agent) <= 0 or classified.reason not in _LADDER_REASONS:
+    if auto_recovery_cycles(agent) <= 0 or not is_provider_outage(classified.reason):
         return False
     return not _answer_streamed(agent)
 
@@ -351,17 +375,18 @@ def auto_recover_after_exhaustion(
     # The per-call counter caps this call's cycles in every mode, checked before a durable charge so a
     # spent call spends none of the chat's budget. It still gives up an open durable budget with no
     # attempts left or past its deadline, so a later Stop cannot refill it and its refusal hour runs from now.
-    if _retry.auto_recovery_cycles_used >= total:
+    used = int(getattr(_retry, "auto_recovery_cycles_used", 0) or 0)
+    if used >= total:
         spent = budget.close_spent_for_agent(agent)
-        agent._emit_diagnostic_status(spent.refusal_notice() if spent is not None else (
+        agent._emit_diagnostic_status(ProviderRecoveryText(spent.refusal_notice() if spent is not None else (
             f"⏳ Automatic recovery gave up after {total} cycles — the provider is still unavailable."
-        ))
+        )))
         return None
     charged = None if connection else budget.charge_for_agent(agent, total)
     if charged is not None and not charged.allowed:
-        agent._emit_diagnostic_status(charged.refusal_notice())
+        agent._emit_diagnostic_status(ProviderRecoveryText(charged.refusal_notice()))
         return None
-    _retry.auto_recovery_cycles_used += 1
+    _retry.auto_recovery_cycles_used = used + 1
     if charged is not None:
         cycle, total = charged.record.attempt, charged.record.total_attempts
         wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error))
@@ -369,9 +394,8 @@ def auto_recover_after_exhaustion(
         cycle = _retry.auto_recovery_cycles_used
         wait_s = ladder_wait_seconds(cycle, api_error)
     notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
-    # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
-    # plus the live wait line (spinner / thinking.delta / activity heartbeat).
-    agent._emit_diagnostic_status(notice)
+    # Local renderers get a durable line. Messaging gets live activity and the terminal outcome.
+    agent._emit_diagnostic_status(ProviderRecoveryText(notice))
     agent._emit_diagnostic_wait(notice)
     logger.warning(
         "%sProvider unavailable (%s) — auto-recovery cycle %d/%d, retrying in %.0fs %s",
@@ -383,8 +407,11 @@ def auto_recover_after_exhaustion(
         abort_message="Interrupt detected during automatic recovery wait, aborting.",
         interrupt_text=f"Operation interrupted: waiting for the provider to recover (cycle {cycle}/{total}).",
         activity_label=f"auto-recovery wait ({cycle}/{total})",
+        show_interrupt_in_transcript=not messaging_recovery(agent),
     )
     if interrupted is not None:
+        interrupted["failure_reason"] = PROVIDER_RECOVERY_INTERRUPTED
+        interrupted["provider_recovery_status"] = "stopped"
         return {"action": "return", "result": interrupted}
     if _retry.restart_with_redirected_messages:
         return {"action": "break"}

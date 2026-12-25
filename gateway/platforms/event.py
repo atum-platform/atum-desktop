@@ -71,6 +71,9 @@ class ProcessingOutcome(Enum):
     SUCCESS = "success"
     FAILURE = "failure"
     CANCELLED = "cancelled"
+    # Clear the processing indicator without a terminal receipt (nothing was
+    # delivered for this event, or its delivery is owned and reported elsewhere).
+    NO_RESPONSE = "no_response"
 
 
 @dataclass
@@ -150,6 +153,10 @@ class MessageEvent:
     # unknown). For adapters whose ``media_urls`` are random cache names (relay); the name is
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
+    # An explicitly approved STT provider per attachment. Empty means legacy routing.
+    media_stt_providers: list[Optional[str]] = field(default_factory=list)
+    # Per-attachment source message/event ID preserved across pending-event merges.
+    media_event_ids: list[Optional[str]] = field(default_factory=list)
     # Realtime-voice supervisor consult flags (stamped by gateway/run_voice.py and
     # gateway/run_turn_persistence.py, read by the adapter delivery path). Real fields, not ad-hoc
     # attributes: a plugin ``pre_gateway_dispatch`` rewrite goes through ``dataclasses.replace``
@@ -175,6 +182,9 @@ class MessageEvent:
     _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
+    # Count of later owner events merged into this pending event, and fail-closed binding flag.
+    _merged_owner_event_count: int = field(default=0, init=False, repr=False, compare=False)
+    _owner_event_binding_lost: bool = field(default=False, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
     # producer (``set_turn_origin``) and carried by its committed admission; never ingress metadata.
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)

@@ -146,6 +146,21 @@ def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: boo
     return {}
 
 
+_MANAGED_CONFIG_STAGERS: list = []
+
+
+def register_managed_config_stager(stager) -> None:
+    """Register a callable ``(config: dict) -> None`` invoked after loading non-strict managed config."""
+    if callable(stager) and stager not in _MANAGED_CONFIG_STAGERS:
+        _MANAGED_CONFIG_STAGERS.append(stager)
+
+
+def unregister_managed_config_stager(stager) -> None:
+    """Remove a previously registered managed config stager."""
+    if stager in _MANAGED_CONFIG_STAGERS:
+        _MANAGED_CONFIG_STAGERS.remove(stager)
+
+
 def load_managed_config(*, strict: bool = False) -> dict:
     """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
     backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
@@ -154,7 +169,11 @@ def load_managed_config(*, strict: bool = False) -> dict:
 
     if not get_config_backend().honors_managed_config():
         return {}
-    return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
+    config = _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
+    if not strict:
+        for stager in tuple(_MANAGED_CONFIG_STAGERS):
+            stager(config)
+    return config
 
 
 def _parse_managed_config(path: Path):

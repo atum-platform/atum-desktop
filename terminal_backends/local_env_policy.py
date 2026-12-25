@@ -94,6 +94,49 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "HINDSIGHT_LLM_API_KEY",
 })
 
+_EXTRA_SECRET_ENV_NAMES: set[str] = set()
+_EXTRA_ALWAYS_STRIP_ENV_NAMES: set[str] = set()
+_EXTRA_SECRET_ENV_PREFIXES: set[str] = set()
+
+
+def register_secret_env_names(*names: str, always_strip: bool = False) -> None:
+    """Register additional secret env var names to scrub from spawned child processes."""
+    for name in names:
+        cleaned = str(name or "").strip().upper()
+        if cleaned:
+            _EXTRA_SECRET_ENV_NAMES.add(cleaned)
+            if always_strip:
+                _EXTRA_ALWAYS_STRIP_ENV_NAMES.add(cleaned)
+
+
+def unregister_secret_env_names(*names: str) -> None:
+    """Remove previously registered extra secret env var names."""
+    for name in names:
+        cleaned = str(name or "").strip().upper()
+        _EXTRA_SECRET_ENV_NAMES.discard(cleaned)
+        _EXTRA_ALWAYS_STRIP_ENV_NAMES.discard(cleaned)
+
+
+def register_secret_env_prefixes(*prefixes: str) -> None:
+    """Register additional uppercase env var prefixes treated as internal secrets."""
+    for prefix in prefixes:
+        cleaned = str(prefix or "").strip().upper()
+        if cleaned:
+            _EXTRA_SECRET_ENV_PREFIXES.add(cleaned)
+
+
+def unregister_secret_env_prefixes(*prefixes: str) -> None:
+    """Remove previously registered extra secret env var prefixes."""
+    for prefix in prefixes:
+        _EXTRA_SECRET_ENV_PREFIXES.discard(str(prefix or "").strip().upper())
+
+
+def extra_secret_env_prefixes() -> tuple[str, ...]:
+    """Configured extra secret env prefixes (registered hooks + ``HERMES_EXTRA_SECRET_ENV_PREFIXES``)."""
+    raw = os.environ.get("HERMES_EXTRA_SECRET_ENV_PREFIXES", "")
+    from_env = [p.strip().upper() for p in raw.split(",") if p.strip()] if raw else []
+    return tuple(dict.fromkeys((*sorted(_EXTRA_SECRET_ENV_PREFIXES), *from_env)))
+
 
 def _secret_source_bootstrap_env(secrets_cfg: dict | None = None) -> frozenset[str]:
     """Env names holding a secret source's bootstrap credential (``BWS_ACCESS_TOKEN``,
@@ -148,7 +191,7 @@ def _left_core_env(*, secrets_only: bool) -> frozenset:
 
 def _build_provider_env_blocklist() -> frozenset:
     """Derive the blocklist from provider, tool, and gateway config."""
-    blocked: set[str] = (set(_STATIC_PROVIDER_ENV_BLOCKLIST) | _left_core_env(secrets_only=False)
+    blocked: set[str] = (set(_STATIC_PROVIDER_ENV_BLOCKLIST) | _EXTRA_SECRET_ENV_NAMES | _left_core_env(secrets_only=False)
                          | _secret_source_bootstrap_env())
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY
@@ -491,6 +534,8 @@ def _is_hermes_internal_secret(key: str) -> bool:
         return True
     if upper.startswith("AUXILIARY_") and upper.endswith(("_API_KEY", "_BASE_URL")):
         return True
+    if any(upper.startswith(prefix) for prefix in extra_secret_env_prefixes()):
+        return True
     if upper in {"HERMES_MODEL_API_KEY", "HERMES_DELEGATION_API_KEY"} or (
             upper.startswith(("HERMES_CUSTOM_", "HERMES_PROVIDER_")) and upper.endswith("_API_KEY")):
         return True
@@ -791,5 +836,6 @@ _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRI
 
 
 def _is_always_strip(key: str) -> bool:
-    """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus 1Password's :func:`_is_op_vault_auth` names."""
-    return key.upper() in _ALWAYS_STRIP_FOLDED or _is_op_vault_auth(key)
+    """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus registered names and 1Password's :func:`_is_op_vault_auth` names."""
+    upper = key.upper()
+    return upper in _ALWAYS_STRIP_FOLDED or upper in _EXTRA_ALWAYS_STRIP_ENV_NAMES or _is_op_vault_auth(key)

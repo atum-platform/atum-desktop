@@ -165,7 +165,7 @@ class _AuxCallHooks:
         # A streamed response is handed back unconsumed (the MoA facade owns reassembly), so
         # there is no usage/finish_reason to report yet; ``streaming`` tells the observer why.
         if error is not None or self.streaming:
-            payload.update(finish_reason=None, response_model=None, usage=None, response=None,
+            payload.update(finish_reason=None, response_model=None, response_id=None, usage=None, response=None,
                            assistant_content_chars=0, assistant_tool_call_count=0)
         else:
             message, finish_reason, usage = normalized or (*_first_choice_message(response), _usage_summary(response))
@@ -174,6 +174,7 @@ class _AuxCallHooks:
             payload.update(
                 finish_reason=finish_reason,
                 response_model=_field(response, "model"),
+                response_id=_field(response, "id"),
                 usage=usage,
                 response=_Sanitize._sanitize_hook_payload({
                     "model": _field(response, "model"),

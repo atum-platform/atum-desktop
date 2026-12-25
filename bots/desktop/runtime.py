@@ -320,10 +320,16 @@ _ALLOC_LOCK = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") 
 
 
 @contextlib.contextmanager
-def _flocked(path: Path):
+def _flocked(path: Path, *, blocking: bool = True):
     import fcntl  # windows-footgun: ok — Linux-only runtime (is_supported_host gates start)
     with open(path, "a+", encoding="utf-8") as fh:  # windows-footgun: ok — Linux-only runtime
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if blocking:
+                raise
+            yield None
+            return
         try:
             yield fh
         finally:
@@ -384,6 +390,16 @@ def ensure_started_for_tool() -> None:
     the right message then); a sandbox start failure is logged and left for :func:`tool_placement` to raise."""
     if published_env().get("DISPLAY"):
         touch_activity()
+        return
+    from bots.desktop import lease as _bd_lease
+    if _bd_lease.is_single_seat_mode():
+        # Single-seat managed mode has one screen target: report native startup
+        # errors (including memory refusal) instead of trying another seat.
+        if placement.resolve().where != placement.GATEWAY:
+            raise RuntimeError("Agent's cloud browser requires Bot Desktop gateway placement")
+        start()
+        if not published_env().get("DISPLAY"):
+            raise RuntimeError("Agent's cloud browser has no running Bot Desktop")
         return
     where = placement.resolve()
     if where.where == placement.REFUSED:
@@ -776,6 +792,8 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
                 "of that.", mem.available_mb)
         if _launcher_pid() is None:
             _reap_orphaned_server(sd)
+            from bots.desktop import lease as _bd_lease
+            _bd_lease.release_if_screen_stopped(start_locked=True)
         _ALLOC_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             return _spawn_and_wait(sd, wait_seconds)

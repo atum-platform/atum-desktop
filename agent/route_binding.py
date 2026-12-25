@@ -8,7 +8,7 @@ is the inverse that ``restore_primary_runtime`` runs once its gates pass.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Literal, NamedTuple, Optional, Tuple
 
 from utils import base_url_host_matches
 
@@ -60,13 +60,31 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
     return RouteEntryClient(client, model, api_mode_explicit, api_mode, choice if client is not None else None)
 
 
+_ROUTE_BINDING_GUARDS: list[Callable[[Any, dict[str, Any], str, str], bool]] = []
+
+
+def register_route_binding_guard(guard: Callable[[Any, dict[str, Any], str, str], bool]) -> None:
+    """Register a predicate ``(agent, entry, provider, model) -> bool``; returning False refuses route binding."""
+    if callable(guard) and guard not in _ROUTE_BINDING_GUARDS:
+        _ROUTE_BINDING_GUARDS.append(guard)
+
+
+def unregister_route_binding_guard(guard: Callable[[Any, dict[str, Any], str, str], bool]) -> None:
+    """Remove a previously registered route binding guard."""
+    if guard in _ROUTE_BINDING_GUARDS:
+        _ROUTE_BINDING_GUARDS.remove(guard)
+
+
 def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: str, *,
-                     commit_pool_choice: bool = True) -> Optional[tuple[str, str]]:
+                     commit_pool_choice: bool = True, accept=None) -> tuple[str, str] | Literal[False] | None:
     """Swap ``agent`` onto ``entry`` (a fallback-chain-shaped dict). Returns ``(old_model,
     old_provider)``, or None when the provider has no usable client. Sets ``_fallback_activated``
     so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap.
     ``commit_pool_choice=False`` leaves the pool's pick uncounted in ``agent._route_pool_choice``
     for a caller that may still refuse the route (it calls ``.commit()`` once it keeps it)."""
+    for guard in tuple(_ROUTE_BINDING_GUARDS):
+        if not guard(agent, entry, provider, model):
+            return None
     from agent.chat_completion_helpers import (
         _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
         _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
@@ -89,13 +107,20 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         elif not api_mode_explicit and api_mode == "chat_completions":
             api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
 
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    api_key_hint = resolve_entry_api_key(entry)
+    if accept is not None and not accept(agent, entry, provider, model, base_url, client, api_key_hint):
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+        return False
+
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
     pre_swap = None if getattr(agent, "_fallback_activated", False) else _capture_pre_swap_route(agent)
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
-    from hermes_cli.fallback_config import resolve_entry_api_key
-    agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
+    agent._explicit_route_api_key = api_key_hint or None
     agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
@@ -110,7 +135,10 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
 
     choice = agent._route_pool_choice = route.pool_choice
     try:
-        _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
+        if api_key_hint:
+            agent._credential_pool = agent._credential_pool_entry_id = None
+        else:
+            _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
         if provider == "moa":
             from agent.moa_loop import bind_moa_runtime
             bind_moa_runtime(agent, model)

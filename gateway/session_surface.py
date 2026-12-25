@@ -150,6 +150,34 @@ def surface_turn_note(agent):
     return surface_note(committed, getattr(agent, 'valid_tool_names', None))
 
 
+_SURFACE_TURN_NOTE_PROVIDERS: list = []
+
+
+def register_surface_turn_note(provider) -> None:
+    """Register a callable ``(agent) -> str`` appended to per-turn surface context notes."""
+    if callable(provider) and provider not in _SURFACE_TURN_NOTE_PROVIDERS:
+        _SURFACE_TURN_NOTE_PROVIDERS.append(provider)
+
+
+def unregister_surface_turn_note(provider) -> None:
+    """Remove a previously registered surface turn note provider."""
+    if provider in _SURFACE_TURN_NOTE_PROVIDERS:
+        _SURFACE_TURN_NOTE_PROVIDERS.remove(provider)
+
+
+def _running_bot_screen_note() -> str:
+    try:
+        from agent.prompt_builder import bot_screen_note
+        from bots.desktop import lease, runtime
+
+        if not lease.is_single_seat_mode():
+            return ''
+        display = runtime.published_env().get('DISPLAY')
+        return bot_screen_note(True, display, lease.get().holder, include_handoff=True) if display else ''
+    except (ImportError, OSError):
+        return ''
+
+
 def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     """Project the executing admission's surface onto the agent's one-turn inputs, the same way in
     process and in a managed worker: the ``auxiliary.voice_chat`` marker, the spoken-reply marker
@@ -171,5 +199,6 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
     agent._voice_aside_pending = ((_surface_turn.get() or {}).get('voice_aside') or {}).get('mode')
+    extra_notes = [provider(agent) for provider in tuple(_SURFACE_TURN_NOTE_PROVIDERS)]
     agent._gateway_turn_context_notes = '\n\n'.join(
-        note for note in (*notes, surface_turn_note(agent)) if note)
+        note for note in (*notes, surface_turn_note(agent), _running_bot_screen_note(), *extra_notes) if note)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from tools.toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, get_toolset_names, resolve_toolset
 from agent.subagents.config import _get_inherit_mcp_toolsets
@@ -26,6 +26,39 @@ DELEGATE_BLOCKED_TOOLS = frozenset(
         "desktop_project",  # the commanding session decides its own working directory
     ]
 )
+_EXTRA_BLOCKED_TOOLS: set[str] = set()
+_DISABLED_TOOLSET_FILTERS: list[Callable[[set[str]], Iterable[str]]] = []
+
+
+def register_subagent_blocked_tools(names: Iterable[str]) -> None:
+    """Register additional tool names that delegated subagents must never access."""
+    for name in names:
+        if isinstance(name, str) and name.strip():
+            _EXTRA_BLOCKED_TOOLS.add(name.strip())
+
+
+def unregister_subagent_blocked_tools(names: Iterable[str]) -> None:
+    """Remove previously registered extra blocked subagent tool names."""
+    for name in names:
+        _EXTRA_BLOCKED_TOOLS.discard(name)
+
+
+def register_subagent_disabled_toolset_filter(fn: Callable[[set[str]], Iterable[str]]) -> None:
+    """Register a filter ``(parent_toolsets) -> Iterable[str]`` returning extra disabled toolsets for subagents."""
+    if callable(fn) and fn not in _DISABLED_TOOLSET_FILTERS:
+        _DISABLED_TOOLSET_FILTERS.append(fn)
+
+
+def unregister_subagent_disabled_toolset_filter(fn: Callable[[set[str]], Iterable[str]]) -> None:
+    """Remove a previously registered subagent disabled-toolset filter."""
+    if fn in _DISABLED_TOOLSET_FILTERS:
+        _DISABLED_TOOLSET_FILTERS.remove(fn)
+
+
+def _all_blocked_tools() -> frozenset[str]:
+    return DELEGATE_BLOCKED_TOOLS | _EXTRA_BLOCKED_TOOLS if _EXTRA_BLOCKED_TOOLS else DELEGATE_BLOCKED_TOOLS
+
+
 DEFAULT_TOOLSETS = ["terminal", "file", "web"]
 
 def _is_mcp_toolset_name(name: str) -> bool:
@@ -70,11 +103,12 @@ def _strip_blocked_tools(toolsets: list[str]) -> list[str]:
     """Remove toolsets whose tools are ALL blocked (derived from DELEGATE_BLOCKED_TOOLS so the two can't drift) plus
     composite toolsets children must never get (``delegation``, ``kanban``). Registry-only toolsets (a built-in or
     plugin tool registered under its own name, e.g. ``pet``) are included: they have no static TOOLSETS entry."""
+    blocked = _all_blocked_tools()
     blocked_toolset_names = {"delegation", "kanban"} | {
         name
         for name in get_toolset_names()
         if (resolved_tools := resolve_toolset(name))
-        and all(tool in DELEGATE_BLOCKED_TOOLS for tool in resolved_tools)
+        and all(tool in blocked for tool in resolved_tools)
     }
     return [t for t in toolsets if t not in blocked_toolset_names]
 
@@ -84,7 +118,7 @@ def _blocked_toolsets_for_role(role: str) -> list[str]:
     blocked names inside mixed bundles are subtracted AFTER composite expansion.
     Registry-only toolsets are included, so a blocked tool registered under its
     own name (``pet``) is denied even when it is not in the static dict."""
-    blocked_names = set(DELEGATE_BLOCKED_TOOLS)
+    blocked_names = set(_all_blocked_tools())
     if role == "orchestrator":
         blocked_names.discard("delegate_task")
     return sorted(
@@ -131,6 +165,10 @@ def _resolve_child_toolsets(
     inherited_disabled = (
         [str(name) for name in raw_parent_disabled] if isinstance(raw_parent_disabled, (list, tuple, set)) else []
     )
+    for filter_fn in tuple(_DISABLED_TOOLSET_FILTERS):
+        extra = filter_fn(parent_toolsets)
+        if extra:
+            inherited_disabled.extend(str(name) for name in extra)
     if effective_role == "orchestrator":
         inherited_disabled = [name for name in inherited_disabled if name != "delegation"]
         if "delegation" not in child_toolsets:

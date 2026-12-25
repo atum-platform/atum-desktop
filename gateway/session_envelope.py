@@ -89,7 +89,8 @@ def _drop_remote_media(event):
         return [values[index] for index in kept] if values else values
     return replace(event, text='\n'.join(filter(None, [event.text, *notes])), media_urls=keep(urls),
                    media_types=keep(types), media_text_inlined=keep(event.media_text_inlined),
-                   media_filenames=keep(event.media_filenames))
+                   media_filenames=keep(event.media_filenames),
+                   media_stt_providers=keep(event.media_stt_providers))
 
 
 def _refuse(event, reason, clause):
@@ -118,6 +119,11 @@ def _media_clause(event):
         return 'media_filenames'
     if len(names) not in (0, len(urls)):
         return 'media_filenames_length'
+    providers = event.media_stt_providers
+    if (not isinstance(providers, list) or len(providers) not in (0, len(urls))
+            or any(provider is not None and (not isinstance(provider, str) or not 0 < len(provider) <= 32)
+                   for provider in providers)):
+        return 'media_stt_providers'
     return None
 
 
@@ -268,6 +274,23 @@ async def prepare_native(runner, event):
     return _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
 
 
+_ENVELOPE_EXTENSIONS: dict[str, tuple] = {}
+
+
+def register_envelope_extension(key: str, *, serialize, restore) -> None:
+    """Register an opaque admission envelope extension under *key*.
+
+    *serialize(event)* returns a JSON-safe value (or None to omit); *restore(source, value)*
+    applies the stored value onto the restored ``SessionSource``."""
+    if isinstance(key, str) and key and callable(serialize) and callable(restore):
+        _ENVELOPE_EXTENSIONS[key] = (serialize, restore)
+
+
+def unregister_envelope_extension(key: str) -> None:
+    """Remove a previously registered admission envelope extension."""
+    _ENVELOPE_EXTENSIONS.pop(key, None)
+
+
 def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_source=None, media=None):
     if encoded_source is None:
         encoded_source = _validate_native(runner, event, provenance, fresh_roles)
@@ -275,6 +298,10 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                 'route': runner.session_store._generate_session_key(event.source),
                 'event': deepcopy({name: getattr(event, name) for name in _EVENT_FIELDS}),
                 'timestamp': event.timestamp.isoformat()}
+    for ext_key, (serialize_fn, _) in tuple(_ENVELOPE_EXTENSIONS.items()):
+        ext_val = serialize_fn(event)
+        if ext_val is not None:
+            envelope[ext_key] = deepcopy(ext_val)
     if event.source.platform.value == 'webhook':
         from gateway.platforms.webhook_delivery import route_digest, snapshot_destination
         adapter = runner._adapter_for_source(event.source)
@@ -310,6 +337,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                                  media_text_inlined=list(event.media_text_inlined))
         if any(event.media_filenames):  # absent when unnamed: older admissions keep their fingerprint
             envelope['event']['media_filenames'] = list(event.media_filenames)
+        if event.media_stt_providers:
+            envelope['event']['media_stt_providers'] = list(event.media_stt_providers)
     # Keep the private dispatch key so previously committed text-only rows recover
     # under the same authority; optional media/context fields extend that envelope.
     payload = {'text': event.text, 'native_text_v1': envelope}
@@ -335,6 +364,9 @@ def restore_native_source(payload, runner=None):
     envelope = payload['native_text_v1']
     source = SessionSource.from_dict(envelope['source'])
     source.is_bot = envelope['source']['is_bot']
+    for ext_key, (_, restore_fn) in tuple(_ENVELOPE_EXTENSIONS.items()):
+        if ext_key in envelope:
+            restore_fn(source, deepcopy(envelope[ext_key]))
     # Private descriptor requests a fresh check, never supplies the verdict.
     source.role_authorized = envelope.get('reauthorize') == 'roles'
     if 'provenance' in envelope:
@@ -349,6 +381,10 @@ def restore_native(payload, runner=None):
     envelope = payload['native_text_v1']
     source = restore_native_source(payload, runner)
     timestamp = datetime.fromisoformat(envelope.get('timestamp') or '1970-01-01T00:00:00+00:00')
+    if timestamp.tzinfo is not None and timestamp.timestamp() == 0:
+        # Epoch 0 pins the retry fingerprint of producers with no provider time (relay, webhook,
+        # automation); the turn records local time, matching arrival-stamped events.
+        timestamp = datetime.now()
     event = MessageEvent(text=payload['text'], source=source, timestamp=timestamp,
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),

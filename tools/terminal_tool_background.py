@@ -5,6 +5,7 @@ returns the JSON result. Lazy ``tools.terminal_tool`` imports keep the origin's
 monkeypatch points authoritative.
 """
 
+from contextvars import ContextVar
 import json
 import logging
 import sys
@@ -13,6 +14,10 @@ from typing import Any, List, Optional
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
+
+# Report the exact process to the calling attachment, even if its turn
+# closed during spawn. The gateway task id alone spans multiple turns.
+attached_process_started: ContextVar = ContextVar("attached_process_started", default=None)
 
 # A silent background process (no notify_on_complete / watch_patterns) is right
 # only for servers/watchers; for bounded tasks the agent almost always wanted a
@@ -113,8 +118,11 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
                   owner_task_id=owner, session_key=session_key,
                   persist_on_release=persist_on_release)
     if env_type == "local":
+        from terminal_backends import local as _local_backend
+
+        local_env = _local_backend._with_bot_desktop_env(dict(getattr(env, "env", None) or {}))
         return process_registry.spawn_local(
-            env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
+            env_vars=local_env or None, use_pty=effective_pty,
             restore_login_path=True, **common)
     session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
     if call is not None and call.active:
@@ -271,6 +279,8 @@ def spawn_background_process(
         if watch_patterns:
             proc_session.watch_patterns = list(watch_patterns)
             result_data["watch_patterns"] = proc_session.watch_patterns
+        if observe := attached_process_started.get():
+            observe(proc_session)
         return json.dumps(result_data, ensure_ascii=False)
     except Exception as e:
         return json.dumps({
@@ -313,6 +323,8 @@ def yield_to_background_handler(
             owner_task_id=task_id or effective_task_id, session_key=session_key,
             output_so_far=output_so_far + held_back)
         _stamp_routing_if_gateway(process_registry, session, session_key)
+        if observe := attached_process_started.get():
+            observe(session)
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,

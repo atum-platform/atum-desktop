@@ -1220,7 +1220,17 @@ def _local_host_hints() -> list[str]:
     return ["\n".join(host_lines), _WINDOWS_BASH_SHELL_HINT]
 
 
-def bot_screen_note(running: bool, display: str | None, holder: str) -> str:
+def bot_screen_handoff_guidance() -> str:
+    return (
+        "For a sign-in, 2FA, CAPTCHA or payment step, open and keep the page in `browser_navigate` "
+        "(your persistent headed Bot Desktop browser — never spawn a detached shell `chromium` process), "
+        "confirm the page is visible, then ask your owner to take over the screen, then end your turn."
+    )
+
+
+def bot_screen_note(
+    running: bool, display: str | None, holder: str, *, include_handoff: bool = False,
+) -> str:
     """The one-line Bot Screen status the model sees — the prompt's ``_bot_screen_hint`` body,
     parameterised so the display watcher can stage the same sentence as a per-turn note when a
     screen starts or stops mid-session (#125830; the byte-stable prompt only converges at
@@ -1233,11 +1243,12 @@ def bot_screen_note(running: bool, display: str | None, holder: str) -> str:
                 else "you hold it" if holder == "agent" else "")
         if not held:
             return ""
-        return (f"Bot Screen: this profile's own headless desktop is RUNNING on display {display} "
+        note = (f"Bot Screen: this profile's own headless desktop is RUNNING on display {display} "
                 f"({held}). 'screen N' / ':N' / 'the bot screen' / 'your screen' means THIS screen: "
                 f"GUI apps you launch from the terminal already open there (their DISPLAY is routed "
                 f"to it), and display introspection (xrandr/xdotool/wmctrl) targets it. It is NOT "
                 f"the user's own display.")
+        return f"{note} {bot_screen_handoff_guidance()}" if include_handoff else note
     return ("Bot Screen: this profile's own headless desktop is no longer running. Do not refer to "
             "'the bot screen' or route GUI launches at it; GUI apps from the terminal open on the "
             "user's own display again.")

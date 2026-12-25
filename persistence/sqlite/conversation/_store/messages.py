@@ -1555,6 +1555,21 @@ def _display_set(holder: StoreHolder, sql: str, session_ids: list[str]) -> list[
     return _in_one_read(holder, read)
 
 
+_CONVERSATION_READ_OBSERVERS: list = []
+
+
+def register_conversation_read_observer(observer) -> None:
+    """Register a zero-argument callback notified before conversation messages are read."""
+    if callable(observer) and observer not in _CONVERSATION_READ_OBSERVERS:
+        _CONVERSATION_READ_OBSERVERS.append(observer)
+
+
+def unregister_conversation_read_observer(observer) -> None:
+    """Remove a previously registered conversation read observer."""
+    if observer in _CONVERSATION_READ_OBSERVERS:
+        _CONVERSATION_READ_OBSERVERS.remove(observer)
+
+
 def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_ancestors: bool = False,
                                  include_inactive: bool = False, repair_alternation: bool = False,
                                  include_row_ids: bool = False,
@@ -1564,6 +1579,8 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
     repairs the loaded list for LIVE REPLAY callers (a durable ``user;user`` pair would re-trigger the
     per-request repair forever), preserving summary markers before repair so derivative context
     cannot merge with an original user turn; the stored transcript is never mutated."""
+    for observer in tuple(_CONVERSATION_READ_OBSERVERS):
+        observer()
     from agent.memory_run_lifecycle import assert_session_current
     assert_session_current(holder, session_id)
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed

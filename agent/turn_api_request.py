@@ -95,6 +95,7 @@ def _fire_pre_api_request_hook(
                 provider=agent.provider,
                 base_url=agent.base_url,
                 api_mode=agent.api_mode,
+                turn_origin=getattr(agent, "_turn_origin", None),
                 api_call_count=api_call_count,
                 retry_count=retry_count,
                 request_messages=list(request_messages) if isinstance(request_messages, list) else [],
@@ -134,10 +135,11 @@ def build_request_payload(
     which reports through ``pre/post_auxiliary_call``) share it."""
     from agent.conversation_loop import _redecorate_prompt_cache_for_provider
 
-    # The real request about to go out refreshes the cache entry itself.
-    cancel_prompt_cache_warming(agent, "new request in flight")
     if agent._memory_manager:
         agent._memory_manager.assert_run_authority()
+
+    # The real request about to go out refreshes the cache entry itself.
+    cancel_prompt_cache_warming(agent, "new request in flight")
     agent._reset_stream_delivery_tracking()
     from agent.atum_wallet import held as wallet_held, managed_route
     agent._atum_wallet_held_at_request = (managed_route(agent) and wallet_held())

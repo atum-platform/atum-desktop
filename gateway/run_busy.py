@@ -1466,6 +1466,7 @@ class GatewayBusySessionMixin:
             media_types=list(getattr(event, "media_types", []) or []),
             media_text_inlined=list(getattr(event, "media_text_inlined", []) or []),
             media_filenames=list(getattr(event, "media_filenames", []) or []),
+            media_stt_providers=list(getattr(event, "media_stt_providers", []) or []),
             reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
             reply_to_author_id=event.reply_to_author_id,
             reply_to_author_name=event.reply_to_author_name,

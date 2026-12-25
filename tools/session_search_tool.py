@@ -1067,6 +1067,9 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
         if session_id is None and "error" not in (_quiet(lambda: json.loads(result), None, "") or {"error": 1}):
             # Atum: discovery and browse also report the desktop advisory source (bridge-gated).
             result = include_source(result, query=query, limit=limit, profile=profile)
+        policy_check = getattr(persistence, "policy_unchanged", None)
+        if callable(policy_check) and not policy_check():
+            return tool_error(format_session_db_unavailable(), success=False)
         return result
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")

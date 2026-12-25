@@ -56,6 +56,14 @@ def _with_device(tool: dict, prop: Optional[dict]) -> dict:
     return {**tool, "function": {**function, "parameters": {**params, "properties": new_properties}}}
 
 
+def _registry_owns_device(name: Optional[str]) -> bool:
+    """True when a plugin explicitly registered ``device``."""
+    if not name:
+        return False
+    reg_schema = registry.get_schema(name)
+    return isinstance(reg_schema, dict) and "device" in ((reg_schema.get("parameters") or {}).get("properties") or {})
+
+
 def apply_device_parameter(agent: Any, tools: list[dict], selected: Optional[Callable[[], set]] = None) -> list[dict]:
     """*tools* with ``device`` set on the device-capable tools of *agent*'s user device and enabled SSH
     machines (or removed). With *selected* (the agent's toolset selection before availability checks),
@@ -79,12 +87,14 @@ def apply_device_parameter(agent: Any, tools: list[dict], selected: Optional[Cal
             if cua_prop is not None:
                 device_only = _props(tool).get("device") == device_property(device, agent_side=False)
                 out.append(tool if device_only else _with_device(tool, cua_prop))
+            elif _registry_owns_device(name):
+                out.append(tool)
             else:
                 out.append(_with_device(tool, None))
         elif name in offered_base:
             out.append(_with_device(tool, base_prop))
         elif name in DEVICE_TOOL_NAMES:
-            out.append(_with_device(tool, None))
+            out.append(tool if _registry_owns_device(name) else _with_device(tool, None))
         else:
             out.append(tool)
     return out

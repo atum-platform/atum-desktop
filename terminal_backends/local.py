@@ -982,18 +982,60 @@ def routed_terminal_base() -> dict:
     return base
 
 
+_TERMINAL_ENV_FILTERS: list = []
+_BOT_DESKTOP_ENV_HOOKS: list = []
+
+
+def register_terminal_env_filter(fn) -> None:
+    """Register a callable ``(run_env: dict) -> None`` applied when building local terminal envs."""
+    if callable(fn) and fn not in _TERMINAL_ENV_FILTERS:
+        _TERMINAL_ENV_FILTERS.append(fn)
+
+
+def unregister_terminal_env_filter(fn) -> None:
+    """Remove a previously registered local terminal env filter."""
+    if fn in _TERMINAL_ENV_FILTERS:
+        _TERMINAL_ENV_FILTERS.remove(fn)
+
+
+def register_bot_desktop_env_hook(fn) -> None:
+    """Register a callable ``(run_env: dict) -> None`` invoked when Bot Desktop display env is attached."""
+    if callable(fn) and fn not in _BOT_DESKTOP_ENV_HOOKS:
+        _BOT_DESKTOP_ENV_HOOKS.append(fn)
+
+
+def unregister_bot_desktop_env_hook(fn) -> None:
+    """Remove a previously registered Bot Desktop env hook."""
+    if fn in _BOT_DESKTOP_ENV_HOOKS:
+        _BOT_DESKTOP_ENV_HOOKS.remove(fn)
+
+
 def _make_run_env(env: dict) -> dict:
     """Build a run environment with a sane PATH and provider-var stripping, from
     :func:`routed_terminal_base` so the backend's own ``env`` and the served profile's own names
     are what the child sees. A local session's client toolchain (PATH, venv, nvm/pyenv/conda:
     ``agent.session_client_env``) replaces the daemon's beneath the backend's own ``env``."""
     from agent.session_client_env import toolchain_environ
+    from terminal_backends.local_env_policy import extra_secret_env_prefixes
     base = routed_terminal_base()
     run_env = _scrubbed_env(
         [(dict(toolchain_environ(base) | env), True)],
         _plugin_terminal_env_strip_keys(),
         lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
     )
+    prefixes = extra_secret_env_prefixes()
+    if prefixes:
+        for key in [k for k in run_env if k.upper().startswith(prefixes)]:
+            run_env.pop(key, None)
+    for filter_fn in tuple(_TERMINAL_ENV_FILTERS):
+        filter_fn(run_env)
+    run_env = _with_bot_desktop_env(run_env)
+    # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
+    mark_turn_child_env(run_env)
+    return run_env
+
+
+def _with_bot_desktop_env(run_env: dict) -> dict:
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
     # apps the agent launches from the terminal open on the Bot Screen the user is watching, not
     # on the user's own seat (#125830). host_published_env() is the pure read (no activity stamp — a
@@ -1007,10 +1049,10 @@ def _make_run_env(env: dict) -> dict:
     except Exception:
         published = {}
     if published:
+        for hook in tuple(_BOT_DESKTOP_ENV_HOOKS):
+            hook(run_env)
         run_env.update(published)
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
-    # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
-    mark_turn_child_env(run_env)
     return run_env
 
 
