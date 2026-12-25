@@ -2236,7 +2236,7 @@ export async function startMatrixSdk(
           summary: invalidatedPreview(saved.summary, redacted, isTransient(saved.summary.senderId))
         }
         rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRec) : nextRec, true, targetRoom, true)
-      } else if (nextRedactions.length !== saved.redactions.length) {
+      } else if (!saved.redactions.includes(redacted)) {
         rememberedPreviews.set(targetRoomId, { ...saved, redactions: nextRedactions })
       }
     }
@@ -2245,7 +2245,7 @@ export async function startMatrixSdk(
     if (targetRoomId && durable) {
       const nextRedactions = [...new Set([...durable.redactions, redacted])].slice(-32)
       const durableMatches = matchesSummary(durable.summary)
-      if (durableMatches || nextRedactions.length !== durable.redactions.length) {
+      if (durableMatches || !durable.redactions.includes(redacted)) {
         const enc = Boolean(durable.encrypted || isRoomEncryptedNow(targetRoomId, targetRoom))
         const plainOk = !enc && isRoomConfirmedPlain(targetRoomId, targetRoom)
         const ds = durable.summary
