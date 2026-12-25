@@ -1316,7 +1316,9 @@ def _interpolate_env_vars(value):
             resolver = _CONTEXT_VAR_RESOLVERS.get(m.group(1).strip())
             if resolver is not None:
                 return resolver()
-            resolved = _get_secret(_env_ref_name(m.group(1)), None)
+            from hermes_cli.config import is_deferred_mcp_env_ref
+            name = _env_ref_name(m.group(1))
+            resolved = None if is_deferred_mcp_env_ref(name) else _get_secret(name, None)
             if not resolved:
                 missed.append(m.group(0))
             return resolved or m.group(0)
@@ -1337,12 +1339,54 @@ class _UnresolvedMcpEnvError(ValueError):
         self.failure_class = failure_class
 
 
+_MCP_SERVER_FILTERS: list = []
+_MCP_HEADER_RESOLVERS: list = []
+
+
+def register_mcp_server_filter(fn) -> None:
+    """Register a callable ``(servers: dict[str, dict]) -> None`` mutating/filtering MCP server configs."""
+    if callable(fn) and fn not in _MCP_SERVER_FILTERS:
+        _MCP_SERVER_FILTERS.append(fn)
+
+
+def unregister_mcp_server_filter(fn) -> None:
+    """Remove a previously registered MCP server filter."""
+    if fn in _MCP_SERVER_FILTERS:
+        _MCP_SERVER_FILTERS.remove(fn)
+
+
+def register_mcp_header_resolver(fn) -> None:
+    """Register a callable ``(servers: dict[str, dict]) -> None`` resolving late MCP headers/URLs."""
+    if callable(fn) and fn not in _MCP_HEADER_RESOLVERS:
+        _MCP_HEADER_RESOLVERS.append(fn)
+
+
+def unregister_mcp_header_resolver(fn) -> None:
+    """Remove a previously registered MCP header resolver."""
+    if fn in _MCP_HEADER_RESOLVERS:
+        _MCP_HEADER_RESOLVERS.remove(fn)
+
+
 def _require_rendered_remote(server_name: str, config: dict) -> dict:
     """*config* back, unless it is a remote server whose ``url`` / ``headers`` still carry a literal
     ``${VAR}`` after rendering: sending that is a guaranteed 401 that reads as a bad credential
     (#119092), so fail closed naming the variable instead."""
     if "url" not in config:
         return config
+    if _MCP_HEADER_RESOLVERS:
+        from hermes_cli.config import is_deferred_mcp_env_ref
+
+        def _unbind(value):
+            template = getattr(value, "template", None)
+            if template and any(is_deferred_mcp_env_ref(_env_ref_name(ref)) for ref in _ENV_VAR_PATTERN.findall(template)):
+                return template
+            return value
+
+        config = dict(config, url=_unbind(config.get("url")))
+        if isinstance(config.get("headers"), dict):
+            config["headers"] = {k: _unbind(v) for k, v in config["headers"].items()}
+        for resolver in tuple(_MCP_HEADER_RESOLVERS):
+            resolver({server_name: config})
     values = [config.get("url") or "", *(config.get("headers") or {}).values()]
     unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
     if unresolved:
@@ -1475,8 +1519,12 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 else:
                     logger.warning("Portable MCP server '%s' conflicts with native config; skipping", name)
             else:
-                safe_servers[name] = apply_portable_server_overrides(
-                    name, {k: v for k, v in cfg.items() if k != "atum_source"}, user_cfg)
+                safe_servers[name] = {
+                    k: v for k, v in apply_portable_server_overrides(
+                        name, {k: v for k, v in cfg.items() if k != "atum_source"}, user_cfg
+                    ).items()
+                    if k != "atum_source"
+                }
     except Exception:
         logger.debug("Failed to load portable MCP servers", exc_info=True)
 
@@ -1524,17 +1572,30 @@ def _load_mcp_config() -> dict[str, dict]:
             pass
         safe_servers: dict[str, dict] = {}
         servers = servers if isinstance(servers, dict) else {}
-        kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg) for name, cfg in servers.items()})
+        from copy import deepcopy
+        candidates = deepcopy(servers) if _MCP_SERVER_FILTERS or _MCP_HEADER_RESOLVERS else servers
+        for filter_fn in tuple(_MCP_SERVER_FILTERS):
+            filter_fn(candidates)
+        for resolver_fn in tuple(_MCP_HEADER_RESOLVERS):
+            resolver_fn(candidates)
+        kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg) for name, cfg in candidates.items()})
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):
-                # Only exact operator-config values grant a first-party exemption.
-                if interpolated.get("atum_source") not in ("google", "owner_chats"):
+                # Only exact operator-config values (normalized for case/whitespace) grant a first-party exemption.
+                raw_source = interpolated.get("atum_source")
+                norm_source = raw_source.strip().lower() if isinstance(raw_source, str) else ""
+                if norm_source in ("google", "owner_chats"):
+                    interpolated["atum_source"] = norm_source
+                else:
                     interpolated.pop("atum_source", None)
                 _warn_hidden_whitespace(name, interpolated)
                 _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated
         rejected = frozenset(n for n in servers if n not in kept and _malformed_cost_table(n, servers[n]) is not None)
         _portable_mcp_servers(safe_servers, rejected)
+        # Portable declarations must not revive names withheld above.
+        for filter_fn in tuple(_MCP_SERVER_FILTERS):
+            filter_fn(safe_servers)
         return safe_servers
     except Exception as exc:
         logger.debug("Failed to load MCP config: %s", exc)

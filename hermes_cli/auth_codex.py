@@ -145,7 +145,8 @@ def _load_auth_store_maybe_locked(lock: bool) -> dict[str, Any]:
 
 def _read_codex_tokens(*, _lock: bool = True) -> dict[str, Any]:
     """Read Codex OAuth tokens from Hermes auth store (~/.hermes/auth.json)."""
-    from hermes_cli.auth import _load_provider_state, _nonempty_str
+    from hermes_cli.auth import _load_provider_state, _nonempty_str, _require_codex_local_custody
+    _require_codex_local_custody()
     auth_store = _load_auth_store_maybe_locked(_lock)
     state = _load_provider_state(auth_store, "openai-codex")
     if not state:
@@ -225,8 +226,9 @@ def _save_codex_tokens(
     active inference provider.
     """
     from hermes_cli.auth import (
-        _auth_file_path, _load_auth_store, _provider_state_transaction, _same_path,
-        _save_auth_store, _store_provider_state, _utc_now_z)
+        _auth_file_path, _load_auth_store, _provider_state_transaction, _require_codex_local_custody,
+        _same_path, _save_auth_store, _store_provider_state, _utc_now_z)
+    _require_codex_local_custody()
     if last_refresh is None:
         last_refresh = _utc_now_z()
     with _provider_state_transaction("openai-codex") as (auth_store, state, source_path):
@@ -266,6 +268,8 @@ def _recover_codex_tokens_from_cli(
     Desktop/CLI login into another ChatGPT workspace must not replace it silently, and a concurrent
     explicit re-auth must not be overwritten, so the save is a compare-and-swap under the store lock.
     """
+    from hermes_cli.auth import _require_codex_local_custody
+    _require_codex_local_custody()
     from agent.credential_pool import _codex_principal_identity
     from agent.credential_sources import adopt_external_logins_enabled
     from hermes_cli.auth import _import_codex_cli_tokens, _provider_state_transaction, _save_codex_tokens
@@ -382,6 +386,8 @@ def _codex_login_post(url: str, *, failure: tuple[str, str], **kwargs: Any) -> h
     linear backoff before failing: losing the token exchange to a single SSL EOF wastes a
     device-code approval the user already completed in the browser (#114610).
     """
+    from hermes_cli.auth import _require_codex_local_custody
+    _require_codex_local_custody()
     attempt, attempts = 1, 3
     while True:
         try:
@@ -522,7 +528,10 @@ def _codex_refresh_failure_error(response: httpx.Response) -> AuthError:
 def refresh_codex_oauth_pure(
     access_token: str, refresh_token: str, *, timeout_seconds: float = 20.0) -> dict[str, Any]:
     """Refresh Codex OAuth tokens without mutating Hermes auth state."""
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _auth_file_path, ACCOUNT_AUTH_HOME_ENV
+    from hermes_cli.auth import (
+        _auth_store_lock, _load_auth_store, _auth_file_path, _require_codex_local_custody, ACCOUNT_AUTH_HOME_ENV,
+    )
+    _require_codex_local_custody()
     account_home = os.environ.get(ACCOUNT_AUTH_HOME_ENV, "").strip()
     target = Path(account_home).expanduser() / "auth.json" if account_home else _auth_file_path()
     # Same lock as the carry transaction. An already-running refresh finishes
@@ -535,7 +544,8 @@ def refresh_codex_oauth_pure(
 
 
 def _refresh_codex_owned(access_token, refresh_token, *, timeout_seconds):
-    from hermes_cli.auth import _nonempty_str, _utc_now_z
+    from hermes_cli.auth import _nonempty_str, _require_codex_local_custody, _utc_now_z
+    _require_codex_local_custody()
     del access_token  # Access token is only used by callers to decide whether to refresh.
     if not _nonempty_str(refresh_token):
         raise _codex_err(_MISSING_REFRESH_TOKEN_MSG.format(relogin=_codex_relogin_command()),
@@ -625,7 +635,8 @@ def _refresh_codex_auth_tokens(tokens: dict[str, str], timeout_seconds: float) -
 
 def _import_codex_cli_tokens() -> Optional[dict[str, str]]:
     """Read ~/.codex/auth.json (Codex CLI file) tokens if valid and not expired; never writes."""
-    from hermes_cli.auth import _codex_access_token_is_expiring
+    from hermes_cli.auth import _codex_access_token_is_expiring, _require_codex_local_custody
+    _require_codex_local_custody()
     codex_home = os.getenv("CODEX_HOME", "").strip() or str(Path.home() / ".codex")
     auth_path = Path(codex_home).expanduser() / "auth.json"
     if not auth_path.is_file():
@@ -687,7 +698,8 @@ def resolve_codex_runtime_credentials(
     """
     from hermes_cli.auth import (
         _auth_store_lock, _codex_access_token_is_expiring, _probe_codex_quota_restored,
-        _read_codex_tokens)
+        _read_codex_tokens, _require_codex_local_custody)
+    _require_codex_local_custody()
     read_error: Optional[AuthError] = None
     data = None
     observed: Optional[str] = None
@@ -1262,8 +1274,9 @@ def _login_openai_codex(args, pconfig: ProviderConfig, *, force_new_login: bool 
     ``auth.codex_login_flow``). Tokens stored in ~/.hermes/auth.json."""
     from hermes_cli.auth import (
         _codex_access_token_is_expiring, _import_codex_cli_tokens,
-        _offer_existing_oauth_credentials, _print_login_success, _prompt_yes_no, _save_codex_tokens,
-        _update_config_for_provider, resolve_codex_runtime_credentials)
+        _offer_existing_oauth_credentials, _print_login_success, _prompt_yes_no, _require_codex_local_custody,
+        _save_codex_tokens, _update_config_for_provider, resolve_codex_runtime_credentials)
+    _require_codex_local_custody()
     from hermes_cli.auth_codex_browser import codex_oauth_login
     del pconfig  # kept for parity with other provider login helpers
     if not force_new_login:

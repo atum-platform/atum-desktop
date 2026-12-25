@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import atexit
 import logging
+import stat
 import threading
+import time
 import uuid
 from typing import Any, Callable, Optional
 
@@ -47,9 +49,47 @@ def _get_session_inactivity_timeout() -> int:
 
 
 BROWSER_SESSION_INACTIVITY_TIMEOUT = _get_session_inactivity_timeout()
+_IMPORT_SESSION_INACTIVITY_TIMEOUT = BROWSER_SESSION_INACTIVITY_TIMEOUT
 # Orphan reap cadence: a startup-only reap never recovers a leak that appears in a long-lived process.
 BROWSER_ORPHAN_REAP_INTERVAL = 300
 MAX_INACTIVITY_CLEANUP_FAILURES = 3
+
+HEADED_BOT_DESKTOP_CHROMIUM_ARGS: tuple[str, ...] = (
+    "--start-maximized",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    "--disable-features=Translate",
+    "--test-type",
+)
+
+
+def _refresh_session_inactivity_timeout() -> int:
+    """Resolve ``browser.inactivity_timeout`` / ``BROWSER_INACTIVITY_TIMEOUT`` lazily
+    when the module was imported before profile config or env was finalized, without
+    overwriting an explicit in-process override (e.g. a unit test monkeypatch)."""
+    global BROWSER_SESSION_INACTIVITY_TIMEOUT, _IMPORT_SESSION_INACTIVITY_TIMEOUT
+    if BROWSER_SESSION_INACTIVITY_TIMEOUT != _IMPORT_SESSION_INACTIVITY_TIMEOUT:
+        return BROWSER_SESSION_INACTIVITY_TIMEOUT
+    resolved = _get_session_inactivity_timeout()
+    BROWSER_SESSION_INACTIVITY_TIMEOUT = resolved
+    _IMPORT_SESSION_INACTIVITY_TIMEOUT = resolved
+    return resolved
+
+
+def _headed_bot_desktop_extra_args(base_args: tuple[str, ...]) -> tuple[str, ...]:
+    """Ensure headed Chromium on Bot Desktop gets clean maximized flags without duplicating
+    launcher base flags, shared-profile flags, or user-configured chromium_args."""
+    from browser.launcher import _BASE_FLAGS
+    from browser.session_cloud import chromium_args
+
+    existing = set(_BASE_FLAGS) | set(base_args) | set(chromium_args())
+    extra = list(base_args)
+    for flag in HEADED_BOT_DESKTOP_CHROMIUM_ARGS:
+        if flag not in existing:
+            existing.add(flag)
+            extra.append(flag)
+    return tuple(extra)
 
 _active_sessions: dict[str, dict[str, Any]] = {}
 _session_last_activity: dict[str, float] = {}
@@ -95,13 +135,31 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
+_BOT_DESKTOP_ACTIVITY_GRACE_SECONDS = 180.0
+
+
+def _bot_desktop_activity_fresh(grace_seconds: float = _BOT_DESKTOP_ACTIVITY_GRACE_SECONDS) -> bool:
+    """True when ``bot-desktop/activity`` was touched within ``grace_seconds``."""
+    from bots.desktop import runtime as _bd_runtime
+    activity_path = _bd_runtime.state_dir() / "activity"
+    try:
+        stamp = activity_path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(stamp.st_mode) and 0 <= time.time() - stamp.st_mtime <= grace_seconds
+
+
 def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
-    """True while a human holds the Bot Desktop lease over the browser ``session_info`` shares with them; the
-    janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
+    """True while a human holds the Bot Desktop lease OR a viewer is actively watching the shared
+    headed browser ``session_info`` runs on; the janitor treats that as activity (reaping it
+    mid-login or seconds before Take Over leaves the human with a dead desktop, #110064)."""
     if not shares_bot_desktop_browser(session_info):
         return False
     from bots.desktop import lease as _bd_lease
-    return _bd_lease.human_holds()
+    if _bd_lease.human_holds():
+        return True
+    from browser.session_cloud import is_headed_mode
+    return is_headed_mode() and _bot_desktop_activity_fresh()
 
 
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -179,10 +237,17 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
     from bots.desktop import runtime as _bd_runtime
     if not _bd_runtime.published_env().get("DISPLAY"):
         return None
+    from bots.desktop import lease as _bd_lease
     from browser import desktop_profile as _bd_browser
+    from browser.session_cloud import is_headed_mode
     udd = str(_bd_browser.profile_dir())
+    extra_args = (
+        _headed_bot_desktop_extra_args(_bd_browser.SHARED_PROFILE_ARGS)
+        if is_headed_mode() and _bd_lease.is_single_seat_mode()
+        else _bd_browser.SHARED_PROFILE_ARGS
+    )
     return f"profile:{udd}", {"executable": _bd_browser.executable(), "user_data_dir": udd, "ephemeral": False,
-                              "extra_args": _bd_browser.SHARED_PROFILE_ARGS}
+                              "extra_args": extra_args}
 
 
 def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool]:
@@ -283,6 +348,9 @@ def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any
 
 def _create_session_for_key(cache_key: str, force_local: bool) -> dict[str, Any]:
     """Fresh session (runs OUTSIDE the lock: cloud mode makes a network call, a launch takes seconds)."""
+    from bots.desktop.lease import is_single_seat_mode
+    if is_single_seat_mode():
+        return _create_local_session(cache_key, allow_real_profile=False)
     from browser.session_cdp import get_cdp_override
     from browser.session_cloud import get_cloud_provider
     override = get_cdp_override()
@@ -364,6 +432,7 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
     from browser import session_lifecycle as _lifecycle
     from browser.session_cdp import ensure_cdp_supervisor, live_cdp_generation
     key = cache_key or "default"
+    _refresh_session_inactivity_timeout()
     _lifecycle.start_cleanup_thread()
     _lifecycle.update_session_activity(key)
     reused = _reuse_or_evict(key)

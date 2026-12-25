@@ -26,24 +26,29 @@ _profile_scoped = _registry.profile_scoped
 
 _DISPLAY_ERR = 5300
 _lease_listener_installed = threading.Event()
+_lease_listener_cb = None
 
 
 def _display_snapshot() -> dict:
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     st = _bd_runtime.status()
+    if not st.running:
+        _bd_lease.release_if_screen_stopped()
     return {**st.as_dict(), "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
 
 
 def _install_lease_listener() -> None:
     """Once per process: broadcast every lease change to all connected clients."""
-    if _lease_listener_installed.is_set():
-        return
+    global _lease_listener_cb
     from bots.desktop import lease as _bd_lease
+    if _lease_listener_installed.is_set() and _lease_listener_cb in _bd_lease._listeners:
+        return
 
     def _on_change(profile_key: str, lease) -> None:
         _broadcast_global_event("display.lease", {"profile_key": profile_key, "lease": _bd_lease.public_view(lease)})
     _bd_lease.on_change(_on_change)
+    _lease_listener_cb = _on_change
     _lease_listener_installed.set()  # only once the subscription exists, or a failed import would silence every client
 
 
@@ -155,11 +160,16 @@ def _(rid, params: dict) -> dict:
     from hermes_constants import get_hermes_home
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
     from hermes_cli.web_session_sockets import admission_of
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     try:
+        _install_lease_listener()
         # The bridge dials either the host RFB socket or the sandbox relay; neither exists before start.
         if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
-            return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
+            if _bd_lease.is_single_seat_mode():
+                _bd_lease.release_if_screen_stopped()
+                _bd_runtime.start()
+            if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
+                return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
         viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip())
         extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id}
         # A viewer a browser tab opens watches and can drive this screen: it signs out with that tab,
@@ -251,7 +261,10 @@ def _(rid, params: dict) -> dict:
     # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
     # the human who just took it.
     _bd_runtime.touch_activity()
-    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+    try:
+        lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+    except _bd_lease.AgentTurnActive as exc:
+        return _err(rid, _DISPLAY_ERR, str(exc), data={"code": "agent_turn_active"})
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 

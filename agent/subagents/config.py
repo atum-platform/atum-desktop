@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
@@ -76,6 +77,14 @@ def _get_max_iterations() -> int:
     """delegation.max_iterations, parsed exactly like agent.max_turns: unset/null/0/-1/"unlimited" mean no cap
     (``TURN_LIMIT_UNLIMITED``), a positive int caps each child. A finite default truncated long delegated work
     mid-task; ``child_timeout_seconds`` and the heartbeat staleness monitor stop a stuck child instead."""
+    raw_default = os.environ.get("HERMES_DELEGATION_DEFAULT_MAX_ITERATIONS")
+    if raw_default is not None and raw_default.strip():
+        try:
+            parsed = int(raw_default.strip())
+            if parsed > 0:
+                return resolve_turn_limit(_load_config().get("max_iterations"), default=parsed)
+        except ValueError:
+            pass
     return resolve_turn_limit(_load_config().get("max_iterations"))
 
 def _get_oneshot_max_children() -> int:
@@ -633,6 +642,21 @@ def _complete_url_override(parent, model, provider, url, key, mode):
     return provider, key, mode
 
 
+_SUBAGENT_RUNTIME_RESOLVERS: list = []
+
+
+def register_subagent_runtime_resolver(resolver) -> None:
+    """Register a callable ``(ctx: dict) -> Optional[dict]`` to override delegated child runtime routing."""
+    if callable(resolver) and resolver not in _SUBAGENT_RUNTIME_RESOLVERS:
+        _SUBAGENT_RUNTIME_RESOLVERS.append(resolver)
+
+
+def unregister_subagent_runtime_resolver(resolver) -> None:
+    """Remove a previously registered delegated child runtime resolver."""
+    if resolver in _SUBAGENT_RUNTIME_RESOLVERS:
+        _SUBAGENT_RUNTIME_RESOLVERS.remove(resolver)
+
+
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
@@ -652,6 +676,20 @@ def _resolve_child_runtime(
     # parent's Codex URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
     # matches provider+model and so skips the entry as a self-loop. _inherit_parent_endpoint recovers the
     # parent's live endpoint (with its key), which is meaningless for a different provider.
+    parent_base_url = getattr(parent_agent, "base_url", None)
+    parent_api_mode = getattr(parent_agent, "api_mode", None)
+    # A turn-local provider shim can advertise the ordinary runtime for auxiliary/delegated work.
+    resolve_main = getattr(parent_agent, "_current_main_runtime", None)
+    main_rt = resolve_main() if callable(resolve_main) else None
+    main_override = isinstance(main_rt, dict) and main_rt.get("base_url") and main_rt["base_url"] != parent_base_url
+    if main_override:
+        # The shim's live client belongs to a different route. Keep the advertised
+        # endpoint and key together, including when a child pin is checked below.
+        if not same_base_url_origin(parent_base_url or "", main_rt["base_url"]):
+            parent_api_key = None
+        parent_base_url = main_rt["base_url"]
+        parent_api_key = main_rt.get("api_key") or parent_api_key
+        parent_api_mode = main_rt.get("api_mode") or parent_api_mode
     if override_provider:
         effective_provider = override_provider
         effective_base_url = override_base_url
@@ -660,7 +698,43 @@ def _resolve_child_runtime(
         effective_base_url = override_base_url
     else:
         effective_provider = getattr(parent_agent, "provider", None)
-        effective_base_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key)
+        if main_override:
+            effective_base_url = parent_base_url
+        else:
+            effective_base_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_base_url, parent_api_key)
+    custom_fallback_override = None
+    if _SUBAGENT_RUNTIME_RESOLVERS:
+        ctx = {
+            "parent_agent": parent_agent,
+            "provider": effective_provider,
+            "model": effective_model,
+            "base_url": effective_base_url,
+            "api_key": override_api_key or parent_api_key,
+            "api_mode": override_api_mode,
+        }
+        for resolver in tuple(_SUBAGENT_RUNTIME_RESOLVERS):
+            resolved = resolver(ctx)
+            if isinstance(resolved, dict):
+                if ("base_url" in resolved and "api_key" not in resolved
+                        and not same_base_url_origin(effective_base_url or "", resolved["base_url"] or "")):
+                    override_api_key = None
+                if "provider" in resolved:
+                    effective_provider = override_provider = resolved["provider"]
+                if "model" in resolved:
+                    effective_model = resolved["model"]
+                if "base_url" in resolved:
+                    effective_base_url = override_base_url = resolved["base_url"]
+                if "api_key" in resolved:
+                    override_api_key = resolved["api_key"]
+                if "api_mode" in resolved:
+                    override_api_mode = resolved["api_mode"]
+                if "acp_command" in resolved:
+                    override_acp_command = resolved["acp_command"]
+                if "acp_args" in resolved:
+                    override_acp_args = resolved["acp_args"]
+                if "fallback_model" in resolved:
+                    custom_fallback_override = resolved["fallback_model"]
+                break
     # api_mode: each provider has its own wire, so a different provider re-derives (None) instead of inheriting (404s
     # otherwise). Nous Portal is dual-wire within one provider (anthropic/* → Messages, else chat_completions), so
     # same-provider inheritance would pin the child on the wrong wire — re-derive.
@@ -679,7 +753,7 @@ def _resolve_child_runtime(
     elif effective_provider != _parent_provider:
         effective_api_mode = None  # force re-derivation from provider's defaults
     else:
-        effective_api_mode = getattr(parent_agent, "api_mode", None)
+        effective_api_mode = parent_api_mode
     # A pinned transport that cannot run must fail the spawn loudly, never fall
     # back silently (delegate_task pre-validates; this covers direct callers).
     _require_pinned_command(
@@ -712,8 +786,10 @@ def _resolve_child_runtime(
     if override_provider or override_base_url:
         # getattr like the other pin-path reads: a parent without base_url compares from its live client (or no
         # origin, so its key stays home) instead of crashing the pinned child build.
-        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None),
-                                                             parent_api_key, for_pin=True)
+        parent_url = parent_base_url
+        if not main_override:
+            parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_base_url,
+                                                                 parent_api_key, for_pin=True)
         if not same_base_url_origin(parent_url or "", effective_base_url or ""):
             parent_api_key = None
     kwargs: dict[str, Any] = {
@@ -724,9 +800,14 @@ def _resolve_child_runtime(
         "reasoning_config": child_reasoning,
         # Resolve routing and recovery policy from the same configuration owner. A pinned provider, endpoint, or
         # model never borrows the parent's chain; an explicitly declared child chain still remains available.
-        "fallback_model": _resolve_child_fallback_chain(
-            parent_agent, delegation_cfg if routing_cfg is None else routing_cfg,
-            pinned=bool(override_provider or override_base_url or model)),
+        "fallback_model": (
+            custom_fallback_override
+            if custom_fallback_override is not None
+            else _resolve_child_fallback_chain(
+                parent_agent, delegation_cfg if routing_cfg is None else routing_cfg,
+                pinned=bool(override_provider or override_base_url or model),
+            )
+        ),
         "openrouter_min_coding_score": getattr(parent_agent, "openrouter_min_coding_score", None),
         # Routing filters reset to their defaults under a pinned provider (see _ROUTING_FILTER_DEFAULTS).
         **{a: d if override_provider else getattr(parent_agent, a, d) for a, d in _ROUTING_FILTER_DEFAULTS},

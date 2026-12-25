@@ -1007,6 +1007,23 @@ def _coerce_platform_toolsets_value(value, platform: str):
     return value
 
 
+_PLATFORM_TOOLSET_SELECTORS: list = []
+
+
+def register_platform_toolset_selector(selector) -> None:
+    """Register a callable ``(platform, toolset_names, enabled_toolsets) -> Optional[Callable[[str], bool]]``.
+
+    Returning a predicate excludes matching MCP alias names from default MCP selection."""
+    if callable(selector) and selector not in _PLATFORM_TOOLSET_SELECTORS:
+        _PLATFORM_TOOLSET_SELECTORS.append(selector)
+
+
+def unregister_platform_toolset_selector(selector) -> None:
+    """Remove a previously registered platform toolset selector."""
+    if selector in _PLATFORM_TOOLSET_SELECTORS:
+        _PLATFORM_TOOLSET_SELECTORS.remove(selector)
+
+
 def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_servers: bool = True) -> set[str]:
     """Resolve which individual toolset names are enabled for a platform."""
     platform_toolsets = config.get("platform_toolsets") or {}
@@ -1016,6 +1033,9 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     # Track whether the user explicitly saved a toolset list for this platform (vs. falling back to the
     # platform default). See #35527.
     explicitly_configured = isinstance(toolset_names, list)
+    # An intentional empty allowlist excludes native, plugin, and default MCP tools.
+    if explicitly_configured and not toolset_names:
+        return set()
     if not explicitly_configured:
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
@@ -1060,10 +1080,20 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
-    # An explicitly saved empty list means zero toolsets with no MCP merge
-    # (#82010); falling through to every enabled server would be fail-open.
-    if not (explicitly_configured and not toolset_names):
-        enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
+    exclude_predicates = []
+    if include_default_mcp_servers:
+        for selector in tuple(_PLATFORM_TOOLSET_SELECTORS):
+            pred = selector(platform, tuple(toolset_names), enabled_toolsets)
+            if callable(pred):
+                exclude_predicates.append(pred)
+    if exclude_predicates:
+        explicit_passthrough = {
+            name for name in explicit_passthrough if not any(pred(name) for pred in exclude_predicates)
+        }
+    mcp_toolsets = _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
+    if exclude_predicates:
+        mcp_toolsets = {name for name in mcp_toolsets if not any(pred(name) for pred in exclude_predicates)}
+    enabled_toolsets |= mcp_toolsets
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.

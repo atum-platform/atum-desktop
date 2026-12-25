@@ -15,7 +15,8 @@ import os
 import unicodedata
 from pathlib import Path
 
-from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
+from agent.atum_google_injection import turn_tainted
+from agent.file_safety import deny_key, get_nt_namespace_error, is_persistent_hermes_path, is_pseudo_filesystem_write_path
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
@@ -25,7 +26,7 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _resolve_base_dir, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 import itertools
 
@@ -115,6 +116,21 @@ def _same_existing_file(path: str, other: str) -> bool:
         return False
 
 
+_FILE_WRITE_GUARDS: list = []
+
+
+def register_file_write_guard(guard) -> None:
+    """Register a callable ``(filepath, candidates, task_id) -> Optional[str]`` to block file writes."""
+    if callable(guard) and guard not in _FILE_WRITE_GUARDS:
+        _FILE_WRITE_GUARDS.append(guard)
+
+
+def unregister_file_write_guard(guard) -> None:
+    """Unregister a previously registered file write guard."""
+    if guard in _FILE_WRITE_GUARDS:
+        _FILE_WRITE_GUARDS.remove(guard)
+
+
 def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None:
     """Return an error message if the path targets a sensitive system location."""
     # NT/device-namespace guard on the RAW string, BEFORE the task-base join:
@@ -142,6 +158,16 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
         return (
             f"Refusing to write to sensitive system path: {filepath}\n"
             "Use the terminal tool with sudo if you need to modify system files.")
+    if turn_tainted(task_id):
+        # Keep the lexical path for V4A entry operations on symlinks.
+        anchored = candidates[1]
+        if not os.path.isabs(anchored):
+            anchored = os.path.normpath(os.path.join(str(_resolve_base_dir(task_id)), anchored))
+        if is_persistent_hermes_path(candidates[0], anchored):
+            return f"Write denied: '{filepath}' is persistent Hermes state and this turn read flagged Google content."
+    for guard in tuple(_FILE_WRITE_GUARDS):
+        if reason := guard(filepath, candidates, task_id):
+            return reason
     # approvals.mode and other security settings live in config.yaml; a
     # prompt-injected agent could silently disable exec approval by editing it.
     hermes_config = _get_hermes_config_resolved()

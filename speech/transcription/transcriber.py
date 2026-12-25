@@ -279,6 +279,44 @@ def _get_provider(stt_config: dict) -> str:
     return _detect_local_backend() or "none"
 
 
+def stt_provider_identity(stt_config: Optional[dict] = None, provider: Optional[str] = None) -> Optional[str]:
+    """Name native providers that a messaging sender can meaningfully consent to."""
+    cfg = _load_stt_config() if stt_config is None else stt_config
+    provider = _get_provider(cfg) if provider is None else provider
+    if provider == "openrouter":
+        if _resolve_command_stt_provider_config(provider, cfg) is not None:
+            return None
+        from hermes_cli.config import get_env_value
+        base_url = str(
+            _get_stt_section(cfg, "openrouter").get("base_url") or get_env_value("OPENROUTER_BASE_URL") or ""
+        ).strip().rstrip("/")
+        return None if (base_url and base_url != "https://openrouter.ai/api/v1") else "openrouter"
+    if provider not in BUILTIN_STT_PROVIDERS or provider == "local_command":
+        return None
+    if provider == "openai":
+        if read_selection("stt") == "nous":
+            return "nous"
+        try:
+            _, base_url = _resolve_openai_audio_client_config()
+        except ValueError:
+            return None
+        return "openai" if base_url.rstrip("/") == "https://api.openai.com/v1" else None
+    if provider == "groq":
+        from speech.transcription.settings import GROQ_BASE_URL
+        return "groq" if GROQ_BASE_URL.rstrip("/") == "https://api.groq.com/openai/v1" else None
+    if provider in {"deepinfra", "elevenlabs", "xai"}:
+        from hermes_cli.config import get_env_value
+        override_keys = {
+            "deepinfra": ("DEEPINFRA_BASE_URL",),
+            "elevenlabs": ("ELEVENLABS_STT_BASE_URL",),
+            "xai": ("XAI_BASE_URL", "XAI_STT_BASE_URL"),
+        }
+        if _get_stt_section(cfg, provider).get("base_url") or any(
+                get_env_value(key) for key in override_keys[provider]):
+            return None
+    return provider
+
+
 def _local_stt_installable() -> bool:
     """Passive: may the action path install faster-whisper here (supported target, lazy installs on)?"""
     # health: allow PLC0415 -- pm.install costs ~60 ms at import; only the action path asks
@@ -468,7 +506,9 @@ def _read_block_error(file_path: str) -> Optional[dict[str, Any]]:
 
 def _transcribe_prepared_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None,
+    expected_provider: Optional[str] = None,
+) -> dict[str, Any]:
     """Transcribe a validated audio file with the configured STT provider. ``model`` overrides the
     config default; ``source`` is a caller-surface label (``"gateway"``, ``"voice_mode"``) forwarded
     to the ``pre_transcription`` hook only. ``route`` is a ``(provider, stt config)`` pair the caller
@@ -480,8 +520,13 @@ def _transcribe_prepared_audio(
         return error
     provider, stt_config = route or (None, _load_stt_config())
     if not is_stt_enabled(stt_config):
-        return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
+        return _error_result("STT is disabled in config.yaml (stt.enabled: false).", error_type="stt_disabled")
     provider = provider or _action_provider(stt_config)
+    if expected_provider is not None and expected_provider != stt_provider_identity(stt_config, provider):
+        return _error_result(
+            "The transcription provider changed. Send the voice note again to confirm the new provider.",
+            error_type="provider_changed",
+        )
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
@@ -502,9 +547,27 @@ def _transcribe_prepared_audio(
             if exceeds_upload_limit(file_path, limit):
                 # Hints are resolved once for the whole recording, not once per segment.
                 hints = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
-                return transcribe_oversized(
+                result = transcribe_oversized(
                     file_path, limit, lambda part: _route_stt_provider(part, provider, stt_config, *hints))
-        return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
+            else:
+                result = _dispatch_stt_provider(file_path, provider, stt_config, model, source)
+        else:
+            result = _dispatch_stt_provider(file_path, provider, stt_config, model, source)
+        if (
+            not result.get("success")
+            and not result.get("no_speech")
+            and provider == "openrouter"
+        ):
+            if source == "voice_mode" and expected_provider is None:
+                fallback = transcribe_audio_local_fallback(file_path)
+                if fallback.get("success"):
+                    logger.info("Configured STT '%s' failed for %s; recovered with local STT", provider, file_path)
+                    return fallback
+            elif expected_provider == "openrouter":
+                # Emit explicit eligibility only after stt.enabled, file validation, and consent
+                # checks have passed so gateway local-only fallback cannot bypass those gates.
+                return {**result, "error_type": "openrouter_provider_failed", "local_fallback_eligible": True}
+        return result
 
 
 def _limit_model_name(provider: str, stt_config: dict[str, Any], model: Optional[str]) -> Optional[str]:
@@ -609,7 +672,9 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
 
 def transcribe_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None,
+    expected_provider: Optional[str] = None,
+) -> dict[str, Any]:
     """Validate, preprocess supported inputs, and dispatch transcription. ``source`` is a caller-surface
     label (``"gateway"``, ``"voice_mode"``) forwarded to the ``pre_transcription`` hook only; ``route``
     pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`)."""
@@ -630,8 +695,13 @@ def transcribe_audio(
     if prep_error or prepared_path is None:
         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
     try:
-        return (_validate_audio_file(prepared_path, enforce_size_limit=False)
-                or _transcribe_prepared_audio(prepared_path, model, source, route=route))
+        error = _validate_audio_file(prepared_path, enforce_size_limit=False)
+        if error:
+            return error
+        if expected_provider is None:
+            return _transcribe_prepared_audio(prepared_path, model, source, route=route)
+        return _transcribe_prepared_audio(
+            prepared_path, model, source, route=route, expected_provider=expected_provider)
     finally:
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)

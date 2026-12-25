@@ -161,6 +161,26 @@ CRON_SESSION_READ_ONLY_SURFACE = {'layer': 'gateway', 'code': 'cron_session_read
 # never-reached model or a turn the locked store stopped before any tool ran). They cross the
 # authority boundary inside the cron result.
 RUN_JOB_FLAGS = ('_model_unreachable', '_session_storage_busy', '_quota_hold_seconds', '_owner_interrupted')
+_EXTRA_RUN_JOB_FLAGS: list[str] = []
+
+
+def register_run_job_flags(*flags: str) -> None:
+    """Register additional job-dict verdict keys to propagate across the cron authority boundary."""
+    for flag in flags:
+        if isinstance(flag, str) and flag and flag not in RUN_JOB_FLAGS and flag not in _EXTRA_RUN_JOB_FLAGS:
+            _EXTRA_RUN_JOB_FLAGS.append(flag)
+
+
+def unregister_run_job_flags(*flags: str) -> None:
+    """Remove previously registered extra cron run job flags."""
+    for flag in flags:
+        if flag in _EXTRA_RUN_JOB_FLAGS:
+            _EXTRA_RUN_JOB_FLAGS.remove(flag)
+
+
+def run_job_flags() -> tuple[str, ...]:
+    """Return all job-dict verdict keys propagated across the cron authority boundary."""
+    return (*RUN_JOB_FLAGS, *_EXTRA_RUN_JOB_FLAGS)
 
 
 async def operation(authority, name, params, actor=None):
@@ -379,6 +399,8 @@ async def execute(authority, ref, row, policy):
     # The frozen snapshot predates the fire's ledger row; the run's progress stamps need its id.
     job = dict(data['cron_job'], execution_id=execution_id)
     job.pop('_owner_interrupted', None)
+    from gateway.turn_recovery import current_admission
+    recovery_token = current_admission.set(row)
     token = bind_execution(authority, ref.session_id, job['id'], execution_id)
     try:
         from cron.cancellation import CancelRequest, _CombinedCancelEvent
@@ -393,7 +415,7 @@ async def execute(authority, ref, row, policy):
                                            extra_prompt=data['extra_prompt'], cancel_event=stop)
         # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the
         # firing scheduler's bookkeeping reads them off its own dict, so they ride the result.
-        flags = {key: job[key] for key in RUN_JOB_FLAGS if key in job}
+        flags = {key: job[key] for key in run_job_flags() if key in job}
         interrupted = not result[0] and flags.get('_owner_interrupted') is True
         authority.pending_results[row['admission_id']] = {
             'result': {'final_response': result[2], 'cron_result': list(result), 'cron_job_flags': flags,
@@ -406,4 +428,5 @@ async def execute(authority, ref, row, policy):
         from cron.scheduler_liveness import owner_progress
         owner_progress.pop(execution_id, None)
         _execution.reset(token)
+        current_admission.reset(recovery_token)
         cancellations.pop(row['admission_id'], None)

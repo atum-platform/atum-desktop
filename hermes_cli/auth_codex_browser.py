@@ -61,6 +61,8 @@ def _codex_login_flow(args: Any) -> str:
 
 def codex_oauth_login(args: Any) -> dict[str, Any]:
     """Run the Codex OAuth flow selected by *args*/config; port-busy browser attempts fall back."""
+    from hermes_cli.auth import _require_codex_local_custody
+    _require_codex_local_custody()
     from hermes_cli import auth as auth_mod  # late: ``hermes_cli.auth.<name>`` patches must intercept
     if _codex_login_flow(args) == "browser":
         try:
@@ -114,6 +116,8 @@ def _codex_browser_login(
     Raises ``AuthError(code=CODEX_BROWSER_PORT_BUSY_CODE)`` when :1455 cannot be bound so the caller
     can fall back to the device-code flow instead of failing the login.
     """
+    from hermes_cli.auth import _require_codex_local_custody
+    _require_codex_local_custody()
     from hermes_cli.auth import _utc_now_z
     from hermes_cli.auth_codex import _codex_base_url
     code_verifier = _pkce_code_verifier()

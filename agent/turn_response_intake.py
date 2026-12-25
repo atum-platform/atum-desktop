@@ -94,11 +94,28 @@ def _coerce_content_text(raw: Any) -> str:
     return str(raw)
 
 
+_RESPONSE_METADATA_ENRICHERS: list = []
+
+
+def register_response_metadata_enricher(enricher) -> None:
+    """Register a callable ``(agent, response) -> Optional[dict]`` to merge extra metadata into
+    ``post_api_request`` response payloads."""
+    if callable(enricher) and enricher not in _RESPONSE_METADATA_ENRICHERS:
+        _RESPONSE_METADATA_ENRICHERS.append(enricher)
+
+
+def unregister_response_metadata_enricher(enricher) -> None:
+    """Remove a previously registered response metadata enricher."""
+    if enricher in _RESPONSE_METADATA_ENRICHERS:
+        _RESPONSE_METADATA_ENRICHERS.remove(enricher)
+
+
 def _fire_post_api_request_hook(
     agent: Any, response: Any, assistant_message: Any, finish_reason: Any, *, api_messages: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
     effective_task_id: Any, turn_id: Any,
 ) -> None:
+    from agent.api_request_hooks import response_id_for_hook, turn_origin_for_hook
     from agent.conversation_loop import _moa_reference_metrics_for_hook
 
     if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)
@@ -109,6 +126,25 @@ def _fire_post_api_request_hook(
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
+            response_payload = agent._api_response_payload_for_hook(
+                response, assistant_message, finish_reason=finish_reason
+            )
+            extra_meta: dict[str, Any] = {}
+            for enricher in tuple(_RESPONSE_METADATA_ENRICHERS):
+                try:
+                    enriched = enricher(agent, response)
+                except Exception:
+                    logger.warning("Response metadata enricher failed")
+                    continue
+                if isinstance(enriched, dict):
+                    extra_meta.update(enriched)
+            if extra_meta and isinstance(response_payload, dict):
+                from agent.api_request_hooks import ApiRequestHooksMixin
+                # The stock payload already redacts provider metadata. Never overlay it
+                # with raw SDK values or publish an unbounded extension payload.
+                merged = dict(response_payload.get("metadata")) if isinstance(response_payload.get("metadata"), dict) else {}
+                merged.update(extra_meta)
+                response_payload = ApiRequestHooksMixin._sanitize_hook_payload({**response_payload, "metadata": merged})
             _invoke_hook(
                 "post_api_request",
                 task_id=effective_task_id,
@@ -120,6 +156,7 @@ def _fire_post_api_request_hook(
                 provider=agent.provider,
                 base_url=agent.base_url,
                 api_mode=agent.api_mode,
+                turn_origin=turn_origin_for_hook(agent),
                 api_call_count=api_call_count,
                 api_duration=api_duration,
                 started_at=api_start_time,
@@ -130,9 +167,8 @@ def _fire_post_api_request_hook(
                 finish_reason=finish_reason,
                 message_count=len(api_messages),
                 response_model=getattr(response, "model", None),
-                response=agent._api_response_payload_for_hook(
-                    response, assistant_message, finish_reason=finish_reason
-                ),
+                response_id=response_id_for_hook(response),
+                response=response_payload,
                 usage=agent._usage_summary_for_api_request_hook(response),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
                 assistant_message=assistant_message,

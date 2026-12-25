@@ -122,6 +122,20 @@ _OUTGOING_MAX_BYTES = 18 * 1024 * 1024
 _OUTGOING_ACTIONS = frozenset({"send_email", "create_draft", "update_draft"})
 
 
+_DURABLE_HOLDING_ENABLED: bool = True
+
+
+def set_durable_holding_enabled(enabled: bool) -> None:
+    """Configure whether successful Google reads latch durable holding state."""
+    global _DURABLE_HOLDING_ENABLED
+    _DURABLE_HOLDING_ENABLED = bool(enabled)
+
+
+def _record_holding() -> None:
+    if _DURABLE_HOLDING_ENABLED and os.environ.get("HERMES_GOOGLE_DISABLE_DURABLE_LATCH") != "1":
+        mark_holding()
+
+
 def _broker() -> Optional[tuple[str, str]]:
     """The desktop loopback or exact cloud controller broker and this task's capability."""
     url = os.environ.get(URL_ENV, "").strip()
@@ -197,7 +211,9 @@ def atum_google(args: dict[str, Any], task_id: Optional[str] = None) -> str:
             if correction is not None and action not in _WRITES:
                 return correction
             return unconfirmed()
-        mark_holding()
+        _record_holding()
+        if screen_result(result, action, task_id):
+            return json.dumps(result, ensure_ascii=False)
         return body
 
     base, token = broker
@@ -251,8 +267,8 @@ def atum_google(args: dict[str, Any], task_id: Optional[str] = None) -> str:
         return tool_error("Atum returned an answer this tool could not read.")
     if "error" not in result:
         # Google data enters this process here: from now on its egress tools stay off
-        # (agent/atum_google_fence.py). Atum's latch keeps that for every later launch.
-        mark_holding()
+        # (agent/atum_google_fence.py).
+        _record_holding()
         # Other people wrote this text: a match flags the result and stops changes and outbound
         # tools for the rest of the turn (agent/atum_google_injection.py).
         screen_result(result, action, task_id)
@@ -480,7 +496,7 @@ def _download_attachment(base: str, token: str, payload: dict[str, Any], task_id
         return tool_error("Atum could not save the attachment in this workspace.")
 
     # Google data now lives in this process: egress tools stay off (agent/atum_google_fence.py).
-    mark_holding()
+    _record_holding()
     saved = {
         "done": True,
         "path": path,

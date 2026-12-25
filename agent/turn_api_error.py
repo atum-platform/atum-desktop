@@ -534,9 +534,12 @@ def settle_unrecovered_error(
         if not defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):
             retry_count = 0
             return _verdict("continue")
+        from agent.turn_recovery_autorecover import auto_recover_after_exhaustion, recovery_diagnostic
         if not _hook_declines_fallback:
             if agent._has_pending_fallback():
-                agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
+                agent._buffer_diagnostic_status(recovery_diagnostic(
+                    f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...", classified.reason,
+                ))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
@@ -549,7 +552,6 @@ def settle_unrecovered_error(
             return _verdict("continue")
         # Fallback first (above); only with nothing left to move to does the bounded auto-recovery
         # ladder park the turn on a transient outage instead of ending it (#85426, #107307).
-        from agent.turn_recovery_autorecover import auto_recover_after_exhaustion
         _ladder = auto_recover_after_exhaustion(
             agent, api_error, classified, _retry, messages=messages,
             conversation_history=conversation_history, api_call_count=api_call_count,
@@ -567,10 +569,14 @@ def settle_unrecovered_error(
             base_url=_base, model=_model, delivered=_delivered,
         ))
 
+    from agent.turn_recovery_autorecover import (
+        PROVIDER_RECOVERY_INTERRUPTED, is_provider_recovery, messaging_recovery,
+    )
+    recovery = is_provider_recovery(classified.reason)
     wait_time = compute_error_backoff(
         agent, api_error, retry_count=retry_count, max_retries=max_retries,
         is_rate_limited=is_rate_limited, is_zai_coding_overload=_is_zai_coding_overload,
-        base_url=_base, model=_model,
+        base_url=_base, model=_model, reason=classified.reason,
     )
     # Same preserve-redirect rule as the invalid-response wait: a steering correction
     # must survive backoff, not die as "Operation interrupted".
@@ -580,8 +586,12 @@ def settle_unrecovered_error(
         abort_message="Interrupt detected during retry wait, aborting.",
         interrupt_text=f"Operation interrupted: retrying API call after error (retry {retry_count}/{max_retries}).",
         activity_label=f"error retry backoff ({retry_count}/{max_retries})",
+        show_interrupt_in_transcript=not (recovery and messaging_recovery(agent)),
     )
     if _interrupted is not None:
+        if recovery:
+            _interrupted["failure_reason"] = PROVIDER_RECOVERY_INTERRUPTED
+            _interrupted["provider_recovery_status"] = "stopped"
         return _verdict("return", _interrupted)
     if _retry.restart_with_redirected_messages:
         # Leave the retry loop — the caller rebuilds this iteration from the correction

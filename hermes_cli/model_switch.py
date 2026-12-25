@@ -11,7 +11,7 @@ import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
@@ -119,8 +119,42 @@ _NOUS_HERMES_NON_AGENTIC_RE = re.compile(r"(?:^|[/:])hermes[-_ ]?[34](?:[-_.:]|$
 _OPAQUE_MODEL_PREFIXES: tuple[str, ...] = ("ri.language-model-service..language-model.",)
 
 
-def format_model_for_display(model_name: str) -> str:
+_MODEL_DISPLAY_FORMATTERS: dict[str, tuple[Callable[[str], str], Optional[Callable[[list[str]], dict[str, str]]]]] = {}
+
+
+def register_model_display_formatter(
+    provider: str,
+    formatter: Callable[[str], str],
+    *,
+    display_names: Optional[Callable[[list[str]], dict[str, str]]] = None,
+) -> None:
+    """Register a display-only model name formatter (and optional catalog display-name map) for *provider*."""
+    key = str(provider or "").strip().lower()
+    if key and callable(formatter):
+        _MODEL_DISPLAY_FORMATTERS[key] = (formatter, display_names if callable(display_names) else None)
+
+
+def unregister_model_display_formatter(provider: str) -> None:
+    """Remove a previously registered display-only model formatter for *provider*."""
+    _MODEL_DISPLAY_FORMATTERS.pop(str(provider or "").strip().lower(), None)
+
+
+def model_display_names_for_provider(provider: Optional[str], models: list[str]) -> Optional[dict[str, str]]:
+    """Return a ``{model_id: display_name}`` mapping from a registered provider formatter, if any."""
+    key = str(provider or "").strip().lower()
+    entry = _MODEL_DISPLAY_FORMATTERS.get(key)
+    if entry is None or entry[1] is None:
+        return None
+    mapping = entry[1](models)
+    return dict(mapping) if isinstance(mapping, dict) else None
+
+
+def format_model_for_display(model_name: str, provider: Optional[str] = None) -> str:
     """Human-friendly form of *model_name* for CLI status output (display only, never wire-side)."""
+    if provider:
+        entry = _MODEL_DISPLAY_FORMATTERS.get(str(provider).strip().lower())
+        if entry is not None:
+            return entry[0](model_name)
     for prefix in _OPAQUE_MODEL_PREFIXES:
         if model_name and model_name.startswith(prefix):
             return model_name[len(prefix):] or model_name

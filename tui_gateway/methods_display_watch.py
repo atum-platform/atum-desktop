@@ -59,9 +59,12 @@ def _notify_agents_of_screen_change(profile_key: str, payload: dict) -> None:
     from hermes_constants import hermes_home_key
     try:
         from agent.prompt_builder import bot_screen_note
+        from bots.desktop.lease import is_single_seat_mode
+
         lease_view = payload.get("lease") if isinstance(payload.get("lease"), dict) else {}
+        kwargs = {"include_handoff": True} if is_single_seat_mode() else {}
         line = bot_screen_note(bool(payload.get("running")), payload.get("display"),
-                               str(lease_view.get("holder") or ""))
+                               str(lease_view.get("holder") or ""), **kwargs)
     except Exception:
         return
     if not line:
@@ -83,13 +86,16 @@ def _poll_runtime_files() -> None:
     file move (start/stop by the CLI or gateway) or the launcher dying without touching its files
     (Xvnc crash: env and launcher.pid stay put, only the pid stops being live)."""
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     for home in _watched_lease_homes():
         key = hermes_home_key(home)
         sd = home / "bot-desktop"
         token = set_hermes_home_override(home)
         try:
-            mark = (_mtime(sd / "env"), _mtime(sd / "launcher.pid"), _bd_runtime._launcher_pid() is not None)
+            launcher_alive = _bd_runtime._launcher_pid() is not None
+            if not launcher_alive:
+                _bd_lease.release_if_screen_stopped(str(home))
+            mark = (_mtime(sd / "env"), _mtime(sd / "launcher.pid"), launcher_alive)
             first = key not in _runtime_marks
             if _runtime_marks.get(key) == mark:
                 continue
@@ -115,10 +121,12 @@ def _poll_idle_screens() -> None:
         return
     _last_idle_check = time.monotonic()
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     for home in _watched_lease_homes():
         token = set_hermes_home_override(home)
         try:
+            _bd_lease.release_if_screen_stopped(str(home))
+            _bd_lease.release_if_idle(str(home))
             _bd_runtime.stop_if_idle()
         finally:
             reset_hermes_home_override(token)
@@ -138,6 +146,10 @@ def _poll_lease_files() -> None:
             continue
         _lease_mtimes[key] = mtime
         lease = _bd_lease.get(str(home))
+        if lease.holder == _bd_lease.HUMAN and lease.viewer_id is None:
+            # Acquisition fences tools before it grants input. The committed
+            # holder uses this same epoch and is the only state we broadcast.
+            continue
         if key not in _lease_epochs:  # first sighting seeds silently: display.status carries it
             _lease_epochs[key] = lease.epoch
             continue

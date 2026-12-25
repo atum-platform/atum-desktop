@@ -15,7 +15,7 @@ import socket
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from hermes_cli.home_data_layout import (
     CREDENTIAL_STORE_DIRS, HERMES_PROTECTED_SUBPATHS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES)
@@ -410,6 +410,31 @@ def _approval_paths_by_key(home: str) -> dict[str, str]:
     return paths
 
 
+# Paths that can carry instructions or executable configuration into a later turn.
+# File tools apply this additional fence after content screening flags a turn.
+_HERMES_TAINTED_WRITE_SUBPATHS = (
+    "config.yaml", "config.yml", "cron", "skills", "memories", "plugins",
+    "AGENTS.md", "MEMORY.md", "SOUL.md", "USER.md", "webhook_subscriptions.json",
+)
+
+
+def is_persistent_hermes_path(*candidates: str) -> bool:
+    """Match persistent Hermes state using the shared profile/root and realpath rules."""
+    from agent.skill_utils import get_skill_create_dir, get_skill_search_roots
+    from hermes_cli.managed_scope import get_managed_dir
+
+    protected = [base / name for base in _hermes_dirs() for name in _HERMES_TAINTED_WRITE_SUBPATHS]
+    protected.extend(root for _, root in get_skill_search_roots())
+    if create_dir := get_skill_create_dir():
+        protected.append(create_dir)
+    if managed := get_managed_dir():
+        protected.append(managed / "config.yaml")
+    targets = [Path(candidate) for candidate in candidates]
+    checked = {str(target).casefold() for target in (*targets, *_resolve_each(targets))}
+    roots = {str(root).casefold() for root in (*protected, *_resolve_each(protected))}
+    return any(_is_under(target, root) for target in checked for root in roots)
+
+
 def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
     """Return a credential, safe-root, device, or NT-namespace denial, else None.
 
@@ -529,9 +554,27 @@ _DID_SUFFIX = (
 _CREDENTIAL_FILE_NAMES = (
     "auth.json", "auth.json.corrupt", "auth.lock", ".anthropic_oauth.json", *HOME_ENV_FILES,
     "webhook_subscriptions.json",
+    # Short-lived OAuth tokens and client secrets written for skill/tool use must not be exposed
+    # to model-facing file reads.
+    "google_token.json", "google_client_secret.json",
     os.path.join("auth", "google_oauth.json"), *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
     *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
 )
+
+_EXTRA_SENSITIVE_READ_FILENAMES: set[str] = set()
+
+
+def register_sensitive_read_filenames(names: Iterable[str]) -> None:
+    """Register additional credential filenames under HERMES_HOME to block from model file reads."""
+    for name in names:
+        if isinstance(name, str) and name.strip():
+            _EXTRA_SENSITIVE_READ_FILENAMES.add(name.strip())
+
+
+def unregister_sensitive_read_filenames(names: Iterable[str]) -> None:
+    """Remove previously registered extra credential filenames."""
+    for name in names:
+        _EXTRA_SENSITIVE_READ_FILENAMES.discard(name)
 
 # Directory-prefix read denies under HERMES_HOME / <root>: (subdir, message for
 # the directory itself, message for a file inside). browser-profile/ is a copy
@@ -636,7 +679,7 @@ def get_read_block_error(path: str) -> Optional[str]:
             "prompt injection. Use the skills_list or skill_view tools instead."
         )
     elif any(deny_key(resolved) in map(deny_key, _resolve_each(hd / name for hd in hermes_dirs))
-             for name in _CREDENTIAL_FILE_NAMES):
+             for name in (*_CREDENTIAL_FILE_NAMES, *_EXTRA_SENSITIVE_READ_FILENAMES)):
         reason = (
             "is a Hermes credential store and cannot be read directly. Provider tools "
             "consume these credentials through internal channels." + _DID_SUFFIX

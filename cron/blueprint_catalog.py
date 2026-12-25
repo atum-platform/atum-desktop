@@ -519,20 +519,32 @@ CATALOG: list[AutomationBlueprint] = [
 ]
 
 _CATALOG_BY_KEY = {r.key: r for r in CATALOG}
+_REGISTERED_BLUEPRINTS: dict[str, AutomationBlueprint] = {}
+
+
+def register_blueprint(blueprint: AutomationBlueprint) -> None:
+    """Register an additional automation blueprint in the catalog by key."""
+    if isinstance(blueprint, AutomationBlueprint) and blueprint.key:
+        _REGISTERED_BLUEPRINTS[blueprint.key] = blueprint
+
+
+def unregister_blueprint(key: str) -> None:
+    """Remove a previously registered extra automation blueprint."""
+    _REGISTERED_BLUEPRINTS.pop(key, None)
 
 
 def list_blueprints() -> list[AutomationBlueprint]:
-    """The catalog every surface lists: built-ins, then the active profile's plugin blueprints.
-    Resolved per call — plugins load per profile, so one process serving several profiles must not
-    cache this."""
+    """The catalog every surface lists: built-ins, registered extras, then the active profile's
+    plugin blueprints. Resolved per call — plugins load per profile, so one process serving
+    several profiles must not cache this."""
     from cron.blueprint_plugins import plugin_blueprints
 
-    return [*CATALOG, *plugin_blueprints()]
+    return [*CATALOG, *_REGISTERED_BLUEPRINTS.values(), *plugin_blueprints()]
 
 
 def get_blueprint(key: str) -> Optional[AutomationBlueprint]:
-    """Look up a built-in or (``<plugin>:<key>``) one of the active profile's plugin blueprints."""
-    blueprint = _CATALOG_BY_KEY.get(key)
+    """Look up a built-in, registered extra, or (``<plugin>:<key>``) active profile plugin blueprint."""
+    blueprint = _CATALOG_BY_KEY.get(key) or _REGISTERED_BLUEPRINTS.get(key)
     if blueprint is None and ":" in (key or ""):
         from cron.blueprint_plugins import plugin_blueprints
 

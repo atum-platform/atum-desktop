@@ -166,7 +166,10 @@ def _posix_cron_script_argv(script: Path) -> tuple[list[str], dict[str, str]]:
 
     repo = Path(project_root_str())
     if resolve_store_python(repo) is None:
-        return [sys.executable, str(script)], {}
+        # A development/test venv may not have an editable Hermes install.
+        # Reuse the managed bootstrap so scripts import this checkout, without
+        # leaking PYTHONPATH into their descendants. Explicit interpreters bypass it.
+        return [sys.executable, "-c", _POSIX_SCRIPT_BOOTSTRAP, str(repo), str(script)], {}
     # project_python, not committed_venv as on Windows: a pre-PM venv selected before the first
     # commit runs on its OWN interpreter here, so there is no ABI mix (#122183).
     python = project_python(repo)
@@ -504,6 +507,14 @@ def _run_job_script(
         # env itself — no raw copy at the spawn site (test_subprocess_env_guard).
         env = build_subprocess_env(strip_launch_profile=True)
         env.update(env_overlay)
+        # Generic native identity seam: never inherit a caller-supplied occurrence.
+        from dataclasses import asdict
+        import json
+        from cron.execution_identity import current_cron_execution
+        identity = current_cron_execution()
+        env.pop("HERMES_CRON_EXECUTION", None)
+        if identity is not None:
+            env["HERMES_CRON_EXECUTION"] = json.dumps(asdict(identity))
         # Subprocess cwd only (default: scripts-dir parent). NEVER os.chdir() the process.
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent

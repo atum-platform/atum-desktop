@@ -158,8 +158,8 @@ _MEDIA_TYPE_EXTENSIONS = {
 # 401/403 are account-level and answered first; 502 is how the Image API reports an unbilled failure.
 _IMAGE_API_FALLBACK_STATUSES = frozenset({402, 404, 408, 409, 425, 429, 500, 502, 503, 504})
 
-# Stay on ``/chat/completions`` whatever the image catalog says — the tested defaults.
-_CHAT_ONLY_MODELS = frozenset({DEFAULT_MODEL, _FALLBACK_MODEL})
+# These models use chat-completions even if the dedicated catalog advertises them.
+_CHAT_ONLY_MODELS = frozenset({DEFAULT_MODEL, _FALLBACK_MODEL, "google/gemini-3.1-flash-image"})
 
 _IMAGE_API_EXTRA_KEYS = ("resolution", "quality", "background", "output_format", "seed", "n")
 
@@ -639,6 +639,9 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             picked = _pick(_dict_at(cfg, self._config_key).get("model"), cfg.get("model"))
         return picked or list(_DEFAULT_MODEL_CHAIN)
 
+    def _configure_generation_payload(self, payload: dict[str, Any], options: dict[str, Any]) -> None:
+        """Allow a provider subclass to adjust the outbound generation payload."""
+
     def _generate_via_image_api(
         self, *, model_id: str, prompt: str, semantic_aspect: str, references: list[str],
         base_url: str, headers: dict[str, str], kwargs: dict[str, Any],
@@ -671,6 +674,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
         payload, notes = _build_image_api_payload(
             model_id=model_id, prompt=prompt, semantic_aspect=semantic_aspect,
             references=usable_refs, config_key=self._config_key, kwargs=kwargs)
+        self._configure_generation_payload(payload, kwargs)
         if unreadable:
             notes.insert(0, f"dropped unreadable reference image(s): {', '.join(unreadable)}")
 
@@ -725,7 +729,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
 
     def _generate_via_chat(
         self, *, model_id: str, prompt: str, aspect: str, content: list[dict[str, Any]],
-        base_url: str, headers: dict[str, str],
+        base_url: str, headers: dict[str, str], kwargs: Optional[dict[str, Any]] = None,
     ) -> tuple[dict[str, Any], Optional[str]]:
         """One ``/chat/completions`` attempt: ``(result, retry_reason)``; reason set when the
         chain may continue with the fallback model."""
@@ -736,6 +740,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             "messages": [{"role": "user", "content": content}],
             "image_config": {"aspect_ratio": _ASPECT_RATIOS.get(aspect, "1:1")},
         }
+        self._configure_generation_payload(payload, kwargs or {})
         result, failure = post_json(
             f"{base_url}/chat/completions", headers=headers, payload=payload, timeout=_REQUEST_TIMEOUT,
             label=self._display)
@@ -816,7 +821,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             else:
                 outcome, reason = self._generate_via_chat(
                     model_id=model_id, prompt=prompt, aspect=aspect, content=content,
-                    base_url=base_url, headers=headers)
+                    base_url=base_url, headers=headers, kwargs=kwargs)
             if outcome.get("success") or reason is None or i == len(model_chain) - 1:
                 return outcome
             logger.info(

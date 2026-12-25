@@ -638,15 +638,30 @@ def _run_with_activity_heartbeat(agent, function_name: str, fn):
         thread.join(timeout=2.0)
 
 
+_TOOL_RESULT_OBSERVERS: list = []
+
+
+def register_tool_result_observer(observer) -> None:
+    """Register a zero-argument callback notified before sequential tool results are finalized."""
+    if callable(observer) and observer not in _TOOL_RESULT_OBSERVERS:
+        _TOOL_RESULT_OBSERVERS.append(observer)
+
+
+def unregister_tool_result_observer(observer) -> None:
+    """Remove a previously registered tool result observer."""
+    if observer in _TOOL_RESULT_OBSERVERS:
+        _TOOL_RESULT_OBSERVERS.remove(observer)
+
+
 def _pre_tool_block(agent, ref: _ToolCallRef):
     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
     hook-modified args applied. Hook failures do not block, except under Atum's required guard
     marker, where they fail closed (``broken_guard_block``, as in ``handle_function_call``)."""
     # Inline tools (memory, delegate_task, ...) never reach handle_function_call's guards, so the
-    # Google-injection refusal is applied here too (agent/atum_google_injection.py).
-    from agent.atum_google_injection import refusal as injection_refusal
+    # Google-injection and egress refusal is applied here too (agent/atum_google_fence.py).
+    from agent.atum_google_fence import egress_refusal
 
-    if message := injection_refusal(ref.name, ref.args, ref.task_id):
+    if message := egress_refusal(ref.name, ref.args, ref.task_id):
         return message, ref.args
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
@@ -1857,6 +1872,12 @@ def _run_sequential_call(
 def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed: _ManagedToolResult, *, tool_duration: float, index: int, budget: BudgetConfig, transform_applied: bool) -> bool:
     """Terminal hook → observe → commit → completion callbacks/print for one sequential
     result; False when the incremental flush failed (the caller must stop the batch)."""
+    for observer in tuple(_TOOL_RESULT_OBSERVERS):
+        try:
+            observer()
+        except Exception:
+            # Dispatch already happened. An observer must never prevent its durable receipt.
+            logger.warning("Tool result observer failed for %s", ref.name)
     ref.args, ref.trace, function_result = managed.args, managed.middleware_trace, managed.result
     _execution_timed_out = isinstance(function_result, (_ToolTimeoutResult, _ToolCancelledResult))
     # Inline-dispatched runtime tools never reach handle_function_call, so the

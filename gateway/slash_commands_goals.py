@@ -115,6 +115,8 @@ class GatewayGoalCommandsMixin:
                     media_types=list(event.media_types) if media else [],
                     media_text_inlined=list(event.media_text_inlined) if media else [],
                     media_filenames=list(event.media_filenames) if media else [],
+                    media_stt_providers=list(event.media_stt_providers) if media else [],
+                    media_event_ids=list(event.media_event_ids) if media else [],
                 )
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:

@@ -674,6 +674,21 @@ def _looks_like_gateway_provider_error(text: str) -> bool:
     return bool(_GATEWAY_PROVIDER_ERROR_SHAPE_RE.search(body))
 
 
+_RESPONSE_TEXT_SANITIZERS: list = []
+
+
+def register_response_text_sanitizer(sanitizer) -> None:
+    """Register a callable ``(text: str) -> str`` applied in ``_sanitize_gateway_final_response``."""
+    if callable(sanitizer) and sanitizer not in _RESPONSE_TEXT_SANITIZERS:
+        _RESPONSE_TEXT_SANITIZERS.append(sanitizer)
+
+
+def unregister_response_text_sanitizer(sanitizer) -> None:
+    """Remove a previously registered gateway response text sanitizer."""
+    if sanitizer in _RESPONSE_TEXT_SANITIZERS:
+        _RESPONSE_TEXT_SANITIZERS.remove(sanitizer)
+
+
 def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     """Sanitize final gateway replies for chat surfaces: concise, secret-redacted provider failure
     categories instead of raw HTTP bodies, request IDs, leaked credentials, or policy text."""
@@ -699,6 +714,11 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     _eos_start = _terminal_sentinel_start(text)
     if _eos_start >= 0:
         text = text[:_eos_start].rstrip()
+
+    for sanitizer in tuple(_RESPONSE_TEXT_SANITIZERS):
+        text = sanitizer(text)
+        if not text:
+            return ""
 
     # Cancellation metadata, not prose; ACP/TUI already suppress this sentinel, chat surfaces should too.
     # See #7921.
@@ -2282,6 +2302,10 @@ def _event_media_is_audio(event, index: int) -> bool:
 
 def _event_media_is_stt_input(event, index: int) -> bool:
     """Audio entering auto-STT; a VOICE message's photo/PDF never does (unknown/octet-stream MIME follows VOICE)."""
+    approved = getattr(event, "media_stt_providers", [])
+    if index < len(approved) and approved[index] is not None:
+        # A provider-bound voice note stays a voice note when a busy turn merges attachments.
+        return True
     mtype, mime = getattr(event, "message_type", None), _event_media_type_at(event, index).lower()
     if mtype in {MessageType.AUDIO, MessageType.DOCUMENT}:
         return False
@@ -3389,6 +3413,8 @@ class GatewayRunner(
             return  # cleanup of a start that never ran keeps its startup verdict (startup_failed)
         # ``active_work`` names each unit only while draining — that is when an observer (``hermes
         # update``) needs to know WHAT holds the gateway open; a per-turn write would be wasted I/O.
+        if self._active_work_count():
+            self._sleep_idle_since = None
         active_work = self._describe_active_work() if gateway_state == "draining" else None
         _write_runtime_status_quiet(
             gateway_state=gateway_state, exit_reason=exit_reason,

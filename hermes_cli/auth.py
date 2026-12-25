@@ -758,7 +758,8 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
         return _empty_auth_store()
 
     if isinstance(raw, dict) and (
-        isinstance(raw.get("providers"), dict) or isinstance(raw.get("credential_pool"), dict)):
+        isinstance(raw.get("providers"), dict) or isinstance(raw.get("credential_pool"), dict)
+        or isinstance(raw.get("chatgpt_carry"), dict)):
         raw.setdefault("providers", {})
         if isinstance(raw.get("providers"), dict):
             _migrate_stale_nous_portal_url(raw["providers"])
@@ -781,6 +782,59 @@ def _save_private_json(target: Path, data: Any, *, fsync_dir: bool = False, **du
     atomic_json_write(target, data, mode=0o600, fsync_dir=fsync_dir, **dump_kwargs)
 
 
+_PROVIDER_CUSTODY_GUARDS: dict[str, Callable[[Optional[dict[str, Any]]], Optional[str]]] = {}
+
+
+def register_provider_custody_guard(
+    provider_id: str,
+    guard: Callable[[Optional[dict[str, Any]]], Optional[str]],
+) -> None:
+    """Register a custody guard ``(store) -> Optional[str]`` for *provider_id*.
+
+    Returning a non-empty string disables local credential custody for *provider_id* with that
+    error message; returning None leaves stock local custody active."""
+    key = str(provider_id or "").strip().lower()
+    if key and callable(guard):
+        _PROVIDER_CUSTODY_GUARDS[key] = guard
+
+
+def unregister_provider_custody_guard(provider_id: str) -> None:
+    """Remove a previously registered provider custody guard."""
+    _PROVIDER_CUSTODY_GUARDS.pop(str(provider_id or "").strip().lower(), None)
+
+
+def _codex_custody_guard_message(store: Optional[dict[str, Any]] = None) -> Optional[str]:
+    guard = _PROVIDER_CUSTODY_GUARDS.get("openai-codex")
+    if guard is not None:
+        msg = guard(store)
+        if isinstance(msg, str) and msg.strip():
+            return msg
+    if os.environ.get("HERMES_DISABLE_CODEX_LOCAL_CUSTODY") == "1":
+        return (os.environ.get("HERMES_CODEX_CUSTODY_DISABLED_MESSAGE") or "").strip() or (
+            "Local Codex credential custody is disabled for this profile."
+        )
+    return None
+
+
+def _codex_custody_retired(store: Optional[dict[str, Any]] = None) -> bool:
+    """True when local ``openai-codex`` custody is disabled by guard, env knob, or carry tombstone."""
+    if _codex_custody_guard_message(store) is not None:
+        return True
+    stores = [store] if store is not None else [_load_auth_store(), _load_global_auth_store()]
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("chatgpt_carry"), dict)
+        and item["chatgpt_carry"].get("state") in {"paused", "carried"}
+        for item in stores
+    )
+
+
+def _require_codex_local_custody() -> None:
+    if _codex_custody_retired():
+        message = _codex_custody_guard_message() or "ChatGPT sign-in is held by the cloud."
+        raise AuthError(message, code="codex_carried")
+
+
 def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = None, *,
                      _carry_recovery: bool = False) -> Path:
     """Atomically persist *auth_store* (0o600, parent tightened to 0o700) to the active store, or to
@@ -790,11 +844,17 @@ def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = N
         # A pool loaded before handoff may finish saving afterwards. Never let
         # that stale snapshot resurrect a rotating grant or erase its tombstone.
         held = _load_auth_store(auth_file).get("chatgpt_carry", {})
-        if not _carry_recovery and held.get("state") in {"paused", "carried"}:
+        if _codex_custody_guard_message(auth_store) is not None or (
+            not _carry_recovery and held.get("state") in {"paused", "carried"}
+        ):
             incoming = auth_store.get("chatgpt_carry", {})
-            auth_store["chatgpt_carry"] = ({"state": "carried"} if incoming.get("state") == "carried" else held)
+            auth_store["chatgpt_carry"] = (
+                {"state": "carried"} if incoming.get("state") == "carried" else held or {"state": "carried"}
+            )
             auth_store.setdefault("providers", {}).pop("openai-codex", None)
             auth_store.setdefault("credential_pool", {}).pop("openai-codex", None)
+            if auth_store.get("active_provider") == "openai-codex":
+                auth_store.pop("active_provider")
         auth_store["version"] = AUTH_STORE_VERSION
         auth_store["updated_at"] = datetime.now(UTC).isoformat()
         _save_private_json(auth_file, auth_store, fsync_dir=True)
@@ -948,6 +1008,8 @@ def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
 def read_credential_pool(provider_id: str) -> list[Any]: ...
 def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
     """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
+    if provider_id == "openai-codex" and _codex_custody_retired():
+        return []
     pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
     global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
@@ -958,6 +1020,8 @@ def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | 
                 continue
             if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
                 merged[gp_key] = list(gp_entries)
+        if _codex_custody_retired():
+            merged.pop("openai-codex", None)
         return merged
 
     provider_entries = pool.get(provider_id)
@@ -2003,6 +2067,8 @@ def get_codex_auth_status() -> dict[str, Any]:
     """Status snapshot for Codex auth (pool first, then legacy provider state).
 
     Read-only by contract: status/doctor must never adopt, refresh or persist a credential (#68004)."""
+    if _codex_custody_retired():
+        return {"logged_in": False, "provider": "openai-codex", "state": "carried", "requires_relogin": False}
     status = _pool_first_oauth_status(
         "openai-codex", is_expiring=_codex_access_token_is_expiring, auth_mode="chatgpt",
         resolve=lambda: resolve_codex_runtime_credentials(read_only=True),

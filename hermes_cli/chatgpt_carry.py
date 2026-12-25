@@ -9,7 +9,14 @@ from pathlib import Path
 
 
 def transition(home, action):
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+    from hermes_cli.auth import (
+        _auth_store_lock, _codex_custody_guard_message, _load_auth_store, _save_auth_store,
+    )
+    if _codex_custody_guard_message() is not None:
+        if action in {'begin', 'rollback'}:
+            return {'state': 'retired'}
+        if action != 'commit':
+            raise ValueError('carry_action_invalid')
     target = Path(home) / 'auth.json'
     with _auth_store_lock(target_path=target):
         store = _load_auth_store(target)
@@ -49,6 +56,8 @@ def transition(home, action):
         if action == 'commit':
             store.setdefault('providers', {}).pop('openai-codex', None)
             store.setdefault('credential_pool', {}).pop('openai-codex', None)
+            if store.get('active_provider') == 'openai-codex':
+                store.pop('active_provider')
             store['chatgpt_carry'] = {'state': 'carried'}
             _save_auth_store(store, target_path=target)
             return {'state': 'carried'}

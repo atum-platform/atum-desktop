@@ -197,12 +197,16 @@ def _iter_fallback_entries(key: str, raw: Any) -> list[dict[str, Any]]:
     return entries
 
 
-def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str]:
-    return (
-        _normalize_provider_id(str(entry.get("provider") or "").strip()),
-        str(entry.get("model") or "").strip().lower(),
-        _normalized_base_url(entry.get("base_url")).lower(),
+def _entry_identity(entry: dict[str, Any]) -> tuple:
+    from agent.backend_identity import BackendIdentity
+
+    route = BackendIdentity.build(
+        str(entry.get("provider") or ""),
+        str(entry.get("model") or ""),
+        _normalized_base_url(entry.get("base_url")),
     )
+    # Entries with different credential overrides are independently usable routes.
+    return route, str(entry.get("api_key") or ""), str(entry.get("key_env") or entry.get("api_key_env") or "")
 
 
 def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -215,7 +219,7 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     """
     config = config or {}
     chain: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple] = set()
     for key in ("fallback_providers", "fallback_model"):
         for entry in _iter_fallback_entries(key, config.get(key)):
             identity = _entry_identity(entry)

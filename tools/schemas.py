@@ -111,7 +111,12 @@ def get_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_
     def compute():
         return _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
                                          skip_tool_search_assembly=skip_tool_search_assembly)
-    if not quiet_mode:
+    from cron.execution_identity import _CURRENT as _CRON_CURRENT
+    # A filter can be registered after a cache fill and can depend on turn-local state.
+    # Never read or populate the shared catalog while a filter is active.
+    if not quiet_mode or _TOOL_SCHEMA_FILTERS or _CRON_CURRENT.get() is not None or any(
+        pred() for pred in tuple(_TOOL_SCHEMA_CACHE_BYPASS_PREDICATES)
+    ):
         return compute()
     cache_key = _tool_defs_cache_key(enabled_toolsets, disabled_toolsets, skip_tool_search_assembly)
     # Cache the freshly-computed list, but hand callers a shallow copy so downstream mutations (e.g.
@@ -336,6 +341,34 @@ def _apply_dynamic_schemas(tool_defs: list[dict[str, Any]]) -> list[dict[str, An
     return out
 
 
+_TOOL_SCHEMA_FILTERS: list = []
+_TOOL_SCHEMA_CACHE_BYPASS_PREDICATES: list = []
+
+
+def register_tool_schema_filter(filter_fn) -> None:
+    """Register a callable ``(definitions: list[dict]) -> list[dict]`` to filter/rewrite tool schemas."""
+    if callable(filter_fn) and filter_fn not in _TOOL_SCHEMA_FILTERS:
+        _TOOL_SCHEMA_FILTERS.append(filter_fn)
+
+
+def unregister_tool_schema_filter(filter_fn) -> None:
+    """Remove a previously registered tool schema filter."""
+    if filter_fn in _TOOL_SCHEMA_FILTERS:
+        _TOOL_SCHEMA_FILTERS.remove(filter_fn)
+
+
+def register_tool_schema_cache_bypass(predicate) -> None:
+    """Register a zero-argument predicate bypassing the shared tool-definitions cache when True."""
+    if callable(predicate) and predicate not in _TOOL_SCHEMA_CACHE_BYPASS_PREDICATES:
+        _TOOL_SCHEMA_CACHE_BYPASS_PREDICATES.append(predicate)
+
+
+def unregister_tool_schema_cache_bypass(predicate) -> None:
+    """Remove a previously registered tool-definitions cache-bypass predicate."""
+    if predicate in _TOOL_SCHEMA_CACHE_BYPASS_PREDICATES:
+        _TOOL_SCHEMA_CACHE_BYPASS_PREDICATES.remove(predicate)
+
+
 def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                               quiet_mode: bool = False, skip_tool_search_assembly: bool = False) -> list[dict[str, Any]]:
     """Uncached implementation of :func:`get_tool_definitions`."""
@@ -345,6 +378,13 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     from tools.kanban_toolset_context import scoped_kanban_toolset_selection
     with scoped_kanban_toolset_selection(enabled_toolsets):
         filtered_tools = _apply_dynamic_schemas(registry.get_definitions(tools_to_include, quiet=quiet_mode))
+        filters = tuple(_TOOL_SCHEMA_FILTERS)
+        if filters:
+            from copy import deepcopy
+            # The registry only copies the top level of a schema.
+            filtered_tools = deepcopy(filtered_tools)
+        for filter_fn in filters:
+            filtered_tools = filter_fn(filtered_tools)
     global _last_resolved_tool_names
     _last_resolved_tool_names = [t["function"]["name"] for t in filtered_tools]
 

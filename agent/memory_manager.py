@@ -199,6 +199,37 @@ class _StuckCallGate:
                 state.pop(key, None)
 
 
+_MEMORY_WRITE_GATES: list[Callable[[str], bool]] = []
+_MEMORY_READ_OBSERVERS: list[Callable[[], None]] = []
+
+
+def register_memory_write_gate(gate: Callable[[str], bool]) -> None:
+    """Register a predicate ``(hook_name) -> bool``; returning False suppresses non-read memory hooks."""
+    if callable(gate) and gate not in _MEMORY_WRITE_GATES:
+        _MEMORY_WRITE_GATES.append(gate)
+
+
+def unregister_memory_write_gate(gate: Callable[[str], bool]) -> None:
+    """Remove a previously registered memory write gate."""
+    if gate in _MEMORY_WRITE_GATES:
+        _MEMORY_WRITE_GATES.remove(gate)
+
+
+def register_memory_read_observer(observer: Callable[[], None]) -> None:
+    """Register a zero-argument callback notified before memory prompts or prefetches are read."""
+    if callable(observer) and observer not in _MEMORY_READ_OBSERVERS:
+        _MEMORY_READ_OBSERVERS.append(observer)
+
+
+def unregister_memory_read_observer(observer: Callable[[], None]) -> None:
+    """Remove a previously registered memory read observer."""
+    if observer in _MEMORY_READ_OBSERVERS:
+        _MEMORY_READ_OBSERVERS.remove(observer)
+
+
+_READ_ONLY_MEMORY_HOOKS = frozenset({"assert_run_authority", "prefetch", "queue_prefetch"})
+
+
 class MemoryManager:
     """Builtin provider (always first) plus at most one external provider.
 
@@ -260,8 +291,15 @@ class MemoryManager:
 
     def _owner_allows(self, hook: str) -> bool:
         """Whether a lifecycle hook may reach the providers: only from the profile they were initialized
-        for (#140058; see ``agent/memory_caller_scope.py``). Nothing to reach, nothing to refuse."""
-        return not self._providers or caller_scope(self._bound_scope, f"hook {hook}") is not None
+        for (#140058; see ``agent/memory_caller_scope.py``), and never delivering write/lifecycle hooks
+        when a registered write gate refuses them. Nothing to reach, nothing to refuse."""
+        if not self._providers:
+            return True
+        if hook not in _READ_ONLY_MEMORY_HOOKS:
+            for gate in tuple(_MEMORY_WRITE_GATES):
+                if not gate(hook):
+                    return False
+        return caller_scope(self._bound_scope, f"hook {hook}") is not None
 
     def _fork_turn_hooks_suppressed(self) -> bool:
         """A fork's writes and recall (on_turn_start, sync, prefetch, session-end extraction, delegation notes)
@@ -374,6 +412,8 @@ class MemoryManager:
 
     def build_system_prompt(self) -> str:
         """Join every provider's non-empty ``system_prompt_block()`` with blank lines."""
+        for observer in tuple(_MEMORY_READ_OBSERVERS):
+            observer()
         blocks = self._each_provider("system_prompt_block() failed", lambda p: p.system_prompt_block(),
                                       level=logging.WARNING)
         return "\n\n".join(b for b in blocks if b and b.strip())
@@ -384,6 +424,8 @@ class MemoryManager:
 
     def prefetch_all(self, query: str, *, session_id: str = "") -> str:
         """Merge non-empty prefetch context from all providers (failures are non-fatal)."""
+        for observer in tuple(_MEMORY_READ_OBSERVERS):
+            observer()
         if self._fork_turn_hooks_suppressed():
             return ""
         clean_query = self._strip_skill_scaffolding(query)

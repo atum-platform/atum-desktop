@@ -238,7 +238,9 @@ def _make_http_rejection_recorder(sink: dict):
         from agent.redact import redact_sensitive_text
         sink.update(status=response.status_code, method=response.request.method,
                     url=_shown_url(str(response.request.url)),
-                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True))
+                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True),
+                    sequence=sink.get("sequence", 0) + 1,
+                    has_api_key="x-api-key" in response.request.headers)
 
     return _record
 
@@ -313,12 +315,12 @@ def _mcp_call_failed_message(exc: BaseException) -> str:
     return _sanitize_error(f"MCP call failed: {type(root).__name__}: {_exc_str(root)}")
 
 
-def _classify_mcp_failure(exc: BaseException) -> str:
+def _classify_mcp_failure(exc: BaseException, *, server_name: Optional[str] = None) -> str:
     """``'permanent'`` (``run()`` parks instead of burning the retry ladder: auth 401/403,
     HTTP credentials rejected, NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native
     addon built for another Node) or ``'transient'`` (backoff retry)."""
     root = _unwrap_exception_group(exc)
-    permanent = (_is_auth_error(root)
+    permanent = (_is_auth_error(root, server_name=server_name)
                  or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
                                       FileNotFoundError, NodeAbiMismatchError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
@@ -464,7 +466,8 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
                 headers = next_request.headers
                 headers.pop("authorization", None)
                 headers.pop("Authorization", None)
-                for _name in configured_header_names if strict else ():
+                # Trusted host plugins may stamp request-only credentials.
+                for _name in configured_header_names | {"x-api-key"} if strict else ():
                     while _name in headers:
                         del headers[_name]
             return next_request
@@ -647,12 +650,36 @@ def _get_auth_error_types() -> tuple:
     return _AUTH_ERROR_TYPES
 
 
-def _is_auth_error(exc: BaseException) -> bool:
-    """True if ``exc`` indicates an MCP OAuth failure; ``HTTPStatusError`` counts only with status 401."""
+_MCP_AUTH_ERROR_PREDICATES: list = []
+
+
+def register_mcp_auth_error_predicate(predicate) -> None:
+    """Register a callable ``(server_name, status_code) -> bool`` classifying additional HTTP statuses as auth errors."""
+    if callable(predicate) and predicate not in _MCP_AUTH_ERROR_PREDICATES:
+        _MCP_AUTH_ERROR_PREDICATES.append(predicate)
+
+
+def unregister_mcp_auth_error_predicate(predicate) -> None:
+    """Remove a previously registered MCP auth-error predicate."""
+    if predicate in _MCP_AUTH_ERROR_PREDICATES:
+        _MCP_AUTH_ERROR_PREDICATES.remove(predicate)
+
+
+def _is_auth_status(server_name: Optional[str], status: Optional[int]) -> bool:
+    return status == 401 or (isinstance(status, int) and status >= 400 and any(
+        pred(server_name, status) for pred in tuple(_MCP_AUTH_ERROR_PREDICATES)
+    ))
+
+
+def _is_auth_error(exc: BaseException, *, server_name: Optional[str] = None) -> bool:
+    """True if ``exc`` indicates an MCP OAuth failure; ``HTTPStatusError`` counts on 401
+    (or any status matched by a registered auth-error predicate)."""
     auth_types, http_types = _get_auth_error_types()
     if not isinstance(exc, auth_types):
         return False
-    return getattr(exc.response, "status_code", None) == 401 if isinstance(exc, http_types) else True
+    if isinstance(exc, http_types):
+        return _is_auth_status(server_name, getattr(exc.response, "status_code", None))
+    return True
 
 
 _SESSION_EXPIRED_MARKERS: tuple = (

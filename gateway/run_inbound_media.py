@@ -140,7 +140,8 @@ def rehome_inbound_media(event: MessageEvent) -> None:
     event.media_urls = rewritten
     # Keep the parallel arrays aligned when a source cannot be used.
     if failed:
-        for field in ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames'):
+        for field in ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames',
+                      'media_stt_providers', 'media_event_ids'):
             setattr(event, field, [item for i, item in enumerate(getattr(event, field)) if i not in failed])
 
 
