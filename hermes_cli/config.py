@@ -333,7 +333,8 @@ def recommended_update_command_for_method(method: str) -> str:
     """Return the update command or guidance for a given install method."""
     if is_nix_install_method(method):
         return _NIX_UPDATE_MSG
-    return _UPDATE_COMMAND_BY_METHOD.get(method, "hermes update")
+    default_cmd = (os.environ.get("HERMES_UPDATE_COMMAND") or "").strip() or "hermes update"
+    return _UPDATE_COMMAND_BY_METHOD.get(method, default_cmd)
 
 
 def recommended_update_command() -> str:
@@ -1379,14 +1380,59 @@ def _env_ref_var_name(ref: str) -> Optional[str]:
     return ref
 
 
-def _expand_env_vars(obj):
+_DEFERRED_MCP_ENV_PREDICATES: list[Callable[[str], bool]] = []
+_MANAGED_CACHE_SCOPE_GUARDS: list[Callable[[], bool]] = []
+
+
+def register_deferred_mcp_env_predicate(predicate: Callable[[str], bool]) -> None:
+    """Register a predicate ``(var_name) -> bool`` keeping matching ``${VAR}`` refs unexpanded in ``mcp_servers``."""
+    if callable(predicate) and predicate not in _DEFERRED_MCP_ENV_PREDICATES:
+        _DEFERRED_MCP_ENV_PREDICATES.append(predicate)
+
+
+def unregister_deferred_mcp_env_predicate(predicate: Callable[[str], bool]) -> None:
+    """Remove a previously registered deferred MCP env-ref predicate."""
+    if predicate in _DEFERRED_MCP_ENV_PREDICATES:
+        _DEFERRED_MCP_ENV_PREDICATES.remove(predicate)
+
+
+def is_deferred_mcp_env_ref(name: Optional[str]) -> bool:
+    """True when *name* should stay unexpanded inside ``mcp_servers`` for a late transport resolver."""
+    if not name:
+        return False
+    raw_prefixes = os.environ.get("HERMES_DEFER_MCP_ENV_PREFIXES", "")
+    if raw_prefixes:
+        prefixes = tuple(p.strip() for p in raw_prefixes.split(",") if p.strip())
+        if prefixes and name.startswith(prefixes):
+            return True
+    return any(pred(name) for pred in tuple(_DEFERRED_MCP_ENV_PREDICATES))
+
+
+def register_managed_cache_scope_guard(guard: Callable[[], bool]) -> None:
+    """Register a predicate ``() -> bool``; returning False bypasses the shared managed-config cache."""
+    if callable(guard) and guard not in _MANAGED_CACHE_SCOPE_GUARDS:
+        _MANAGED_CACHE_SCOPE_GUARDS.append(guard)
+
+
+def unregister_managed_cache_scope_guard(guard: Callable[[], bool]) -> None:
+    """Remove a previously registered managed-config cache scope guard."""
+    if guard in _MANAGED_CACHE_SCOPE_GUARDS:
+        _MANAGED_CACHE_SCOPE_GUARDS.remove(guard)
+
+
+def _expand_env_vars(obj, *, _mcp: bool = False):
     """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched)."""
     if isinstance(obj, str):
+        if _mcp:
+            return _ENV_REF_RE.sub(
+                lambda m: m.group(0) if is_deferred_mcp_env_ref(_env_ref_var_name(m.group(1))) else _env_expand_match(m),
+                obj,
+            )
         return _ENV_REF_RE.sub(_env_expand_match, obj)
     if isinstance(obj, dict):
-        return {k: _expand_env_vars(v) for k, v in obj.items()}
+        return {k: _expand_env_vars(v, _mcp=_mcp or k == "mcp_servers") for k, v in obj.items()}
     if isinstance(obj, list):
-        return [_expand_env_vars(item) for item in obj]
+        return [_expand_env_vars(item, _mcp=_mcp) for item in obj]
     return obj
 
 
@@ -1869,6 +1915,9 @@ from hermes_cli.terminal_env import (
     terminal_config_owned_env_vars,
     terminal_env_value as _terminal_env_value,
 )
+TERMINAL_CONFIG_ENV_MAP.setdefault("ssh_config_path", "TERMINAL_SSH_CONFIG_PATH")
+if isinstance(DEFAULT_CONFIG.get("terminal"), dict):
+    DEFAULT_CONFIG["terminal"].setdefault("ssh_config_path", "")
 
 
 def apply_terminal_config_to_env(
@@ -1917,6 +1966,9 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
         managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
     except OSError:
         managed_sig = (0, 0, 0, 0, "")
+    for guard in tuple(_MANAGED_CACHE_SCOPE_GUARDS):
+        if not guard():
+            return user_sig, None
     if ignore_user:
         return None, (0, 0, 0, 0, "", *managed_sig)
     if user_sig is None and managed_sig == (0, 0, 0, 0, ""):

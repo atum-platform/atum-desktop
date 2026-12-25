@@ -52,6 +52,34 @@ _TOOL_ERROR_TRUNCATION_MARKER = "… [truncated]"
 # Logs keep more of the body than the model sees, but still a bounded amount.
 _MAX_LOGGED_ERROR_CHARS = 8192
 
+# Known non-desktop read tools exempt from single-seat desktop lease enforcement by default.
+_LEASE_FREE_TOOLSETS = {
+    "memory": "memory",
+    "web_search": "web",
+    "session_search": "session_search",
+}
+_DESKTOP_LEASE_EXEMPT_PREDICATES: list = []
+
+
+def register_desktop_lease_exempt_predicate(predicate) -> None:
+    """Register a callable ``(name, entry, args) -> bool`` exempting matching tool calls from single-seat desktop lease checks."""
+    if callable(predicate) and predicate not in _DESKTOP_LEASE_EXEMPT_PREDICATES:
+        _DESKTOP_LEASE_EXEMPT_PREDICATES.append(predicate)
+
+
+def unregister_desktop_lease_exempt_predicate(predicate) -> None:
+    """Remove a previously registered desktop lease exemption predicate."""
+    if predicate in _DESKTOP_LEASE_EXEMPT_PREDICATES:
+        _DESKTOP_LEASE_EXEMPT_PREDICATES.remove(predicate)
+
+
+def _requires_desktop_lease(name: str, entry: "ToolEntry", args: Optional[dict] = None) -> bool:
+    if name in _LEASE_FREE_TOOLSETS and entry.toolset == _LEASE_FREE_TOOLSETS[name]:
+        return False
+    if any(pred(name, entry, args) for pred in tuple(_DESKTOP_LEASE_EXEMPT_PREDICATES)):
+        return False
+    return True
+
 
 def _bound_error_text(text: str) -> str:
     """Bound an error body destined for model context; logs keep a longer prefix."""
@@ -1040,7 +1068,28 @@ class ToolRegistry:
         refusal, unknown, valid = check_tool_args(entry, args)
         if refusal is not None:
             return refusal
+        from bots.desktop import lease
+
         try:
+            admitted = None
+            if lease.is_single_seat_mode() and _requires_desktop_lease(name, entry, args):
+                admitted = lease.assert_agent_may_act()
+                if name == "terminal":
+                    from bots.desktop.runtime import ensure_started_for_tool
+
+                    try:
+                        ensure_started_for_tool()
+                    except Exception as exc:
+                        logger.warning(
+                            "Bot Desktop startup failed for terminal (%s); running the command",
+                            type(exc).__name__,
+                        )
+                    # Startup can wait on native processes while a takeover starts.
+                    if lease.assert_agent_may_act().epoch != admitted.epoch:
+                        return tool_error(
+                            "Screen control changed before this tool call.",
+                            code="human_has_control",
+                        )
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
             # plugin handler is not broken by every field the dispatcher injects.
@@ -1056,7 +1105,14 @@ class ToolRegistry:
                 return await invoke()
 
             result = run_async(invoke_async()) if entry.is_async else invoke()
+            if admitted is not None and lease.get().epoch != admitted.epoch:
+                return tool_error(
+                    "Screen control changed during this tool call. Its result was discarded.",
+                    code="human_has_control",
+                )
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
+        except lease.HumanHasControl as e:
+            return tool_error(str(e), code="human_has_control")
         except ToolNotStarted as e:
             logger.info("Tool %s not started: %s", name, e)
             return tool_error(str(e))

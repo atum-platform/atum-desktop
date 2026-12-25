@@ -176,6 +176,9 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
     allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
+    single_seat = _lease.is_single_seat_mode()
+    activity_epoch: int | None = None
+    activity_at = float("-inf")
 
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
@@ -184,6 +187,14 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         allowed["at"] = loop.time()
 
     def _may_send_input() -> bool:
+        nonlocal activity_epoch
+        if single_seat:
+            # A pending acquisition fences tools before it grants any viewer input.
+            current = _lease.get(profile_key=profile_home)
+            if current.holder == _lease.HUMAN and current.viewer_id == viewer_id:
+                activity_epoch = current.epoch
+                return True
+            return False
         if loop.time() - allowed["at"] > _LEASE_REFRESH_S:
             _refresh_allowed()
         return bool(allowed["input"])
@@ -200,27 +211,36 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
 
     viewer_closed = asyncio.Event()
     activity_file = Path(profile_home) / "bot-desktop" / "activity"
-    stamped = {"at": 0.0}
 
-    def _stamp_activity() -> None:
-        # An attached viewer is use: the idle auto-stop must not take a screen someone is watching.
-        if loop.time() - stamped["at"] < _ACTIVITY_STAMP_S:
-            return
-        stamped["at"] = loop.time()
-        try:
-            activity_file.touch()
-        except OSError:
-            pass
+    async def _record_viewer_activity(epoch: int) -> None:
+        nonlocal activity_at
+        now = loop.time()
+        if now - activity_at >= _lease._ACTIVITY_WRITE_INTERVAL_S:
+            activity_at = now
+            # A takeover holds the file lock while it waits on the gateway loop.
+            await asyncio.to_thread(_lease.record_viewer_activity, viewer_id, profile_key=profile_home, epoch=epoch)
+
+    async def stamp_activity() -> None:
+        # Xvnc can send no pixels for minutes on a static page. The bridge lifetime,
+        # independent of frame traffic, is the viewer's presence signal.
+        while True:
+            try:
+                activity_file.touch()
+            except OSError:
+                pass
+            await asyncio.sleep(_ACTIVITY_STAMP_S)
 
     async def rfb_to_ws() -> None:
         while True:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
                 return
-            _stamp_activity()
             await ws.send_bytes(chunk)  # awaiting the send is the backpressure toward Xvnc
 
     async def ws_to_rfb() -> None:
+        nonlocal activity_epoch
+        if single_seat and _may_send_input() and activity_epoch is not None:
+            await _record_viewer_activity(activity_epoch)
         while True:
             message = await ws.receive()
             if message.get("type") == "websocket.disconnect":
@@ -233,33 +253,35 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
                 await ws.close(code=_CLOSE_PROTOCOL, reason="RFB is binary")
                 return
             try:
-                allowed = rfb_filter.feed(data)
+                activity_epoch = None
+                output = rfb_filter.feed(data)
             except ValueError as exc:
                 await ws.close(code=_CLOSE_PROTOCOL, reason=str(exc)[:100])
                 return
-            if allowed:
-                writer.write(allowed)
+            if output:
+                writer.write(output)
                 await writer.drain()  # backpressure toward the browser
+            if activity_epoch is not None:
+                await _record_viewer_activity(activity_epoch)
 
     async def watch_eviction() -> None:
         await evicted.wait()
         await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
 
     tasks = [asyncio.create_task(rfb_to_ws()), asyncio.create_task(ws_to_rfb()),
-             asyncio.create_task(watch_eviction())]
+             asyncio.create_task(watch_eviction()), asyncio.create_task(stamp_activity())]
     try:
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for t in pending:
-            t.cancel()
-        # Cancelled pumps must finish before we tear down the socket they hold, or they outlive the
-        # bridge on the loop (a viewer reconnecting in a loop piled them up).
-        await asyncio.gather(*pending, return_exceptions=True)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in done:
             exc = t.exception()
             if exc and not isinstance(exc, (WebSocketDisconnect, ConnectionError)):
                 _log.debug("display ws ended: %r", exc)
     finally:
         unsubscribe()
+        # Cancellation of the bridge itself must also stop the heartbeat and both pumps.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         writer.close()
         try:
             await writer.wait_closed()

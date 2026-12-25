@@ -81,3 +81,74 @@ def _current_cron_execution_job() -> Optional[dict[str, Any]]:
     cron run or inside a delegated child."""
     bound = _current_bound()
     return bound.delivery_job if bound is not None else None
+
+
+def execution_answer_path(home, execution_id: str):
+    """Safe artifact path even for a trusted external scheduler's opaque ID."""
+    import hashlib
+    from pathlib import Path
+    return Path(home) / "cron" / "execution-answers" / (hashlib.sha256(execution_id.encode()).hexdigest() + ".json")
+
+
+def save_execution_answer(answer: str, *, has_run_document: bool = True) -> None:
+    """Persist an exact attempt's answer before ledger settlement (not a verdict by itself).
+
+    Generic artifact, independent of delivery/archive filenames. Readers must require
+    the matching ledger row to be completed; interrupted artifacts are never success.
+    """
+    import json
+    import os
+    import sys
+    from dataclasses import asdict
+    from pathlib import Path
+    from hermes_constants import get_hermes_home
+    identity = current_cron_execution()
+    if identity is None:
+        return
+    directory = Path(get_hermes_home()) / "cron" / "execution-answers"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = execution_answer_path(get_hermes_home(), identity.execution_id)
+    with target.open("x", encoding="utf-8") as stream:
+        json.dump({"identity": asdict(identity), "answer": answer, "has_run_document": has_run_document}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if sys.platform != "win32":
+        fd = os.open(directory, os.O_RDONLY)  # windows-footgun: ok — guarded by sys.platform != "win32"
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def save_execution_document(document: str) -> None:
+    """Reuse the native length-framed archive reader for an execution artifact."""
+    if current_cron_execution() is None:
+        return
+    from cron.scheduler_prompt import _archive_answer
+    answer = _archive_answer(document)
+    if answer is None and document.endswith("## Response\n\n[SILENT]\n"):
+        answer = "[SILENT]"
+    save_execution_answer(answer or "", has_run_document=bool(document))
+
+
+def prune_execution_answers(job_id: str, keep: int) -> None:
+    """Best-effort per-job retention matching native run-output retention."""
+    import json
+    from hermes_constants import get_hermes_home
+    if keep <= 0:
+        return
+    try:
+        directory = get_hermes_home() / "cron" / "execution-answers"
+        files = []
+        for path in directory.glob("*.json"):
+            try:
+                if json.loads(path.read_text(encoding="utf-8-sig"))["identity"]["job_id"] == job_id:
+                    files.append(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in files[keep:]:
+            path.unlink(missing_ok=True)
+    except OSError:
+        import logging
+        logging.getLogger(__name__).debug("Could not prune cron execution answers", exc_info=True)

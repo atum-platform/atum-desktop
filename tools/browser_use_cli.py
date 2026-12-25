@@ -113,6 +113,41 @@ _MIN_TIMEOUT_S = 5
 _MAX_TIMEOUT_S = 1800
 _STDERR_CAP_CHARS = 4000
 
+_BOT_DETECTION_TITLE_PATTERNS = (
+    "access denied", "blocked", "forbidden", "403", "bot detected", "verify you are human",
+    "please verify", "are you a robot", "captcha", "cloudflare", "ddos protection", "checking your browser",
+    "just a moment", "attention required",
+)
+_HANDOFF_TITLE_PATTERNS = ("sign in", "log in", "login", "two-factor", "2fa", "payment", "checkout")
+
+
+def _add_navigate_warnings(
+    response: dict[str, Any], title: str, first_nav_session: Optional[dict[str, Any]] = None,
+    *, on_bot_screen: bool = False,
+) -> None:
+    """Bot-detection / human-handoff hint from page title or browser_exec output on Bot Screen."""
+    from bots.desktop.lease import is_single_seat_mode
+
+    title_lower = (title or "").lower()
+    if on_bot_screen and is_single_seat_mode() and any(
+        pattern in title_lower for pattern in (*_BOT_DETECTION_TITLE_PATTERNS, *_HANDOFF_TITLE_PATTERNS)
+    ):
+        from agent.prompt_builder import bot_screen_handoff_guidance
+        response["bot_detection_warning"] = (
+            f"Page title '{title}' may indicate a verification step. {bot_screen_handoff_guidance()}"
+        )
+    elif any(pattern in title_lower for pattern in _BOT_DETECTION_TITLE_PATTERNS):
+        response["bot_detection_warning"] = (
+            f"Page title '{title}' suggests bot detection. The site may have blocked this request. "
+            "Options: 1) Try adding delays between actions, 2) Access different pages first, "
+            "3) Enable advanced stealth (BROWSERBASE_ADVANCED_STEALTH=true, requires Scale plan), "
+            "4) Some sites have very aggressive bot detection that may be unavoidable."
+        )
+    if first_nav_session is not None and "features" in first_nav_session:
+        features = first_nav_session["features"]
+        if not features.get("proxies"):
+            response.setdefault("stealth_warning", "No proxies active for this session.")
+
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
 _IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
@@ -439,6 +474,9 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     sidecar verdict never fires while a CDP override is set."""
     if _has_cdp_env(env):
         return None
+    from bots.desktop.lease import is_single_seat_mode
+    if is_single_seat_mode():
+        return _resolve_local_cdp(env, task_id, session_name)
     from browser.session import get_session_info
     from browser.session_cdp import get_cdp_override
     from browser.session_cloud import get_cloud_provider
@@ -1088,8 +1126,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env["BH_AGENT_WORKSPACE"] = workspace
 
     # BU_AUTOSPAWN makes the CLI start a Browser Use cloud browser when no local
-    # Chrome/CDP endpoint is reachable (their API key authenticates it)
-    if "BU_AUTOSPAWN" not in env and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
+    # Chrome/CDP endpoint is reachable (their API key authenticates it); never in single-seat mode.
+    from bots.desktop.lease import is_single_seat_mode
+    if "BU_AUTOSPAWN" not in env and not is_single_seat_mode() and is_legacy_browser_use_cloud_config(_read_browser_cfg()):
         env["BU_AUTOSPAWN"] = "1"
 
     timeout = _clamp_timeout(timeout_s)
@@ -1157,6 +1196,11 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         "exit_code": proc.returncode,
         "output": redact_sensitive_text(proc.stdout, force=True),
     }
+    if bot_desktop_browser and result["success"] and result["output"]:
+        from bots.desktop.runtime import published_env
+        from browser.session_cloud import is_headed_mode
+        if _quiet(is_headed_mode, False) and _quiet(lambda: bool(published_env().get("DISPLAY")), False):
+            _add_navigate_warnings(result, result["output"], on_bot_screen=True)
     if workspace:
         result["workspace"] = workspace
     if session:

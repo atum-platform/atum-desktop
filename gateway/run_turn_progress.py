@@ -30,6 +30,54 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
 
+_TOOL_DISPLAY_SANITIZERS: dict[str, tuple[Optional[Callable], Optional[Callable], bool]] = {}
+
+
+def register_tool_display_sanitizer(
+    tool_names,
+    *,
+    args_fn=None,
+    result_fn=None,
+    suppress_verbose: bool = False,
+) -> None:
+    """Register display/progress redaction callbacks for *tool_names*.
+
+    *args_fn(tool_name, args)* sanitizes arguments shown in previews/events;
+    *result_fn(tool_name, result)* sanitizes completion results;
+    *suppress_verbose=True* suppresses ``result_text`` in ``/verbose`` mode."""
+    for name in tool_names:
+        if isinstance(name, str) and name:
+            _TOOL_DISPLAY_SANITIZERS[name] = (
+                args_fn if callable(args_fn) else None,
+                result_fn if callable(result_fn) else None,
+                bool(suppress_verbose),
+            )
+
+
+def unregister_tool_display_sanitizer(tool_names) -> None:
+    """Remove previously registered display/progress sanitizers for *tool_names*."""
+    for name in tool_names:
+        _TOOL_DISPLAY_SANITIZERS.pop(name, None)
+
+
+def _sanitize_tool_display_args(tool_name, args):
+    entry = _TOOL_DISPLAY_SANITIZERS.get(tool_name)
+    if entry is not None and entry[0] is not None:
+        return entry[0](tool_name, args)
+    return args
+
+
+def _sanitize_tool_display_result(tool_name, result):
+    entry = _TOOL_DISPLAY_SANITIZERS.get(tool_name)
+    if entry is not None and entry[1] is not None:
+        return entry[1](tool_name, result)
+    return result
+
+
+def _suppress_tool_display_verbose(tool_name) -> bool:
+    entry = _TOOL_DISPLAY_SANITIZERS.get(tool_name)
+    return bool(entry is not None and entry[2])
+
 
 def _append_progress_repeat_count(message: str, occurrences: int) -> str:
     """Put a repeat counter after a closing code fence on its own line: ```` ``` (×N) ```` is not a
@@ -99,7 +147,7 @@ def _tool_lifecycle_payload(call_id, tool_name, args) -> dict:
     plus the ``tool_call_id``/``tool_name`` the gateway's own consumers were built on."""
     from agent.display import build_tool_preview, tool_labels_for_call
     name = str(tool_name or "tool")
-    args = args if isinstance(args, dict) else {}
+    args = _sanitize_tool_display_args(name, args if isinstance(args, dict) else {})
     from gateway.session_tool_events import bounded_args
     payload = {"tool_id": str(call_id or ""), "name": name, "context": build_tool_preview(name, args, max_len=80) or "",
                "tool_call_id": str(call_id or ""), "tool_name": name, "args": bounded_args(args)}
@@ -115,9 +163,10 @@ def _tool_complete_payload(call_id, tool_name, args, result, *, is_error=None, v
     if is_error is None:
         from agent.display import _detect_tool_failure
         is_error = _detect_tool_failure(tool_name, result)[0]
+    result = _sanitize_tool_display_result(tool_name, result)
     payload = {**_tool_lifecycle_payload(call_id, tool_name, args), "is_error": bool(is_error),
                "result": bounded_result(result, is_error)}
-    if verbose:
+    if verbose and not _suppress_tool_display_verbose(tool_name):
         from tui_gateway.tool_progress import _tool_result_text
         payload["result_text"] = _tool_result_text(result)
     return payload
@@ -134,6 +183,7 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
             or (kind == "tool.complete" and (not isinstance(frame["result"], str) or type(frame["is_error"]) is not bool))):
         return False
     call_id, name, args, result = frame["tool_call_id"], frame["name"], frame["args"], frame.get("result")
+    args, result = _sanitize_tool_display_args(name, args), _sanitize_tool_display_result(name, result)
     if kind == "tool.start":
         payload = _tool_lifecycle_payload(call_id, name, args)
     else:
@@ -206,6 +256,12 @@ class GatewayTurnProgressMixin:
     def progress_callback(self, event_type: str, tool_name: str | None = None, preview: str | None = None, args: dict | None = None, **kwargs):
         """Callback invoked by agent on tool lifecycle events."""
         ctx = self._ctx
+        if tool_name in _TOOL_DISPLAY_SANITIZERS:
+            args = _sanitize_tool_display_args(tool_name, args)
+            if isinstance(args, dict):
+                preview = args.get("op") if "op" in args else None
+            if _TOOL_DISPLAY_SANITIZERS[tool_name][1] is not None:
+                kwargs.pop("result", None)
         if local_viewer_turn(self):
             try:
                 from gateway import local_viewer_events
@@ -1057,6 +1113,7 @@ class GatewayTurnProgressMixin:
         """Queue an ID-correlated native progress start from the agent thread."""
         if not self._native_card_gate():
             return
+        args = _sanitize_tool_display_args(tool_name, args)
         from agent.display import build_tool_preview
         name = str(tool_name or "tool")
         self._ctx.progress_queue.put({
@@ -1077,6 +1134,7 @@ class GatewayTurnProgressMixin:
 
     def combined_tool_start_callback(self, call_id, tool_name, args):
         """Compose the voice ack + native task-card start consumers."""
+        args = _sanitize_tool_display_args(tool_name, args)
         if local_viewer_turn(self):
             from gateway import local_viewer_events
             local_viewer_events.note_tool_start(self, call_id, tool_name, args)
@@ -1088,8 +1146,10 @@ class GatewayTurnProgressMixin:
             self.native_tool_start_callback(call_id, tool_name, args)
 
     def combined_tool_complete_callback(self, call_id, tool_name, args, result):
+        args = _sanitize_tool_display_args(tool_name, args)
         from agent.display import _detect_tool_failure
         is_error, _ = _detect_tool_failure(tool_name, result)
+        result = _sanitize_tool_display_result(tool_name, result)
         owner = self._approval_owner
         live = owner[0].sessions.get(owner[1]) if owner is not None else None
         # A session's /verbose (gateway/session_busy_controls.py) ships the Result block text.
@@ -1217,11 +1277,22 @@ class GatewayTurnProgressMixin:
             logger.debug("Failed to attach session title callback", exc_info=True)
 
     def _status_callback_sync(self, event_type: str, message: str) -> None:
-        from gateway.run import _prepare_gateway_status_message, _redact_gateway_user_facing_secrets, _send_or_update_status_coro
+        from gateway.run import (
+            _gateway_surface_passes_raw_text, _prepare_gateway_status_message,
+            _redact_gateway_user_facing_secrets, _send_or_update_status_coro,
+        )
         from gateway.run_status_filter import status_chat_type
-        from gateway.warning_notifications import is_warning_status, render_notification
+        import gateway.warning_notifications as _wn
+        ProviderRecoveryText = getattr(_wn, "ProviderRecoveryText", None)
+        is_warning_status, render_notification = _wn.is_warning_status, _wn.render_notification
         ctx = self._ctx
         if ctx.mute_notification_reply or not self._status_live():
+            return
+        if (
+            ProviderRecoveryText is not None
+            and isinstance(message, ProviderRecoveryText)
+            and not _gateway_surface_passes_raw_text(ctx.source.platform)
+        ):
             return
         # Lifecycle diagnostics (including provider fallback notices) are UI affordances for a
         # human caller. Sending them to a known bot peer can create a new inbound turn and a loop.

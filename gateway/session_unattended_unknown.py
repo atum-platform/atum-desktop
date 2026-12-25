@@ -58,7 +58,42 @@ def _notice(group):
     return AUTOMATION_INTERRUPTED_NOTICE if all(map(is_unattended, group)) else LOST_CHAT_TURN_NOTICE
 
 
-def _self_settling_unknown(records):
+_RETAINED_CRON_PREDICATES: list = []
+
+
+def register_retained_cron_predicate(predicate) -> None:
+    """Register a callable ``(row, store) -> bool`` marking an unknown cron admission as retained (not self-settling)."""
+    if callable(predicate) and predicate not in _RETAINED_CRON_PREDICATES:
+        _RETAINED_CRON_PREDICATES.append(predicate)
+
+
+def unregister_retained_cron_predicate(predicate) -> None:
+    """Remove a previously registered retained-cron predicate."""
+    if predicate in _RETAINED_CRON_PREDICATES:
+        _RETAINED_CRON_PREDICATES.remove(predicate)
+
+
+def _meta_get(store, key: str):
+    if store is None:
+        return None
+    state_meta = getattr(store, 'state_meta', None)
+    if state_meta is not None:
+        return state_meta.get(key)
+    get_meta = getattr(store, 'get_meta', None)
+    return get_meta(key) if callable(get_meta) else None
+
+
+def _is_retained_cron(row, store) -> bool:
+    if store is None or row.get('principal_id') != CRON_PRINCIPAL_ID:
+        return False
+    from agent.request_checkpoint import checkpoint_key
+    aid = row['admission_id']
+    if _meta_get(store, checkpoint_key('native.admission:' + aid)) is not None:
+        return True
+    return any(pred(row, store) for pred in tuple(_RETAINED_CRON_PREDICATES))
+
+
+def _self_settling_unknown(records, store=None):
     """``(head row, notice)`` per lost execution that settles itself."""
     from gateway.session_authority import admission_row
     # Resolution settles the whole execution. Even a single Desktop/TUI/API message in a batch
@@ -68,7 +103,11 @@ def _self_settling_unknown(records):
         if record.status == 'unknown':
             key = record.target_session_id, record.owner_epoch, record.generation
             groups.setdefault(key, []).append(admission_row(record))
-    return [(group[0], _notice(group)) for group in groups.values() if all(map(_settles_itself, group))]
+    return [
+        (group[0], _notice(group))
+        for group in groups.values()
+        if all(map(_settles_itself, group)) and not any(_is_retained_cron(row, store) for row in group)
+    ]
 
 
 def settle_recovered_unattended(store, epoch) -> int:
@@ -86,7 +125,7 @@ def settle_recovered_unattended(store, epoch) -> int:
     held = {hold['admission_id'] for hold in store.worker_executions.detached_holds(epoch=epoch)}
     held_executions = {(r.target_session_id, r.owner_epoch, r.generation) for r in records if r.admission_id in held}
     records = [r for r in records if (r.target_session_id, r.owner_epoch, r.generation) not in held_executions]
-    found = _self_settling_unknown(records)
+    found = _self_settling_unknown(records, store)
     unattended = [row for row, notice in found if notice == AUTOMATION_INTERRUPTED_NOTICE]
     executions = {(row['target_session_id'], row['owner_epoch'], row['generation']) for row, _notice in found}
     for record in records:
@@ -225,9 +264,11 @@ async def settle_unattended_unknown(authority, ref) -> bool:
     from gateway.session_persistence import authority_persistence
     from persistence.core.errors import AuthorityRefusal
     store = authority_persistence(authority)
-    rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
+    def _pending():
+        rows = store.admissions.list(session_id=ref.session_id)
+        return _self_settling_unknown(rows, store)
     settled = False
-    for row, notice in _self_settling_unknown(rows):
+    for row, notice in await asyncio.to_thread(_pending):
         chat = not is_unattended(row)
         try:
             # The single notice is scheduled from the shielded commit callback, with the committed

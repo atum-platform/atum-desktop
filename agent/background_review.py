@@ -1066,6 +1066,53 @@ def _inherit_parent_tool_surface(review_agent: Any, agent: Any) -> None:
 
 
 
+_BACKGROUND_REVIEW_GATES: list = []
+_BACKGROUND_REVIEW_RUNTIME_RESOLVERS: list = []
+
+
+def register_background_review_gate(gate) -> None:
+    """Register a callable ``(agent, stage: str) -> bool``; returning False skips background review.
+
+    *stage* is ``"spawn"`` (before thread creation) or ``"run"`` (inside worker before opening fork)."""
+    if callable(gate) and gate not in _BACKGROUND_REVIEW_GATES:
+        _BACKGROUND_REVIEW_GATES.append(gate)
+
+
+def unregister_background_review_gate(gate) -> None:
+    """Remove a previously registered background review gate."""
+    if gate in _BACKGROUND_REVIEW_GATES:
+        _BACKGROUND_REVIEW_GATES.remove(gate)
+
+
+def register_background_review_runtime_resolver(resolver) -> None:
+    """Register a callable ``(agent, task_cfg, write_origin) -> Optional[dict]`` overriding review fork runtime.
+
+    Returning a dict replaces ``_resolve_review_runtime``; an optional ``bind_review`` callable in the
+    dict is invoked as ``bind_review(review_agent, review_whitelist)`` before running the fork."""
+    if callable(resolver) and resolver not in _BACKGROUND_REVIEW_RUNTIME_RESOLVERS:
+        _BACKGROUND_REVIEW_RUNTIME_RESOLVERS.append(resolver)
+
+
+def unregister_background_review_runtime_resolver(resolver) -> None:
+    """Remove a previously registered background review runtime resolver."""
+    if resolver in _BACKGROUND_REVIEW_RUNTIME_RESOLVERS:
+        _BACKGROUND_REVIEW_RUNTIME_RESOLVERS.remove(resolver)
+
+
+def _background_review_allowed(agent: Any, stage: str) -> bool:
+    return all(gate(agent, stage) for gate in tuple(_BACKGROUND_REVIEW_GATES))
+
+
+def _resolve_custom_review_runtime(
+    agent: Any, task_cfg: Optional[dict[str, Any]], write_origin: str,
+) -> Optional[dict[str, Any]]:
+    for resolver in tuple(_BACKGROUND_REVIEW_RUNTIME_RESOLVERS):
+        custom = resolver(agent, task_cfg, write_origin)
+        if isinstance(custom, dict):
+            return dict(custom)
+    return None
+
+
 def build_cache_parity_fork(
     agent: Any, task_cfg: Optional[dict[str, Any]] = None, *, max_iterations: int,
     write_origin: str = "background_review",
@@ -1080,7 +1127,8 @@ def build_cache_parity_fork(
     from run_agent import AIAgent  # local: avoids a circular import at load
     # Inherit the parent's live runtime: AIAgent.__init__'s env auto-resolution fails for
     # OAuth-only providers, session-scoped creds and credential pools.
-    _rt = _resolve_review_runtime(agent, task_cfg)
+    custom_rt = _resolve_custom_review_runtime(agent, task_cfg, write_origin)
+    _rt = custom_rt if custom_rt is not None else _resolve_review_runtime(agent, task_cfg)
     _routed = bool(_rt.get("routed"))
     # A configured effort is dropped on the same-model path (cache parity) — say so once, visible,
     # instead of leaving the set-but-ignored key invisible (#104116). Routed forks honor it
@@ -1511,6 +1559,9 @@ def _run_review_fork(
         _reset_background_review_read_marks()
     try:
         if review_run is None or review_run.begin_request(st.review_agent):
+            bind_review = _rt.get("bind_review")
+            if callable(bind_review):
+                bind_review(st.review_agent, review_whitelist)
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
             result = st.review_agent.run_conversation(
                 user_message=_review_user_message(st.review_agent, (
@@ -1562,11 +1613,16 @@ def _run_review_in_thread(
     if review_run is not None and review_run.cancel_requested.is_set():
         finish_background_review_run(agent, review_run)
         return
+    if not _background_review_allowed(agent, "run"):
+        finish_background_review_run(agent, review_run)
+        return
     _set_thread_approval_callback(_bg_review_auto_deny)
     # A client that can't carry Hermes tool calls back would spawn a fork that cannot write
     # anything. Checked BEFORE the thread-scoped silence so the warning is not swallowed; cheap
     # check first so the normal path never resolves the runtime twice.
-    if not _parent_can_emit_tool_calls(agent) and not _resolve_review_runtime(agent, task_cfg).get("routed"):
+    custom_routed = bool(_BACKGROUND_REVIEW_RUNTIME_RESOLVERS)
+    if (not custom_routed and not _parent_can_emit_tool_calls(agent)
+            and not _resolve_review_runtime(agent, task_cfg).get("routed")):
         logger.warning(
             "Background review skipped: provider %r cannot emit Hermes tool calls, "
             "so the review fork could not write memories or skills. Set "
@@ -1663,6 +1719,10 @@ def spawn_background_review_thread(
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
     memory operation set. ``media`` (/refine evidence, ``(path, mime)`` pairs) rides the fork's
     request as native parts; callers check it first with :func:`check_review_media`."""
+    if not _background_review_allowed(agent, "spawn"):
+        def _noop_target() -> None:
+            finish_background_review_run(agent, review_run)
+        return _noop_target, ""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
