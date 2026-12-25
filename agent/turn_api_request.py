@@ -65,6 +65,7 @@ def _fire_pre_api_request_hook(
     api_call_count: Any, api_request_id: Any, api_start_time: Any, effective_task_id: Any,
     turn_id: Any,
 ) -> None:
+    from agent.api_request_hooks import turn_origin_for_hook
     from agent.auxiliary_hooks import begin_loop_aux_attempt
     from agent.conversation_loop import _system_prompt_for_hooks
 
@@ -95,7 +96,7 @@ def _fire_pre_api_request_hook(
                 provider=agent.provider,
                 base_url=agent.base_url,
                 api_mode=agent.api_mode,
-                turn_origin=getattr(agent, "_turn_origin", None),
+                turn_origin=turn_origin_for_hook(agent),
                 api_call_count=api_call_count,
                 retry_count=retry_count,
                 request_messages=list(request_messages) if isinstance(request_messages, list) else [],

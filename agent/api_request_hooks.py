@@ -15,6 +15,16 @@ from agent.usage_pricing import normalize_usage
 _SENSITIVE_HOOK_KEYS = {"api_key", "authorization", "proxy_authorization", "cookie", "set_cookie"}
 
 
+def turn_origin_for_hook(agent: Any) -> Any:
+    """Return the optional turn origin tag for ``pre_api_request`` / ``post_api_request`` hooks."""
+    return getattr(agent, "_turn_origin", None)
+
+
+def response_id_for_hook(response: Any) -> Any:
+    """Return the optional provider response identifier for ``post_api_request`` hooks."""
+    return getattr(response, "id", None)
+
+
 def _model_dump(value: Any) -> Any:
     """``value.model_dump(mode="json")`` with graceful degradation for older pydantic signatures.
 

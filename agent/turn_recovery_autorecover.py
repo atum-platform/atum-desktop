@@ -28,6 +28,7 @@ turns the same reconnect released (never past the wait's budget).
 
 from __future__ import annotations
 
+from enum import Enum
 import logging
 import random
 import socket
@@ -64,19 +65,27 @@ _STOP_HINTS = {
 _DEFAULT_STOP_HINT = "send /stop to cancel"
 
 
+def _agent_platform(agent: Any) -> Any:
+    return getattr(agent, "platform", "")
+
+
 def is_provider_outage(reason: FailoverReason | str | None) -> bool:
-    return getattr(reason, "value", reason) in _LADDER_REASON_VALUES
+    return (reason.value if isinstance(reason, Enum) else reason) in _LADDER_REASON_VALUES
 
 
 def is_provider_recovery(reason: FailoverReason | str | None) -> bool:
-    return is_provider_outage(reason) or getattr(reason, "value", reason) == FailoverReason.rate_limit.value
+    return (
+        is_provider_outage(reason)
+        or (reason.value if isinstance(reason, Enum) else reason) == FailoverReason.rate_limit.value
+    )
 
 
 def messaging_recovery(agent: Any) -> bool:
     from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
 
-    platform = getattr(agent, "platform", "")
-    return str(getattr(platform, "value", platform) or "").strip().lower() not in (
+    platform = _agent_platform(agent)
+    raw_platform = platform.value if isinstance(platform, Enum) else platform
+    return str(raw_platform or "").strip().lower() not in (
         NON_MESSAGING_SESSION_SURFACES | {"cron", "acp"}
     )
 
@@ -102,7 +111,7 @@ def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
 
 
 def _stop_hint(agent: Any) -> str:
-    return _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+    return _STOP_HINTS.get(str(_agent_platform(agent) or "").lower(), _DEFAULT_STOP_HINT)
 
 
 def _answer_streamed(agent: Any) -> bool:
@@ -375,7 +384,7 @@ def auto_recover_after_exhaustion(
     # The per-call counter caps this call's cycles in every mode, checked before a durable charge so a
     # spent call spends none of the chat's budget. It still gives up an open durable budget with no
     # attempts left or past its deadline, so a later Stop cannot refill it and its refusal hour runs from now.
-    used = int(getattr(_retry, "auto_recovery_cycles_used", 0) or 0)
+    used = int(_retry.auto_recovery_cycles_used or 0)
     if used >= total:
         spent = budget.close_spent_for_agent(agent)
         agent._emit_diagnostic_status(ProviderRecoveryText(spent.refusal_notice() if spent is not None else (

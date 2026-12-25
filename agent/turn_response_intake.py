@@ -115,6 +115,7 @@ def _fire_post_api_request_hook(
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
     effective_task_id: Any, turn_id: Any,
 ) -> None:
+    from agent.api_request_hooks import response_id_for_hook, turn_origin_for_hook
     from agent.conversation_loop import _moa_reference_metrics_for_hook
 
     if getattr(agent, "_loop_aux_task", None):  # a plugin session fork (begin_loop_aux_attempt)
@@ -155,7 +156,7 @@ def _fire_post_api_request_hook(
                 provider=agent.provider,
                 base_url=agent.base_url,
                 api_mode=agent.api_mode,
-                turn_origin=getattr(agent, "_turn_origin", None),
+                turn_origin=turn_origin_for_hook(agent),
                 api_call_count=api_call_count,
                 api_duration=api_duration,
                 started_at=api_start_time,
@@ -166,7 +167,7 @@ def _fire_post_api_request_hook(
                 finish_reason=finish_reason,
                 message_count=len(api_messages),
                 response_model=getattr(response, "model", None),
-                response_id=getattr(response, "id", None),
+                response_id=response_id_for_hook(response),
                 response=response_payload,
                 usage=agent._usage_summary_for_api_request_hook(response),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),

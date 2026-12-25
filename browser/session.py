@@ -237,12 +237,13 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
     from bots.desktop import runtime as _bd_runtime
     if not _bd_runtime.published_env().get("DISPLAY"):
         return None
+    from bots.desktop import lease as _bd_lease
     from browser import desktop_profile as _bd_browser
     from browser.session_cloud import is_headed_mode
     udd = str(_bd_browser.profile_dir())
     extra_args = (
         _headed_bot_desktop_extra_args(_bd_browser.SHARED_PROFILE_ARGS)
-        if is_headed_mode()
+        if is_headed_mode() and _bd_lease.is_single_seat_mode()
         else _bd_browser.SHARED_PROFILE_ARGS
     )
     return f"profile:{udd}", {"executable": _bd_browser.executable(), "user_data_dir": udd, "ephemeral": False,

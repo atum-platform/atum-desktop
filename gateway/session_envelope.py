@@ -280,6 +280,19 @@ async def prepare_native(runner, event):
 
 
 _ENVELOPE_EXTENSIONS: dict[str, tuple] = {}
+_ENVELOPE_TIMESTAMP_RESOLVER = None
+
+
+def register_envelope_timestamp_resolver(fn) -> None:
+    """Register an optional callable ``fn(timestamp) -> datetime`` invoked by ``restore_native``."""
+    global _ENVELOPE_TIMESTAMP_RESOLVER
+    _ENVELOPE_TIMESTAMP_RESOLVER = fn if callable(fn) else None
+
+
+def unregister_envelope_timestamp_resolver() -> None:
+    """Clear the custom envelope timestamp resolver."""
+    global _ENVELOPE_TIMESTAMP_RESOLVER
+    _ENVELOPE_TIMESTAMP_RESOLVER = None
 
 
 def register_envelope_extension(key: str, *, serialize, restore) -> None:
@@ -388,10 +401,10 @@ def restore_native(payload, runner=None):
     envelope = payload['native_text_v1']
     source = restore_native_source(payload, runner)
     timestamp = datetime.fromisoformat(envelope.get('timestamp') or '1970-01-01T00:00:00+00:00')
-    if timestamp.tzinfo is not None and timestamp.timestamp() == 0:
-        # Epoch 0 pins the retry fingerprint of producers with no provider time (relay, webhook,
-        # automation); the turn records local time, matching arrival-stamped events.
-        timestamp = datetime.now()
+    if _ENVELOPE_TIMESTAMP_RESOLVER is not None:
+        resolved_ts = _ENVELOPE_TIMESTAMP_RESOLVER(timestamp)
+        if isinstance(resolved_ts, datetime):
+            timestamp = resolved_ts
     event = MessageEvent(text=payload['text'], source=source, timestamp=timestamp,
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),

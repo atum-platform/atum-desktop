@@ -60,7 +60,10 @@ def _registry_owns_device(name: Optional[str]) -> bool:
     """True when a plugin explicitly registered ``device``."""
     if not name:
         return False
-    reg_schema = registry.get_schema(name)
+    try:
+        reg_schema = registry.get_schema(name)
+    except KeyError:
+        return False
     return isinstance(reg_schema, dict) and "device" in ((reg_schema.get("parameters") or {}).get("properties") or {})
 
 

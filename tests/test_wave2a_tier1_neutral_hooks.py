@@ -410,8 +410,20 @@ def test_session_envelope_extension_and_epoch0_restore():
         }
         ev = se.restore_native(payload)
         assert restored_values == [("!room:example.org", {"k": "v"})]
-        # Epoch 0 restores to local current time rather than 1970.
-        assert ev.timestamp.year >= 2020
+        # Stock default preserves epoch 0 verbatim.
+        assert ev.timestamp.timestamp() == 0
+
+        # Opt-in timestamp resolver can map epoch 0 to local current time.
+        from datetime import datetime as _dt
+
+        se.register_envelope_timestamp_resolver(
+            lambda ts: _dt.now() if ts.tzinfo is not None and ts.timestamp() == 0 else ts
+        )
+        try:
+            ev_resolved = se.restore_native(payload)
+            assert ev_resolved.timestamp.year >= 2020
+        finally:
+            se.unregister_envelope_timestamp_resolver()
     finally:
         se.unregister_envelope_extension("demo_ext")
 
