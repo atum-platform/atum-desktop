@@ -154,9 +154,9 @@ class MessageEvent:
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
     # An explicitly approved STT provider per attachment. Empty means legacy routing.
-    media_stt_providers: list[Optional[str]] = field(default_factory=list)
+    media_stt_providers: list[Optional[str]] = field(default_factory=list, kw_only=True)
     # Per-attachment source message/event ID preserved across pending-event merges.
-    media_event_ids: list[Optional[str]] = field(default_factory=list)
+    media_event_ids: list[Optional[str]] = field(default_factory=list, kw_only=True)
     # Realtime-voice supervisor consult flags (stamped by gateway/run_voice.py and
     # gateway/run_turn_persistence.py, read by the adapter delivery path). Real fields, not ad-hoc
     # attributes: a plugin ``pre_gateway_dispatch`` rewrite goes through ``dataclasses.replace``
@@ -396,6 +396,10 @@ class MessageEvent:
             def pad(msg: "MessageEvent") -> list[str]:
                 return (list(msg.media_filenames) + [""] * len(msg.media_urls))[: len(msg.media_urls)]
             self.media_filenames = pad(self) + pad(other)
+        for name in ("media_stt_providers", "media_event_ids"):
+            left, right = getattr(self, name), getattr(other, name)
+            if left or right:
+                setattr(self, name, (left or [None] * len(self.media_urls)) + (right or [None] * len(other.media_urls)))
         self.media_urls.extend(other.media_urls)
         self.media_types.extend(other.media_types)
 

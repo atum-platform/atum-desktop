@@ -1100,7 +1100,12 @@ def unregister_background_review_runtime_resolver(resolver) -> None:
 
 
 def _background_review_allowed(agent: Any, stage: str) -> bool:
-    return all(gate(agent, stage) for gate in tuple(_BACKGROUND_REVIEW_GATES))
+    try:
+        return all(gate(agent, stage) for gate in tuple(_BACKGROUND_REVIEW_GATES))
+    except Exception:
+        # Refuse the fork, but let the caller finish its run token so later turns can review.
+        logger.warning("Background review gate failed at %s, skipping review", stage)
+        return False
 
 
 def _resolve_custom_review_runtime(

@@ -191,7 +191,7 @@ def _left_core_env(*, secrets_only: bool) -> frozenset:
 
 def _build_provider_env_blocklist() -> frozenset:
     """Derive the blocklist from provider, tool, and gateway config."""
-    blocked: set[str] = (set(_STATIC_PROVIDER_ENV_BLOCKLIST) | _EXTRA_SECRET_ENV_NAMES | _left_core_env(secrets_only=False)
+    blocked: set[str] = (set(_STATIC_PROVIDER_ENV_BLOCKLIST) | _left_core_env(secrets_only=False)
                          | _secret_source_bootstrap_env())
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY
@@ -370,14 +370,15 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
     names (adapter secrets, config-declared key holders) default to :func:`_per_call_secret_env`;
     loops pass ``_registered`` so they are read once per env, not once per key."""
     upper = name.upper()
-    if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST:
+    if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _EXTRA_SECRET_ENV_NAMES:
         return True
     if _registered is None:
         _registered = _per_call_secret_env()
     if upper in _registered:
         return True
     base = _NUMBERED_SIBLING_RE.sub("", upper)
-    return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
+    return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered
+                              or base in _EXTRA_SECRET_ENV_NAMES)
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``
@@ -530,7 +531,7 @@ def _is_hermes_internal_secret(key: str) -> bool:
     no use for them, and ``served_profile_child_env`` puts back the ones whose value the child
     kept."""
     upper = key.upper()
-    if upper.startswith(BRIDGED_ENV_MARKER_PREFIX):
+    if upper in _EXTRA_ALWAYS_STRIP_ENV_NAMES or upper.startswith(BRIDGED_ENV_MARKER_PREFIX):
         return True
     if upper.startswith("AUXILIARY_") and upper.endswith(("_API_KEY", "_BASE_URL")):
         return True

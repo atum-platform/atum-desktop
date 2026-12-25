@@ -315,12 +315,12 @@ def _mcp_call_failed_message(exc: BaseException) -> str:
     return _sanitize_error(f"MCP call failed: {type(root).__name__}: {_exc_str(root)}")
 
 
-def _classify_mcp_failure(exc: BaseException) -> str:
+def _classify_mcp_failure(exc: BaseException, *, server_name: Optional[str] = None) -> str:
     """``'permanent'`` (``run()`` parks instead of burning the retry ladder: auth 401/403,
     HTTP credentials rejected, NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native
     addon built for another Node) or ``'transient'`` (backoff retry)."""
     root = _unwrap_exception_group(exc)
-    permanent = (_is_auth_error(root)
+    permanent = (_is_auth_error(root, server_name=server_name)
                  or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
                                       FileNotFoundError, NodeAbiMismatchError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
@@ -665,6 +665,12 @@ def unregister_mcp_auth_error_predicate(predicate) -> None:
         _MCP_AUTH_ERROR_PREDICATES.remove(predicate)
 
 
+def _is_auth_status(server_name: Optional[str], status: Optional[int]) -> bool:
+    return status == 401 or (isinstance(status, int) and status >= 400 and any(
+        pred(server_name, status) for pred in tuple(_MCP_AUTH_ERROR_PREDICATES)
+    ))
+
+
 def _is_auth_error(exc: BaseException, *, server_name: Optional[str] = None) -> bool:
     """True if ``exc`` indicates an MCP OAuth failure; ``HTTPStatusError`` counts on 401
     (or any status matched by a registered auth-error predicate)."""
@@ -672,12 +678,7 @@ def _is_auth_error(exc: BaseException, *, server_name: Optional[str] = None) -> 
     if not isinstance(exc, auth_types):
         return False
     if isinstance(exc, http_types):
-        status = getattr(exc.response, "status_code", None)
-        if status == 401:
-            return True
-        if isinstance(status, int):
-            return any(pred(server_name, status) for pred in tuple(_MCP_AUTH_ERROR_PREDICATES))
-        return False
+        return _is_auth_status(server_name, getattr(exc.response, "status_code", None))
     return True
 
 

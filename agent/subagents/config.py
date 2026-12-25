@@ -681,7 +681,12 @@ def _resolve_child_runtime(
     # A turn-local provider shim can advertise the ordinary runtime for auxiliary/delegated work.
     resolve_main = getattr(parent_agent, "_current_main_runtime", None)
     main_rt = resolve_main() if callable(resolve_main) else None
-    if isinstance(main_rt, dict) and main_rt.get("base_url") and main_rt["base_url"] != parent_base_url:
+    main_override = isinstance(main_rt, dict) and main_rt.get("base_url") and main_rt["base_url"] != parent_base_url
+    if main_override:
+        # The shim's live client belongs to a different route. Keep the advertised
+        # endpoint and key together, including when a child pin is checked below.
+        if not same_base_url_origin(parent_base_url or "", main_rt["base_url"]):
+            parent_api_key = None
         parent_base_url = main_rt["base_url"]
         parent_api_key = main_rt.get("api_key") or parent_api_key
         parent_api_mode = main_rt.get("api_mode") or parent_api_mode
@@ -693,7 +698,10 @@ def _resolve_child_runtime(
         effective_base_url = override_base_url
     else:
         effective_provider = getattr(parent_agent, "provider", None)
-        effective_base_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_base_url, parent_api_key)
+        if main_override:
+            effective_base_url = parent_base_url
+        else:
+            effective_base_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_base_url, parent_api_key)
     custom_fallback_override = None
     if _SUBAGENT_RUNTIME_RESOLVERS:
         ctx = {
@@ -707,6 +715,9 @@ def _resolve_child_runtime(
         for resolver in tuple(_SUBAGENT_RUNTIME_RESOLVERS):
             resolved = resolver(ctx)
             if isinstance(resolved, dict):
+                if ("base_url" in resolved and "api_key" not in resolved
+                        and not same_base_url_origin(effective_base_url or "", resolved["base_url"] or "")):
+                    override_api_key = None
                 if "provider" in resolved:
                     effective_provider = override_provider = resolved["provider"]
                 if "model" in resolved:
@@ -775,8 +786,10 @@ def _resolve_child_runtime(
     if override_provider or override_base_url:
         # getattr like the other pin-path reads: a parent without base_url compares from its live client (or no
         # origin, so its key stays home) instead of crashing the pinned child build.
-        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None),
-                                                             parent_api_key, for_pin=True)
+        parent_url = parent_base_url
+        if not main_override:
+            parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_base_url,
+                                                                 parent_api_key, for_pin=True)
         if not same_base_url_origin(parent_url or "", effective_base_url or ""):
             parent_api_key = None
     kwargs: dict[str, Any] = {

@@ -1873,7 +1873,11 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     """Terminal hook → observe → commit → completion callbacks/print for one sequential
     result; False when the incremental flush failed (the caller must stop the batch)."""
     for observer in tuple(_TOOL_RESULT_OBSERVERS):
-        observer()
+        try:
+            observer()
+        except Exception:
+            # Dispatch already happened. An observer must never prevent its durable receipt.
+            logger.warning("Tool result observer failed for %s", ref.name)
     ref.args, ref.trace, function_result = managed.args, managed.middleware_trace, managed.result
     _execution_timed_out = isinstance(function_result, (_ToolTimeoutResult, _ToolCancelledResult))
     # Inline-dispatched runtime tools never reach handle_function_call, so the

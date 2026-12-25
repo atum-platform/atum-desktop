@@ -33,6 +33,39 @@ def test_event_and_run_busy_media_stt_providers():
     assert ev._owner_event_binding_lost is False
     queued = GatewayBusySessionMixin._queued_turn_event(ev, "hello", has_media=True)
     assert queued.media_stt_providers == ["openrouter"]
+    assert queued.media_event_ids == ["$ev1"]
+
+
+@pytest.mark.asyncio
+async def test_voice_approval_follows_merged_clip_through_gateway(tmp_path, monkeypatch):
+    from gateway import run, session_envelope
+    from gateway.platforms.event import MessageEvent, MessageType
+    from speech.transcription import transcriber
+
+    clip = str(tmp_path / "voice.ogg")
+    event = MessageEvent(text="", message_type=MessageType.DOCUMENT,
+                         media_urls=["https://example.invalid/file"], media_types=["application/pdf"])
+    event.extend_media(MessageEvent(text="", message_type=MessageType.VOICE, media_urls=[clip],
+                                    media_types=["audio/ogg"], media_stt_providers=["groq"], media_event_ids=["m2"]))
+    assert event.media_stt_providers == [None, "groq"]
+    assert event.media_event_ids == [None, "m2"]
+    event = session_envelope._drop_remote_media(event)
+    assert event.media_stt_providers == ["groq"] and event.media_event_ids == ["m2"]
+    runner = run.GatewayRunner.__new__(run.GatewayRunner)
+    runner.config = SimpleNamespace(stt_enabled=True)
+    runner._should_echo_stt_transcripts = lambda: False
+    assert runner._classify_inbound_media(event, False)[1:3] == ([clip], [])
+    calls = []
+
+    def transcribe(path, model, source, **kwargs):
+        calls.append((path, kwargs))
+        return {"success": False, "error_type": "provider_changed"}
+
+    monkeypatch.setattr(transcriber, "transcribe_audio", transcribe)
+    monkeypatch.setattr(transcriber, "transcribe_audio_local_fallback", lambda *_: pytest.fail("unexpected fallback"))
+    await runner._enrich_inbound_voice(event, None, "", [clip])
+    await runner._transcribe_pending_audio_event_once(event)
+    assert calls == [(clip, {"expected_provider": "groq"})] * 2
 
 
 def test_conversation_read_observer_hook(monkeypatch):
@@ -262,6 +295,18 @@ def test_local_env_policy_and_terminal_env_hooks(monkeypatch):
     from terminal_backends import local as local_backend
     from terminal_backends import local_env_policy as policy
 
+    variables = {"demo_named_value": "sample", "DEMO_NAMED_VALUE_2": "sample", "DEMO_NEVER_PASS": "sample"}
+    policy.register_secret_env_names("DEMO_NAMED_VALUE")
+    policy.register_secret_env_names("DEMO_NEVER_PASS", always_strip=True)
+    try:
+        assert variables.keys().isdisjoint(local_backend._sanitize_subprocess_env(variables))
+        assert variables.keys().isdisjoint(local_backend.hermes_subprocess_env(base_env=variables))
+        inherited = local_backend.hermes_subprocess_env(base_env=variables, inherit_credentials=True)
+        assert "demo_named_value" in inherited and "DEMO_NEVER_PASS" not in inherited
+    finally:
+        policy.unregister_secret_env_names("DEMO_NAMED_VALUE", "DEMO_NEVER_PASS")
+    assert variables.items() <= local_backend._sanitize_subprocess_env(variables).items()
+
     assert policy._is_hermes_internal_secret("CUSTOM_SECRET_PREFIX_TOKEN") is False
     assert policy._is_always_strip("CUSTOM_ALWAYS_STRIP_KEY") is False
 
@@ -389,6 +434,12 @@ def test_mcp_auth_error_predicate_hook():
         try:
             assert mcp_errors._is_auth_error(FakeHttpErr(403), server_name="srv-1") is True
             assert mcp_errors._is_auth_error(FakeHttpErr(403), server_name="srv-2") is False
+            from tools.mcp import handlers, policy
+            statuses = {"call": 403}
+            assert not handlers._claim_tool_call_401(statuses, "srv-2")
+            assert handlers._claim_tool_call_401(statuses, "srv-1")
+            assert not statuses
+            assert policy.classify_retry_safety("srv-1", "demo", exc=FakeHttpErr(403)) is policy.RetrySafety.PRE_DISPATCH
         finally:
             mcp_errors.unregister_mcp_auth_error_predicate(pred)
     finally:
@@ -468,6 +519,38 @@ def test_provider_custody_guard_and_env_knob(tmp_path, monkeypatch):
     assert auth._codex_custody_retired({}) is False
 
 
+def test_single_seat_retains_all_paused_batches_until_resume_succeeds(tmp_path, monkeypatch):
+    from bots.desktop import lease
+
+    monkeypatch.setenv("HERMES_BOT_DESKTOP_SINGLE_SEAT", "1")
+    profile = str(tmp_path)
+    batches = [(11, 1.0), (12, 2.0)]
+    attempts = []
+
+    def prepare(home, remember):
+        remember(batches[:1])
+        remember(batches[1:])
+
+    def resume(identities):
+        attempts.append(identities)
+        if len(attempts) == 1:
+            raise RuntimeError("interrupted")
+
+    lease.register_takeover_hooks(prepare=prepare, resume=resume)
+    try:
+        lease.acquire("viewer", profile_key=profile)
+        assert lease.get(profile).paused_processes == batches
+        with pytest.raises(RuntimeError, match="interrupted"):
+            lease.release("viewer", profile_key=profile)
+        interrupted = lease.get(profile)
+        assert interrupted.paused_processes == batches
+        assert lease.release(profile_key=profile).epoch == interrupted.epoch
+        assert lease.get(profile).paused_processes == []
+        assert attempts == [batches, batches]
+    finally:
+        lease.register_takeover_hooks()
+
+
 def test_bot_desktop_single_seat_and_surface_note_hooks(tmp_path, monkeypatch):
     from agent.prompt_builder import bot_screen_handoff_guidance, bot_screen_note
     from bots.desktop import lease
@@ -531,14 +614,16 @@ def test_provider_recovery_helpers_and_response_metadata_enricher(monkeypatch):
         _turn_origin="user",
         _last_api_first_chunk_at=None,
         context_compressor=None,
-        _api_response_payload_for_hook=lambda _r, _m, finish_reason=None: {"finish_reason": finish_reason},
         _usage_summary_for_api_request_hook=lambda _r: {},
     )
+    from agent.api_request_hooks import ApiRequestHooksMixin
+    agent._sanitize_hook_payload = ApiRequestHooksMixin._sanitize_hook_payload
+    agent._api_response_payload_for_hook = ApiRequestHooksMixin._api_response_payload_for_hook.__get__(agent)
     monkeypatch.setattr("agent.conversation_loop._moa_reference_metrics_for_hook", lambda _a: {})
-    resp = SimpleNamespace(id="gen-123", model="m1", metadata={"from_resp": True})
+    resp = SimpleNamespace(id="gen-123", model="m1", metadata={"from_resp": True, "Authorization": "synthetic"})
     msg = SimpleNamespace(content="ok", tool_calls=[])
 
-    enricher = lambda _a, _r: {"from_enricher": True}
+    enricher = lambda _a, _r: {"from_enricher": True, "nested": {"api_key": "synthetic"}}
     intake.register_response_metadata_enricher(enricher)
     try:
         intake._fire_post_api_request_hook(
@@ -552,4 +637,7 @@ def test_provider_recovery_helpers_and_response_metadata_enricher(monkeypatch):
     assert len(captured) == 1
     assert captured[0]["response_id"] == "gen-123"
     assert captured[0]["turn_origin"] == "user"
-    assert captured[0]["response"]["metadata"] == {"from_resp": True, "from_enricher": True}
+    assert captured[0]["response"]["metadata"] == {
+        "from_resp": True, "from_enricher": True, "Authorization": "<redacted>", "nested": {"api_key": "<redacted>"},
+    }
+    assert resp.metadata == {"from_resp": True, "Authorization": "synthetic"}

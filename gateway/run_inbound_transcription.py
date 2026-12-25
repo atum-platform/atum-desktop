@@ -150,11 +150,25 @@ def transcript_note(transcript: str, path: str) -> str:
     return audio_marker(transcript, GatewayInboundTranscriptionMixin._agent_audio_path(path))
 
 
+def _provider_bindings(event) -> dict:
+    """Carry consent by path across filtering and deduplication, including pending merges."""
+    providers = getattr(event, "media_stt_providers", None)
+    if not providers:
+        return {}
+    by_path = {}
+    for path, provider in zip(event.media_urls, providers, strict=True):
+        if provider is not None and by_path.setdefault(path, provider) != provider:
+            # Conflicting approvals for one clip cannot authorize either destination.
+            by_path[path] = ""
+    return {"expected_providers": by_path}
+
+
 class GatewayInboundTranscriptionMixin:
     """STT enrichment and the once-only echo of pending voice transcripts."""
 
     async def _enrich_message_with_transcription(
-        self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None
+        self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None, *,
+        expected_providers: Optional[dict[str, str]] = None,
     ) -> tuple[str, list[str]]:
         """Transcribe voice clips with the configured STT provider and prepend the transcripts →
         ``(enriched_text, successful_transcripts)``; the transcripts (input order; empty if every clip
@@ -192,9 +206,15 @@ class GatewayInboundTranscriptionMixin:
                         clip_memo[path] = (transcript, note)
                 else:
                     logger.info("Transcribing user voice: %s", path)
-                    transcript, note = await self._transcribe_one_clip(
-                        path, transcribe_audio, transcribe_audio_local_fallback,
-                    )
+                    if expected_providers and path in expected_providers:
+                        transcript, note = await transcribe_one_clip(
+                            path, transcribe_audio, transcribe_audio_local_fallback,
+                            expected_provider=expected_providers[path],
+                        )
+                    else:
+                        transcript, note = await self._transcribe_one_clip(
+                            path, transcribe_audio, transcribe_audio_local_fallback,
+                        )
                     if clip_memo is not None:
                         clip_memo[path] = (transcript, note)
                 if transcript is not None:
@@ -214,7 +234,8 @@ class GatewayInboundTranscriptionMixin:
         handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
         shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
         clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
-        message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
+        message_text, _ = await self._enrich_message_with_transcription(
+            message_text, audio_paths, clips, **_provider_bindings(event))
         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
                                    if transcript is not None and path not in shown]
@@ -270,14 +291,15 @@ class GatewayInboundTranscriptionMixin:
             handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)
             clip_memo = {path: (tx, transcript_note(tx, path)) for path, (tx, _shown) in handed.items()}
             event._gateway_pending_stt_clips = clip_memo
-        enriched_text, successful_transcripts = await self._enrich_message_with_transcription(text, audio_paths, clip_memo)
+        enriched_text, successful_transcripts = await self._enrich_message_with_transcription(
+            text, audio_paths, clip_memo, **_provider_bindings(event))
         # A voice note merged in during the await dropped a cache that did not exist yet; re-run on
         # the merged media rather than publish a transcript that silently omits the new note.
         while self._pending_event_audio_paths(event) != audio_paths:
             audio_paths = self._pending_event_audio_paths(event)
             text = user_text if user_text is not None else (getattr(event, "text", "") or "")
             enriched_text, successful_transcripts = await self._enrich_message_with_transcription(
-                text, audio_paths, clip_memo,
+                text, audio_paths, clip_memo, **_provider_bindings(event),
             )
         event._gateway_pending_stt_text = enriched_text
         event._gateway_pending_stt_transcripts = list(successful_transcripts)
@@ -354,13 +376,15 @@ class GatewayInboundTranscriptionMixin:
         return await transcribe_one_clip(path, transcribe_audio, transcribe_audio_local_fallback)
 
 
-async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio_local_fallback=None) -> tuple[Optional[str], str]:
+async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio_local_fallback=None, *,
+                              expected_provider: Optional[str] = None) -> tuple[Optional[str], str]:
     """``(transcript_or_None, note)`` for one clip via configured STT with local fallback. Also the
     adapters' group mention gate (``gateway.platforms.helpers.spoken_mention_clips``)."""
     if transcribe_audio is None:
         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
-    result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
-    if not result.get("success"):
+    options = {} if expected_provider is None else {"expected_provider": expected_provider}
+    result = await asyncio.to_thread(transcribe_audio, path, None, "gateway", **options)
+    if not result.get("success") and (expected_provider is None or result.get("local_fallback_eligible") is True):
         fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
         if fallback.get("success"):
             logger.info("Configured STT failed for %s; recovered with local STT", path)

@@ -25,7 +25,7 @@ import tempfile
 import threading
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Mapping, MutableMapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Literal, Mapping, MutableMapping, Optional, Set, Tuple
 
 import hermes_yaml as yaml
 

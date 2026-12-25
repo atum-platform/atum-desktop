@@ -129,17 +129,21 @@ def _fire_post_api_request_hook(
                 response, assistant_message, finish_reason=finish_reason
             )
             extra_meta: dict[str, Any] = {}
-            resp_meta = getattr(response, "metadata", None)
-            if isinstance(resp_meta, dict):
-                extra_meta.update(resp_meta)
             for enricher in tuple(_RESPONSE_METADATA_ENRICHERS):
-                enriched = enricher(agent, response)
+                try:
+                    enriched = enricher(agent, response)
+                except Exception:
+                    logger.warning("Response metadata enricher failed")
+                    continue
                 if isinstance(enriched, dict):
                     extra_meta.update(enriched)
             if extra_meta and isinstance(response_payload, dict):
+                from agent.api_request_hooks import ApiRequestHooksMixin
+                # The stock payload already redacts provider metadata. Never overlay it
+                # with raw SDK values or publish an unbounded extension payload.
                 merged = dict(response_payload.get("metadata")) if isinstance(response_payload.get("metadata"), dict) else {}
                 merged.update(extra_meta)
-                response_payload["metadata"] = merged
+                response_payload = ApiRequestHooksMixin._sanitize_hook_payload({**response_payload, "metadata": merged})
             _invoke_hook(
                 "post_api_request",
                 task_id=effective_task_id,

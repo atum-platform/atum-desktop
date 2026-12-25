@@ -10,6 +10,19 @@ from __future__ import annotations
 import json
 import time
 from types import SimpleNamespace
+from typing import get_type_hints
+
+
+def test_public_hook_annotations_resolve_before_python_314():
+    from agent import file_safety
+    from gateway import run_turn_progress
+    from hermes_cli import config, model_switch
+
+    # Python 3.14 postpones annotation evaluation, earlier supported versions may do it on import.
+    for register in (config.register_managed_cache_scope_guard, config.register_deferred_mcp_env_predicate,
+                     model_switch.register_model_display_formatter, file_safety.register_sensitive_read_filenames):
+        assert get_type_hints(register)
+    assert "_TOOL_DISPLAY_SANITIZERS" in get_type_hints(run_turn_progress)
 
 
 def test_config_update_command_deferred_mcp_env_and_cache_guard(tmp_path, monkeypatch):
@@ -70,14 +83,23 @@ def test_google_injection_attached_turn_scope_and_strip():
     assert inj.is_attached_tool_call() is False
 
 
-def test_tool_executor_result_observer_hook():
+def test_tool_executor_result_observer_hook(monkeypatch):
     from agent import tool_executor as te
 
     seen: list[str] = []
-    obs = lambda: seen.append("obs")
+    def obs():
+        seen.append("obs")
+        raise RuntimeError("observer unavailable")
+
+    monkeypatch.setattr(te, "_commit_tool_result", lambda _a, _m, _r, result, **kw: seen.append(result))
+    monkeypatch.setattr(te, "_emit_terminal_post_tool_call", lambda *a, **kw: None)
     te.register_tool_result_observer(obs)
     try:
-        assert obs in te._TOOL_RESULT_OBSERVERS
+        te._publish_sequential_result(
+            SimpleNamespace(), [], te._ToolCallRef("demo", {}, "task", "call", []),
+            te._ManagedToolResult("receipt", {}, [], False, True),
+            tool_duration=1, index=0, budget=None, transform_applied=True)
+        assert seen == ["obs", "receipt"]
     finally:
         te.unregister_tool_result_observer(obs)
     assert obs not in te._TOOL_RESULT_OBSERVERS
@@ -124,6 +146,36 @@ def test_browser_use_cli_navigate_warnings_single_seat(monkeypatch):
     buc._add_navigate_warnings(res_single, "Sign in to Account", on_bot_screen=True)
     assert "bot_detection_warning" in res_single
     assert "take over the screen" in res_single["bot_detection_warning"]
+
+
+def test_worker_redacts_once_per_event_without_changing_the_frame(monkeypatch):
+    from gateway import run_turn_progress as progress, session_api_turn
+
+    published = []
+    observed = []
+    authority = SimpleNamespace(
+        sessions={"s": SimpleNamespace(tool_progress_mode="verbose")},
+        publish_execution=lambda *args: published.append(args[-1]),
+    )
+    monkeypatch.setattr(session_api_turn, "publish_api_tool_event", lambda *args: observed.append(args[-2:]))
+    monkeypatch.setattr(session_api_turn, "publish_api_tool_progress", lambda *args, **kwargs: None)
+
+    def redact(name, args):
+        args["nested"].pop("value")
+        return args
+
+    frame = {"type": "tool.start", "tool_call_id": "c", "name": "demo", "args": {"nested": {"value": 1}}}
+    progress.register_tool_display_sanitizer(["demo"], args_fn=redact, result_fn=lambda name, value: value + "!")
+    try:
+        assert progress.publish_worker_tool_event(authority, "s", 1, frame)
+        frame.update(type="tool.complete", result="ok", is_error=False)
+        assert progress.publish_worker_tool_event(authority, "s", 1, frame)
+        assert frame["args"] == {"nested": {"value": 1}}
+        assert observed == [({"nested": {}}, None), ({"nested": {}}, "ok!")]
+        assert published[0]["args"] == published[1]["args"] == {"nested": {}}
+        assert published[1]["result"] == "ok!"
+    finally:
+        progress.unregister_tool_display_sanitizer(["demo"])
 
 
 def test_run_turn_progress_tool_display_sanitizer_hook():
@@ -181,19 +233,32 @@ def test_registry_desktop_lease_exemption_predicate_and_fence(tmp_path, monkeypa
         lease.release("viewer-1")
 
 
-def test_tools_schemas_filter_and_cache_bypass_hooks():
+def test_tools_schemas_filter_and_cache_bypass_hooks(monkeypatch):
     from tools import schemas as tool_schemas
 
-    fn = lambda defs: [d for d in defs if d["function"]["name"] != "filtered_out"]
+    defs = [{"type": "function", "function": {"name": "demo", "parameters": {"type": "object", "properties": {}}}}]
+    monkeypatch.setattr(tool_schemas, "_tool_defs_cache", {})
+    monkeypatch.setattr(tool_schemas, "_tool_defs_expiry", {})
+    monkeypatch.setattr(tool_schemas, "_tool_defs_cache_key", lambda *_: ("demo",))
+    monkeypatch.setattr(tool_schemas, "_select_tool_names", lambda *_: {"demo"})
+    monkeypatch.setattr(tool_schemas.registry, "get_definitions", lambda *a, **kw: defs)
+    def read():
+        return tool_schemas.get_tool_definitions(quiet_mode=True, skip_tool_search_assembly=True)
+    assert read()
+    def fn(rows):
+        rows[0]["function"]["parameters"]["properties"]["added"] = {"type": "string"}
+        return []
     bypass = lambda: True
     tool_schemas.register_tool_schema_filter(fn)
-    tool_schemas.register_tool_schema_cache_bypass(bypass)
     try:
-        assert fn in tool_schemas._TOOL_SCHEMA_FILTERS
+        assert read() == []
+        assert not defs[0]["function"]["parameters"]["properties"]
+        tool_schemas.register_tool_schema_cache_bypass(bypass)
         assert bypass in tool_schemas._TOOL_SCHEMA_CACHE_BYPASS_PREDICATES
     finally:
         tool_schemas.unregister_tool_schema_filter(fn)
         tool_schemas.unregister_tool_schema_cache_bypass(bypass)
+    assert read()
 
 
 def test_cron_blueprint_catalog_and_execution_answers(tmp_path, monkeypatch):
@@ -317,6 +382,13 @@ def test_subagents_config_runtime_resolver_and_default_max_iterations(monkeypatc
     finally:
         sub_cfg.unregister_subagent_runtime_resolver(resolver)
 
+    parent._current_main_runtime = lambda: {"base_url": "https://different.example.invalid/v1"}
+    kw = sub_cfg._resolve_child_runtime(
+        parent, {}, "parent-key", model=None, override_provider=None, override_base_url=None,
+        override_api_key=None, override_api_mode=None, override_acp_command=None, override_acp_args=None)
+    assert kw["api_key"] is None
+    assert kw["base_url"] == "https://different.example.invalid/v1"
+
 
 def test_toolsets_platform_selector_and_empty_allowlist(monkeypatch):
     from tools import toolsets as ts_mod
@@ -354,6 +426,18 @@ def test_session_unattended_unknown_retained_cron_predicate():
 
 def test_background_review_gate_and_runtime_resolver_hooks():
     from agent import background_review as br
+
+    def broken_gate(_agent, _stage):
+        raise RuntimeError("unavailable")
+
+    parent = SimpleNamespace()
+    run = br.prepare_background_review_run(parent)
+    br.register_background_review_gate(broken_gate)
+    try:
+        br._run_review_in_thread(parent, [], "", review_run=run)
+        assert run.request_done.is_set() and parent._background_review_run is None
+    finally:
+        br.unregister_background_review_gate(broken_gate)
 
     gate = lambda _agent, stage: stage != "spawn"
     br.register_background_review_gate(gate)

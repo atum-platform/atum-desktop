@@ -1572,14 +1572,8 @@ def _load_mcp_config() -> dict[str, dict]:
             pass
         safe_servers: dict[str, dict] = {}
         servers = servers if isinstance(servers, dict) else {}
-        candidates = {
-            name: (
-                {**cfg, "headers": dict(cfg["headers"])}
-                if isinstance(cfg, dict) and isinstance(cfg.get("headers"), dict)
-                else (dict(cfg) if isinstance(cfg, dict) else cfg)
-            )
-            for name, cfg in servers.items()
-        }
+        from copy import deepcopy
+        candidates = deepcopy(servers) if _MCP_SERVER_FILTERS or _MCP_HEADER_RESOLVERS else servers
         for filter_fn in tuple(_MCP_SERVER_FILTERS):
             filter_fn(candidates)
         for resolver_fn in tuple(_MCP_HEADER_RESOLVERS):

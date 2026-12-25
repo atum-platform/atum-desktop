@@ -39,7 +39,7 @@ from tools.mcp.schema import (
 from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
     _mcp_call_failed_message)
-from tools.mcp.errors import liveness_for
+from tools.mcp.errors import _is_auth_status, liveness_for
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -163,7 +163,7 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
     failure returns the structured ``needs_reauth`` error so the model stops refreshing.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
-    if not _is_auth_error(exc) and not swallowed_401():
+    if not _is_auth_error(exc, server_name=server_name) and not swallowed_401():
         return None
     from tools.mcp.auth.coordinator import get_manager
     try:
@@ -196,8 +196,9 @@ def _claim_tool_call_status(statuses: dict, code: int) -> bool:
     return bool(matched)
 
 
-def _claim_tool_call_401(statuses: dict) -> bool:
-    return _claim_tool_call_status(statuses, 401)
+def _claim_tool_call_401(statuses: dict, server_name: Optional[str] = None) -> bool:
+    return any(_claim_tool_call_status(statuses, status) for status in tuple(statuses.values())
+               if _is_auth_status(server_name, status))
 
 
 def _claim_tool_call_404(statuses: dict) -> bool:
@@ -774,7 +775,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
                 except Exception as exc:
-                    if _never_reached_server(exc) or 401 in statuses.values():
+                    if (_never_reached_server(exc, server_name=server_name)
+                            or any(_is_auth_status(server_name, status) for status in statuses.values())):
                         reached_server = prev_reached
                     raise
             if getattr(server, "_mark_session_proven", None) is not None:
@@ -792,7 +794,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             swallowed_404=partial(_claim_tool_call_404, statuses),
         )
         auth = partial(_handle_auth_error_and_retry,
-                       swallowed_401=partial(_claim_tool_call_401, statuses))
+                       swallowed_401=partial(_claim_tool_call_401, statuses, server_name))
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
@@ -828,7 +830,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
-            auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
+            auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses, server_name))
             session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
@@ -1534,7 +1536,7 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
             _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
             return "revoked"
         try:
-            _transport._require_rendered_remote(name, config)
+            config = _transport._require_rendered_remote(name, config)
         except _transport._UnresolvedMcpEnvError:
             return "unavailable"
         if not _same_server_route(server, config, cross_profile=False) or recorded is None:
@@ -1595,7 +1597,7 @@ def restore_adopter_overlay_for_server(
             _remove_adopter_scope_if_owned_free(key, name, scope)
             return False
         try:
-            _transport._require_rendered_remote(name, config)
+            config = _transport._require_rendered_remote(name, config)
         except _transport._UnresolvedMcpEnvError:
             return False
         expected_session = getattr(server, "session", None)

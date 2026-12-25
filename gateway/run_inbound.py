@@ -1573,7 +1573,11 @@ class GatewayInboundMixin(
             mtype = event.media_types[i] if i < len(event.media_types) else ""
             if _event_media_is_image(event, i):
                 image_paths.append(path)
-            if _event_media_is_audio(event, i):
+            approved = getattr(event, "media_stt_providers", None) or []
+            if i < len(approved) and approved[i] is not None:
+                if not pending_stt_prepared:
+                    audio_paths.append(path)
+            elif _event_media_is_audio(event, i):
                 if event.message_type in {MessageType.AUDIO, MessageType.DOCUMENT}:
                     audio_file_paths.append(path)
                 elif not pending_stt_prepared and _event_media_is_stt_input(event, i):

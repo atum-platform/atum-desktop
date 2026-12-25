@@ -77,7 +77,7 @@ def register_takeover_hooks(
     prepare: Optional[Callable[[Path, Callable[[list[tuple[int, float]]], None]], None]] = None,
     resume: Optional[Callable[[list[tuple[int, float]]], None]] = None,
 ) -> None:
-    """Register optional single-seat takeover hooks (pause/stop tool processes on acquire, resume on release)."""
+    """Record each batch paused on acquire. Resume must tolerate retries after interrupted handoffs."""
     global _TAKEOVER_PREPARE_HOOK, _TAKEOVER_RESUME_HOOK
     _TAKEOVER_PREPARE_HOOK = prepare
     _TAKEOVER_RESUME_HOOK = resume
@@ -155,6 +155,7 @@ def _read(path: Path) -> Lease:
             or (data.get("viewer_id") is not None and not isinstance(data["viewer_id"], str))):
         return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt")
     try:
+        data["paused_processes"] = [tuple(pair) for pair in data.get("paused_processes", [])]
         return Lease(**{k: v for k, v in data.items() if k in Lease.__dataclass_fields__})
     except TypeError:
         return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt")
@@ -232,20 +233,27 @@ def _notify(key: str, lease: Lease) -> None:
             pass
 
 
+def _resume_paused(path: Path, lease: Lease) -> None:
+    # Called under the lease lock after hand-back. Keep the identities on disk
+    # until resume succeeds, including when another process has no hook installed.
+    resume = _TAKEOVER_RESUME_HOOK
+    if lease.holder == AGENT and lease.paused_processes and resume is not None:
+        resume(list(lease.paused_processes))
+        lease.paused_processes = []
+        _write(path, lease)
+
+
 def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool]) -> Lease:
     key, path = hermes_home_key(profile_key) if profile_key else hermes_home_key(), _path(profile_key)
     with _locked(path):
         lease = _read(path)
         if not mutate(lease):
             return lease
-        paused: list[tuple[int, float]] = []
         if lease.holder == AGENT:
-            paused, lease.paused_processes = list(lease.paused_processes), []
             lease.last_input = 0
         lease.epoch += 1
         _write(path, lease)
-        if paused and _TAKEOVER_RESUME_HOOK is not None:
-            _TAKEOVER_RESUME_HOOK(paused)
+        _resume_paused(path, lease)
     with _lock:
         _lock.notify_all()
     _notify(key, lease)
@@ -260,7 +268,7 @@ def _prepare_single_seat_takeover(path: Path, previous: Lease) -> list[tuple[int
     _write(path, pending)
 
     def remember_paused(identities):
-        pending.paused_processes = [*previous.paused_processes, *identities]
+        pending.paused_processes = list(dict.fromkeys([*pending.paused_processes, *map(tuple, identities)]))
         _write(path, pending)
 
     scope = set_hermes_home_override(path.parent.parent)
@@ -268,12 +276,9 @@ def _prepare_single_seat_takeover(path: Path, previous: Lease) -> list[tuple[int
         _TAKEOVER_PREPARE_HOOK(path.parent.parent, remember_paused)
         return pending.paused_processes
     except Exception:
-        if previous.holder == HUMAN:
-            _write(path, replace(previous, epoch=pending.epoch, paused_processes=pending.paused_processes))
-        else:
-            _write(path, replace(previous, epoch=pending.epoch))
-            if _TAKEOVER_RESUME_HOOK is not None and pending.paused_processes:
-                _TAKEOVER_RESUME_HOOK(pending.paused_processes)
+        restored = replace(previous, epoch=pending.epoch, paused_processes=pending.paused_processes)
+        _write(path, restored)
+        _resume_paused(path, restored)
         raise
     finally:
         reset_hermes_home_override(scope)
@@ -322,6 +327,7 @@ def release(viewer_id: Optional[str] = None, *, profile_key: Optional[str] = Non
         if lease.holder == AGENT:
             # Already the agent's. Bumping the epoch here would make a legitimately admitted in-flight
             # agent action (a double-clicked Hand back, a stray CLI stop) look overtaken and get voided.
+            _resume_paused(_path(profile_key), lease)
             return False
         lease.holder, lease.viewer_id, lease.since, lease.reason = AGENT, None, time.time(), ""
         return True

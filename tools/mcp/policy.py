@@ -66,16 +66,16 @@ def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
     return _raw_tool_read_only_hint(server_name, tool_name)
 
 
-def _never_reached_server(exc: BaseException) -> bool:
+def _never_reached_server(exc: BaseException, *, server_name: str | None = None) -> bool:
     return (
         (isinstance(exc, _StdioChildExited) and not exc.in_flight)
         or isinstance(exc, _AdmissionLapsed)
-        or _is_auth_error(exc)
+        or _is_auth_error(exc, server_name=server_name)
     )
 
 
 def classify_retry_safety(server_name: str, tool_name: str, *, exc: BaseException | None = None) -> RetrySafety:
-    if exc is not None and _never_reached_server(exc):
+    if exc is not None and _never_reached_server(exc, server_name=server_name):
         return RetrySafety.PRE_DISPATCH
     if _tool_is_read_only(server_name, tool_name):
         return RetrySafety.SAFE_READ_ONLY

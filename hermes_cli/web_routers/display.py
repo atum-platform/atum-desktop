@@ -26,6 +26,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from hermes_cli.web_server_chat import _ws_request_is_allowed
@@ -281,19 +282,20 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         # Cancellation of the bridge itself must also stop the heartbeat and both pumps.
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except OSError:  # Xvnc already gone (ECONNRESET / EPIPE on the FIN)
-            pass
-        if relay is not None:
-            relay.kill()  # the exec client; Xvnc inside the sandbox stays up
-        # Closing the viewer window hands control back. A DROPPED link (laptop lid, Wi-Fi, 1006)
-        # keeps the human's exclusion: they may be mid-login on that screen and the agent must not
-        # resume into it. The Desktop reconnects into the same lease, or the human hands back.
-        if viewer_closed.is_set() and _lease.viewer_may_send_input(viewer_id, profile_key=profile_home):
-            _lease.release(viewer_id, profile_key=profile_home)
+        # ASGI may cancel the connection scope as soon as the peer disconnects.
+        # Finish the pumps and release the relay even under level cancellation.
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(*tasks, return_exceptions=True)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:  # Xvnc already gone (ECONNRESET / EPIPE on the FIN)
+                pass
+            if relay is not None:
+                relay.kill()  # the exec client; Xvnc inside the sandbox stays up
+            # A dropped link keeps the human's exclusion until they reconnect or hand back.
+            if viewer_closed.is_set() and _lease.viewer_may_send_input(viewer_id, profile_key=profile_home):
+                await asyncio.to_thread(_lease.release, viewer_id, profile_key=profile_home)
         try:
             await ws.close()
         except Exception:  # already closed by the peer or by an eviction

@@ -112,7 +112,9 @@ def get_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_
         return _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
                                          skip_tool_search_assembly=skip_tool_search_assembly)
     from cron.execution_identity import _CURRENT as _CRON_CURRENT
-    if not quiet_mode or _CRON_CURRENT.get() is not None or any(
+    # A filter can be registered after a cache fill and can depend on turn-local state.
+    # Never read or populate the shared catalog while a filter is active.
+    if not quiet_mode or _TOOL_SCHEMA_FILTERS or _CRON_CURRENT.get() is not None or any(
         pred() for pred in tuple(_TOOL_SCHEMA_CACHE_BYPASS_PREDICATES)
     ):
         return compute()
@@ -376,7 +378,12 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     from tools.kanban_toolset_context import scoped_kanban_toolset_selection
     with scoped_kanban_toolset_selection(enabled_toolsets):
         filtered_tools = _apply_dynamic_schemas(registry.get_definitions(tools_to_include, quiet=quiet_mode))
-        for filter_fn in tuple(_TOOL_SCHEMA_FILTERS):
+        filters = tuple(_TOOL_SCHEMA_FILTERS)
+        if filters:
+            from copy import deepcopy
+            # The registry only copies the top level of a schema.
+            filtered_tools = deepcopy(filtered_tools)
+        for filter_fn in filters:
             filtered_tools = filter_fn(filtered_tools)
     global _last_resolved_tool_names
     _last_resolved_tool_names = [t["function"]["name"] for t in filtered_tools]

@@ -35,7 +35,8 @@ _WHATSAPP_METADATA = frozenset({'whatsapp_native_type', 'whatsapp_native', 'what
 _WHATSAPP_NATIVE_KEYS = frozenset({'video', 'audio', 'sticker', 'location', 'contact', 'contacts',
                                    'reaction', 'poll', 'pollUpdate'})
 _WHATSAPP_NATIVE_MAX_BYTES = 16 * 1024
-_MEDIA_FIELDS = ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames')
+_MEDIA_FIELDS = ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames',
+                 'media_stt_providers', 'media_event_ids')
 # A Grok Voice hand-off (``gateway/run_voice.py``): the queued turn must still hand its answer back to
 # the voice model, and stay out of the text channel unless mirrored. Written only when set, so every
 # other admission keeps its fingerprint.
@@ -90,7 +91,7 @@ def _drop_remote_media(event):
     return replace(event, text='\n'.join(filter(None, [event.text, *notes])), media_urls=keep(urls),
                    media_types=keep(types), media_text_inlined=keep(event.media_text_inlined),
                    media_filenames=keep(event.media_filenames),
-                   media_stt_providers=keep(event.media_stt_providers))
+                   media_stt_providers=keep(event.media_stt_providers), media_event_ids=keep(event.media_event_ids))
 
 
 def _refuse(event, reason, clause):
@@ -124,6 +125,10 @@ def _media_clause(event):
             or any(provider is not None and (not isinstance(provider, str) or not 0 < len(provider) <= 32)
                    for provider in providers)):
         return 'media_stt_providers'
+    ids = event.media_event_ids
+    if (not isinstance(ids, list) or len(ids) not in (0, len(urls))
+            or any(value is not None and not isinstance(value, str) for value in ids)):
+        return 'media_event_ids'
     return None
 
 
@@ -339,6 +344,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             envelope['event']['media_filenames'] = list(event.media_filenames)
         if event.media_stt_providers:
             envelope['event']['media_stt_providers'] = list(event.media_stt_providers)
+        if event.media_event_ids:
+            envelope['event']['media_event_ids'] = list(event.media_event_ids)
     # Keep the private dispatch key so previously committed text-only rows recover
     # under the same authority; optional media/context fields extend that envelope.
     payload = {'text': event.text, 'native_text_v1': envelope}

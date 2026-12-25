@@ -90,13 +90,13 @@ _store = get_runtime_store()
 _KEEPALIVE_RPC_TIMEOUT = 30.0
 
 
-def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> bool:
+def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict, server_name: Optional[str] = None) -> bool:
     """True when a failed keepalive ``ping`` must not fall back to ``list_tools``: rejected credentials
     or a dead/expired transport need the reconnect/auth path, not a probe swap. ``ping_statuses`` holds the
     HTTP status the response hook saw for this ping (Streamable HTTP folds a 401/403 into an opaque
     ``Server returned an error response``, so the exception alone cannot show it)."""
-    return (any(status in (401, 403) for status in ping_statuses.values())
-            or any(_errors._is_auth_error(node) for node in _errors._iter_exception_nodes(exc))
+    return (any(status == 403 or _errors._is_auth_status(server_name, status) for status in ping_statuses.values())
+            or any(_errors._is_auth_error(node, server_name=server_name) for node in _errors._iter_exception_nodes(exc))
             or _errors._is_session_expired_error(exc))
 
 
@@ -354,7 +354,7 @@ class MCPServerTask:
                         "MCP server '%s': does not implement 'ping' (-32601); using 'list_tools' for keepalive.",
                         self.name,
                     )
-                elif self._advertises_tools() and not _ping_error_rules_out_fallback(exc, ping_statuses):
+                elif self._advertises_tools() and not _ping_error_rules_out_fallback(exc, ping_statuses, self.name):
                     # Some hosted servers time out or answer ``ping`` with a generic error while every
                     # other RPC works; latch onto ``list_tools`` only once it proves the session alive.
                     try:
@@ -801,7 +801,7 @@ class MCPServerTask:
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
         self._connect_failure_seq += 1
         root = _errors._unwrap_exception_group(exc)
-        failure_class = _errors._classify_mcp_failure(root)
+        failure_class = _errors._classify_mcp_failure(root, server_name=self.name)
         if self._is_recycled_stdio():
             logger.warning(
                 "MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable while retrying: %s: %s",
@@ -846,7 +846,7 @@ class MCPServerTask:
         self, exc: Exception, root: BaseException, failure_class: str, budget: _RetryBudget
     ) -> bool:
         if failure_class == "permanent":
-            if _errors._is_auth_error(root):
+            if _errors._is_auth_error(root, server_name=self.name):
                 detail = (
                     f"authentication, parking until credentials change; re-authenticate with "
                     f"`hermes mcp login {self.name}`"
@@ -904,7 +904,7 @@ class MCPServerTask:
         return not self._shutdown_event.is_set()
 
     async def _on_permanent_error(self, root: BaseException, budget: _RetryBudget) -> bool:
-        if _errors._is_auth_error(root) and self._session_proven and not self._permanent_grace_used:
+        if _errors._is_auth_error(root, server_name=self.name) and self._session_proven and not self._permanent_grace_used:
             self._permanent_grace_used = True
             self.mark_suspect(f"auth error on proven session: {root}")
             logger.warning(
@@ -939,7 +939,7 @@ class MCPServerTask:
         return await self._park_and_rearm("from parked state (permanent error)", budget)
 
     def _arm_auth_park(self, root: BaseException) -> None:
-        if self._auth_type == "oauth" and _errors._is_auth_error(root):
+        if self._auth_type == "oauth" and _errors._is_auth_error(root, server_name=self.name):
             storage = HermesTokenStorage(self.name, hermes_home=get_hermes_home())
             self._auth_park = (storage, storage.credential_stamp())
 
