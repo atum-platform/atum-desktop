@@ -179,8 +179,15 @@ def test_retry_backoff_does_not_clear_genuine_interrupt(monkeypatch):
         calls["interrupted_at_retry"] = is_interrupted()
         return {"output": "partial\n[Command interrupted]", "returncode": 130}
 
+    real_sleep = time.sleep
+    main_tid = threading.get_ident()
+
+    def _main_thread_noop_sleep(*args, **kwargs):
+        if threading.get_ident() != main_tid:
+            real_sleep(*args, **kwargs)
+
     monkeypatch.setattr(LocalEnvironment, "execute", fake_execute)
-    monkeypatch.setattr("tools.terminal_tool.time.sleep", lambda *a, **k: None)
+    monkeypatch.setattr("tools.terminal_tool.time.sleep", _main_thread_noop_sleep)
     set_interrupt(False)
 
     result = json.loads(tt.terminal_tool(command="sleep 1", force=True, task_id="retry-test"))
