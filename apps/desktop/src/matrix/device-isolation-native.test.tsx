@@ -5,7 +5,6 @@ import { I18nProvider } from '@/i18n'
 
 import type { MatrixCommand, MatrixSnapshot } from '../../shared/matrix'
 
-import { MatrixAdvancedSettings, matrixAdvancedSettingsAvailable } from './advanced-settings'
 import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 
 const identity = { userId: '@owner:test', deviceId: 'OWNER' }
@@ -19,7 +18,6 @@ const snapshot = (extra: Partial<MatrixSnapshot> = {}): MatrixSnapshot => ({
   roomId: null,
   messages: [],
   error: null,
-  deviceIsolation: { value: 'all', writable: true },
   ...extra
 })
 afterEach(() => {
@@ -34,51 +32,6 @@ function bridge(
   Object.assign(window, { atumMatrix: { command } })
   return command
 }
-function view(s: MatrixSnapshot) {
-  return (
-    <I18nProvider configClient={null} initialLocale="en">
-      <MatrixAdvancedSettings snapshot={s} />
-    </I18nProvider>
-  )
-}
-
-it('offers the native trust setting without assistant pages and waits for authoritative value', async () => {
-  let resolve!: () => void
-  const command = bridge(
-    vi.fn(
-      () =>
-        new Promise<void>(done => {
-          resolve = done
-        })
-    )
-  )
-  const s = snapshot()
-  expect(matrixAdvancedSettingsAvailable(s)).toBe(true)
-  const rendered = render(view(s))
-  const toggle = screen.getByRole('switch', { name: 'Strict device trust (beta)' })
-  fireEvent.click(toggle)
-  expect(command).toHaveBeenCalledWith({ kind: 'deviceIsolation', identity, value: 'signed' })
-  expect(toggle.getAttribute('aria-checked')).toBe('false')
-  expect(toggle.hasAttribute('disabled')).toBe(true)
-  await act(async () => resolve())
-  rendered.rerender(view(snapshot({ deviceIsolation: { value: 'signed', writable: true } })))
-  expect(toggle.getAttribute('aria-checked')).toBe('true')
-})
-
-it('does not write a busy setting or label a failed native change strict', async () => {
-  const command = bridge(
-    vi.fn(async () => {
-      throw new Error('matrix_device_isolation_unavailable')
-    })
-  )
-  const rendered = render(view(snapshot({ deviceIsolation: { value: 'all', writable: false } })))
-  fireEvent.click(screen.getByRole('switch'))
-  expect(command).not.toHaveBeenCalled()
-  rendered.rerender(view(snapshot()))
-  fireEvent.click(screen.getByRole('switch'))
-  await waitFor(() => expect(screen.getByRole('switch').hasAttribute('disabled')).toBe(false))
-  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false')
-})
 
 it('displays SDK changed and lost-verification facts distinctly and only asks native to act', async () => {
   const command = bridge(

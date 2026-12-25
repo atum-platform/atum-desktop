@@ -14,9 +14,8 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { MATRIX_MAX_FILE_BYTES } from '../../shared/matrix'
-import { AccountRootAuthority } from '../account-roots.test-support'
+import { AccountRootAuthority, TestDocumentAccountAuthority } from '../account-roots.test-support'
 import { AtumConsumerFilesService } from '../atum-consumer-files'
-import { AtumFilesystemCapabilityAuthority } from '../atum-filesystem-capability'
 import { AtumPdfViewController } from '../atum-pdf-view'
 import { EncryptedStore } from '../encrypted-store'
 
@@ -94,7 +93,7 @@ it('edits an explicitly linked real text file through opaque preview custody and
   const f = fixture()
   const roots = new AccountRootAuthority(join(f.home, 'private'))
   const paths = roots.prepare('matrix-test-account')
-  const authority = new AtumFilesystemCapabilityAuthority()
+  const authority = new TestDocumentAccountAuthority()
   authority.activateAccount({ accountId: 'matrix-test-account', generation: 1, paths })
   const fixedScope = { ...f.scope, deviceId: 'TEST', account: { accountId: 'matrix-test-account', accountGeneration: 1 } }
 

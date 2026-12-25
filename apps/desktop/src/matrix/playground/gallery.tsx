@@ -8,7 +8,6 @@ import { Spinner } from '@/lib/icons'
 
 import type { MatrixSnapshot } from '../../../shared/matrix'
 import { MatrixCrashFallback } from '../crash-fallback'
-import { BUNDLED_GIGI } from '../pet/bundled-gigi'
 import { PetChatBox } from '../pet/chat-box'
 import { MatrixRailAccount } from '../rail-account'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from '../settings-sheet'
@@ -18,7 +17,6 @@ import { MatrixProtonsPane, type ProtonsWalletData } from '../store/protons-pane
 import { MatrixStoreSidebar } from '../store/store-sidebar'
 import type { DiscoverShelf } from '../store/top-up'
 
-import { AwarenessGallery } from './awareness-gallery'
 import { PLAYGROUND_SCENARIOS, scenarioSnapshot } from './fixtures'
 import { PlaygroundGoogleSettings } from './google-fixtures'
 import { LISTING_HIRE_VIEWS, PlaygroundListingHire } from './listing-hire-fixtures'
@@ -35,11 +33,6 @@ import { PlaygroundWorkGoogleWrite } from './work-google-write-gallery'
 
 export const PLAYGROUND_VIEWS = [
   ...LISTING_HIRE_VIEWS,
-  'awareness',
-  'awareness-stale',
-  'awareness-unavailable',
-  'awareness-loading',
-  'awareness-empty',
   'store',
   'store-loading',
   'store-unavailable',
@@ -219,10 +212,6 @@ export function PlaygroundGallery({ view }: { view: PlaygroundView }) {
 
   if ((LISTING_HIRE_VIEWS as readonly string[]).includes(view)) {
     return <PlaygroundListingHire key={view} view={view as (typeof LISTING_HIRE_VIEWS)[number]} />
-  }
-
-  if (view.startsWith('awareness')) {
-    return <AwarenessGallery key={view} view={view} />
   }
 
   if (view.startsWith('sign-in')) {
@@ -427,7 +416,6 @@ function PlaygroundPetChat() {
         onDraft={setDraft}
         onRetry={() => {}}
         onSend={() => setDraft('')}
-        sprite={BUNDLED_GIGI}
         turns={[
           { role: 'user', text: 'Hi Gigi! Did you sleep well?', at: '2026-11-24T08:01:00.000Z' },
           { role: 'pet', text: 'Mm, I curled up by the window all night. Is it breakfast time?', at: '2026-11-24T08:01:05.000Z' }

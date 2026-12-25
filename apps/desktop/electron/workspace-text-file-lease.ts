@@ -17,7 +17,11 @@ import {
 import path from 'node:path'
 
 import type { DocumentRecoveryLease } from './atum-document-recovery'
-import type { FilesystemAccountEnvelope } from './atum-filesystem-capability'
+
+export interface FilesystemAccountEnvelope {
+  accountId: string
+  accountGeneration: number
+}
 
 /** Both native surfaces derive this envelope from their existing account
  * authority. File leases do not need a broker, grant issuer or auth runtime. */

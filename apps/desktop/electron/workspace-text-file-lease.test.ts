@@ -17,8 +17,7 @@ import { join } from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
-import { AccountRootAuthority } from './account-roots.test-support'
-import { AtumFilesystemCapabilityAuthority } from './atum-filesystem-capability'
+import { AccountRootAuthority, TestDocumentAccountAuthority } from './account-roots.test-support'
 import {
   commitAnchoredBinaryPublish,
   commitAnchoredTextWrite,
@@ -64,7 +63,7 @@ function harness(recovery?: ConstructorParameters<typeof WorkspaceTextFileLeaseP
   const roots = new AccountRootAuthority(userData)
   const paths = roots.prepare(ACCOUNT_A)
   roots.commit(ACCOUNT_A, 7)
-  const authority = new AtumFilesystemCapabilityAuthority()
+  const authority = new TestDocumentAccountAuthority()
   authority.activateAccount({ accountId: ACCOUNT_A, generation: 7, paths })
 
   return { authority, paths, provider: new WorkspaceTextFileLeaseProvider(authority, recovery), roots }

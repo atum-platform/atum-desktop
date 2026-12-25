@@ -25,8 +25,7 @@ import type {
   AtumDocumentRecoveryWriteResult
 } from '../shared/atum-office/document-recovery'
 
-import type { FilesystemAccountEnvelope } from './atum-filesystem-capability'
-import type { DocumentAccountAuthority } from './workspace-text-file-lease'
+import type { DocumentAccountAuthority, FilesystemAccountEnvelope } from './workspace-text-file-lease'
 
 export type {
   AtumDocumentRecoveryDiscardResult as DocumentRecoveryDiscardResult,
