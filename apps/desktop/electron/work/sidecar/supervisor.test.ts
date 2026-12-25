@@ -852,8 +852,26 @@ sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8
 sup.main()
 rebuilt2 = json.loads((userdata / "settings.json").read_text(encoding="utf-8"))
 assert isinstance(rebuilt2, dict)
+assert len(list(userdata.glob("settings.json.corrupt-*"))) == 2
+
+# A transient read error must not reset valid owner preferences.
+from unittest.mock import patch
+settings = userdata / "settings.json"
+settings.write_text('{"ownerPreference":true}', encoding="utf-8")
+sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8")))
+with patch.object(sup.json, "load", side_effect=PermissionError("read unavailable")):
+    try:
+        sup.main()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("read error treated as corrupt settings")
+assert json.loads(settings.read_text()) == {"ownerPreference": True}
 
 cfg = Path(sys.argv[2]) / "owner-home" / "config.yaml"
+config = json.loads(cfg.read_text())
+assert config["plugins"]["load_timeout_seconds"] == 120
+assert config["security"]["allow_lazy_installs"] is False
 assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
 assert not list((Path(sys.argv[2]) / "owner-home").glob("config.yaml.work-next-*"))
 print("RECOVERED_AND_ATOMIC")

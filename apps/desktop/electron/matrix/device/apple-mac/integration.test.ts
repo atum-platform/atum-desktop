@@ -157,7 +157,7 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
     })
     expect(fourth.decision).toBe('limit_reached')
 
-    // Capacity limit (maxEntries: 5): 1 terminal (outcome_unknown) + 4 pending -> 6th prunes the oldest terminal entry and proceeds.
+    // An unknown outcome may already have saved a calendar event.
     const fifth = await restarted.begin({
       effect_id: makeUuidV4(),
       owner_turn_id: '$turn-other',
@@ -172,20 +172,19 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
       op: 'notes.create',
       args: { title: 'Note2', body: 'hi', external_content_read_in_turn: false }
     })
-    expect(sixth.decision).toBe('proceed')
+    expect(sixth.decision).toBe('unavailable')
     expect(await restarted.size()).toBe(5)
 
-    // Now all 5 entries are pending (none terminal): 7th must return unavailable and never prune pending.
-    const seventh = await restarted.begin({
-      effect_id: makeUuidV4(),
-      owner_turn_id: '$turn-other',
-      op: 'notes.create',
-      args: { title: 'Note3', body: 'hi', external_content_read_in_turn: false }
+    const retry = await restarted.begin({
+      effect_id: effect1,
+      owner_turn_id: '$turn1',
+      op: 'calendar.create',
+      args: { title: 'Sync', start: '2026-12-22T10:00:00Z', end: '2026-12-22T11:00:00Z', external_content_read_in_turn: false }
     })
-    expect(seventh.decision).toBe('unavailable')
+    expect(retry.decision).toBe('outcome_unknown')
   })
 
-  it('prunes oldest terminal records on capacity, unlinks temp file on persist error, and rolls back finish() on failure', async () => {
+  it('preserves saved effects across capacity and restart, and rolls back finish() on failure', async () => {
     const dir = makeTempDir()
     let clock = 1_000
     const ledger = new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-evict', maxEntries: 2, now: () => ++clock })
@@ -197,22 +196,21 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
     expect((await ledger.begin({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })).decision).toBe('proceed')
     await ledger.finish(e1, 'saved')
     expect((await ledger.begin({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).decision).toBe('proceed')
-    await ledger.finish(e2, 'saved')
+    const next = await ledger.begin({ effect_id: e3, owner_turn_id: '$t3', op: 'notes.create', args: { title: '3', body: 'c' } })
+    const restarted = new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-evict', maxEntries: 2 })
+    const retry = await restarted.begin({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })
+    expect(retry.decision).toBe('replay')
+    expect(next.decision).toBe('unavailable')
 
-    // Adding e3 evicts oldest terminal e1 while retaining e2.
-    expect((await ledger.begin({ effect_id: e3, owner_turn_id: '$t3', op: 'notes.create', args: { title: '3', body: 'c' } })).decision).toBe('proceed')
-    expect((await ledger.lookup({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })).record).toBe('absent')
-    expect((await ledger.lookup({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).record).toBe('done')
-
-    // Simulate persist() failure during finish(e3): in-memory state must roll back to pending and leave no stray .tmp files.
+    // Simulate persist() failure during finish(e2).
     const origPersist = (ledger as unknown as { persist: () => void }).persist.bind(ledger)
     ;(ledger as unknown as { persist: () => void }).persist = () => {
       throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
     }
-    await expect(ledger.finish(e3, 'saved')).rejects.toThrow('ENOSPC')
+    await expect(ledger.finish(e2, 'saved')).rejects.toThrow('ENOSPC')
     ;(ledger as unknown as { persist: () => void }).persist = origPersist
 
-    expect((await ledger.lookup({ effect_id: e3, owner_turn_id: '$t3', op: 'notes.create', args: { title: '3', body: 'c' } })).record).toBe('pending')
+    expect((await ledger.lookup({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).record).toBe('pending')
     expect(readdirSync(dir).filter(name => name.includes('.tmp-'))).toEqual([])
   })
 })

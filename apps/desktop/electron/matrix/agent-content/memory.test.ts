@@ -275,7 +275,17 @@ describe('Matrix local-memory continuity', () => {
 
       // Editing MEMORY.md invalidates the stat gate and resumes normal sync.
       writeFileSync(path.join(home, 'memories', 'MEMORY.md'), 'Remember this updated!\n')
-      await expect(syncMatrixAgentMemory(target, new AbortController().signal, f.helper)).resolves.toBe('synced')
+      const racingHelper: MatrixAgentContentHelper = async (...args) => {
+        const result = await f.helper(...args)
+        if (args[2] === 'memory-apply') {
+          writeFileSync(path.join(home, 'memories', 'MEMORY.md'), 'Edited after the helper released its lock\n')
+        }
+        return result
+      }
+      await expect(syncMatrixAgentMemory(target, new AbortController().signal, racingHelper)).resolves.toBe('synced')
+      expect(f.helper).toHaveBeenCalledTimes(2)
+      vi.mocked(f.helper).mockClear()
+      await syncMatrixAgentMemory(target, new AbortController().signal, f.helper)
       expect(f.helper).toHaveBeenCalledTimes(2)
     } finally {
       rmSync(home, { recursive: true, force: true })

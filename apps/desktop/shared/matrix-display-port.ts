@@ -720,23 +720,10 @@ export function measureJsonUtf8Bytes(value: unknown, maxBytes: number): number {
 
     const obj = node as object
 
-    if (obj instanceof Date) {
-      const next = current + 26
-
-      return next > maxBytes ? -1 : next
-    }
-
-    if (ArrayBuffer.isView(obj)) {
-      // TypedArrays serialize as {"0":n,...}; fail closed conservatively on large binary buffers.
-      const minBytes = obj.byteLength * 4 + 2
-
-      if (current + minBytes > maxBytes) {
-        return -1
-      }
-
-      const next = current + minBytes
-
-      return next > maxBytes ? -1 : next
+    // Display updates carry JSON records. Binary views have numeric JSON
+    // keys of varying length and their backing buffers can be much larger.
+    if (!Array.isArray(obj) && Object.getPrototypeOf(obj) !== Object.prototype && Object.getPrototypeOf(obj) !== null) {
+      return -1
     }
 
     if (seen.has(obj)) {

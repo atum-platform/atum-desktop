@@ -416,12 +416,11 @@ def main():
             except FileNotFoundError:
                 settings = {}
                 fresh_settings = True
-            except (ValueError, OSError):
-                try:
-                    backup = settings_path.with_name(f"{settings_path.name}.corrupt-{int(time.time())}")
-                    settings_path.replace(backup)
-                except OSError:
-                    pass
+            except ValueError:
+                # Only malformed content permits a reset. A failed read or
+                # quarantine must leave the owner's original settings intact.
+                backup = settings_path.with_name(f"{settings_path.name}.corrupt-{time.time_ns()}")
+                settings_path.replace(backup)
                 settings = {}
                 fresh_settings = True
             import yaml

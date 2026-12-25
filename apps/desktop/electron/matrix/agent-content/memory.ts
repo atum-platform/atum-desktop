@@ -82,7 +82,7 @@ function statFileToken(filePath: string): string | null {
   try {
     const stat = statSync(filePath, { bigint: true })
 
-    return `${stat.mtimeNs}:${stat.size}:${stat.ino}`
+    return `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`
   } catch (error) {
     const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
 
@@ -90,15 +90,7 @@ function statFileToken(filePath: string): string | null {
   }
 }
 
-/** Returns a deterministic `(mtimeNs, size, ino)` signature for MEMORY.md, USER.md, and the
- * local receipt file when the receipt actually exists on disk; null otherwise (fail-open to read). */
-function memoryHomeStatSignature(home: string): string | null {
-  const receipt = statFileToken(path.join(home, '.atum-agent-content', 'memory.json'))
-
-  if (!receipt || receipt === 'missing') {
-    return null
-  }
-
+function memoryFilesSignature(home: string): string | null {
   const memoryFile = statFileToken(path.join(home, 'memories', 'MEMORY.md'))
   const userFile = statFileToken(path.join(home, 'memories', 'USER.md'))
 
@@ -106,7 +98,13 @@ function memoryHomeStatSignature(home: string): string | null {
     return null
   }
 
-  return `${receipt}|${memoryFile}|${userFile}`
+  return `${memoryFile}|${userFile}`
+}
+
+function memoryHomeStatSignature(home: string, files: string | null): string | null {
+  const receipt = statFileToken(path.join(home, '.atum-agent-content', 'memory.json'))
+
+  return files && receipt && receipt !== 'missing' ? `${receipt}|${files}` : null
 }
 
 /**
@@ -135,6 +133,7 @@ export async function syncMatrixAgentMemory(
     }
 
     let cloud = await target.memory(signal)
+    signal.throwIfAborted()
 
     if (!allowed()) {
       return 'local_only'
@@ -151,11 +150,12 @@ export async function syncMatrixAgentMemory(
 
     // Fast path: when neither the cloud revision/snapshot nor MEMORY.md / USER.md / receipt
     // changed on disk since the last clean sync, skip spawning Python 3.14 for `memory-read`.
+    const before = memoryFilesSignature(target.home)
     if (cloud.revision >= 1) {
       const cached = syncedMemoryStatCache.get(cacheKey)
 
       if (cached && cached.revision === cloud.revision && equal(cached.cloudSnapshot, cloud.snapshot)) {
-        const signature = memoryHomeStatSignature(target.home)
+        const signature = memoryHomeStatSignature(target.home, before)
 
         if (signature !== null && signature === cached.statSignature) {
           return 'synced'
@@ -163,6 +163,7 @@ export async function syncMatrixAgentMemory(
       }
     }
 
+    syncedMemoryStatCache.delete(cacheKey)
     const local = readResult(await helper(target.runtime, target.home, 'memory-read', {}, signal))
     signal.throwIfAborted()
 
@@ -218,7 +219,10 @@ export async function syncMatrixAgentMemory(
     )
 
     if (applied(result, desired)) {
-      const signature = memoryHomeStatSignature(target.home)
+      // The helper releases its locks before Electron receives the result.
+      // A later edit must never be cached as part of that accepted snapshot.
+      const after = memoryFilesSignature(target.home)
+      const signature = before === after ? memoryHomeStatSignature(target.home, after) : null
 
       if (signature !== null && cloud.revision >= 1) {
         syncedMemoryStatCache.set(cacheKey, {

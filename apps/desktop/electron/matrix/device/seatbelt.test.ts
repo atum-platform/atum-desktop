@@ -333,6 +333,16 @@ describe('generateSeatbeltProfile — the enforcement floor', () => {
     expect(granted).toContain('(deny mach-lookup (global-name "com.apple.securityd"))')
   })
 
+  it.runIf(process.platform === 'darwin')('keeps caller-selected Darwin-shaped TMPDIR out of the write roots', () => {
+    const other = '/private/var/folders/aa/other_login/T'
+    vi.stubEnv('TMPDIR', other)
+    try {
+      expect(profile()).not.toContain(`(allow file-write* (subpath "${other}"))`)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('recognizes only the exact per-user Darwin temporary T directory', () => {
     expect(isDarwinUserTemporaryDirectory('/private/var/folders/aa/bb/T')).toBe(true)
     expect(isDarwinUserTemporaryDirectory('/var/folders/aa/bb/T/')).toBe(true)

@@ -293,28 +293,6 @@ export class AppleMacWriteLedger {
     return count
   }
 
-  /** Selects the oldest terminal (`done` / `outcome_unknown`) record eligible for eviction. Never selects `pending`. */
-  private oldestTerminalEntry(preferredExcludeTurnId: string): [string, AppleMacWriteRecord] | undefined {
-    let bestOtherTurn: [string, AppleMacWriteRecord] | undefined
-    let bestSameTurn: [string, AppleMacWriteRecord] | undefined
-
-    for (const [id, record] of this.records.entries()) {
-      if (record.state === 'pending') {
-        continue
-      }
-
-      if (record.owner_turn_id !== preferredExcludeTurnId) {
-        if (!bestOtherTurn || record.updated_at < bestOtherTurn[1].updated_at) {
-          bestOtherTurn = [id, record]
-        }
-      } else if (!bestSameTurn || record.updated_at < bestSameTurn[1].updated_at) {
-        bestSameTurn = [id, record]
-      }
-    }
-
-    return bestOtherTurn ?? bestSameTurn
-  }
-
   /**
    * Atomically evaluates `vector.ledger-begin` and, when `proceed`, durably writes
    * a `pending` record before returning.
@@ -336,24 +314,8 @@ export class AppleMacWriteLedger {
         : undefined
       const completions = this.completionsBegunForTurn(input.owner_turn_id)
 
-      const evicted: [string, AppleMacWriteRecord][] = []
-
-      if (
-        !existing &&
-        !(input.op === 'reminders.complete' && completions >= APPLE_MAC_PARAMS.completions_per_owner_turn_max)
-      ) {
-        while (this.records.size >= this.maxEntries) {
-          const candidate = this.oldestTerminalEntry(input.owner_turn_id)
-
-          if (!candidate) {
-            break
-          }
-
-          this.records.delete(candidate[0])
-          evicted.push(candidate)
-        }
-      }
-
+      // An effect ID has no expiry. Forgetting a terminal outcome would let a
+      // retry dispatch the same write again, even after a restart.
       const decision = evaluateLedgerBegin({
         record: existing ? existing.state : 'absent',
         completion: input.op === 'reminders.complete',
@@ -361,12 +323,6 @@ export class AppleMacWriteLedger {
         ledger_full: this.records.size >= this.maxEntries,
         ...(sameWrite !== undefined ? { same_write: sameWrite } : {})
       })
-
-      if (decision !== 'proceed') {
-        for (const [id, record] of evicted) {
-          this.records.set(id, record)
-        }
-      }
 
       if (decision === 'replay' && existing) {
         return { decision: 'replay', record: existing }
@@ -406,10 +362,6 @@ export class AppleMacWriteLedger {
         this.persist()
       } catch {
         this.records.delete(input.effect_id)
-
-        for (const [id, record] of evicted) {
-          this.records.set(id, record)
-        }
 
         return { decision: 'unavailable' }
       }

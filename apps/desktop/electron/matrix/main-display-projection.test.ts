@@ -8,6 +8,8 @@ import {
   extractMainControlFacts,
   isAdmittedOrdinaryPersonalRoom,
   isMatrixMainControlFacts,
+  MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES,
+  measureJsonUtf8Bytes,
   parseDisplayPortSdkMessage,
   parseDisplayPortUiMessage
 } from '../../shared/matrix-display-port'
@@ -261,5 +263,25 @@ describe('C4B-1 §3.4 & §3.5 split control facts, display decisions, and direct
     }
 
     expect(parseDisplayPortSdkMessage({ kind: 'sdkConfig', token: 'nope' })).toBeNull()
+  })
+
+  it('bounds display records by UTF-8 JSON bytes and refuses binary payloads and cycles', () => {
+    const limit = MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES
+    const mixed = { text: '\ud800x\udc00\u0000\n🌙', values: [undefined, true, 1e-12] }
+    const size = Buffer.byteLength(JSON.stringify(mixed))
+    expect(measureJsonUtf8Bytes(mixed, size)).toBe(size)
+    expect(measureJsonUtf8Bytes(mixed, size - 1)).toBe(-1)
+    expect(measureJsonUtf8Bytes('a'.repeat(limit - 2), limit)).toBe(limit)
+    expect(measureJsonUtf8Bytes('a'.repeat(limit - 1), limit)).toBe(-1)
+    const cycle: unknown[] = []
+    cycle.push(cycle)
+    expect(measureJsonUtf8Bytes(cycle, limit)).toBe(-1)
+
+    // Numeric JSON keys alone take this view past 16 MiB.
+    const binary = new Uint8Array(2 * 1024 * 1024)
+    expect(parseDisplayPortSdkMessage({
+      kind: 'displayUpdate', generation: 'gen-1', scopeKey: 'scope-1', decisionRevision: 1, selectionRevision: 0,
+      update: { kind: 'full', generation: 'sdk-1', sequence: 1, snapshot: { state: 'ready', rooms: [], messages: [binary] } }
+    }) === null).toBe(true)
   })
 })
