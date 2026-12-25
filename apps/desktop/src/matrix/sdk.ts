@@ -952,6 +952,8 @@ export async function startMatrixSdk(
     }
   }
 
+  const pendingEventWaits = new Set<() => void>()
+
   async function waitInFlightPendingEvent(
     room: Room,
     event: MatrixEvent,
@@ -964,10 +966,12 @@ export async function startMatrixSdk(
     const result = await new Promise<WaitResult>(resolve => {
       const ownUserId = client.getSafeUserId()
       let settled = false
+      const cancel = () => finish({ kind: 'cancelled' })
       const finish = (value: WaitResult) => {
         if (settled) { return }
         settled = true
         clearTimeout(timer)
+        pendingEventWaits.delete(cancel)
         event.off(MatrixEventEvent.Status, check)
         room.off(RoomEvent.LocalEchoUpdated, check)
         resolve(value)
@@ -982,6 +986,7 @@ export async function startMatrixSdk(
         if (event.status === EventStatus.CANCELLED) { return finish({ kind: 'cancelled' }) }
       }
       const timer = setTimeout(() => finish({ kind: 'timeout' }), 25_000)
+      pendingEventWaits.add(cancel)
       event.on(MatrixEventEvent.Status, check)
       room.on(RoomEvent.LocalEchoUpdated, check)
       check()
@@ -2442,6 +2447,12 @@ export async function startMatrixSdk(
     ...(configuration.threadSupport ? { threadSupport: true } : {}),
     ...(detachedPendingEvents ? { pendingEventOrdering: PendingEventOrdering.Detached } : {})
   })
+  const onOnline = () => {
+    if (!stopped) { client.retryImmediately() }
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', onOnline)
+  }
   snapshot()
 
   const joinedRoom = (id: string) => joinedConversation(client, id)
@@ -4583,6 +4594,9 @@ export async function startMatrixSdk(
 
       return result.page
     },
+    resumeSync(): void {
+      if (!stopped) { client.retryImmediately() }
+    },
     async renewed(): Promise<boolean> {
       if (stopped || !configuration.refreshToken) { return false }
       const result = await refreshOnce(client.getRefreshToken() ?? configuration.refreshToken)
@@ -4593,6 +4607,10 @@ export async function startMatrixSdk(
     },
     async stop() {
       stopped = true
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', onOnline)
+      }
+      for (const cancel of [...pendingEventWaits]) { cancel() }
       for (const cancel of [...appBotRoomWaits]) { cancel() }
       lateAssistantReconciliations.clear()
       syncHealth.dispose()

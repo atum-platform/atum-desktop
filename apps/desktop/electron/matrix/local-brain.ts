@@ -356,7 +356,10 @@ export class MatrixLocalBrain {
 
       return this.syncAttempt === attempt
     } catch (error) {
-      if (this.syncAttempt === attempt) { throw error }
+      if (this.syncAttempt === attempt) {
+        this.syncAttempt = undefined
+        throw error
+      }
 
       return false
     }
@@ -397,10 +400,10 @@ export class MatrixLocalBrain {
           await this.stopSession(session)
         } catch {
           this.log('matrix_local_brain_cleanup_failed')
-          throw error
+        } finally {
+          if (this.current === session) { this.current = undefined }
         }
 
-        if (this.current === session) { this.current = undefined }
         throw error
       }
 
@@ -498,8 +501,11 @@ export class MatrixLocalBrain {
 
     if (!session) { return }
 
-    await this.stopSession(session)
-    if (this.current === session) { this.current = undefined }
+    try {
+      await this.stopSession(session)
+    } finally {
+      if (this.current === session) { this.current = undefined }
+    }
   }
 
   killNow(): number {
@@ -737,8 +743,8 @@ export class MatrixLocalBrain {
     this.rejectAllPending(session, error)
 
     void this.stopSession(session)
-      .then(() => { if (this.current === session) { this.current = undefined } })
       .catch(() => this.log('matrix_local_brain_cleanup_failed'))
+      .finally(() => { if (this.current === session) { this.current = undefined } })
   }
 
   private rejectAllPending(session: Session, error: Error): void {
@@ -781,10 +787,10 @@ export class MatrixLocalBrain {
   }
 
   private async waitForGroupGone(session: Session, timeoutMs: number): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs
+    const deadline = performance.now() + timeoutMs
 
     while (await this.groupAlive(session)) {
-      if (Date.now() >= deadline) { return false }
+      if (performance.now() >= deadline) { return false }
       await delay(20)
     }
 

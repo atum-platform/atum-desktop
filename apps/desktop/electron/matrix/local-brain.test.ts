@@ -647,4 +647,56 @@ describe('MatrixLocalBrain', () => {
       await brain.stop()
     }
   })
+
+  it('clears syncAttempt on failed activate() so the next syncAccount() retries, and clears current when stopSession throws', async () => {
+    vi.stubEnv('ATUM_LOCAL_BRAIN_ENABLED', '1')
+    const input = fixture()
+    let attempt = 0
+
+    const brain = supervisor(input, {
+      startupTimeoutMs: 80,
+      stopTimeoutMs: 40,
+      spawn: (() => {
+        attempt += 1
+        const child = Object.assign(new EventEmitter(), {
+          pid: attempt === 1 ? undefined : undefined,
+          exitCode: null as number | null,
+          kill: vi.fn(),
+          stderr: Object.assign(new EventEmitter(), { resume: () => {} }),
+          stdin: Object.assign(new EventEmitter(), { end: vi.fn(), write: vi.fn(() => true), destroyed: false, writableEnded: false }),
+          stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} })
+        })
+
+        if (attempt === 1) {
+          // First attempt: emit spawn error so activate() fails cleanly.
+          queueMicrotask(() => child.emit('error', new Error('transient spawn failure')))
+        } else {
+          // Second attempt: become ready, then refuse to exit on stop() so stopSession throws.
+          queueMicrotask(() => {
+            child.stdout.emit('data', `${JSON.stringify({ jsonrpc: '2.0', method: 'brain.ready', params: {} })}\n`)
+          })
+          // Keep pid set and exitCode null so groupAlive stays true -> stopSession times out and throws.
+          Object.defineProperty(child, 'pid', { value: process.pid, configurable: true })
+        }
+
+        return child
+      }) as never
+    })
+
+    // First syncAccount fails during activate(); syncAttempt must NOT stay latched.
+    await expect(brain.syncAccount(OWNER_A)).rejects.toThrow('matrix_local_brain_spawn_failed')
+    expect(brain.ready(OWNER_A)).toBe(false)
+
+    // Subsequent syncAccount(OWNER_A) with default retry=false must actually retry and succeed.
+    await expect(brain.syncAccount(OWNER_A)).resolves.toBe(true)
+    expect(brain.ready(OWNER_A)).toBe(true)
+
+    // Make process.kill(-pid, ...) fail or simulate unkillable group via groupAlive spy so stopSession throws.
+    vi.spyOn(brain as unknown as { groupAlive: () => Promise<boolean> }, 'groupAlive').mockResolvedValue(true)
+    vi.spyOn(brain as unknown as { signal: () => void }, 'signal').mockImplementation(() => {})
+    await expect(brain.stop()).rejects.toThrow('matrix_local_brain_stop_timeout')
+    // Even though stopSession threw, current must have been cleared in finally.
+    expect(brain.ready(OWNER_A)).toBe(false)
+    expect((brain as unknown as { current?: unknown }).current).toBeUndefined()
+  })
 })

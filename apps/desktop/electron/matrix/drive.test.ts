@@ -3663,3 +3663,73 @@ it('native drop: a recheck that no longer holds stops before the next write', as
   expect(reply).toMatchObject({ state: 'cancelled', added: 1 })
   expect(readdirSync(root)).toEqual(['a.txt'])
 })
+
+it('auto-recovers transient enrolled-folder failures up to the bounded cap, resets on wake/ready, and never auto-recovers permanent refusals', async () => {
+  const f = fixture()
+  let activeChild = f.child
+  const makeChild = () => {
+    const next = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(() => {
+        next.emit('close', 0)
+
+        return true
+      })
+    })
+    activeChild = next
+
+    return next as unknown as ChildProcessWithoutNullStreams
+  }
+  f.options.spawn.mockImplementation(makeChild)
+  const sendActive = (message: unknown) => activeChild.stdout.write(JSON.stringify(message) + '\n')
+
+  f.bind()
+  await f.drive.connect()
+  sendActive(engineHello)
+  sendActive({ kind: 'state', state: 'ready' })
+  await vi.waitFor(async () => expect((await f.drive.read()).state).toBe('ready'))
+  expect(f.options.spawn).toHaveBeenCalledTimes(1)
+
+  // Unexpected engine exit while connected on an enrolled folder marks recoveryDue.
+  activeChild.emit('close', 1, null)
+  await vi.waitFor(async () => expect((await f.drive.read()).state).toBe('error'))
+
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+  try {
+    // Drive fails repeatedly with transient enrolled-folder errors across the bounded retry budget (5 attempts).
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      now += 20_000
+      f.drive.recoverConnectivity(false)
+      await vi.waitFor(() => expect(f.options.spawn).toHaveBeenCalledTimes(1 + attempt))
+      sendActive(engineHello)
+      sendActive({ kind: 'state', state: 'error' })
+      await vi.waitFor(async () => expect((await f.drive.read()).state).toBe('error'))
+    }
+
+    // 6th periodic beat is capped: no respawn until immediate wake/online resets budget.
+    now += 20_000
+    f.drive.recoverConnectivity(false)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(f.options.spawn).toHaveBeenCalledTimes(6)
+
+    // Wake/online (immediate=true) resets the cap and recovers to ready.
+    f.drive.recoverConnectivity(true)
+    await vi.waitFor(() => expect(f.options.spawn).toHaveBeenCalledTimes(7))
+    sendActive(engineHello)
+    sendActive({ kind: 'state', state: 'ready' })
+    await vi.waitFor(async () => expect((await f.drive.read()).state).toBe('ready'))
+
+    // Permanent protocol failure is never auto-recovered even on immediate wake.
+    activeChild.stdout.emit('data', 'not-valid-json\n')
+    await vi.waitFor(async () => expect((await f.drive.read()).state).toBe('error'))
+    f.drive.recoverConnectivity(true)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(f.options.spawn).toHaveBeenCalledTimes(7)
+  } finally {
+    clock.mockRestore()
+  }
+})

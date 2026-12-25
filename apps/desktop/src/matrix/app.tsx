@@ -1660,6 +1660,11 @@ const MatrixComposer = memo(function MatrixComposer({
   canAttachRef.current = canAttach
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const timedOutSendTxnRef = useRef<{ accountUserId: string; roomId: string; threadRootId?: string; body: string; replyTo?: string; transactionId: string } | null>(null)
 
   const snapshotHasOwnTransaction = (current: MatrixSnapshot, targetRoomId: string, targetThreadRootId: string | undefined, txnId: string): boolean => {
@@ -1741,12 +1746,15 @@ const MatrixComposer = memo(function MatrixComposer({
         : undefined
     const matrixTxnSend = Boolean(botApiReply) || botApiRoom || (!legacyBotRoute && !(room.assistant && !listening && !cloudAssistant))
     const accountUserId = snapshot.identity?.userId ?? ''
+    const isActiveComposer = () =>
+      mountedRef.current && (snapshotRef.current.identity?.userId ?? '') === accountUserId
     const priorTimedOut = timedOutSendTxnRef.current
     const reuseTimedOutTxn = matrixTxnSend && priorTimedOut !== null && priorTimedOut.accountUserId === accountUserId &&
       priorTimedOut.roomId === room.id && priorTimedOut.threadRootId === threadRootId && priorTimedOut.body === body && priorTimedOut.replyTo === reply?.id
     const transactionId = reuseTimedOutTxn ? priorTimedOut.transactionId : `atum-m-${crypto.randomUUID()}`
     timedOutSendTxnRef.current = null
     const restore = () => {
+      if (!isActiveComposer()) { return }
       const typed = composer.current?.getState().text ?? ''
       const words = [body, typed].filter(p => p.trim()).join('\n')
       composer.current?.setText(words)
@@ -1760,7 +1768,7 @@ const MatrixComposer = memo(function MatrixComposer({
         const prepared = teamSpaceBox ? undefined : readyMedia
         try {
           const bytes = prepared?.bytes ?? new Uint8Array(await file.arrayBuffer())
-          if (!stagedRef.current.some(e => e.id === attachment.id) || !(await chatMemoryRelease(body, intent))) { return false }
+          if (!isActiveComposer() || !stagedRef.current.some(e => e.id === attachment.id) || !(await chatMemoryRelease(body, intent))) { return false }
           const attached = await runMatrixCommand({
             kind: 'attach', roomId: room.id, name: prepared?.name ?? file.name,
             contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'), bytes,
@@ -1768,9 +1776,10 @@ const MatrixComposer = memo(function MatrixComposer({
             matrixTransactionId: fileTxn,
             ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
           })
+          if (!isActiveComposer()) { return false }
           acceptTurn(attached)
         } catch (error) {
-          if (matrixSendHasPendingEvent(error)) { unstage(attachment.id) }
+          if (isActiveComposer() && matrixSendHasPendingEvent(error)) { unstage(attachment.id) }
           throw error
         }
         unstage(attachment.id)
@@ -1778,18 +1787,21 @@ const MatrixComposer = memo(function MatrixComposer({
           intent = { kind: 'protected', intendedGeneration: chatMemory.held.intendedGeneration }
         }
       }
-      if (attachments.length > 0 && !body.trim()) { onSent?.(); return true }
+      if (attachments.length > 0 && !body.trim()) { if (isActiveComposer()) { onSent?.() } return true }
       if (attachments.length > 0 && !driveTask && !(await chatMemoryRelease(body, intent))) { return false }
+      if (!isActiveComposer()) { return false }
 
       wordsStarted = true
       if (driveTask) {
         const bridge = window.atumMatrix.drive
         if (!bridge || taskStatus !== 'ready' || driveSelection.revision === null || (await bridge.taskStatus(room.id)).state !== 'ready') {
-          setTaskStatus('unavailable'); composer.current?.setText(body); fail(); return false
+          if (isActiveComposer()) { setTaskStatus('unavailable'); composer.current?.setText(body); fail() }
+          return false
         }
-        if (!(await chatMemoryRelease(body, intent))) { return false }
+        if (!isActiveComposer() || !(await chatMemoryRelease(body, intent))) { return false }
         taskSendStarted = true
         const sent = await bridge.sendTask({ roomId: room.id, body, revision: driveSelection.revision, selections: matrixDriveTaskInputSelections(driveSelection) })
+        if (!isActiveComposer()) { return false }
         if (sent.state === 'not_sent') { setTaskStatus('unavailable'); composer.current?.setText(body); fail(); return false }
         if (sent.state === 'sent') { acceptTurn(sent.eventId) }
         clearMatrixDriveTaskSelectionsIfCurrent(driveSelection)
@@ -1803,6 +1815,7 @@ const MatrixComposer = memo(function MatrixComposer({
           ? appBridge.send(legacyBotRoute.appId, room.id, body, locale, reply?.id, quote)
           : appBridge.send(legacyBotRoute.appId, room.id, body, locale)
         ).catch((error: unknown) => { throw legacyBotRoute.displayName ? aboutAppBot(error, legacyBotRoute.displayName) : error })
+        if (!isActiveComposer()) { return false }
         setAppResult({ ...sent, roomId: room.id, appId: legacyBotRoute.appId })
       } else if (!botApiReply && room.assistant && !listening) {
         const sent = reply
@@ -1810,6 +1823,7 @@ const MatrixComposer = memo(function MatrixComposer({
           : matrixTxnSend
             ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
             : await window.atumMatrix.sendAssistant(room.id, body, locale)
+        if (!isActiveComposer()) { return false }
         if (sent.result.state === 'published') { acceptTurn(sent.eventId) }
         setResult(sent.result)
       } else {
@@ -1829,13 +1843,16 @@ const MatrixComposer = memo(function MatrixComposer({
             ...(page && !reply && !threadRootId && !roomMention && !driveTask && !reuseTimedOutTxn && attachments.length === 0 ? { panelContext: panelContextIntent(page) } : {})
           })
         })
+        if (!isActiveComposer()) { return false }
         if (!botApiReply) { acceptTurn(sent) }
       }
 
+      if (!isActiveComposer()) { return false }
       timedOutSendTxnRef.current = null
       onSent?.()
       return true
     } catch (error) {
+      if (!isActiveComposer()) { return false }
       const sdkOwnsSend = matrixSendHasPendingEvent(error) ||
         (matrixTxnSend && wordsStarted && matrixSendTimedOut(error) && snapshotHasOwnTransaction(snapshotRef.current, room.id, threadRootId, transactionId))
       if (sdkOwnsSend) {
@@ -1859,7 +1876,7 @@ const MatrixComposer = memo(function MatrixComposer({
       failSend(error)
       return false
     } finally {
-      setSending(false)
+      if (isActiveComposer()) { setSending(false) }
     }
   }
 

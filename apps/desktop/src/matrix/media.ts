@@ -84,6 +84,8 @@ export async function downloadMatrixAttachment(
 
 /** Deadline for one lazy-loaded `/members` read (M-C2). */
 export const MATRIX_MEMBERS_TIMEOUT_MS = 20_000
+/** Default per-request deadline for non-`/sync` Matrix Client-Server API calls (`/keys/*`, `/sendToDevice/*`, `/room_keys/*`, etc.). */
+export const MATRIX_DEFAULT_API_TIMEOUT_MS = 30_000
 
 export interface BoundedMatrixFetchOptions {
   /**
@@ -132,6 +134,11 @@ export function boundedMatrixFetch(
     // Lazy-loaded members (M-C2): a stalled /members must reject, so the SDK clears its
     // member-load promise and the room can be asked again instead of holding a slot forever.
     const members = /\/_matrix\/client\/[^/]+\/rooms\/[^/]+\/members$/.test(url.pathname)
+    const isSync = /\/_matrix\/client\/(?:[^/]+\/)*sync$/.test(url.pathname)
+    const isMediaUpload =
+      /\/_matrix\/(?:client|media)\/[^/]+\/media\/upload(?:\/|$)/.test(url.pathname) ||
+      /\/_matrix\/media\/[^/]+\/upload(?:\/|$)/.test(url.pathname)
+    const isClientApi = url.pathname.includes('/_matrix/client/') && !isSync && !isMediaUpload
 
     if (sendWrite && options.canSend && !options.canSend()) {
       throw new DOMException('matrix_offline', 'AbortError')
@@ -155,7 +162,9 @@ export function boundedMatrixFetch(
           ? MATRIX_MEMBERS_TIMEOUT_MS
           : read || moderation
             ? 10000
-            : undefined
+            : isClientApi
+              ? MATRIX_DEFAULT_API_TIMEOUT_MS
+              : undefined
 
     const response = await (fetcher ?? fetch)(input, {
       ...init,

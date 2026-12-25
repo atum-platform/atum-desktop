@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -157,7 +157,7 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
     })
     expect(fourth.decision).toBe('limit_reached')
 
-    // Capacity limit (maxEntries: 5, currently 4 used -> 5th proceeds, 6th returns unavailable)
+    // Capacity limit (maxEntries: 5): 1 terminal (outcome_unknown) + 4 pending -> 6th prunes the oldest terminal entry and proceeds.
     const fifth = await restarted.begin({
       effect_id: makeUuidV4(),
       owner_turn_id: '$turn-other',
@@ -172,7 +172,48 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
       op: 'notes.create',
       args: { title: 'Note2', body: 'hi', external_content_read_in_turn: false }
     })
-    expect(sixth.decision).toBe('unavailable')
+    expect(sixth.decision).toBe('proceed')
+    expect(await restarted.size()).toBe(5)
+
+    // Now all 5 entries are pending (none terminal): 7th must return unavailable and never prune pending.
+    const seventh = await restarted.begin({
+      effect_id: makeUuidV4(),
+      owner_turn_id: '$turn-other',
+      op: 'notes.create',
+      args: { title: 'Note3', body: 'hi', external_content_read_in_turn: false }
+    })
+    expect(seventh.decision).toBe('unavailable')
+  })
+
+  it('prunes oldest terminal records on capacity, unlinks temp file on persist error, and rolls back finish() on failure', async () => {
+    const dir = makeTempDir()
+    let clock = 1_000
+    const ledger = new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-evict', maxEntries: 2, now: () => ++clock })
+
+    const e1 = makeUuidV4()
+    const e2 = makeUuidV4()
+    const e3 = makeUuidV4()
+
+    expect((await ledger.begin({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })).decision).toBe('proceed')
+    await ledger.finish(e1, 'saved')
+    expect((await ledger.begin({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).decision).toBe('proceed')
+    await ledger.finish(e2, 'saved')
+
+    // Adding e3 evicts oldest terminal e1 while retaining e2.
+    expect((await ledger.begin({ effect_id: e3, owner_turn_id: '$t3', op: 'notes.create', args: { title: '3', body: 'c' } })).decision).toBe('proceed')
+    expect((await ledger.lookup({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })).record).toBe('absent')
+    expect((await ledger.lookup({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).record).toBe('done')
+
+    // Simulate persist() failure during finish(e3): in-memory state must roll back to pending and leave no stray .tmp files.
+    const origPersist = (ledger as unknown as { persist: () => void }).persist.bind(ledger)
+    ;(ledger as unknown as { persist: () => void }).persist = () => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    }
+    await expect(ledger.finish(e3, 'saved')).rejects.toThrow('ENOSPC')
+    ;(ledger as unknown as { persist: () => void }).persist = origPersist
+
+    expect((await ledger.lookup({ effect_id: e3, owner_turn_id: '$t3', op: 'notes.create', args: { title: '3', body: 'c' } })).record).toBe('pending')
+    expect(readdirSync(dir).filter(name => name.includes('.tmp-'))).toEqual([])
   })
 })
 
@@ -905,6 +946,64 @@ describe('Compiled Swift helper, 0600 Aqua Unix socket UID fencing, Seatbelt den
     }
     expect(permRes.granted).toBe(true)
     expect(permRes.settingsUrl).toBe(APPLE_MAC_SETTINGS_URLS.contacts)
+  })
+
+  it('settles cancelled notes/mail runner calls cleanly, drains stdout, caps turnCounts, and unlinks socket on stop()', async () => {
+    const dir = makeTempDir()
+
+    // 1. Cancelled notes.* runner settles immediately and drains >128 KiB stdout without leaking or double-settling.
+    const fakeHelper = path.join(dir, 'fake-jxa-helper')
+    writeFileSync(
+      fakeHelper,
+      `#!${process.execPath}
+process.stdin.resume()
+setTimeout(() => {
+  process.stdout.write('x'.repeat(200_000) + '\\n')
+  process.exit(0)
+}, 40)
+`,
+      { mode: 0o700 }
+    )
+    const abort = new AbortController()
+    const runPromise = runAtumAppleBridge({
+      binaryPath: fakeHelper,
+      payload: { op: 'notes.search', args: {} },
+      timeoutMs: 5_000,
+      signal: abort.signal
+    })
+    setTimeout(() => abort.abort(), 10)
+    await expect(runPromise).rejects.toThrow('cancelled')
+    // Let the child finish writing 200 KiB to stdout; drained pipe lets it exit cleanly.
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    // 2. AppleMacBridge caps turnCounts with the same FIFO bound as seenIds.
+    const now = 1_797_818_400_000
+    const bridge = new AppleMacBridge({
+      settings: new AppleMacSettingsStore({ directory: dir, ownerId: 'owner-cap' }),
+      ledger: new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-cap' }),
+      backend: { status: async () => defaultReadyStatus(), execute: async () => ({ ok: true, result: {} }) },
+      now: () => now,
+      maxSeenIds: 3
+    })
+    for (let i = 0; i < 5; i++) {
+      await bridge.handleRequest(
+        { v: 1, id: makeUuidV4(), op: 'status', args: {}, owner_turn_id: `$turn-${i}`, expires_at: now + 30_000 },
+        { channelAuthenticated: true, transport: 'device_hub' }
+      )
+    }
+    expect((bridge as unknown as { turnCounts: Map<string, number> }).turnCounts.size).toBe(3)
+
+    // 3. AppleMacSocketServer unlinks its own socket in stop() and leaves no stale socket behind.
+    const sockPath = path.join(dir, 'cleanup.sock')
+    const server = new AppleMacSocketServer({
+      bridge,
+      socketPath: sockPath,
+      verifyPeerUid: async () => process.getuid?.() ?? 0
+    })
+    await server.start()
+    expect(existsSync(sockPath)).toBe(true)
+    await server.stop()
+    expect(existsSync(sockPath)).toBe(false)
   })
 })
 

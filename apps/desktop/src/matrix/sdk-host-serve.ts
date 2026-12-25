@@ -10,7 +10,7 @@ import { matrixSdkErrorPayload } from './sdk-error-code'
 import type { MatrixSdkHostPort } from './sdk-host-port'
 
 export type MatrixSdk = Pick<Awaited<ReturnType<typeof startMatrixSdk>>, 'command' | 'renewed' | 'stop'> &
-  Partial<Pick<Awaited<ReturnType<typeof startMatrixSdk>>, 'getSelectionRevision' | 'paginatePersonalTimeline'>>
+  Partial<Pick<Awaited<ReturnType<typeof startMatrixSdk>>, 'getSelectionRevision' | 'paginatePersonalTimeline' | 'resumeSync'>>
 
 type StartMatrixSdkFn = (
   ...args: Parameters<typeof startMatrixSdk>
@@ -102,7 +102,13 @@ export function serveMatrixSdk(
 
     void started
       .then(async sdk =>
-        command.kind === 'stop' ? sdk.stop() : command.kind === 'renewed' ? sdk.renewed() : sdk.command(command)
+        command.kind === 'stop'
+          ? sdk.stop()
+          : command.kind === 'renewed'
+            ? sdk.renewed()
+            : command.kind === 'resumeSync'
+              ? (sdk.resumeSync?.(), null)
+              : sdk.command(command)
       )
       .then(
         value => host.result(id, true, value),

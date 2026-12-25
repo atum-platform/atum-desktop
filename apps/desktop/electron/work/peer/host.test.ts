@@ -475,4 +475,68 @@ describe('personal desktop peer publication', () => {
     expect(JSON.parse(String(platform.mock.calls[0][1]?.body)).operation).toBe('work_desktop_peer_host_set')
     expect(JSON.parse(String(platform.mock.calls[1][1]?.body)).operation).toBe('work_desktop_peer_host_clear')
   })
+
+  it('retries when managed link has no tunnelOrigin yet and when ownerFetch/setPeerHost hit transient 5xx/network errors, but never retries permanent 4xx', async () => {
+    vi.useFakeTimers()
+    const { host, platform, ownerFetch, link, call } = setup({ tunnelRetryDelaysMs: [500, 1_000, 2_000, 4_000] })
+
+    // 1. Link not ready yet (missing tunnelOrigin) -> schedules retry instead of throwing ZodError.
+    vi.spyOn(link, 'hold').mockResolvedValueOnce({ tunnelOrigin: undefined } as unknown as Awaited<ReturnType<typeof link.hold>>)
+
+    // 2. Next attempt: link succeeds, ownerFetch /.well-known/t3/environment fails transiently with 503.
+    let envCalls = 0
+    ownerFetch.mockImplementation(async url => {
+      if (url === workOrigin + '/api/connect/link-state') {
+        return Response.json({ linked: true, tunnelHostname: 'mac.atumplatform.com' })
+      }
+
+      if (url === workOrigin + '/.well-known/t3/environment') {
+        envCalls += 1
+
+        if (envCalls === 1) {return new Response(null, { status: 503 })}
+
+        return Response.json({ environmentId })
+      }
+
+      throw new Error(`unexpected request: ${String(url)}`)
+    })
+
+    // 3. Next attempt: setPeerHost fails transiently with 503.
+    platform.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    // 4. Next attempt: setPeerHost fails transiently with network TypeError.
+    platform.mockRejectedValueOnce(new TypeError('fetch failed'))
+
+    await host.refresh()
+    expect(host.binding()).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(host.binding()).toBeUndefined()
+    expect(envCalls).toBe(1)
+    expect(platform).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(host.binding()).toBeUndefined()
+    expect(platform).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(host.binding()).toBeUndefined()
+    expect(platform).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(platform).toHaveBeenCalledTimes(3)
+    expect(host.binding()).toEqual({ ...identity, environmentId })
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Permanent 403 refusal must NOT schedule a retry.
+    platform.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'caller_denied' }), { status: 403 }))
+    await host.refresh(true)
+    expect(host.binding()).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+
+    await host.stop(call)
+  })
 })

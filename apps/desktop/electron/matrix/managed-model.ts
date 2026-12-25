@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { pipeline } from 'node:stream/promises'
 
 import { MATRIX_GOOGLE_PROTECTED_MODEL } from '../../shared/matrix-google-tools'
 import {
@@ -31,6 +32,8 @@ const AGENT_PRINCIPAL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 export const MATRIX_MANAGED_OUTPUT_STEPS = [8192, 4096, 2048, 1024] as const
 /** The readiness probe's whole budget: through this proxy, the gateway and back. */
 export const MATRIX_MANAGED_PROBE_TIMEOUT_MS = 10_000
+/** Maximum time to wait for upstream response headers; released once headers arrive so long SSE streams never abort. */
+export const MATRIX_MANAGED_UPSTREAM_HEADERS_TIMEOUT_MS = 120_000
 
 /** Closed codes for the readiness step; the loading screen and banner map them to copy. */
 export type MatrixManagedProbe =
@@ -116,6 +119,8 @@ export interface MatrixManagedModelOptions {
    * hatch is exempt: its prompt is the person's own pet description, never chat or memory.
    * A check-in is not: the call it may make goes the same way as the agent's turns. */
   route?: (agent: string) => 'open' | 'protected' | 'refused'
+  /** Optional override for upstream response header timeout (ms); defaults to MATRIX_MANAGED_UPSTREAM_HEADERS_TIMEOUT_MS. */
+  upstreamHeadersTimeoutMs?: number
 }
 
 /**
@@ -150,7 +155,13 @@ export class MatrixManagedModel {
       return
     }
 
-    const server = createServer((request, response) => void this.handle(request, response))
+    const server = createServer((request, response) => {
+      void this.handle(request, response).catch(() => {
+        if (!response.destroyed) {
+          response.destroy()
+        }
+      })
+    })
     const listening = once(server, 'listening')
     server.listen(this.options.port, '127.0.0.1')
     await Promise.race([listening, once(server, 'error').then(([error]) => Promise.reject(error))])
@@ -298,6 +309,10 @@ export class MatrixManagedModel {
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const fail = (status: number, code: string) => {
+      if (response.destroyed || response.writableEnded) {
+        return
+      }
+
       if (!response.headersSent) {
         response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
       }
@@ -501,17 +516,24 @@ export class MatrixManagedModel {
           return 'sign_in'
         }
 
-        const bearer = await this.options.bearer(refresh)
+        const bearer = await this.options.bearer(refresh).catch(() => null)
 
         if (!bearer || !holdsKey() || abort.signal.aborted) {
           return abort.signal.aborted ? 'aborted' : 'sign_in'
         }
 
+        const headerTimeout = new AbortController()
+        const headerTimer = setTimeout(
+          () => headerTimeout.abort(new DOMException('upstream_headers_timeout', 'TimeoutError')),
+          this.options.upstreamHeadersTimeoutMs ?? MATRIX_MANAGED_UPSTREAM_HEADERS_TIMEOUT_MS
+        )
+        headerTimer.unref?.()
+
         try {
           answer = await fetch(`${this.options.gateway}${route}`, {
             method: request.method,
             redirect: 'error',
-            signal: abort.signal,
+            signal: AbortSignal.any([abort.signal, headerTimeout.signal]),
             headers: {
               Authorization: `Bearer ${bearer}`,
               Accept: request.headers.accept ?? 'application/json',
@@ -534,6 +556,8 @@ export class MatrixManagedModel {
           })
         } catch {
           return abort.signal.aborted ? 'aborted' : 'unavailable'
+        } finally {
+          clearTimeout(headerTimer)
         }
 
         // The gateway authenticates before it holds anything, so a refused token is
@@ -605,16 +629,19 @@ export class MatrixManagedModel {
     })
 
     try {
-      for await (const chunk of upstream!.body ?? []) {
-        if (!response.write(chunk)) {
-          await once(response, 'drain')
-        }
+      if (upstream!.body) {
+        await pipeline(upstream!.body, response, { signal: abort.signal })
+      } else {
+        response.end()
       }
     } catch {
       // Cancelled by Hermes or broken mid-stream; nothing else to send.
+      if (!response.writableEnded && !response.destroyed) {
+        response.destroy()
+      }
+    } finally {
+      this.inflight.delete(entry)
     }
-
-    response.end()
   }
 }
 

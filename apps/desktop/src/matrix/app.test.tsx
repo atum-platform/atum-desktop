@@ -20577,4 +20577,53 @@ describe('Personal Contacts in the Chats roster (REQ-CONTACT-MANAGEMENT-01)', ()
     })
     await waitFor(() => expect(window.document.querySelector('[data-atum-personal-contacts]')).toBeNull())
   })
+
+  it('does not restore draft text or show send failure after an account switch while sendMatrixMessage is in flight', async () => {
+    let rejectSend!: (error: Error) => void
+    const command = vi.fn((input: { kind?: string }) => {
+      if (input.kind === 'send') {
+        return new Promise((_resolve, reject) => {
+          rejectSend = reject
+        })
+      }
+
+      return Promise.resolve(input.kind === 'draft' ? { status: 'pending' as const } : null)
+    })
+
+    const { emit } = fixture(undefined, 'en', undefined, command)
+    const room = { id: '!chat:test', name: 'Chat', membership: 'join' as const, encrypted: false }
+
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@alice:test', deviceId: 'D1' },
+      rooms: [room],
+      roomId: room.id,
+      messages: []
+    })
+
+    const box = await screen.findByRole('textbox', { name: COMPOSER })
+    fireEvent.input(box, { target: { value: 'Secret draft for Alice' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+
+    await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'send', body: 'Secret draft for Alice' })))
+
+    // Account switches to Bob before Alice's in-flight send rejects.
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@bob:test', deviceId: 'D2' },
+      rooms: [room],
+      roomId: room.id,
+      messages: []
+    })
+
+    await act(async () => {
+      rejectSend(new Error('matrix_send_failed'))
+      await Promise.resolve()
+    })
+
+    const bobBox = await screen.findByRole('textbox', { name: COMPOSER })
+    expect((bobBox as HTMLTextAreaElement).value).toBe('')
+  })
 })

@@ -417,4 +417,35 @@ describe('SDK media fetch boundary', () => {
       timeoutSpy.mockRestore()
     }
   })
+
+  it.each([
+    '/_matrix/client/v3/keys/query',
+    '/_matrix/client/v3/sendToDevice/m.room_key/txn-1',
+    '/_matrix/client/v3/room_keys/version',
+    '/tenant/_matrix/client/v3/profile/%40alice%3Atest'
+  ])('bounds non-/sync Matrix CS API calls with a 30s default timeout: %s', async path => {
+    const abort = new AbortController()
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+      expect(init?.signal).not.toBe(abort.signal)
+
+      return new Response('{}')
+    })
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+
+    try {
+      await boundedMatrixFetch(fetcher)(`https://matrix.test${path}`, { signal: abort.signal })
+      expect(timeoutSpy).toHaveBeenCalledWith(30_000)
+    } finally {
+      timeoutSpy.mockRestore()
+    }
+  })
+
+  it('does not clamp media uploads to the 30s default CS API timeout', async () => {
+    const signal = new AbortController().signal
+    const fetcher = vi.fn(async () => new Response('{"content_uri":"mxc://test/1"}'))
+    const uploadUrl = 'https://matrix.test/_matrix/media/v3/upload?filename=a.bin'
+    await boundedMatrixFetch(fetcher)(uploadUrl, { method: 'POST', signal })
+    expect(fetcher).toHaveBeenCalledWith(uploadUrl, { method: 'POST', signal, redirect: 'error' })
+  })
 })

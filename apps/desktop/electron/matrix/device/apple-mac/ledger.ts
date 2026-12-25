@@ -11,7 +11,7 @@
  * `done` and `outcome_unknown` are terminal. Atomic 0600 JSON persistence per owner.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -205,9 +205,20 @@ export class AppleMacWriteLedger {
 
     const tmpPath = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
     this.loadedInode = undefined
-    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
-    renameSync(tmpPath, this.filePath)
-    this.loadedInode = statSync(this.filePath, { bigint: true }).ino
+
+    try {
+      writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
+      renameSync(tmpPath, this.filePath)
+      this.loadedInode = statSync(this.filePath, { bigint: true }).ino
+    } catch (error) {
+      try {
+        unlinkSync(tmpPath)
+      } catch {
+        // Ignore missing temp file.
+      }
+
+      throw error
+    }
   }
 
   /**
@@ -282,6 +293,28 @@ export class AppleMacWriteLedger {
     return count
   }
 
+  /** Selects the oldest terminal (`done` / `outcome_unknown`) record eligible for eviction. Never selects `pending`. */
+  private oldestTerminalEntry(preferredExcludeTurnId: string): [string, AppleMacWriteRecord] | undefined {
+    let bestOtherTurn: [string, AppleMacWriteRecord] | undefined
+    let bestSameTurn: [string, AppleMacWriteRecord] | undefined
+
+    for (const [id, record] of this.records.entries()) {
+      if (record.state === 'pending') {
+        continue
+      }
+
+      if (record.owner_turn_id !== preferredExcludeTurnId) {
+        if (!bestOtherTurn || record.updated_at < bestOtherTurn[1].updated_at) {
+          bestOtherTurn = [id, record]
+        }
+      } else if (!bestSameTurn || record.updated_at < bestSameTurn[1].updated_at) {
+        bestSameTurn = [id, record]
+      }
+    }
+
+    return bestOtherTurn ?? bestSameTurn
+  }
+
   /**
    * Atomically evaluates `vector.ledger-begin` and, when `proceed`, durably writes
    * a `pending` record before returning.
@@ -301,14 +334,39 @@ export class AppleMacWriteLedger {
           existing.op === input.op &&
           existing.args_digest === digest
         : undefined
+      const completions = this.completionsBegunForTurn(input.owner_turn_id)
+
+      const evicted: [string, AppleMacWriteRecord][] = []
+
+      if (
+        !existing &&
+        !(input.op === 'reminders.complete' && completions >= APPLE_MAC_PARAMS.completions_per_owner_turn_max)
+      ) {
+        while (this.records.size >= this.maxEntries) {
+          const candidate = this.oldestTerminalEntry(input.owner_turn_id)
+
+          if (!candidate) {
+            break
+          }
+
+          this.records.delete(candidate[0])
+          evicted.push(candidate)
+        }
+      }
 
       const decision = evaluateLedgerBegin({
         record: existing ? existing.state : 'absent',
         completion: input.op === 'reminders.complete',
-        completions_begun_for_owner_turn: this.completionsBegunForTurn(input.owner_turn_id),
+        completions_begun_for_owner_turn: completions,
         ledger_full: this.records.size >= this.maxEntries,
         ...(sameWrite !== undefined ? { same_write: sameWrite } : {})
       })
+
+      if (decision !== 'proceed') {
+        for (const [id, record] of evicted) {
+          this.records.set(id, record)
+        }
+      }
 
       if (decision === 'replay' && existing) {
         return { decision: 'replay', record: existing }
@@ -349,6 +407,10 @@ export class AppleMacWriteLedger {
       } catch {
         this.records.delete(input.effect_id)
 
+        for (const [id, record] of evicted) {
+          this.records.set(id, record)
+        }
+
         return { decision: 'unavailable' }
       }
 
@@ -384,7 +446,13 @@ export class AppleMacWriteLedger {
       }
 
       this.records.set(effectId, updated)
-      this.persist()
+
+      try {
+        this.persist()
+      } catch (error) {
+        this.records.set(effectId, existing)
+        throw error
+      }
 
       return updated
     })

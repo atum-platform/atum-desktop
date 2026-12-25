@@ -9345,6 +9345,12 @@ function armHostExpiry(host: Host, expiresAt: number) {
   }
 }
 
+function resumeSyncHosts() {
+  for (const host of hosts.values()) {
+    void host.queue.command({ kind: 'resumeSync' }, 5_000).catch(() => {})
+  }
+}
+
 /** The Mac woke: every host's expiry and renewal is set again from the wall clock. An expiry
  * that passed while asleep ends its host now; a renewal that fell due runs now. */
 function resumeHosts() {
@@ -12637,6 +12643,7 @@ async function start() {
   const onHealthWake = () => {
     desktopServices?.resumed()
     resumeMacAccess()
+    resumeSyncHosts()
     work?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
@@ -14067,6 +14074,7 @@ async function start() {
         online = !online
 
         if (online) {
+          resumeSyncHosts()
           work?.networkOnline()
           nativeMacSsh?.networkOnline()
           modelBootstrap?.invalidate()

@@ -25,22 +25,42 @@ export interface ConnectorPorts {
   /** Revalidate the native caller before sending or releasing a response. */
   admit(caller: Caller): Promise<boolean>
 }
+export const DEFAULT_MAX_CONNECTOR_TOMBSTONES = 1_000
+
 export class ConnectorService {
   private readonly receipts: Map<string, StoredReceipt>
   private readonly active = new Map<string, Promise<void>>()
   private readonly stop = new AbortController()
+  private readonly maxTombstones: number
   constructor(
     private readonly file: string,
-    private readonly ports: ConnectorPorts
+    private readonly ports: ConnectorPorts,
+    maxTombstones = DEFAULT_MAX_CONNECTOR_TOMBSTONES
   ) {
+    this.maxTombstones = Math.max(0, Math.floor(maxTombstones))
+
     try {
-      this.receipts = new Map(JSON.parse(readFileSync(file, 'utf8')))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error
+      const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+
+      if (!Array.isArray(parsed)) {
+        throw new SyntaxError('connector_receipts_not_array')
       }
 
-      this.receipts = new Map()
+      this.receipts = new Map(parsed as [string, StoredReceipt][])
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.receipts = new Map()
+      } else if (error instanceof SyntaxError || error instanceof TypeError) {
+        try {
+          renameSync(file, `${file}.corrupt-${Date.now()}`)
+        } catch {
+          // Best-effort quarantine; start fresh rather than permanently breaking startup.
+        }
+
+        this.receipts = new Map()
+      } else {
+        throw error
+      }
     }
 
     this.collectExpired()
@@ -58,18 +78,49 @@ export class ConnectorService {
       ([id, receipt]) => receipt && Date.now() >= receipt.deadline && !this.active.has(id)
     )
 
-    if (!expired.length) {
+    let tombstoneCount = 0
+
+    for (const [, receipt] of this.receipts) {
+      if (receipt === null) {
+        tombstoneCount += 1
+      }
+    }
+
+    const totalTombstonesAfter = tombstoneCount + expired.length
+    const excess = Math.max(0, totalTombstonesAfter - this.maxTombstones)
+
+    if (!expired.length && excess === 0) {
       return
     }
 
+    const snapshot = [...this.receipts]
+
     for (const [id] of expired) {
+      this.receipts.delete(id)
       this.receipts.set(id, null)
+    }
+
+    if (excess > 0) {
+      let toDrop = excess
+
+      for (const [id, receipt] of [...this.receipts]) {
+        if (toDrop <= 0) {
+          break
+        }
+
+        if (receipt === null) {
+          this.receipts.delete(id)
+          toDrop -= 1
+        }
+      }
     }
 
     try {
       this.persist()
     } catch (error) {
-      for (const [id, receipt] of expired) {
+      this.receipts.clear()
+
+      for (const [id, receipt] of snapshot) {
         this.receipts.set(id, receipt)
       }
 

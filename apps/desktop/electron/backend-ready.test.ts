@@ -132,3 +132,19 @@ test('a late announcement after timeout does not throw (listeners torn down)', a
     child.stdout.emit('data', 'HERMES_DASHBOARD_READY port=9999\n')
   })
 })
+
+test('resumes child.stdout after HERMES_BACKEND_READY settles so stdout never backpressures', async () => {
+  let resumed = 0
+  const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter & { resume: () => void } }
+  child.stdout = Object.assign(new EventEmitter(), {
+    resume() {
+      resumed += 1
+    }
+  })
+
+  const p = waitForDashboardPort(child, 1000)
+  child.stdout.emit('data', 'HERMES_BACKEND_READY port=44112\n')
+  assert.equal(await p, 44112)
+  assert.equal(resumed, 1)
+  assert.equal(child.stdout.listenerCount('data'), 0)
+})
