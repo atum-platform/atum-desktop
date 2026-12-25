@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -113,6 +113,54 @@ describe('Work connector receipts and release', () => {
       expect(f.ports.send).toHaveBeenCalledTimes(1)
     } finally {
       clock.mockRestore()
+    }
+  })
+
+  it('quarantines corrupt connector-receipts.json instead of breaking startup and bounds expired tombstones', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'work-corrupt-'))
+
+    try {
+      const file = join(dir, 'connector-receipts.json')
+      writeFileSync(file, '{corrupt-json')
+      const ports: ConnectorPorts = {
+        current: () => true,
+        resolve: async () => ({ room: '!dm:test', agent: '@agent:test' }),
+        send: vi.fn(async () => '$q'),
+        read: async () => undefined,
+        admit: async () => true
+      }
+
+      const recovered = new ConnectorService(file, ports, 3)
+      const quarantined = readdirSync(dir).filter(name => name.startsWith('connector-receipts.json.corrupt-'))
+      expect(quarantined).toHaveLength(1)
+
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+
+      try {
+        const ids = Array.from({ length: 5 }, () => randomUUID())
+
+        for (let i = 0; i < ids.length; i++) {
+          clock.mockReturnValue(1_000 + i * 100)
+          await recovered.ask(caller, { agent: 'owned', question: `Q${i}`, request_id: ids[i] }, 0)
+        }
+
+        // Expire all 5 receipts and add a fresh live receipt.
+        clock.mockReturnValue(500_000)
+        const liveId = randomUUID()
+        await recovered.ask(caller, { agent: 'owned', question: 'Live', request_id: liveId }, 0)
+
+        const stored = JSON.parse(readFileSync(file, 'utf8')) as [string, unknown][]
+        const tombstones = stored.filter(([, value]) => value === null).map(([id]) => id)
+        const live = stored.filter(([, value]) => value !== null).map(([id]) => id)
+
+        // Oldest 2 tombstones evicted, newest 3 retained, and live receipt untouched.
+        expect(tombstones).toEqual(ids.slice(2))
+        expect(live).toEqual([liveId])
+      } finally {
+        clock.mockRestore()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

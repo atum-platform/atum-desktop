@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { AgentHomeController, type ControllerOptions } from './controller'
 import { Crash, createNode, type Node, pass } from './node.fixture'
-import { createWorld, signal, type World } from './world.fixture'
+import { reportReadiness } from './readiness'
+import { cancelMove, createWorld, requestMove, signal, type World } from './world.fixture'
 
 const read = (node: Node, relative: string): string | null => {
   const file = path.join(node.home, relative)
@@ -75,15 +76,7 @@ async function twoMacs(options: { budgets?: ControllerOptions['budgets'] } = {})
   return { w, a, b }
 }
 
-const moveTo = async (node: Node, w: World, target: Node) => {
-  const result = await node.controller.requestMove(w.agent, target.mac.deviceServiceId, signal())
-
-  if (!result.ok) {
-    throw new Error(`move not requested: ${result.ok === false ? result.reason : ''}`)
-  }
-
-  return result.moveId
-}
+const moveTo = async (_node: Node, w: World, target: Node) => requestMove(w, target.mac)
 
 describe('moving an agent from one Mac to another and back', () => {
   it('a ready recovery on a fresh source never asks for another drain acknowledgement', async () => {
@@ -290,7 +283,7 @@ describe('a move that does not finish', () => {
     await pass(a, w.agent)
     expect(await a.runtime.say('quiet')).toBe('refused')
 
-    expect(await a.controller.cancelMove(w.agent, signal())).toEqual({ ok: true })
+    expect(await cancelMove(w)).toBe(true)
     await pass(a, w.agent)
 
     expect(w.stub.placement(w.agent)).toMatchObject({ homeEpoch: 1, activeMove: null })
@@ -408,7 +401,7 @@ describe('a move that does not finish', () => {
       const result = await real(input, signal())
 
       if (input.verifyOnly) {
-        await a.controller.cancelMove(w.agent, signal())
+        await cancelMove(w)
       }
 
       return result
@@ -557,35 +550,9 @@ describe('a Mac that is not the home', () => {
     w.stub.hijack(w.agent, { kind: 'mac', deviceServiceId: w.b.deviceServiceId })
 
     expect(await a.controller.checkpoint(w.agent, signal())).toMatchObject({ state: 'failed', reason: 'not_home' })
-    expect(await a.controller.report(w.agent, signal())).toMatchObject({ sent: false })
+    expect(await reportReadiness(a.controller.ctx, w.agent, signal())).toMatchObject({ sent: false })
     expect(w.stub.checkpoints(w.agent)).toEqual([])
     expect(w.stub.requests.some(request => request.action === 'ReadinessReport')).toBe(false)
-  })
-})
-
-describe('asking for a move', () => {
-  it('is not done when the platform cannot give the home’s key, and nothing is disturbed', async () => {
-    const { w, a, b } = await twoMacs()
-
-    w.stub.sealingConfigured = false
-
-    expect(await a.controller.requestMove(w.agent, b.mac.deviceServiceId, signal())).toEqual({ ok: false, reason: 'unsupported' })
-    expect(w.stub.placement(w.agent).activeMove).toBeNull()
-    expect(w.stub.moves(w.agent)).toEqual([])
-    expect(a.runtime.calls).toEqual([])
-  })
-
-  it('looks at the key first when the home asks, and not at all when the owner’s other Mac asks (only the home may read it yet)', async () => {
-    const fromHome = await twoMacs()
-
-    await moveTo(fromHome.a, fromHome.w, fromHome.b)
-    expect(fromHome.w.stub.requests.filter(request => request.action === 'HomeKeyRead')).toHaveLength(1)
-
-    const fromOther = await twoMacs()
-
-    expect(await fromOther.b.controller.requestMove(fromOther.w.agent, fromOther.b.mac.deviceServiceId, signal())).toMatchObject({ ok: true })
-    expect(fromOther.w.stub.requests.filter(request => request.action === 'HomeKeyRead')).toHaveLength(0)
-    expect(fromOther.w.stub.placement(fromOther.w.agent).activeMove).toMatchObject({ status: 'requested' })
   })
 })
 
@@ -684,7 +651,7 @@ describe('a commit that meets a publication being sent', () => {
     // The owner cancels while the Mac mini waits for the publication.
     b.controllerSleep = async ms => {
       w.clock.advance(ms)
-      await a.controller.cancelMove(w.agent, signal())
+      await cancelMove(w)
     }
 
     await pass(b, w.agent)

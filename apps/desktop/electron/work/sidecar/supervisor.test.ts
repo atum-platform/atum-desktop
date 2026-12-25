@@ -726,4 +726,160 @@ print("DETACHED_HELPER_RETIRED_BEFORE_FALLBACK")
     expect(result.status).toBe(0)
     expect(result.stdout.trim()).toBe('DETACHED_HELPER_RETIRED_BEFORE_FALLBACK')
   })
+
+  it('drains >64 KiB stdout lines after pairingUrl and in desktop mode without throwing work_stdout_limit', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-sup-stdout-'))
+    dirs.push(dir)
+    const server = join(dir, 'noisy-server')
+    writeFileSync(server, `#!${python}
+import sys, time
+if "--bootstrap-fd" not in sys.argv:
+    print("pairingUrl: http://127.0.0.1:43210/pair#token=ok", flush=True)
+sys.stdout.write("x" * 131072)
+sys.stdout.flush()
+time.sleep(0.1)
+`, { mode: 0o700 })
+
+    const script = join(dir, 'drive.py')
+    writeFileSync(script, `
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(spec); spec.loader.exec_module(sup)
+
+class Children(sup.Children):
+    def start(self, argv, *args):
+        if argv[-2:] == ["gateway", "run"]:
+            argv = [sys.executable, "-c", "import time; time.sleep(30)"]
+        return super().start(argv, *args)
+
+for mode in ("web", "desktop"):
+    r, w = os.pipe()
+    os.dup2(r, 0)
+    os.close(r)
+    children = Children()
+    seen = []
+    sup.publish = lambda kind, **kw: seen.append((kind, kw))
+    t_r1, t_w1 = os.pipe()
+    t_r2, t_w2 = os.pipe()
+    spec_dict = dict(
+        settingsPath=os.path.join(os.getcwd(), "settings.json"),
+        gateway=dict(os.environ),
+        environment=dict(os.environ),
+        executable=sys.argv[2],
+        cwd=os.getcwd(),
+    )
+    if mode == "desktop":
+        spec_dict["desktop"] = {"desktopTelemetryFd": t_r1, "desktopTelemetryControlFd": t_r2}
+    try:
+        sup.run(spec_dict, children, {})
+    finally:
+        children.stop()
+        os.close(w)
+        for fd in (t_w1, t_w2):
+            try: os.close(fd)
+            except OSError: pass
+        for fd in (t_r1, t_r2):
+            try: os.close(fd)
+            except OSError: pass
+    if mode == "web":
+        assert any(k == "pairing" for k, _ in seen), f"expected pairing in web mode: {seen}"
+print("DRAINED_OK")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, server], { encoding: 'utf8', timeout: 30_000 })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('DRAINED_OK')
+  })
+
+  it('recovers from corrupt or non-object settings.json by backing it up and writes config.yaml atomically at 0o600', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-sup-corrupt-'))
+    dirs.push(dir)
+    const profilesDir = join(dir, 'profiles')
+    const hermesHome = join(dir, 'owner-home')
+    const userdataDir = join(dir, 'userdata')
+    mkdirSync(profilesDir, { recursive: true })
+    mkdirSync(hermesHome, { recursive: true })
+    mkdirSync(userdataDir, { recursive: true })
+
+    writeFileSync(
+      join(dir, 'yaml.py'),
+      'import json\ndef safe_load(text): return json.loads(text)\ndef safe_dump(value): return json.dumps(value)\n'
+    )
+    writeFileSync(join(profilesDir, 'self-work.yaml'), JSON.stringify({}))
+    writeFileSync(join(userdataDir, 'settings.json'), '{truncated')
+
+    const script = join(dir, 'drive.py')
+    writeFileSync(script, `
+import importlib.util, io, json, os, stat, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[2])
+module = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+sup = importlib.util.module_from_spec(module)
+module.loader.exec_module(sup)
+
+spec = {
+    "lock": str(Path(sys.argv[2]) / "sidecar.lock"),
+    "profileSource": str(Path(sys.argv[2]) / "profiles"),
+    "settingsPath": str(Path(sys.argv[2]) / "userdata" / "settings.json"),
+    "settings": {"providerInstances": {"atum-managed": {"driver": "acpRegistry"}}},
+    "planProviderDefaults": {},
+    "companyMode": {"enabled": True},
+    "managedProvider": "atum-managed",
+    "managedModelAlias": "nguyet-thuc",
+    "gateway": {"HERMES_HOME": str(Path(sys.argv[2]) / "owner-home")},
+    "executable": str(Path(sys.argv[2]) / "t3"),
+    "environment": {},
+    "cwd": sys.argv[2],
+}
+
+sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8")))
+sup.run = lambda *args, **kw: None
+sup.Children.stop = lambda self: None
+sup.main()
+
+userdata = Path(sys.argv[2]) / "userdata"
+backups = list(userdata.glob("settings.json.corrupt-*"))
+assert len(backups) == 1, f"expected corrupt backup, got {backups}"
+assert backups[0].read_text(encoding="utf-8") == "{truncated"
+rebuilt = json.loads((userdata / "settings.json").read_text(encoding="utf-8"))
+assert isinstance(rebuilt, dict) and "providerInstances" in rebuilt
+
+# Also verify non-dict JSON recovers cleanly.
+(userdata / "settings.json").write_text("[1, 2, 3]", encoding="utf-8")
+sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8")))
+sup.main()
+rebuilt2 = json.loads((userdata / "settings.json").read_text(encoding="utf-8"))
+assert isinstance(rebuilt2, dict)
+assert len(list(userdata.glob("settings.json.corrupt-*"))) == 2
+
+# A transient read error must not reset valid owner preferences.
+from unittest.mock import patch
+settings = userdata / "settings.json"
+settings.write_text('{"ownerPreference":true}', encoding="utf-8")
+sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(spec) + "\\n").encode("utf-8")))
+with patch.object(sup.json, "load", side_effect=PermissionError("read unavailable")):
+    try:
+        sup.main()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("read error treated as corrupt settings")
+assert json.loads(settings.read_text()) == {"ownerPreference": True}
+
+cfg = Path(sys.argv[2]) / "owner-home" / "config.yaml"
+config = json.loads(cfg.read_text())
+assert config["plugins"]["load_timeout_seconds"] == 120
+assert config["security"]["allow_lazy_installs"] is False
+assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
+assert not list((Path(sys.argv[2]) / "owner-home").glob("config.yaml.work-next-*"))
+print("RECOVERED_AND_ATOMIC")
+`)
+
+    const result = spawnSync(python!, ['-I', script, supervisor, dir], { encoding: 'utf8', timeout: 30_000 })
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim()).toBe('RECOVERED_AND_ATOMIC')
+  })
 })

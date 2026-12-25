@@ -430,7 +430,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   }) as Supervisor
 
   const exited = new Promise<void>(resolve => {
-    child.once('error', () => undefined)
+    child.once('error', () => resolve())
     child.once('close', () => resolve())
   })
 

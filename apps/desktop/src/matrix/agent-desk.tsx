@@ -29,6 +29,7 @@ import { openMatrixYourMacs } from './connections-request'
 import { formatDriveSize } from './drive'
 import { matrixMacRowLine, MatrixMacState, useMatrixReachMacs } from './mac-reach-rows'
 import { MatrixPersonAvatar } from './member-avatar'
+import { useMinuteNow } from './minute-clock'
 import { roomAgentActivity } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { settingsIndexCopy } from './settings-index-copy'
@@ -69,22 +70,9 @@ export function useMatrixAgentDeskName(agent: MatrixAgentView): string {
   return matrixRosterAgentName(agent, t.matrixShell.assistantName)
 }
 
-/** Ticks once a minute while `on`, so "Working · 4 min" stays true without a snapshot. */
+/** Ticks once a minute while `on`, sharing the global visibility-aware minute clock. */
 function useMinuteClock(on: boolean): number {
-  const [now, setNow] = useState(Date.now)
-
-  useEffect(() => {
-    if (!on) {
-      return
-    }
-
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 30_000)
-
-    return () => clearInterval(timer)
-  }, [on])
-
-  return now
+  return useMinuteNow(on)
 }
 
 /**

@@ -82,27 +82,38 @@ export function isDarwinUserTemporaryDirectory(value: string): boolean {
   return DARWIN_USER_TEMP_DIRECTORY.test(value)
 }
 
+/** Process-lifetime cache of the login session's raw Darwin T directory (constant per macOS login session). */
+let cachedDarwinUserTempDir: string | null | undefined
+
 /**
- * `os.tmpdir` follows a caller's TMPDIR. macOS programs such as git and mktemp use the login
- * session's Darwin T directory, so obtain and validate that narrow root through getconf instead.
+ * Only getconf identifies this login's write root. A caller-controlled TMPDIR
+ * can have the expected shape without belonging to this login.
  */
 function darwinUserTemporaryDirectory(resolve: (path: string) => string): string | null {
   if (process.platform !== 'darwin') {
     return null
   }
 
-  try {
-    const temp = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 1000
-    }).trim()
+  if (cachedDarwinUserTempDir === undefined) {
+    try {
+      const queried = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 1000
+      }).trim()
 
-    if (!isDarwinUserTemporaryDirectory(temp)) {
+      cachedDarwinUserTempDir = isDarwinUserTemporaryDirectory(queried) ? queried : null
+    } catch {
       return null
     }
+  }
 
-    const canonical = resolve(temp)
+  if (!cachedDarwinUserTempDir) {
+    return null
+  }
+
+  try {
+    const canonical = resolve(cachedDarwinUserTempDir)
 
     return CANONICAL_DARWIN_USER_TEMP_DIRECTORY.test(canonical) ? canonical : null
   } catch {

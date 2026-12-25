@@ -10,7 +10,6 @@ import { Tip } from '@/components/ui/tooltip'
 import { VerifiedMark } from '@/components/verified-mark'
 import { useI18n } from '@/i18n'
 import { BellOff } from '@/lib/icons'
-import { MINUTE } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
@@ -44,6 +43,7 @@ import { FounderProfileSheet } from './founder/profile-sheet'
 import { useLaunchCopy } from './launch-copy'
 import { MatrixMemberAvatar } from './member-avatar'
 import { matrixDateTime, matrixRosterTime } from './message-time'
+import { useMinuteNow } from './minute-clock'
 import { directPartner, knownPeople } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { chatRowHandle, personHandleText } from './person-handle-line'
@@ -95,12 +95,6 @@ const hireRenewCopy = {
 } as const
 
 const AVATAR = 'size-7 shrink-0 rounded-(--atum-r-avatar) text-[0.75rem] leading-none'
-
-function useMinuteClock() {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), MINUTE); return () => clearInterval(t) }, [])
-  return now
-}
 
 interface RosterLinesProps {
   adornment?: ReactNode; at?: number; badge: MatrixRosterBadge; badgeId?: string; invited?: boolean; muted?: boolean
@@ -555,7 +549,7 @@ export function MatrixRosterConversations({
   const appSelected = (app: AppDescriptor) => Boolean(selectedRoom && isAppBotRoom(selectedRoom, app)) || (snapshot.destination?.kind === 'app' && snapshot.destination.appId === app.app_id)
   const appDisabled = (app: AppDescriptor) => !onOpenApp || Boolean(openingApp) || !ready || snapshot.apps?.state !== 'ready' || app.availability !== 'available' || Boolean(app.bot && (app.bot.state !== 'active' || !app.bot.device))
 
-  const now = useMinuteClock()
+  const now = useMinuteNow()
   const workingCopy = useWorkingCopy()
   const workingRooms = matrixWorkingRooms(snapshot)
   const [requestsOpen, setRequestsOpen] = useState(true)

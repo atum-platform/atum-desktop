@@ -11,7 +11,11 @@ import {
   parseDisplayPortEnvelope,
   parseDisplayPortSdkMessage
 } from '../../shared/matrix-display-port'
-import { sanitizeMatrixSnapshotForUi, sanitizeMatrixSnapshotUpdateForUi } from '../../shared/matrix-security-sheet'
+import {
+  sanitizeMatrixSecurityForUi,
+  sanitizeMatrixSnapshotUpdateForUi,
+  stripNestedUiSecrets
+} from '../../shared/matrix-security-sheet'
 import { createMatrixSnapshotDecoder, matrixSnapshotUpdate } from '../../shared/matrix-snapshot-lanes'
 
 export const MATRIX_SNAPSHOT_RESYNC_WAIT_MS = 5_000
@@ -81,7 +85,7 @@ function subscribeLegacyHost(
 
     if (snapshot) {
       if (update.kind === 'full') { settle() }
-      listener(sanitizeMatrixSnapshotForUi(snapshot))
+      listener(snapshot)
     } else if (snapshot === null) { ask() }
   })
 
@@ -164,6 +168,17 @@ export function subscribeMatrixSnapshots(
     } else { clearResyncTimer() }
   }
 
+  const sanitizeControlState = (raw: MatrixUiControlState): MatrixUiControlState => {
+    const security = raw.host.security ? sanitizeMatrixSecurityForUi(raw.host.security) : undefined
+    const strippedHost = stripNestedUiSecrets(raw.host)
+    const host =
+      security === strippedHost.security
+        ? strippedHost
+        : { ...strippedHost, ...(security ? { security } : { security: undefined }) }
+
+    return host === raw.host ? raw : { ...raw, host }
+  }
+
   const commitComposed = () => {
     if (disposed || !controlState) { return }
 
@@ -177,7 +192,10 @@ export function subscribeMatrixSnapshots(
         ? displaySnapshot
         : undefined
 
-    listener(sanitizeMatrixSnapshotForUi(composeUiSnapshot(controlState, matchingDisplay)))
+    // Both `controlState.host` (sanitized once in `applyControlState`) and `matchingDisplay`
+    // (built solely from `parseDisplayPortSdkMessage` -> `filterAllowlistedDisplayUpdate`)
+    // are already sanitized; avoid re-walking the entire snapshot tree on every delta/ephemeral tick.
+    listener(composeUiSnapshot(controlState, matchingDisplay))
   }
 
   const clearChatBuffers = (keepSameOwnerCarry: boolean) => {
@@ -400,13 +418,14 @@ export function subscribeMatrixSnapshots(
       Boolean(prevId && nextId && (prevId.userId !== nextId.userId || prevId.deviceId !== nextId.deviceId)) ||
       (Boolean(prevId) && !nextId)
 
-    controlState = next
+    const safeNext = sanitizeControlState(next)
+    controlState = safeNext
 
-    if (next.clearChat || ownerChanged) {
+    if (safeNext.clearChat || ownerChanged) {
       clearChatBuffers(false)
       rejectAllPendingPaginations('matrix_display_port_stale')
-    } else if (next.displayGeneration && activeGeneration === next.displayGeneration &&
-        (!displaySnapshot || displayScopeKey !== next.scopeKey)) {
+    } else if (safeNext.displayGeneration && activeGeneration === safeNext.displayGeneration &&
+        (!displaySnapshot || displayScopeKey !== safeNext.scopeKey)) {
       clearResyncTimer()
       askDirectResync()
     }

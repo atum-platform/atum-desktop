@@ -7,8 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { beats, kindsSent, macApp } from './app.fixture'
 import { HomeToolError } from './home-tool'
 import { AgentHomeJournal } from './journal'
-import { StubMatrixServer } from './stub-platform.fixture'
-import { createWorld } from './world.fixture'
+import { cancelMove, createWorld, requestMove } from './world.fixture'
 
 describe('the model assembled for the app', () => {
   it('moves an agent between two Macs and back through the same objects the app builds', async () => {
@@ -18,15 +17,14 @@ describe('the model assembled for the app', () => {
     await beats(w, [a, b], 2)
 
     expect(a.app.isHeld(w.agent) || b.app.isHeld(w.agent)).toBe(false)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b])
 
     expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.b.deviceServiceId })
     expect(a.app.isHeld(w.agent)).toBe(true)
-    expect(a.app.keepsLease(w.agent)).toBe(false)
     expect(b.app.isHeld(w.agent)).toBe(false)
 
-    expect((await b.app.service.move(w.agent, w.a.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.a)
     await beats(w, [a, b])
 
     expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.a.deviceServiceId })
@@ -40,18 +38,18 @@ describe('the model assembled for the app', () => {
     const a = macApp(w, w.a)
     const b = macApp(w, w.b)
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
 
     // The source drains and checkpoints: held, but the lease is still its own.
     a.app.service.kick()
     await a.app.service.tick()
 
     expect(a.app.isHeld(w.agent)).toBe(true)
-    expect(a.app.keepsLease(w.agent)).toBe(true)
+    expect(a.app.holds.keepsLease(w.agent)).toBe(true)
     expect(w.stub.lease(w.agent)?.executorDevice).toBe(w.a.deviceServiceId)
 
     await beats(w, [a, b])
-    expect(a.app.keepsLease(w.agent)).toBe(false)
+    expect(a.app.holds.keepsLease(w.agent)).toBe(false)
     expect(a.handle.calls).toContain('stopWriters(keepLease)')
     expect(a.handle.calls).toContain('stopWriters')
   })
@@ -61,7 +59,7 @@ describe('the model assembled for the app', () => {
     const a = macApp(w, w.a)
     const b = macApp(w, w.b)
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b])
 
     expect(await a.handle.say('I am still here')).toBe('refused')
@@ -73,7 +71,7 @@ describe('the model assembled for the app', () => {
     const a = macApp(w, w.a)
     const b = macApp(w, w.b)
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b])
     expect(a.app.isHeld(w.agent)).toBe(true)
 
@@ -92,7 +90,7 @@ describe('the model assembled for the app', () => {
     const a = macApp(w, w.a, { runtime: false })
     const b = macApp(w, w.b)
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b], 16)
 
     expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.a.deviceServiceId })
@@ -144,118 +142,6 @@ describe('the model assembled for the app', () => {
   })
 })
 
-describe('what a migrated agent says in a room', () => {
-  /** An agent that has moved once: it is under the model on both Macs, and the Mac mini is its home. */
-  async function moved() {
-    const matrix = new StubMatrixServer()
-    const w = await createWorld({ at: 'a' })
-    const a = macApp(w, w.a, { matrix })
-    const b = macApp(w, w.b, { matrix })
-    await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
-    await beats(w, [a, b])
-    expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.b.deviceServiceId })
-
-    return { w, a, b, matrix }
-  }
-
-  it('reaches the room only through the platform: prepared in the SDK window, never sent from it', async () => {
-    const { w, b, matrix } = await moved()
-    const invocationId = '00000000-0000-4000-8000-bd7662a5eeb4'
-
-    expect(b.app.isMigrated(w.agent)).toBe(true)
-    expect(await b.handle.say('from the Mac mini', { invocationId })).toBe('sent')
-
-    // The window was asked to prepare the bytes and was never asked to send.
-    expect(kindsSent(b)).toContain('prepareResult')
-    expect(kindsSent(b)).not.toContain('publishResult')
-    // The platform's worker sent them, once, and its ledger recorded the event.
-    expect(matrix.events).toHaveLength(1)
-    expect(JSON.parse(matrix.events[0]!.bytes.toString('utf8')).body).toBe('from the Mac mini')
-    expect(w.stub.ledgerPublished(w.agent, { kind: 'invocation', id: invocationId })).toBe(matrix.events[0]!.eventId)
-    // So the legacy acknowledgement is not due for it.
-    expect(b.app.outboxed(w.agent, invocationId)).toBe(true)
-    expect(b.app.outboxed(w.agent, '00000000-0000-4000-8000-b454f82c5857')).toBe(false)
-  })
-
-  it('leaves an agent the model has not taken over exactly as it was: its result goes straight to the room', async () => {
-    const matrix = new StubMatrixServer()
-    const w = await createWorld({ at: 'a' })
-    const a = macApp(w, w.a, { matrix })
-    await beats(w, [a], 2)
-
-    expect(a.app.isMigrated(w.agent)).toBe(false)
-    expect(await a.handle.say('as before')).toBe('sent')
-
-    expect(kindsSent(a)).toEqual(['publishResult'])
-    expect(matrix.events).toHaveLength(0)
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(0)
-  })
-
-  it('has nowhere to put a result that is not on the platform’s ledger: it is refused, not sent', async () => {
-    const { b, matrix } = await moved()
-
-    expect(await b.handle.say('a notice with no invocation behind it', { ledger: false })).toBe('refused')
-
-    expect(kindsSent(b)).toEqual([])
-    expect(matrix.events).toHaveLength(0)
-  })
-
-  it('still says its piece when a move is only asked for: the turn in flight finishes, and the move waits for it', async () => {
-    const { w, a, b, matrix } = await moved()
-    // The agent comes home again: a move back is asked for while the Mac mini is still answering.
-    expect((await b.app.service.move(w.agent, w.a.deviceServiceId)).ok).toBe(true)
-    expect(w.stub.placement(w.agent).activeMove).not.toBeNull()
-    const invocationId = '00000000-0000-4000-8000-f1d11edf5c5c'
-
-    // Before the drain is acknowledged the platform still takes the source's result, tagged with the move.
-    expect(await b.handle.say('a turn that finished after the move was asked for', { invocationId })).toBe('sent')
-
-    expect(kindsSent(b)).not.toContain('publishResult')
-    expect(matrix.events).toHaveLength(1)
-    expect(w.stub.ledgerPublished(w.agent, { kind: 'invocation', id: invocationId })).toBe(matrix.events[0]!.eventId)
-    expect(w.stub.outboxRows(w.agent).at(-1)).toMatchObject({ sourceMoveId: w.stub.placement(w.agent).activeMove!.moveId, state: 'published' })
-
-    // And the move goes on to its end with that message in the room exactly once.
-    await beats(w, [a, b])
-    expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.a.deviceServiceId })
-    expect(matrix.events).toHaveLength(1)
-  })
-
-  it('is refused for good once the drain is acknowledged, and nothing is sent in its place', async () => {
-    const { w, a, b, matrix } = await moved()
-    expect((await b.app.service.move(w.agent, w.a.deviceServiceId)).ok).toBe(true)
-
-    // The Mac mini drains and acknowledges: from here it says nothing more as the home.
-    b.app.service.kick(w.agent)
-    await b.app.service.tick()
-    expect(w.stub.moves(w.agent).at(-1)!.status).not.toBe('requested')
-
-    expect(await b.handle.say('a turn that finished after the drain was acknowledged')).toBe('refused')
-
-    expect(kindsSent(b)).not.toContain('publishResult')
-    expect(matrix.events).toHaveLength(0)
-    void a
-  })
-
-  it('keeps what it prepared when the platform has no such route, and does not prepare it again when the route is there', async () => {
-    const { w, b, matrix } = await moved()
-    const invocationId = '00000000-0000-4000-8000-f6222a1106ee'
-
-    w.stub.publicationsRoute = false
-    expect(await b.handle.say('said twice, prepared once', { invocationId })).toBe('refused')
-    expect(kindsSent(b).filter(kind => kind === 'prepareResult')).toHaveLength(1)
-    expect(matrix.events).toHaveLength(0)
-
-    w.stub.publicationsRoute = true
-    expect(await b.handle.say('said twice, prepared once', { invocationId })).toBe('sent')
-
-    expect(kindsSent(b).filter(kind => kind === 'prepareResult')).toHaveLength(1)
-    expect(kindsSent(b)).not.toContain('publishResult')
-    expect(matrix.events).toHaveLength(1)
-  })
-})
-
 /** What each kind of command would be, as the app sends it. */
 const EMISSIONS: Record<string, { kind: string; [key: string]: unknown }> = {
   publishCron: { kind: 'publishCron', roomId: '!room:atum.example', body: 'daily', runId: 'run-1', jobId: 'job-1' },
@@ -269,17 +155,16 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 describe('one writer for an agent, whatever it says', () => {
   /** An agent that has moved to the Mac mini: the MacBook has stood it down, the Mac mini is the home. */
   async function movedToMini() {
-    const matrix = new StubMatrixServer()
     const w = await createWorld({ at: 'a' })
-    const a = macApp(w, w.a, { matrix })
-    const b = macApp(w, w.b, { matrix })
+    const a = macApp(w, w.a)
+    const b = macApp(w, w.b)
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b])
     expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.b.deviceServiceId })
     expect(a.app.isHeld(w.agent)).toBe(true)
 
-    return { w, a, b, matrix }
+    return { w, a, b }
   }
 
   it.each(Object.keys(EMISSIONS))('refuses %s from the Mac that stood the agent down, asks nobody, and sends nothing', async name => {
@@ -294,7 +179,7 @@ describe('one writer for an agent, whatever it says', () => {
   })
 
   it('refuses a result too from the Mac that stood the agent down, ledgered or not', async () => {
-    const { w, a, matrix } = await movedToMini()
+    const { w, a } = await movedToMini()
     const asked = w.stub.requests.length
 
     expect(await a.handle.say('a result from the old home')).toBe('refused')
@@ -302,7 +187,6 @@ describe('one writer for an agent, whatever it says', () => {
 
     expect(w.stub.requests.length).toBe(asked)
     expect(a.handle.queue.sent).toEqual([])
-    expect(matrix.events).toHaveLength(0)
   })
 
   it('refuses the owner’s task files for an agent this Mac stood down, before anything is sent', async () => {
@@ -372,7 +256,7 @@ describe('one writer for an agent, whatever it says', () => {
     const notice = a.handle.emit(EMISSIONS.publishNotice!)
     await wait(5)
 
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     a.app.service.kick(w.agent)
     const pass = a.app.service.tick()
     await wait(120)
@@ -409,7 +293,7 @@ describe('one writer for an agent, whatever it says', () => {
     await wait(5)
     a.handle.queue.pause = null
 
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b], 6)
 
     // The drain ran out of time and said so: the platform ended the move, the agent is where it was, and speaks.
@@ -423,12 +307,12 @@ describe('one writer for an agent, whatever it says', () => {
     const a = macApp(w, w.a)
     const b = macApp(w, w.b)
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     a.app.service.kick(w.agent)
     await a.app.service.tick()
     expect(await a.handle.emit(EMISSIONS.publishNotice!)).toBe('refused')
 
-    expect((await a.app.service.cancel(w.agent)).ok).toBe(true)
+    expect(await cancelMove(w)).toBe(true)
     await beats(w, [a, b], 4)
 
     expect(w.stub.placement(w.agent).activeMove).toBeNull()
@@ -477,11 +361,11 @@ describe('one writer for an agent, whatever it says', () => {
       const a = macApp(w, w.a)
       const b = macApp(w, w.b)
       await beats(w, [a, b], 2)
-      expect(a.app.isMigrated(w.agent)).toBe(false)
+      expect(a.app.controller.ctx.journal.read(w.agent).managed).toBe(false)
 
-      // The owner asks, on the Mac mini, for the agent to come to it. The MacBook was not asked anything.
-      expect((await b.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
-      expect(a.app.isMigrated(w.agent)).toBe(false)
+      // The owner asks for the agent to move to the Mac mini. The MacBook was not asked anything.
+      await requestMove(w, w.b)
+      expect(a.app.controller.ctx.journal.read(w.agent).managed).toBe(false)
 
       // Its slow loop (every thirty seconds, no kick) is what finds out; the agent never had to speak first.
       w.clock.advance(31_000)
@@ -489,52 +373,6 @@ describe('one writer for an agent, whatever it says', () => {
 
       expect(a.app.controller.ctx.journal.read(w.agent).managed).toBe(true)
       expect(a.app.service.view(w.agent)?.move?.role).toBe('source')
-    })
-  })
-
-  describe('the rollout: the platform’s publication worker is switched off', () => {
-    it('sends a governed agent’s result the way it always did, once, and the legacy acknowledgement is due for it', async () => {
-      const { w, b, matrix } = await movedToMini()
-      const invocationId = '00000000-0000-4000-8000-fbfe405ca65f'
-      w.stub.publicationsEnabled = false
-
-      expect(await b.handle.say('answered while the worker is off', { invocationId })).toBe('sent')
-
-      // Straight from the window, as before; the platform's outbox never saw it.
-      expect(kindsSent(b).filter(kind => kind === 'publishResult')).toHaveLength(1)
-      expect(w.stub.outboxRows(w.agent)).toHaveLength(0)
-      expect(matrix.events).toHaveLength(0)
-      expect(b.app.outboxed(w.agent, invocationId)).toBe(false)
-    })
-
-    it('goes through the outbox again once the worker is on, and never sends directly around an accepted row', async () => {
-      const { w, b, matrix } = await movedToMini()
-      w.stub.publicationsEnabled = false
-      expect(await b.handle.say('direct while off')).toBe('sent')
-      w.stub.publicationsEnabled = true
-      const invocationId = '00000000-0000-4000-8000-a9703d75e616'
-
-      expect(await b.handle.say('through the platform', { invocationId })).toBe('sent')
-
-      expect(kindsSent(b).filter(kind => kind === 'publishResult')).toHaveLength(1)
-      expect(matrix.events).toHaveLength(1)
-      expect(b.app.outboxed(w.agent, invocationId)).toBe(true)
-    })
-
-    it('does not send directly from a Mac that is draining the agent away once the barrier is up', async () => {
-      const w = await createWorld({ at: 'a' })
-      const matrix = new StubMatrixServer()
-      const a = macApp(w, w.a, { matrix })
-      const b = macApp(w, w.b, { matrix })
-      await beats(w, [a, b], 2)
-      expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
-      a.app.service.kick(w.agent)
-      await a.app.service.tick()
-      w.stub.publicationsEnabled = false
-
-      // The agent is switched to the outbox only; the outbox is off; so nothing is said, and nothing is said around it.
-      expect(await a.handle.say('a result after the drain')).toBe('refused')
-      expect(kindsSent(a)).not.toContain('publishResult')
     })
   })
 })

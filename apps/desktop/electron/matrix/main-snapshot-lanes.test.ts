@@ -14,7 +14,8 @@ import {
   createMatrixSnapshotDecoder,
   createMatrixSnapshotEncoder,
   matrixEphemeralOnly,
-  matrixSnapshotUpdate
+  matrixSnapshotUpdate,
+  matrixSnapshotValueEqual
 } from '../../shared/matrix-snapshot-lanes'
 
 import {
@@ -100,6 +101,7 @@ function harness(role: 'human' | 'agent' = 'agent') {
     humanAppBotEvidence: new Map(),
     lastDisplayDecision: null as unknown,
     lastUiControlState: null as unknown,
+    lastSentUiControlState: null as unknown,
     humanPrepared: false,
     humanEngineError: null as string | null,
     deviceNamed: undefined as unknown,
@@ -158,6 +160,12 @@ function harness(role: 'human' | 'agent' = 'agent') {
     set lastUiControlState(value: unknown) {
       vars.lastUiControlState = value
     },
+    get lastSentUiControlState() {
+      return vars.lastSentUiControlState
+    },
+    set lastSentUiControlState(value: unknown) {
+      vars.lastSentUiControlState = value
+    },
     get humanPrepared() {
       return vars.humanPrepared
     },
@@ -200,6 +208,7 @@ function harness(role: 'human' | 'agent' = 'agent') {
     requireHost: () => [role, host],
     createMatrixSnapshotDecoder,
     matrixSnapshotUpdate,
+    matrixSnapshotValueEqual,
     matrixEphemeralOnly,
     isMatrixMainControlFacts,
     controlFactsToMainSnapshot,
@@ -331,5 +340,10 @@ describe('main’s split snapshot & C4B-1 direct display cutover', () => {
     expect(f.sdkSent).toHaveLength(1)
     expect(f.sdkSent[0]?.channel).toBe(MATRIX_CHANNELS.sdkDisplayDecision)
     expect((f.sdkSent[0]?.payload as { personalPaginateRoomId: string | null }).personalPaginateRoomId).toBe('!a:test')
+
+    // Re-emitting an unchanged control state & decision skips redundant IPC traffic.
+    f.emitDisplay.emitUiControlStateAndDecision(base(), false)
+    expect(f.uiSent).toHaveLength(1)
+    expect(f.sdkSent).toHaveLength(1)
   })
 })

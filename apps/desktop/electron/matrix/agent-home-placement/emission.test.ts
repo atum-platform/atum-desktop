@@ -32,9 +32,7 @@ const COMMANDS: Record<string, Record<string, unknown>> = {
   sendTaskFiles: { kind: 'sendTaskFiles', roomId: '!r:atum.example', body: 'use these', userId: '@agent:atum.example' }
 }
 
-/** The kinds that have a ledger operation the platform's outbox can carry: only a result. */
-const OUTBOXED = ['publishResult']
-const DIRECT = [...AGENT_PUBLISH_KINDS].filter(kind => !OUTBOXED.includes(kind))
+const ALL_KINDS = [...AGENT_PUBLISH_KINDS]
 
 interface Rig {
   w: World
@@ -42,7 +40,6 @@ interface Rig {
   standing: HomeStanding
   emissions: AgentEmissions
   sent: Array<Record<string, unknown>>
-  outboxed: Array<Record<string, unknown>>
   flags: { stoodDown: boolean; discovered: number; activity: number }
   queue: { command(value: unknown, timeoutMs?: number): Promise<unknown> }
   guard: EmissionGuard & { agent(): string }
@@ -69,7 +66,6 @@ async function rig(
 
   const emissions = new AgentEmissions()
   const sent: Array<Record<string, unknown>> = []
-  const outboxed: Array<Record<string, unknown>> = []
   const flags = { stoodDown: false, discovered: 0, activity: 0 }
 
   const guard: Rig['guard'] = {
@@ -83,11 +79,6 @@ async function rig(
     },
     activity: () => {
       flags.activity += 1
-    },
-    outbox: async command => {
-      outboxed.push(command)
-
-      return '$from-the-platform'
     }
   }
 
@@ -103,7 +94,7 @@ async function rig(
     guard
   )
 
-  return { w, journal, standing, emissions, sent, outboxed, flags, queue, guard }
+  return { w, journal, standing, emissions, sent, flags, queue, guard }
 }
 
 /** A platform that never answers a placement question until it is told to stop waiting. */
@@ -132,7 +123,6 @@ describe('every path that puts an agent’s words into a room', () => {
       await expect(r.queue.command(COMMANDS[kind])).resolves.toBe('$sent-directly')
 
       expect(r.sent).toEqual([COMMANDS[kind]])
-      expect(r.outboxed).toEqual([])
       expect(r.w.stub.requests).toHaveLength(0)
     })
 
@@ -168,7 +158,7 @@ describe('every path that puts an agent’s words into a room', () => {
   })
 
   describe('of an agent the placement model governs, on the Mac that is its home', () => {
-    it.each(DIRECT)('sends %s directly, and only after asking the platform right then', async kind => {
+    it.each(ALL_KINDS)('sends %s directly, and only after asking the platform right then', async kind => {
       const r = await rig({ managed: true })
 
       await expect(r.queue.command(COMMANDS[kind])).resolves.toBe('$sent-directly')
@@ -186,34 +176,11 @@ describe('every path that puts an agent’s words into a room', () => {
 
       expect(asks(r.w)).toBe(3)
     })
-
-    it('puts a result through the platform’s outbox only, and sends nothing itself', async () => {
-      const r = await rig({ managed: true })
-
-      await expect(r.queue.command(COMMANDS.publishResult)).resolves.toBe('$from-the-platform')
-
-      expect(r.outboxed).toEqual([COMMANDS.publishResult])
-      expect(r.sent).toEqual([])
-    })
-
-    it('hands the outbox a way to send directly that is fenced like any other direct send', async () => {
-      const r = await rig({ managed: true })
-      r.guard.outbox = async (command, context) => context.direct(command, context.timeoutMs)
-
-      await expect(r.queue.command(COMMANDS.publishResult)).resolves.toBe('$sent-directly')
-      expect(r.sent).toEqual([COMMANDS.publishResult])
-
-      // And once the barrier is up that same way is shut.
-      r.emissions.switchToOutbox(r.w.agent)
-      await expect(r.queue.command(COMMANDS.publishResult)).rejects.toBeInstanceOf(NotTheHomeError)
-      expect(r.sent).toHaveLength(1)
-    })
   })
 
   describe('whose home is another Mac', () => {
     it.each(Object.keys(COMMANDS))('refuses %s, and sends nothing', async kind => {
       const r = await rig({ managed: true, at: 'b' })
-      r.guard.outbox = undefined
 
       await expect(r.queue.command(COMMANDS[kind])).rejects.toMatchObject({ name: 'NotTheHomeError', message: 'matrix_agent_not_home' })
 
@@ -238,7 +205,6 @@ describe('every path that puts an agent’s words into a room', () => {
         await expect(r.queue.command(COMMANDS[kind])).rejects.toBeInstanceOf(NotTheHomeError)
 
         expect(r.sent).toEqual([])
-        expect(r.outboxed).toEqual([])
         expect(r.w.stub.requests).toHaveLength(0)
       }
     })
@@ -268,7 +234,7 @@ describe('every path that puts an agent’s words into a room', () => {
   })
 
   describe('while a move is draining: the barrier', () => {
-    it.each(DIRECT)('refuses %s the moment the agent is switched to the platform’s outbox, and sends nothing', async kind => {
+    it.each(ALL_KINDS)('refuses %s the moment the drain barrier is up, and sends nothing', async kind => {
       const r = await rig({ managed: true })
       r.emissions.switchToOutbox(r.w.agent)
 
@@ -277,15 +243,6 @@ describe('every path that puts an agent’s words into a room', () => {
       expect(r.sent).toEqual([])
       // Refused on this Mac's own word: nobody is asked.
       expect(r.w.stub.requests).toHaveLength(0)
-    })
-
-    it('still sends a result, through the outbox, after the switch', async () => {
-      const r = await rig({ managed: true })
-      r.emissions.switchToOutbox(r.w.agent)
-
-      await expect(r.queue.command(COMMANDS.publishResult)).resolves.toBe('$from-the-platform')
-
-      expect(r.sent).toEqual([])
     })
 
     it('allows a send before the switch (it comes from the current home) and lets a drain wait for it', async () => {
@@ -387,7 +344,7 @@ describe('every path that puts an agent’s words into a room', () => {
       // A moment later the platform says otherwise. Nothing waited for the cache to run out.
       r.w.stub.hijack(r.w.agent, { kind: 'mac', deviceServiceId: r.w.b.deviceServiceId })
 
-      for (const kind of DIRECT) {
+      for (const kind of ALL_KINDS) {
         await expect(r.queue.command(COMMANDS[kind])).rejects.toBeInstanceOf(NotTheHomeError)
       }
 

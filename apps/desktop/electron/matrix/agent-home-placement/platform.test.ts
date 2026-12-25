@@ -1,13 +1,13 @@
-import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
+import { createPublicKey, randomUUID, verify } from 'node:crypto'
 
 import { describe, expect, it } from 'vitest'
 
-import { agentHomeSignedBytes, type HomeAuthorityFence, type HomeOperation, isKeyId, isSha256, validExecutorMeta } from './contract'
+import { agentHomeSignedBytes, type HomeAuthorityFence, isKeyId, isSha256, validExecutorMeta } from './contract'
 import { EXECUTOR_FRAME_BACKDATE_MS, EXECUTOR_FRAME_TTL_MS, ExecutorAuthError } from './executor-auth'
 import { type TestMac } from './mac.fixture'
 import { pack, readPackJson } from './pack.fixture'
-import { interpret, PUBLICATION_DISABLED, PUBLICATION_IN_FLIGHT, refusalReason } from './platform-client'
-import { decideAuthorityAdmission, StubMatrixServer } from './stub-platform.fixture'
+import { interpret, PUBLICATION_IN_FLIGHT, refusalReason } from './platform-client'
+import { decideAuthorityAdmission } from './stub-platform.fixture'
 import { createWorld, fenceOf, leaseFenceOf, mintOperation, signal, type World } from './world.fixture'
 
 async function reserve(w: World, mac: TestMac, fence: HomeAuthorityFence, revision = w.stub.placement(w.agent).placementRevision) {
@@ -128,27 +128,8 @@ describe('what an answer means', () => {
   })
 })
 
-describe('the two words of the publication rollout', () => {
+describe('publication in flight conflict', () => {
   const parse = () => null
-
-  it('reads a switched-off publication worker only from the exact reason, on a 503', () => {
-    const disabled = { error: 'matrix_503', details: { reason: 'publication_disabled' } }
-
-    expect(interpret(503, disabled, parse)).toEqual({ ok: false, kind: 'publication_disabled', status: 503 })
-    expect(PUBLICATION_DISABLED).toBe('publication_disabled')
-
-    // Anything that is not exactly that is not it: another word, a longer one, a shorter one, no word, another status.
-    for (const reason of ['publication_disabled_', 'publication', 'PUBLICATION_DISABLED', ' publication_disabled', 'not_configured_publication_disabled', '']) {
-      expect(interpret(503, { error: 'matrix_503', details: { reason } }, parse)).not.toMatchObject({ kind: 'publication_disabled' })
-    }
-
-    expect(interpret(503, { error: 'matrix_503' }, parse)).toMatchObject({ kind: 'unavailable' })
-    expect(interpret(503, { error: 'matrix_503', details: { reason: 42 } }, parse)).toMatchObject({ kind: 'unavailable' })
-    expect(interpret(503, { error: 'matrix_503', details: 'publication_disabled' }, parse)).toMatchObject({ kind: 'unavailable' })
-    expect(interpret(500, disabled, parse)).toMatchObject({ kind: 'unavailable' })
-    expect(interpret(404, disabled, parse)).toMatchObject({ kind: 'unsupported' })
-    expect(interpret(403, disabled, parse)).toMatchObject({ kind: 'forbidden' })
-  })
 
   it('reads a publication in flight only from the exact reason, on a 409', () => {
     const inFlight = { error: 'matrix_409', details: { reason: 'agent_home_publication_in_flight' } }
@@ -165,41 +146,6 @@ describe('the two words of the publication rollout', () => {
     expect(interpret(409, undefined, parse)).toMatchObject({ kind: 'conflict' })
     expect(interpret(503, inFlight, parse)).toMatchObject({ kind: 'unavailable' })
     expect(interpret(200, inFlight, parse)).toMatchObject({ kind: 'invalid' })
-  })
-
-  it('reaches the Mac through the real client: a switched-off worker answers the enqueue before any row exists', async () => {
-    const w = await createWorld()
-
-    w.stub.publicationsEnabled = false
-    const bytes = Buffer.from(JSON.stringify({ msgtype: 'm.text', body: 'hi' }))
-    const operation: HomeOperation = { kind: 'invocation', id: randomUUID() }
-    w.stub.registerOperation(w.agent, operation)
-    const revision = w.stub.placement(w.agent).placementRevision
-
-    const frame = await w.a.auth.sign('MatrixPublicationEnqueue', meta => ({
-      meta,
-      fence: fenceOf(w, operation),
-      expectedPlacementRevision: revision,
-      moveSerializationRevision: revision,
-      outboxId: randomUUID(),
-      roomId: '!room:atum.example',
-      transactionId: 'atum-1',
-      payloadSha256: createHash('sha256').update(bytes).digest('hex')
-    }))
-
-    const disabled = await w.a.platform.enqueuePublication(
-      w.agent,
-      { publication: frame, eventType: 'm.room.message', payloadBase64: bytes.toString('base64') } as never,
-      signal()
-    )
-
-    expect(disabled).toMatchObject({ ok: false, kind: 'publication_disabled', status: 503 })
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(0)
-
-    // Answered before the request was looked at: it never reached the enqueue itself.
-    expect(w.stub.requests.at(-1)).toMatchObject({ method: 'POST', status: 503 })
-    expect(w.stub.requests.at(-1)?.path.endsWith('/home/publications')).toBe(true)
-    expect(w.stub.requests.at(-1)?.action).toBeUndefined()
   })
 })
 
@@ -739,248 +685,5 @@ describe('a move, as the platform runs it', () => {
     )
 
     expect(w.stub.checkpoints(w.agent).find(checkpoint => checkpoint.checkpointId === reserved.checkpointId)).toMatchObject({ state: 'failed', failure: 'move_aborted' })
-  })
-})
-
-describe('publications, as the platform takes them', () => {
-  const OUTBOX = '00000000-0000-4000-8000-a9703d75e616'
-  const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-
-  /** A signed enqueue of exact bytes, sent as the Mac sends it; `tamper` changes the envelope after signing. */
-  async function enqueue(
-    w: World,
-    mac: TestMac,
-    options: {
-      operation?: HomeOperation
-      outboxId?: string
-      payload?: object
-      transactionId?: string
-      part?: { index: number; count: number }
-      tamper?: (envelope: Record<string, unknown>) => Record<string, unknown>
-    } = {}
-  ) {
-    const operation = options.operation ?? mintOperation()
-    const bytes = Buffer.from(JSON.stringify(options.payload ?? { msgtype: 'm.text', body: 'hi' }))
-    const revision = w.stub.placement(w.agent).placementRevision
-
-    const frame = await mac.auth.sign('MatrixPublicationEnqueue', meta => ({
-      meta,
-      fence: fenceOf(w, operation),
-      expectedPlacementRevision: revision,
-      moveSerializationRevision: revision,
-      outboxId: options.outboxId ?? OUTBOX,
-      roomId: '!room:atum.example',
-      transactionId: options.transactionId ?? 'atum-1',
-      payloadSha256: sha(bytes)
-    }))
-
-    const envelope = {
-      publication: frame,
-      eventType: 'm.room.message',
-      payloadBase64: bytes.toString('base64'),
-      ...(options.part ? { part: options.part } : {})
-    }
-
-    return { operation, frame, bytes, result: await mac.platform.enqueuePublication(w.agent, (options.tamper ? options.tamper(envelope) : envelope) as never, signal()) }
-  }
-
-  const known = (w: World): HomeOperation => {
-    const operation: HomeOperation = { kind: 'invocation', id: randomUUID() }
-    w.stub.registerOperation(w.agent, operation)
-
-    return operation
-  }
-
-  it('queues the exact bytes under an operation of the ledger, and answers where the row stands', async () => {
-    const w = await createWorld()
-    const { result, bytes, frame } = await enqueue(w, w.a, { operation: known(w) })
-
-    expect(result).toMatchObject({ ok: true, value: { outboxId: OUTBOX, state: 'queued', eventId: null, reason: null } })
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(1)
-    expect(w.stub.outboxRows(w.agent)[0]!.payload.equals(bytes)).toBe(true)
-    expect(w.stub.lastHeaders['atum-agent-home-wire']).toBe('2.1')
-    expect(frame.meta.signer).toBe('mac_executor')
-  })
-
-  it('is idempotent by outbox id: the same transaction, bytes and part come back as the row, anything else is a conflict', async () => {
-    const w = await createWorld()
-    const operation = known(w)
-
-    expect(await enqueue(w, w.a, { operation })).toMatchObject({ result: { ok: true } })
-    // Looked at again with a fresh frame: the same row.
-    expect(await enqueue(w, w.a, { operation })).toMatchObject({ result: { ok: true, value: { state: 'queued' } } })
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(1)
-
-    for (const changed of [
-      { payload: { msgtype: 'm.text', body: 'other bytes' } },
-      { transactionId: 'atum-other' },
-      { part: { index: 0, count: 2 } }
-    ]) {
-      expect((await enqueue(w, w.a, { operation, ...changed })).result).toMatchObject({ ok: false, kind: 'publication_changed_replay', status: 409 })
-    }
-
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(1)
-  })
-
-  it('says a saturated queue by name, with the minute the platform asks for', async () => {
-    const w = await createWorld()
-    w.stub.publicationQueueFull = true
-
-    expect((await enqueue(w, w.a, { operation: known(w) })).result).toMatchObject({ ok: false, kind: 'publication_queue_full', status: 429, retryAfterSeconds: 60 })
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(0)
-
-    // A row that already exists is looked at all the same: the queue is full of other rows, not of this one.
-    w.stub.publicationQueueFull = false
-    const operation = known(w)
-    expect((await enqueue(w, w.a, { operation })).result.ok).toBe(true)
-    w.stub.publicationQueueFull = true
-    expect((await enqueue(w, w.a, { operation })).result).toMatchObject({ ok: true, value: { state: 'queued' } })
-  })
-
-  it('publishes an accepted row before it answers, when the Shell has a homeserver to publish to', async () => {
-    const w = await createWorld()
-    const matrix = new StubMatrixServer()
-    w.stub.inlineMatrix = matrix
-    const operation = known(w)
-
-    const sent = await enqueue(w, w.a, { operation })
-
-    expect(sent.result).toMatchObject({ ok: true, value: { state: 'published', eventId: expect.stringMatching(/^\$/u) } })
-    expect(matrix.events).toHaveLength(1)
-    expect(w.stub.ledgerPublished(w.agent, operation)).toBe(matrix.events[0]!.eventId)
-  })
-
-  it('refuses, in the SQL’s own words and without a row, an operation it does not know', async () => {
-    const w = await createWorld()
-
-    // An operation the ledger does not know is some other operation: the base function collapses every authority
-    // refusal to one word, and the route answers it as `{outcome: "refused", reason}` in a 403, not as a receipt.
-    expect((await enqueue(w, w.a, { operation: mintOperation() })).result).toEqual({
-      ok: false,
-      kind: 'refused',
-      reason: 'stale_authority',
-      status: 403
-    })
-
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(0)
-  })
-
-  it('refuses a frame that signed a placement revision a checkpoint has moved past, and takes it signed again', async () => {
-    const w = await createWorld()
-    const operation = known(w)
-    w.stub.advanceRevisionBeforeNextPublication = true
-
-    expect((await enqueue(w, w.a, { operation })).result).toMatchObject({ ok: false, kind: 'refused', reason: 'stale_authority' })
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(0)
-
-    // Read again, signed again: the revision is the platform's now.
-    expect((await enqueue(w, w.a, { operation })).result).toMatchObject({ ok: true, value: { state: 'queued' } })
-  })
-
-  it('takes a result while the move is only requested, and refuses everything new once the drain is acknowledged', async () => {
-    const w = await createWorld()
-    const matrix = new StubMatrixServer()
-    const before = known(w)
-    const after = known(w)
-    const move = await requested(w)
-
-    // The turn in flight finishes and says its piece: the row is tagged with the move and belongs to the source epoch.
-    const taken = await enqueue(w, w.a, { operation: before, outboxId: randomUUID() })
-    expect(taken.result).toMatchObject({ ok: true, value: { state: 'queued' } })
-    expect(w.stub.outboxRows(w.agent)[0]).toMatchObject({ sourceMoveId: move.moveId, state: 'queued' })
-
-    // The drain is acknowledged: nothing new enters.
-    await drain(w, move.moveId, fenceOf(w, mintOperation()))
-    expect((await enqueue(w, w.a, { operation: after, outboxId: randomUUID() })).result).toEqual({
-      ok: false,
-      kind: 'refused',
-      reason: 'move_in_progress',
-      status: 403
-    })
-    expect(w.stub.outboxRows(w.agent)).toHaveLength(1)
-
-    // The row taken before it still goes out, under the source epoch, while the move waits.
-    w.clock.advance(1_000)
-    expect(w.stub.sweepPublications(matrix)).toMatchObject({ published: 1 })
-    expect(w.stub.ledgerPublished(w.agent, before)).toBe(matrix.events[0]!.eventId)
-  })
-
-  it('does not commit a move while a publication of the source is queued, sending, or unpublished and tagged to it', async () => {
-    const w = await createWorld()
-    const matrix = new StubMatrixServer()
-    const move = await requested(w)
-    await enqueue(w, w.a, { operation: known(w), outboxId: randomUUID() })
-
-    const operation = mintOperation()
-    await drain(w, move.moveId, fenceOf(w, operation))
-    w.clock.advance(1_000)
-    const reserved = reservedOf((await reserve(w, w.a, fenceOf(w, operation))).result)
-    await commit(w, w.a, fenceOf(w, operation), reserved)
-
-    const placement = w.stub.placement(w.agent)
-    const cas = { moveId: move.moveId, idempotencyKey: move.idempotencyKey, expectedHomeEpoch: placement.homeEpoch, expectedPlacementRevision: placement.placementRevision }
-
-    // The row has not been sent: the commit waits, by name, and changes nothing.
-    expect(await w.b.platform.commitMove(w.agent, cas, signal())).toMatchObject({ ok: false, kind: 'publication_in_flight', status: 409 })
-    expect(w.stub.placement(w.agent)).toMatchObject({ homeEpoch: 1 })
-
-    // Once it is out the move may commit.
-    w.stub.sweepPublications(matrix)
-    expect(await w.b.platform.commitMove(w.agent, cas, signal())).toMatchObject({ ok: true, value: { outcome: 'committed', homeEpoch: 2 } })
-  })
-
-  it('refuses a frame that was changed after it was signed, one sent twice, and a Mac that is not the home', async () => {
-    const w = await createWorld()
-    const operation = known(w)
-
-    // Another room than the one the frame signed.
-    const altered = await enqueue(w, w.a, {
-      operation,
-      tamper: envelope => ({ ...envelope, publication: { ...(envelope.publication as object), roomId: '!elsewhere:atum.example' } })
-    })
-
-    expect(altered.result).toMatchObject({ ok: false, kind: 'refused', reason: 'bad_signature' })
-
-    // The very same frame twice.
-    const first = await enqueue(w, w.a, { operation })
-    expect(first.result.ok).toBe(true)
-
-    const again = await w.a.platform.enqueuePublication(
-      w.agent,
-      { publication: first.frame, eventType: 'm.room.message', payloadBase64: first.bytes.toString('base64') } as never,
-      signal()
-    )
-
-    expect(again).toMatchObject({ ok: false, kind: 'refused', reason: 'replayed' })
-
-    // The Mac mini is not where the placement says the home is.
-    expect((await enqueue(w, w.b, { operation, outboxId: randomUUID() })).result).toMatchObject({ ok: false, kind: 'refused', reason: 'wrong_signer_location' })
-  })
-
-  it('does not send what the platform would refuse as malformed: the bytes must be the signed hash', async () => {
-    const w = await createWorld()
-    const before = w.stub.requests.length
-
-    const wrongBytes = await enqueue(w, w.a, {
-      operation: known(w),
-      tamper: envelope => ({ ...envelope, payloadBase64: Buffer.from(JSON.stringify({ body: 'not what was signed' })).toString('base64') })
-    })
-
-    const wrongAgent = await enqueue(w, w.a, {
-      operation: known(w),
-      tamper: envelope => ({ ...envelope, publication: { ...(envelope.publication as object), fence: { ...fenceOf(w), agentPrincipal: randomUUID() } } })
-    })
-
-    expect(wrongBytes.result).toMatchObject({ ok: false, kind: 'invalid' })
-    expect(wrongAgent.result).toMatchObject({ ok: false, kind: 'invalid' })
-    // Neither left the Mac.
-    expect(w.stub.requests.length).toBe(before)
-  })
-
-  it('says unsupported when the platform has no publications route yet', async () => {
-    const w = await createWorld()
-    w.stub.publicationsRoute = false
-
-    expect((await enqueue(w, w.a, { operation: known(w) })).result).toMatchObject({ ok: false, kind: 'unsupported' })
   })
 })

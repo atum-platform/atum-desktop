@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events'
 
 interface BackendProcess extends EventEmitter {
-  stdout?: EventEmitter | null
+  stdout?: (EventEmitter & { resume?: () => unknown }) | null
 }
 
 // `hermes serve` announces HERMES_BACKEND_READY; the legacy `hermes dashboard`
@@ -68,6 +68,7 @@ function waitForDashboardPort(child: BackendProcess, timeoutMs = resolvePortAnno
       done = true
       clearTimeout(timer)
       child.stdout?.off('data', onData)
+      child.stdout?.resume?.()
       child.off('exit', onExit)
       child.off('error', onError)
     }

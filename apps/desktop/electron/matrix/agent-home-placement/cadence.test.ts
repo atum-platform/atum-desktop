@@ -14,7 +14,7 @@ import type { CheckpointOutcome } from './checkpoint'
 import { AgentHomeJournal } from './journal'
 import { MemoryStore } from './mac.fixture'
 import { FakeHomeTool } from './node.fixture'
-import { createWorld } from './world.fixture'
+import { createWorld, requestMove } from './world.fixture'
 
 const AGENT = '00000000-0000-4000-8000-bd7662a5eeb4'
 const MINUTE = 60_000
@@ -458,7 +458,7 @@ describe('in the app', () => {
     const a = macApp(w, w.a, options)
     const b = macApp(w, w.b, { ...options, tool })
     await beats(w, [a, b], 2)
-    expect((await a.app.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await beats(w, [a, b])
     expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.b.deviceServiceId })
     expect(b.app.controller.ctx.journal.read(w.agent).lastFingerprint).toBeTruthy()
@@ -594,7 +594,7 @@ describe('in the app', () => {
     const { w, a, b } = await homeOnTheMini()
     const checkpoint = vi.spyOn(b.app.controller, 'checkpoint')
     writeFileSync(path.join(b.home, 'memories/MEMORY.md'), 'changed while the move is asked for')
-    expect((await b.app.service.move(w.agent, w.a.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.a)
 
     w.clock.advance(16 * MINUTE)
     b.app.cadence.touch(w.agent)

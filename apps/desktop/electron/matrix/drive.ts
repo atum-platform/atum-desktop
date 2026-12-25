@@ -93,6 +93,7 @@ const signInWindowMs = MATRIX_DRIVE_SETUP_HOLD_MS + 180_000
 export const MATRIX_DRIVE_OPEN_RECHECK_MS = 60_000
 export const MATRIX_DRIVE_SETUP_RETRY_MS = [15_000, 30_000, 60_000] as const
 export const MATRIX_DRIVE_RENEWAL_SETTLED_MS = 5_000
+export const MATRIX_DRIVE_MAX_RECOVERY_ATTEMPTS = 5
 
 export function matrixDriveFirstConnectProblem(
   stage: 'authorizing' | 'authorize' | 'connected',
@@ -309,6 +310,7 @@ export class MatrixDrive {
   private revision = 0
   private recoveryDue = false
   private recoveryAt = 0
+  private recoveryAttempts = 0
 
   private state: MatrixDriveState = 'disconnected'
   private offlineSince?: number
@@ -607,6 +609,7 @@ export class MatrixDrive {
     this.rootRebinds = 0
     this.stopSetupRetry()
     this.setupRetries = 0
+    this.recoveryAttempts = 0
     const previousOwner = this.owner
     const previousKey = this.key
     const child = this.detachEngine()
@@ -1754,11 +1757,17 @@ export class MatrixDrive {
   /** Retry only a failed transport/credential read of an already enrolled folder. Never
    * reconnect a live engine or override a folder refusal or the owner's Turn off. */
   recoverConnectivity(immediate = false): void {
+    if (immediate) {
+      this.recoveryAttempts = 0
+    }
+
     if (!this.recoveryDue || this.disposed || this.busy || this.disconnecting ||
       this.state !== 'error' || !this.key || !this.savedFolderEnrolled() ||
       this.options.store.getItem('drive-enabled:' + this.key) !== 'yes' ||
+      this.recoveryAttempts >= MATRIX_DRIVE_MAX_RECOVERY_ATTEMPTS ||
       (!immediate && Date.now() < this.recoveryAt)) {return}
 
+    this.recoveryAttempts += 1
     this.recoveryAt = Date.now() + 15_000
     void this.connect('launch').catch(() => {})
   }
@@ -1775,6 +1784,9 @@ export class MatrixDrive {
 
     if (turnedOn(mode)) {
       this.setupRetries = 0
+      if (mode !== 'launch') {
+        this.recoveryAttempts = 0
+      }
     }
 
     try {
@@ -2365,7 +2377,10 @@ export class MatrixDrive {
               this.state = next
 
               if (wasConnected && previousState !== next) { this.log(`engine state=${next}`) }
-              if (next === 'ready' || next === 'syncing') { this.rootRebinds = 0 }
+              if (next === 'ready' || next === 'syncing') {
+                this.rootRebinds = 0
+                this.recoveryAttempts = 0
+              }
 
               if (!['ready', 'syncing'].includes(next)) {
                 this.fileStatuses.clear()
@@ -2437,7 +2452,15 @@ export class MatrixDrive {
 
     if (folder && matrixDriveFolderIssue(folder)) { this.refuseFolder(folder, 'engine'); return }
 
-    this.recoveryDue = reason === 'credential_unavailable' || reason === 'network'
+    this.recoveryDue =
+      this.savedFolderEnrolled() &&
+      !folder &&
+      problem !== 'sign_in' &&
+      (reason === 'credential_unavailable' ||
+        reason === 'io' ||
+        reason === 'hello_timeout' ||
+        (reason === 'exit' && stage === 'connected') ||
+        reason === 'engine_error')
     this.problem = problem
     this.state = 'error'
     this.endFirstConnect()
@@ -2638,6 +2661,7 @@ export class MatrixDrive {
     this.cancelMetadata()
     this.stopSetupRetry()
     this.setupRetries = 0
+    this.recoveryAttempts = 0
     this.signInUrl = undefined
     this.clearLocalBrowseState()
     this.state = 'disconnected'

@@ -97,16 +97,11 @@ import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
 import type { MatrixAppManageTarget } from '../../shared/matrix-apps'
 import { checkAssistantName, isAssistantNameLocked } from '../../shared/matrix-assistant-name'
 import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, usableAgentRoom } from '../../shared/matrix-assistant-room'
-import { matrixAuxiliaryConfirmationCopy } from '../../shared/matrix-auxiliary-copy'
-import { matrixMaintenanceConfirmationCopy } from '../../shared/matrix-command-center-ops-copy'
 import { companyBotHomeserver } from '../../shared/matrix-company-bot-profile'
 import { isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
 import type { MatrixCompanyFileRef, MatrixCompanyFileRefV2 } from '../../shared/matrix-company-files'
 import { isTrustedPayOSUrl } from '../../shared/matrix-company-funding'
 import type { CompanyConversationDirectory15Response } from '../../shared/matrix-company-team-space'
-import { matrixComputerUseGrantConfirmationCopy } from '../../shared/matrix-computer-use-grant-copy'
-import { matrixCuratorConfirmation } from '../../shared/matrix-curator-copy'
-import { matrixDebugConfirmationCopy } from '../../shared/matrix-debug-share-copy'
 import { MATRIX_DESKTOP_SERVICES } from '../../shared/matrix-desktop-services'
 import type { MatrixDeviceIsolation } from '../../shared/matrix-device-isolation'
 import { matrixDeviceIsolationCopy } from '../../shared/matrix-device-isolation-copy'
@@ -131,7 +126,6 @@ import {
 } from '../../shared/matrix-invite-link'
 import { MATRIX_KEEP_AWAKE } from '../../shared/matrix-keep-awake'
 import { matrixManagementConfirmationCopy } from '../../shared/matrix-management-copy'
-import type { MatrixMcpConfirmation } from '../../shared/matrix-mcp-settings'
 import {
   isMatrixMessageLinkCandidate,
   MATRIX_MESSAGE_LINK_IPC,
@@ -148,13 +142,6 @@ import {
 } from '../../shared/matrix-models'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
-import { MATRIX_PAGE_IDS, matrixPagesHubAllowed } from '../../shared/matrix-pages'
-import {
-  matrixPagesArchiveCopy,
-  matrixPagesInstallCopy,
-  matrixPagesScanCopy,
-  matrixPagesUpdateCopy
-} from '../../shared/matrix-pages-copy'
 import {
   type MatrixPetDraft,
   type MatrixPetGenerateInput,
@@ -169,14 +156,12 @@ import {
 import { MATRIX_PET_DISPLAY_ACTION } from '../../shared/matrix-pet-display'
 import { type MatrixProfileMetadata, matrixProfileMxc, matrixProfilePhoto } from '../../shared/matrix-profile'
 import type {
-  MatrixProviderConfirmation,
   MatrixProviderOAuthResult,
   MatrixProviderOAuthSession,
   MatrixProviderWriteResult
 } from '../../shared/matrix-provider-settings'
 import { MATRIX_VOICE_MAX_MS, matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
 import { type MatrixRosterMessagePage, matrixRosterSearchRooms } from '../../shared/matrix-roster-search'
-import { matrixRuntimeConfirmationCopy } from '../../shared/matrix-runtime-copy'
 import type {
   MatrixOwnDevices,
   MatrixOwnerRestore,
@@ -190,12 +175,11 @@ import {
   createMatrixSnapshotDecoder,
   matrixEphemeralOnly,
   type MatrixSnapshotDecoder,
-  matrixSnapshotUpdate
+  matrixSnapshotUpdate,
+  matrixSnapshotValueEqual
 } from '../../shared/matrix-snapshot-lanes'
 import { MATRIX_CHATGPT_SIGN_IN_URL } from '../../shared/matrix-subscriptions'
-import { matrixToolSettingsConfirmationCopy } from '../../shared/matrix-tool-settings-copy'
 import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
-import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
 import { formatMatrixWindowFailureDiagnostic } from '../../shared/matrix-window-failure'
 import { MATRIX_WORK_IPC, type WorkPetView } from '../../shared/matrix-work'
@@ -537,6 +521,7 @@ import {
   parseAgentServiceStatus,
   parseCloudAccess,
   parseCloudTrial,
+  prewarmMacComputerName,
   requestS1,
   resolveDeviceOwner,
   type S1Resource,
@@ -549,6 +534,7 @@ import {
 import { deviceHubUrl } from './device/connection'
 import { verifyControllerSignature } from './device/device-key'
 import { type DeviceEnrollmentOwner, DeviceRegistryError } from './device/enrollment'
+import { prewarmBootSessionId } from './device/epochs'
 import { requestHostAgentControl } from './device/host-agent-control'
 import { requestHostDesk } from './device/host-desk'
 import { resolveDisclaimLauncher } from './device/launcher'
@@ -628,7 +614,6 @@ import {
   clearMatrixAccountChatGpt,
   clearMatrixHermesCredentials,
   forgetMatrixAccountCodex,
-  forgetMatrixAccountCodexSignIn,
   MATRIX_ATUM_FOLDER,
   type MatrixHermesConnection,
   matrixHermesHome,
@@ -653,7 +638,6 @@ import { MatrixInviteLinkBroker } from './invite-link-broker'
 import { invokeMatrixApp } from './invocation'
 import {
   matrixAppViewCommandAllowed,
-  matrixExternalLink,
   matrixOpenLink,
   matrixPdfBelowTitlebar,
   matrixSaveDialogFilename,
@@ -782,24 +766,9 @@ import { createOwnerReaderTrustPoller, prepareOwnerReaderControls } from './owne
 import { compareCurrentOwnerReader, crossSignCurrentOwnerReader } from './owner-reader-trust'
 import { ensureMatrixOwnerRecovery, type MatrixOwnerRecoveryPort, resumeMatrixOwnerRecovery } from './owner-recovery'
 import { matrixMayAskOtherDevices, type MatrixOwnerUnlock, unlockMatrixOwner } from './owner-unlock'
-import { isMatrixAuxiliaryRequest, MatrixPagesAuxiliaryScope } from './pages-auxiliary'
-import { forwardMatrixPagesRequest, readMatrixPagesMedia, selectMatrixPagesAgent } from './pages-bridge'
-import { isMatrixCommandCenterRequest, MatrixPagesCommandCenterScope } from './pages-command-center'
-import { isMatrixCommandCenterOpsRequest, MatrixPagesCommandCenterOpsScope } from './pages-command-center-ops'
-import { createMatrixPagesComputerUseScope, isMatrixComputerUseRequest } from './pages-computer-use'
-import { createMatrixPagesComputerUseGrantScope, isMatrixComputerUseGrantRequest } from './pages-computer-use-grant'
-import { MatrixPagesController, type Scope as MatrixPagesScope } from './pages-controller'
-import { isMatrixCuratorRequest, MatrixPagesCuratorScope } from './pages-curator'
-import { isMatrixDebugShareRequest, MatrixPagesDebugShareScope } from './pages-debug-share'
-import { createMatrixPagesHubScope, type MatrixPagesHubScope } from './pages-hub'
+import { MatrixPagesController } from './pages-controller'
 import { MatrixPagesManagementTransport } from './pages-management-transport'
-import { isMatrixMcpRequest, MatrixPagesMcpScope } from './pages-mcp'
-import { matrixPagesOpenLogLine } from './pages-open-log'
-import { isMatrixProvidersRequest, MatrixPagesProvidersScope } from './pages-providers'
-import { createMatrixPagesRuntimeScope, isMatrixRuntimeRequest } from './pages-runtime'
-import { isMatrixStarmapRequest, MatrixPagesStarmapScope } from './pages-starmap'
-import { isMatrixToolSettingsRequest, MatrixPagesToolSettingsScope } from './pages-tool-settings'
-import { isMatrixVoiceSettingsRequest, MatrixPagesVoiceSettingsScope } from './pages-voice-settings'
+import { MatrixPagesProvidersScope } from './pages-providers'
 import { registerMatrixPermissions } from './permissions'
 import {
   cachedBundledPetReader,
@@ -3443,8 +3412,6 @@ function createAgentHome(device: MacDeviceIdentity): AgentHomeApp {
       apply: applyPlacementConnectionChoice,
       keepExecutor: keepAgentHomeExecutor
     },
-    // Where the event bytes handed to the platform are kept: the agent's own encrypted store, beside its outcomes.
-    publicationStore: principal => allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)?.store ?? null,
     // Reconcile every active owner agent, including a move already targeting this Mac.
     agents: () =>
       allAgents().flatMap(each => {
@@ -6790,6 +6757,7 @@ let humanAppBotEvidenceRoomId: string | null = null
 let humanAppBotEvidence = new Map<string, NonNullable<MatrixMessage['appBot']>>()
 let lastDisplayDecision: MatrixDisplayDecision | null = null
 let lastUiControlState: MatrixUiControlState | null = null
+let lastSentUiControlState: MatrixUiControlState | null = null
 let securitySheet: MatrixSecuritySheetController | undefined
 let displayPortRecoveryExhausted = false
 let displayQuitting = false
@@ -6825,6 +6793,7 @@ const displayBroker = new MatrixDisplayPortBroker({
   },
   onPairInvalidated: (_generation, reason) => {
     lastDisplayDecision = null
+    lastSentUiControlState = null
     if (lastUiControlState) {
       lastUiControlState = { ...lastUiControlState, displayGeneration: null, personalPaginateRoomId: null }
     }
@@ -6902,7 +6871,7 @@ function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boo
         appBotEvidence: humanAppBotEvidenceRoomId === projected.roomId ? humanAppBotEvidence : new Map()
       })
     : null
-  const changed = JSON.stringify(decision) !== JSON.stringify(lastDisplayDecision)
+  const changed = !matrixSnapshotValueEqual(decision, lastDisplayDecision)
   if (changed) { humanDisplayDecisionRevision += 1 }
   const decisionRevision = humanDisplayDecisionRevision
   const personalPaginateRoomId = decision?.personalPaginateRoomId ?? null
@@ -6920,7 +6889,8 @@ function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boo
 
   lastUiControlState = controlState
 
-  if (ui && !ui.isDestroyed()) {
+  if (ui && !ui.isDestroyed() && (!lastSentUiControlState || !matrixSnapshotValueEqual(controlState, lastSentUiControlState))) {
+    lastSentUiControlState = controlState
     ui.webContents.send(channel.uiDisplayControlState, controlState)
   }
 
@@ -6938,6 +6908,10 @@ function watchDisplayWindow(contents: Electron.WebContents, role: 'ui' | 'sdk', 
 
   contents.on('did-finish-load', () => {
     if (!contents.isDestroyed() && contents.mainFrame?.url === expectedUrl) {
+      if (role === 'ui') {
+        lastSentUiControlState = null
+      }
+
       displayBroker.documentLoaded(role, contents, hostRef)
     }
   })
@@ -9378,6 +9352,12 @@ function armHostExpiry(host: Host, expiresAt: number) {
   if (host.expire) {
     host.expiresAt = expiresAt
     host.expiry = setTimeout(host.expire, Math.max(0, expiresAt - Date.now()))
+  }
+}
+
+function resumeSyncHosts() {
+  for (const host of hosts.values()) {
+    void host.queue.command({ kind: 'resumeSync' }, 5_000).catch(() => {})
   }
 }
 
@@ -12494,6 +12474,11 @@ async function start() {
     }
   })
 
+  // Pre-warm immutable macOS host facts asynchronously in parallel with BrowserWindow creation
+  // so later calls to `readBootSessionId()` and `macComputerName()` never spawn synchronously.
+  void prewarmBootSessionId()
+  void prewarmMacComputerName()
+
   try {
     runtime = selectMatrixHermesRuntime({
       packaged: app.isPackaged,
@@ -12673,6 +12658,7 @@ async function start() {
   const onHealthWake = () => {
     desktopServices?.resumed()
     resumeMacAccess()
+    resumeSyncHosts()
     work?.wake()
     modelBootstrap?.invalidate()
     s1Reads.invalidate()
@@ -12979,6 +12965,7 @@ async function start() {
       createWindow: options => new BrowserWindow(options),
       ipc: ipcMain,
       screen,
+      powerMonitor,
       preload: path.join(assets, 'matrix-pet-preload.js'),
       url: pathToFileURL(path.join(assets, 'matrix-pet.html')).href,
       signed: app.isPackaged
@@ -14103,6 +14090,7 @@ async function start() {
         online = !online
 
         if (online) {
+          resumeSyncHosts()
           work?.networkOnline()
           nativeMacSsh?.networkOnline()
           modelBootstrap?.invalidate()
@@ -14658,792 +14646,9 @@ async function start() {
     void nativeApps?.clear()
   })
 
-  // Management pages are bundled, native-owned contents, never chat authority.
-  // The weak binding keeps account/executor routing out of both renderer bridges.
-  const pagesScopes = new WeakMap<
-    MatrixPagesScope,
-    {
-      accountKey: string
-      generation: number
-      agentRuntime: MatrixAgentRuntime
-      ownerPrincipal: string
-      agentPrincipal: string
-      executorId: string
-      home: string
-    }
-  >()
-
-  const pagesHubs = new WeakMap<MatrixPagesScope, MatrixPagesHubScope>()
-  const pagesAuxiliary = new WeakMap<MatrixPagesScope, MatrixPagesAuxiliaryScope>()
-  const pagesRuntimes = new WeakMap<MatrixPagesScope, ReturnType<typeof createMatrixPagesRuntimeScope>>()
-  const pagesComputerUses = new WeakMap<MatrixPagesScope, ReturnType<typeof createMatrixPagesComputerUseScope>>()
-
-  const pagesComputerUseGrants = new WeakMap<
-    MatrixPagesScope,
-    ReturnType<typeof createMatrixPagesComputerUseGrantScope>
-  >()
-
-  const pagesProviders = new WeakMap<MatrixPagesScope, MatrixPagesProvidersScope>()
-  /** A page that signed its agent in to a plan, or chose its model: when it closes, that agent
-   * checks again (its backend is the page's until then; providers wiring below). */
-  const pagesRecheck = new WeakMap<MatrixPagesScope, MatrixAgentRuntime>()
-  const pagesMcps = new WeakMap<MatrixPagesScope, MatrixPagesMcpScope>()
-  const pagesManagement = new WeakMap<MatrixPagesScope, MatrixPagesManagementTransport>()
-  const pagesCommandCenters = new WeakMap<MatrixPagesScope, MatrixPagesCommandCenterScope>()
-  const pagesCurators = new WeakMap<MatrixPagesScope, MatrixPagesCuratorScope>()
-  const pagesDebugShares = new WeakMap<MatrixPagesScope, MatrixPagesDebugShareScope>()
-  const pagesMaintenance = new WeakMap<MatrixPagesScope, MatrixPagesCommandCenterOpsScope>()
-  const pagesStarmaps = new WeakMap<MatrixPagesScope, MatrixPagesStarmapScope>()
-  const pagesVoiceSettings = new WeakMap<MatrixPagesScope, MatrixPagesVoiceSettingsScope>()
-  const pagesToolSettings = new WeakMap<MatrixPagesScope, MatrixPagesToolSettingsScope>()
-
-  const pagesCurrent = (scope: MatrixPagesScope) => {
-    const bound = pagesScopes.get(scope)
-    const owner = account.appScope()
-
-    if (
-      !bound ||
-      !owner ||
-      closing ||
-      bound.agentRuntime.closed ||
-      isCloudOnlyAgent(bound.agentRuntime) ||
-      lifecycle.blocksRuntime(bound.agentRuntime.principal) ||
-      !allAgents().includes(bound.agentRuntime) ||
-      owner.accountKey !== bound.accountKey ||
-      owner.generation !== bound.generation
-    ) {
-      return false
-    }
-
-    const enrollment = enrollmentOf(bound.agentRuntime)
-
-    return (
-      enrollment.state === 'ready' &&
-      enrollment.identity?.principal === bound.ownerPrincipal &&
-      enrollment.identity.agentPrincipal === bound.agentPrincipal &&
-      enrollment.identity.executorId === bound.executorId
-    )
-  }
-
-  const managementFor = (scope: MatrixPagesScope) => {
-    let transport = pagesManagement.get(scope)
-
-    if (!transport) {
-      const selected = pagesScopes.get(scope)?.agentRuntime
-
-      if (!selected) {
-        throw new Error('pages_agent_unavailable')
-      }
-
-      transport = new MatrixPagesManagementTransport({
-        isCurrent: () => pagesCurrent(scope) && Boolean(hermesPages?.ownsScope(scope)),
-        connection: () => undefined,
-        connect: async () => false,
-        lock: selected.lock,
-        busy: () =>
-          Boolean(
-            operation ||
-            domainOperation ||
-            selected.operation ||
-            selected.invocation ||
-            selected.setup ||
-            false
-          )
-      })
-      pagesManagement.set(scope, transport)
-    }
-
-    return transport
-  }
-
-  const confirmManagement = (scope: MatrixPagesScope, request: MatrixProviderConfirmation | MatrixMcpConfirmation) =>
-    oneDialogAtATime(async () => {
-      if (!managementFor(scope).current() || !ui) {
-        throw new Error('pages_agent_unavailable')
-      }
-
-      const copy = matrixManagementConfirmationCopy(scope.context.locale, scope.context.agentName, request)
-
-      const result = await dialog.showMessageBox(ui, {
-        type: 'question',
-        title: copy.title,
-        message: copy.title,
-        detail: copy.detail,
-        buttons: [copy.cancel, copy.apply],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true
-      })
-
-      return result.response === 1 && managementFor(scope).current()
-    })
-
   hermesPages = new MatrixPagesController({
-    window: () => ui ?? undefined,
     uiContents: () => ui?.webContents,
-    uiUrl: UI_URL,
-    pagesFile: path.join(assets, 'pages', 'matrix-pages.html'),
-    opened: (input, result, ms) =>
-      console.warn(matrixPagesOpenLogLine({ page: input?.page, agentPrincipal: input?.agentPrincipal, result, ms })),
-    preload: path.join(assets, 'matrix-pages-preload.js'),
-    resolve: input => {
-      if (
-        !input ||
-        !MATRIX_PAGE_IDS.includes(input.page) ||
-        !['vi', 'en', 'zh', 'zh-hant', 'ja'].includes(input.locale) ||
-        !['light', 'dark'].includes(input.appearance) ||
-        !matrixPagesHubAllowed(input)
-      ) {
-        throw new Error('pages_invalid_request')
-      }
-
-      const owner = account.appScope()
-
-      const candidates = allAgents()
-
-      const requested =
-        input.agentPrincipal === undefined
-          ? candidates[0]
-          : candidates.find(agent => agent.agentPrincipal === input.agentPrincipal)
-
-      // A cloud/standby assistant can answer normally while this Mac has no local host to manage.
-      // Classify that expected state before local enrollment selection so the page shell explains
-      // it instead of offering a retry that can never start the cloud host from this Mac.
-      if (
-        requested &&
-        !hosts.get(requested.role)?.ready &&
-        matrixCloudAgentAnswersInCloud({
-          cloudRoute: isCloudAgent(requested),
-          role: cloudAgentMacRole(requested)
-        })
-      ) {
-        throw new Error('pages_agent_not_running')
-      }
-
-      // A legacy cloud-only agent has no Hermes on this Mac for these pages to manage. A saved
-      // H-F destination may use the same local management surface while its policy stays enabled.
-      if (
-        input.agentPrincipal !== undefined &&
-        isCloudOnlyAgent(allAgents().find(agent => agent.agentPrincipal === input.agentPrincipal))
-      ) {
-        throw new Error('pages_agent_cloud')
-      }
-
-      const { agent: selected, identity } = selectMatrixPagesAgent(candidates, enrollmentOf, input.agentPrincipal)
-
-      if (
-        !owner ||
-        !selected ||
-        !runtime ||
-        closing ||
-        selected.closed ||
-        lifecycle.blocksRuntime(selected.principal)
-      ) {
-        throw new Error('pages_agent_unavailable')
-      }
-
-      const scope: MatrixPagesScope = {
-        key: `${owner.accountKey}:${owner.generation}:${identity.agentPrincipal}:${identity.executorId}`,
-        context: {
-          page: input.page,
-          locale: input.locale,
-          appearance: input.appearance,
-          agentPrincipal: identity.agentPrincipal,
-          agentName: selected.name ?? 'Atum',
-          local: true,
-          // Where the jobs actually run: not on a standby Mac whose ticker is held for another
-          // destination that answers (cloud-agent-placement.ts).
-          jobsRunHere: false,
-          // Where the Store sent the person; the page itself still asks before installing.
-          ...(input.hub ? { hub: input.hub } : {})
-        }
-      }
-
-      pagesScopes.set(scope, {
-        ...owner,
-        agentRuntime: selected,
-        ownerPrincipal: identity.principal,
-        agentPrincipal: identity.agentPrincipal,
-        executorId: identity.executorId,
-        home: agentHermesHome(selected, identity, runtime)
-      })
-
-      return scope
-    },
-    isCurrent: pagesCurrent,
-    retired: scope => {
-      pagesManagement.get(scope)?.retire()
-      void pagesProviders
-        .get(scope)
-        ?.stop()
-        .catch(() => {})
-      pagesMcps.get(scope)?.stop()
-
-      const agent = pagesRecheck.get(scope)
-
-      if (agent?.readiness?.current.phase === 'blocked') {
-        agent.readiness.recheck()
-      }
-    },
-    request: (scope, request) => {
-      if (isMatrixComputerUseRequest(request?.path) || isMatrixComputerUseGrantRequest(request?.path)) {
-        let computerUse = pagesComputerUses.get(scope)
-
-        if (!computerUse) {
-          const transport = managementFor(scope)
-          computerUse = createMatrixPagesComputerUseScope({
-            isCurrent: () => transport.current(),
-            forward: value => transport.forward(value)
-          })
-          pagesComputerUses.set(scope, computerUse)
-        }
-
-        if (isMatrixComputerUseRequest(request?.path)) {
-          return computerUse.request(request)
-        }
-
-        let grant = pagesComputerUseGrants.get(scope)
-
-        if (!grant) {
-          const transport = managementFor(scope)
-          const passive = computerUse
-          grant = createMatrixPagesComputerUseGrantScope({
-            platform: process.platform,
-            isCurrent: () => transport.current(),
-            status: () => passive.request({ path: '/api/tools/computer-use/status', method: 'GET' }),
-            forward: value => transport.forward(value),
-            confirm: () =>
-              oneDialogAtATime(async () => {
-                if (!transport.current() || !ui) {
-                  return false
-                }
-
-                const copy = matrixComputerUseGrantConfirmationCopy(scope.context.locale, scope.context.agentName)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.request],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1 && transport.current()
-              })
-          })
-          pagesComputerUseGrants.set(scope, grant)
-        }
-
-        return grant.request(request)
-      }
-
-      if (isMatrixProvidersRequest(request?.path) || isMatrixMcpRequest(request?.path)) {
-        const transport = managementFor(scope)
-
-        const openExternal = async (url: string) => {
-          if (!transport.current()) {
-            throw new Error('pages_agent_unavailable')
-          }
-
-          // URL is already validated by the native operation adapter, never taken
-          // from a renderer-supplied open-link command.
-          await shell.openExternal(url)
-
-          if (!transport.current()) {
-            throw new Error('pages_agent_unavailable')
-          }
-        }
-
-        if (isMatrixProvidersRequest(request?.path)) {
-          let providers = pagesProviders.get(scope)
-
-          if (!providers) {
-            const agentOfPage = pagesScopes.get(scope)!.agentRuntime
-
-            providers = new MatrixPagesProvidersScope({
-              surface: scope.context.page === 'providers' ? 'advanced' : 'connections',
-              readPlanAcknowledgment: provider => {
-                const bound = pagesScopes.get(scope)
-
-                if (!transport.current() || !bound || !runtime) {
-                  throw new Error('matrix_pages_agent_unavailable')
-                }
-
-                return readMatrixPlanAcknowledgment(runtime, bound.ownerPrincipal, provider)
-              },
-              savePlanAcknowledgment: acknowledgment => {
-                const bound = pagesScopes.get(scope)
-
-                if (!transport.current() || !bound || !runtime) {
-                  throw new Error('matrix_pages_agent_unavailable')
-                }
-
-                saveMatrixPlanAcknowledgment(runtime, bound.ownerPrincipal, acknowledgment)
-              },
-              forward: request => transport.forward(request),
-              isCurrent: () => transport.current(),
-              confirm: request => confirmManagement(scope, request),
-              openExternal,
-              cancelOAuth: sessionId => transport.cancelOAuth(sessionId),
-              selected: (provider, model, reasoning, capability) => {
-                if (!transport.current()) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const bound = pagesScopes.get(scope)!
-                const own = provider !== MATRIX_MANAGED_ENDPOINT.id
-                rememberOwnModel(
-                  bound.executorId,
-                  own,
-                  bound.agentRuntime,
-                  own
-                    ? {
-                        provider,
-                        model,
-                        ...(reasoning === undefined ? {} : { reasoning }),
-                        ...(capability ? { capability } : {})
-                      }
-                    : undefined
-                )
-                pagesRecheck.set(scope, bound.agentRuntime)
-                publish(state)
-              },
-              // The backend holding a sign-in stays up until the person has approved it
-              // (holdsSignIn); what waited for it (a restart for a new jobs room or Google
-              // tools) is tried again once the last one ends.
-              signingIn: active => {
-                agentOfPage.signIns = Math.max(0, agentOfPage.signIns + (active ? 1 : -1))
-
-                if (!active && agentOfPage.signIns === 0) {
-                  publish(state)
-                }
-              },
-              // Saved where every assistant of this account reads it (codex-accounts.ts): the
-              // others waiting on it check now; this one once its page closes, so its check
-              // does not replace the backend the page still uses.
-              signedIn: provider => {
-                console.warn(`[Matrix] plan sign-in saved provider=${provider}`)
-                pagesRecheck.set(scope, agentOfPage)
-
-                for (const each of allAgents()) {
-                  if (each !== agentOfPage && each.planSignIn && each.readiness?.current.phase === 'blocked') {
-                    each.readiness.recheck()
-                  }
-                }
-              },
-              disconnected: provider => {
-                const bound = pagesScopes.get(scope)
-
-                // Hermes's disconnect clears this assistant's copy; the account's shared
-                // sign-in would otherwise sign it straight back in.
-                if (provider === 'openai-codex' && bound && runtime) {
-                  forgetMatrixAccountCodexSignIn(runtime, bound.ownerPrincipal)
-                }
-              }
-            })
-            pagesProviders.set(scope, providers)
-          }
-
-          return providers.request(request)
-        }
-
-        let mcp = pagesMcps.get(scope)
-
-        if (!mcp) {
-          mcp = new MatrixPagesMcpScope({
-            forward: request => transport.forward(request),
-            isCurrent: () => transport.current(),
-            confirm: request => confirmManagement(scope, request),
-            reload: () => transport.reload(),
-            openExternal
-          })
-          pagesMcps.set(scope, mcp)
-        }
-
-        return mcp.request(request)
-      }
-
-      const forward = async (normalized: Parameters<NonNullable<MatrixHermesConnection['pages']>>[0]) => {
-        if (!pagesCurrent(scope)) {
-          throw new Error('pages_agent_unavailable')
-        }
-
-        const selected = pagesScopes.get(scope)!.agentRuntime
-
-        const connection: MatrixHermesConnection | undefined = undefined
-
-        if (!connection?.pages) {
-          throw new Error('pages_hermes_starting')
-        }
-
-        const result = await connection.pages(normalized)
-
-        if (!pagesCurrent(scope)) {
-          throw new Error('pages_agent_unavailable')
-        }
-
-        return result
-      }
-
-      if (
-        typeof request?.path === 'string' &&
-        (request.path.startsWith('/api/skills/hub/') || request.path.startsWith('/api/actions/'))
-      ) {
-        let hub = pagesHubs.get(scope)
-
-        if (!hub) {
-          hub = createMatrixPagesHubScope({
-            isCurrent: () => pagesCurrent(scope),
-            forward,
-            confirm: (identifier, operation) =>
-              oneDialogAtATime(async () => {
-                if (!pagesCurrent(scope) || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy =
-                  operation === 'scan'
-                    ? matrixPagesScanCopy(scope.context.locale)
-                    : operation === 'archive'
-                      ? matrixPagesArchiveCopy(scope.context.locale)
-                      : operation === 'update' || operation === 'update-all'
-                        ? matrixPagesUpdateCopy(scope.context.locale, operation === 'update-all')
-                        : matrixPagesInstallCopy(scope.context.locale)
-
-                const action =
-                  operation === 'scan'
-                    ? matrixPagesScanCopy(scope.context.locale).scan
-                    : operation === 'archive'
-                      ? matrixPagesArchiveCopy(scope.context.locale).archive
-                      : operation === 'update' || operation === 'update-all'
-                        ? matrixPagesUpdateCopy(scope.context.locale, operation === 'update-all').update
-                        : matrixPagesInstallCopy(scope.context.locale).install
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail(scope.context.agentName, identifier),
-                  buttons: [copy.cancel, action],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1
-              })
-          })
-          pagesHubs.set(scope, hub)
-        }
-
-        return hub.request(request)
-      }
-
-      if (isMatrixAuxiliaryRequest(request?.path)) {
-        let settings = pagesAuxiliary.get(scope)
-
-        if (!settings) {
-          settings = new MatrixPagesAuxiliaryScope({
-            isCurrent: () => pagesCurrent(scope),
-            forward,
-            confirm: request =>
-              oneDialogAtATime(async () => {
-                if (!pagesCurrent(scope) || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixAuxiliaryConfirmationCopy(scope.context.locale, scope.context.agentName, request)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.apply],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1
-              })
-          })
-          pagesAuxiliary.set(scope, settings)
-        }
-
-        return settings.request(request)
-      }
-
-      if (isMatrixVoiceSettingsRequest(request?.path)) {
-        let settings = pagesVoiceSettings.get(scope)
-
-        if (!settings) {
-          settings = new MatrixPagesVoiceSettingsScope({
-            isCurrent: () => pagesCurrent(scope),
-            forward,
-            confirm: request =>
-              oneDialogAtATime(async () => {
-                if (!pagesCurrent(scope) || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixVoiceSettingsConfirmationCopy(scope.context.locale, scope.context.agentName, request)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.apply],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1
-              })
-          })
-          pagesVoiceSettings.set(scope, settings)
-        }
-
-        return settings.request(request)
-      }
-
-      if (isMatrixRuntimeRequest(request?.path)) {
-        let settings = pagesRuntimes.get(scope)
-
-        if (!settings) {
-          settings = createMatrixPagesRuntimeScope({
-            isCurrent: () => pagesCurrent(scope),
-            forward,
-            confirm: request =>
-              oneDialogAtATime(async () => {
-                if (!pagesCurrent(scope) || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixRuntimeConfirmationCopy(scope.context.locale, scope.context.agentName, request)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.apply],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1
-              })
-          })
-          pagesRuntimes.set(scope, settings)
-        }
-
-        return settings.request(request)
-      }
-
-      if (isMatrixToolSettingsRequest(request?.path)) {
-        let settings = pagesToolSettings.get(scope)
-
-        if (!settings) {
-          settings = new MatrixPagesToolSettingsScope({
-            isCurrent: () => pagesCurrent(scope),
-            forward,
-            confirm: request =>
-              oneDialogAtATime(async () => {
-                if (!pagesCurrent(scope) || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixToolSettingsConfirmationCopy(scope.context.locale, scope.context.agentName, request)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.allow],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1
-              })
-          })
-          pagesToolSettings.set(scope, settings)
-        }
-
-        return settings.request(request)
-      }
-
-      if (isMatrixCuratorRequest(request)) {
-        let curator = pagesCurators.get(scope)
-
-        if (!curator) {
-          const transport = managementFor(scope)
-          curator = new MatrixPagesCuratorScope({
-            home: pagesScopes.get(scope)!.home,
-            isCurrent: () => transport.current(),
-            forward: request => transport.forward(request),
-            confirm: action =>
-              oneDialogAtATime(async () => {
-                if (!transport.current() || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixCuratorConfirmation(scope.context.locale, scope.context.agentName, action)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.allow],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1 && transport.current()
-              })
-          })
-          pagesCurators.set(scope, curator)
-        }
-
-        return curator.request(request)
-      }
-
-      if (isMatrixDebugShareRequest(request)) {
-        let sharing = pagesDebugShares.get(scope)
-
-        if (!sharing) {
-          const transport = managementFor(scope)
-          sharing = new MatrixPagesDebugShareScope({
-            isCurrent: () => transport.current(),
-            forward: request => transport.forward(request),
-            open: url => shell.openExternal(url),
-            copy: url => clipboard.writeText(url),
-            confirm: value =>
-              oneDialogAtATime(async () => {
-                if (!transport.current() || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixDebugConfirmationCopy(scope.context.locale, scope.context.agentName, value)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.allow],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1 && transport.current()
-              })
-          })
-          pagesDebugShares.set(scope, sharing)
-        }
-
-        return sharing.request(request)
-      }
-
-      if (isMatrixCommandCenterOpsRequest(request)) {
-        let maintenance = pagesMaintenance.get(scope)
-
-        if (!maintenance) {
-          const transport = managementFor(scope)
-          maintenance = new MatrixPagesCommandCenterOpsScope({
-            home: pagesScopes.get(scope)!.home,
-            isCurrent: () => transport.current(),
-            forward: request => transport.forward(request),
-            reveal: archive => shell.showItemInFolder(archive),
-            confirm: action =>
-              oneDialogAtATime(async () => {
-                if (!transport.current() || !ui) {
-                  throw new Error('pages_agent_unavailable')
-                }
-
-                const copy = matrixMaintenanceConfirmationCopy(scope.context.locale, scope.context.agentName, action)
-
-                const result = await dialog.showMessageBox(ui, {
-                  type: 'question',
-                  title: copy.title,
-                  message: copy.title,
-                  detail: copy.detail,
-                  buttons: [copy.cancel, copy.allow],
-                  defaultId: 0,
-                  cancelId: 0,
-                  noLink: true
-                })
-
-                return result.response === 1 && transport.current()
-              })
-          })
-
-          pagesMaintenance.set(scope, maintenance)
-        }
-
-        return maintenance.request(request)
-      }
-
-      if (isMatrixCommandCenterRequest(request)) {
-        let commandCenter = pagesCommandCenters.get(scope)
-
-        if (!commandCenter) {
-          const transport = managementFor(scope)
-          commandCenter = new MatrixPagesCommandCenterScope({
-            isCurrent: () => transport.current(),
-            forward: request => transport.forward(request)
-          })
-          pagesCommandCenters.set(scope, commandCenter)
-        }
-
-        return commandCenter.request(request)
-      }
-
-      if (isMatrixStarmapRequest(request)) {
-        let starmap = pagesStarmaps.get(scope)
-
-        if (!starmap) {
-          const transport = managementFor(scope)
-          starmap = new MatrixPagesStarmapScope({
-            isCurrent: () => transport.current(),
-            forward: request => transport.forward(request)
-          })
-          pagesStarmaps.set(scope, starmap)
-        }
-
-        return starmap.request(request)
-      }
-
-      return forwardMatrixPagesRequest(request, forward)
-    },
-    readMedia: async (scope, value) => {
-      if (!pagesCurrent(scope)) {
-        throw new Error('pages_agent_unavailable')
-      }
-
-      return readMatrixPagesMedia(pagesScopes.get(scope)!.home, value)
-    },
-    openExternal: async value => {
-      const url = matrixExternalLink(value)
-
-      if (!url) {
-        throw new Error('pages_link_invalid')
-      }
-
-      await shell.openExternal(url)
-    }
+    uiUrl: UI_URL
   })
   hermesPages.register()
 

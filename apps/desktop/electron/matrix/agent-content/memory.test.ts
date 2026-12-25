@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AtumCloudMemory, AtumMemorySnapshot } from '../../../shared/atum-agent-content'
@@ -241,5 +245,50 @@ describe('Matrix local-memory continuity', () => {
     expect(f.helper).toHaveBeenCalledOnce()
     expect(f.target.memory).toHaveBeenCalledOnce()
     expect(f.writeMemory).not.toHaveBeenCalled()
+  })
+
+  it('skips spawning the helper when cloud revision and local memory/receipt files are unchanged on disk', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'agent-memory-stat-'))
+
+    try {
+      mkdirSync(path.join(home, 'memories'), { recursive: true })
+      mkdirSync(path.join(home, '.atum-agent-content'), { recursive: true })
+      writeFileSync(path.join(home, 'memories', 'MEMORY.md'), 'Remember this\n')
+      writeFileSync(path.join(home, 'memories', 'USER.md'), 'Owner\n')
+      writeFileSync(path.join(home, '.atum-agent-content', 'memory.json'), JSON.stringify({ revision: 3 }))
+
+      const snapshot = { memory: ['Remember this'], user: ['Owner'] }
+      const f = fixture({
+        local: snapshot,
+        cloud: { assistantId: ASSISTANT, revision: 3, enabled: true, snapshot },
+        base: { revision: 3, snapshot }
+      })
+      const target = { ...f.target, home }
+
+      await expect(syncMatrixAgentMemory(target, new AbortController().signal, f.helper)).resolves.toBe('synced')
+      expect(f.helper).toHaveBeenCalledTimes(2)
+
+      // Unchanged cloud revision + unchanged disk stats: 0 helper spawns.
+      vi.mocked(f.helper).mockClear()
+      await expect(syncMatrixAgentMemory(target, new AbortController().signal, f.helper)).resolves.toBe('synced')
+      expect(f.helper).not.toHaveBeenCalled()
+
+      // Editing MEMORY.md invalidates the stat gate and resumes normal sync.
+      writeFileSync(path.join(home, 'memories', 'MEMORY.md'), 'Remember this updated!\n')
+      const racingHelper: MatrixAgentContentHelper = async (...args) => {
+        const result = await f.helper(...args)
+        if (args[2] === 'memory-apply') {
+          writeFileSync(path.join(home, 'memories', 'MEMORY.md'), 'Edited after the helper released its lock\n')
+        }
+        return result
+      }
+      await expect(syncMatrixAgentMemory(target, new AbortController().signal, racingHelper)).resolves.toBe('synced')
+      expect(f.helper).toHaveBeenCalledTimes(2)
+      vi.mocked(f.helper).mockClear()
+      await syncMatrixAgentMemory(target, new AbortController().signal, f.helper)
+      expect(f.helper).toHaveBeenCalledTimes(2)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

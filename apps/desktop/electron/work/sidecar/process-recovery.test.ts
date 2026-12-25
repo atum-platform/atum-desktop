@@ -298,4 +298,28 @@ describe('Work sidecar recovery', () => {
     expect(reports.filter(line => line.includes('desktopTelemetryHello'))).toHaveLength(2)
     expect(readWorkPort(workSessionPaths({ root }).port)?.preferred).toBe(4567)
   })
+
+  it('settles exited and never hangs launch() or stop() when spawn emits error without close', async () => {
+    await lab()
+    spawn.mockImplementationOnce(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stdin: new Writable({ write(_chunk, _enc, done) { done() } }),
+        stdio: [null, null, null]
+      })
+      children.push(child)
+      queueMicrotask(() => {
+        child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }))
+      })
+
+      return child
+    })
+
+    const pending = sidecar.start({ continuation: false })
+    const failed = expect(pending).rejects.toThrow('work_start_failed')
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalled())
+    await vi.advanceTimersByTimeAsync(20)
+    await failed
+    await expect(sidecar.stop()).resolves.toBeUndefined()
+  })
 })

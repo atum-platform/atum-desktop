@@ -10,6 +10,7 @@ const SHELL_SERVERS = new Map([
 
 const MAX_BODY_BYTES = 4_000_000
 const MCP_HEADERS = ['accept', 'content-type', 'mcp-protocol-version', 'mcp-session-id'] as const
+export const DEFAULT_SHELL_MCP_TIMEOUT_MS = 45_000
 
 export interface ShellMcpOptions {
   resource: string
@@ -18,6 +19,7 @@ export interface ShellMcpOptions {
   refreshMatrixToken(refused: string): Promise<string>
   signal: AbortSignal
   fetch?: typeof fetch
+  timeoutMs?: number
 }
 
 export function shellMcpPath(url: string | undefined): string | undefined {
@@ -80,9 +82,13 @@ export async function forwardShellMcp(
       requestSignal.throwIfAborted()
       const authorizedHeaders = new Headers(headers)
       authorizedHeaders.set('Authorization', `Bearer ${token}`)
+      const attemptSignal = AbortSignal.any([
+        requestSignal,
+        AbortSignal.timeout(options.timeoutMs ?? DEFAULT_SHELL_MCP_TIMEOUT_MS)
+      ])
 
       return (options.fetch ?? fetch)(new URL(path, options.resource), {
-        method: 'POST', headers: authorizedHeaders, body, redirect: 'error', signal: requestSignal
+        method: 'POST', headers: authorizedHeaders, body, redirect: 'error', signal: attemptSignal
       })
     }
 
@@ -110,7 +116,10 @@ export async function forwardShellMcp(
     if (response.body) {await pipeline(response.body, res, { signal: requestSignal })}
     else {res.end()}
   } catch {
-    if (res.headersSent || !current()) {res.destroy()}
-    else {res.writeHead(502).end()}
+    if (res.headersSent || res.destroyed || res.writableEnded || !current()) {
+      if (!res.destroyed) {res.destroy()}
+    } else {
+      res.writeHead(502).end()
+    }
   }
 }

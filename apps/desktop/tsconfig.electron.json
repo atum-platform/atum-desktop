@@ -313,7 +313,6 @@
     "shared/atum-observability.ts",
     "shared/atum-utilities.ts",
     "shared/skills-launcher.ts",
-    "shared/atum-interaction-capability.ts",
     "shared/atum-group-conversations.ts",
     "shared/atum-participants.ts",
     "shared/atum-agent-portability.ts",

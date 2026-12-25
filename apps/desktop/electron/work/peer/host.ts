@@ -42,6 +42,34 @@ function isRedirectError(error: unknown): boolean {
   return /\bredirect(?:ed|s)?\b/iu.test(text(error))
 }
 
+function isTransientPeerError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {return false}
+
+  if ('status' in error && typeof error.status === 'number') {
+    return error.status >= 500 || error.status === 429 || error.status === 408
+  }
+
+  if (error instanceof DOMException) {
+    return error.name === 'TimeoutError'
+  }
+
+  if (error instanceof TypeError) {
+    return !isRedirectError(error)
+  }
+
+  if (error instanceof Error) {
+    if (error.name === 'TimeoutError') {return true}
+
+    const code = (error as NodeJS.ErrnoException).code
+
+    if (typeof code === 'string' && /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH|UND_ERR_)/u.test(code)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 export interface PeerHostOptions extends Omit<ManagedLinkAcquireTarget, 'signal'> {
   identity: Omit<PeerBinding, 'environmentId'>
   link: WorkManagedLinkOwner
@@ -242,21 +270,56 @@ export class PeerHost {
     // Probe only after an earlier sleep's clear, so wake uses fresh evidence.
     await this.lastWrite
     if (!this.liveFor(epoch)) {return}
-    const held = await link.hold('peer', { ...this.options, signal, current: () => this.liveFor(epoch) })
+    let held: Awaited<ReturnType<WorkManagedLinkOwner['hold']>>
+
+    try {
+      held = await link.hold('peer', { ...this.options, signal, current: () => this.liveFor(epoch) })
+    } catch (error) {
+      if (this.liveFor(epoch) && !signal.aborted && isTransientPeerError(error)) {
+        this.scheduleRetry(epoch)
+
+        return
+      }
+
+      throw error
+    }
 
     if (!this.liveFor(epoch)) {return}
-    const endpoint = tunnelOrigin.parse(held?.tunnelOrigin)
+
+    if (!held?.tunnelOrigin) {
+      this.scheduleRetry(epoch)
+
+      return
+    }
+
+    const endpoint = tunnelOrigin.parse(held.tunnelOrigin)
     const at = this.now()
 
     if (!force && this.published?.endpoint === endpoint && at - this.published.at < 20 * 60_000) {return}
     this.published = undefined
 
-    const response = await ownerFetch(workOrigin + '/.well-known/t3/environment', {
-      credentials: 'include', redirect: 'error', signal: withLoopbackTimeout(signal, 5_000)
-    })
+    let response: Response
+
+    try {
+      response = await ownerFetch(workOrigin + '/.well-known/t3/environment', {
+        credentials: 'include', redirect: 'error', signal: withLoopbackTimeout(signal, 5_000)
+      })
+    } catch (error) {
+      if (this.liveFor(epoch) && !signal.aborted && isTransientPeerError(error)) {
+        this.scheduleRetry(epoch)
+
+        return
+      }
+
+      throw error
+    }
 
     if (response.status !== 200 || !this.liveFor(epoch)) {
       await response.body?.cancel().catch(() => undefined)
+
+      if (this.liveFor(epoch) && (response.status >= 500 || response.status === 429 || response.status === 408)) {
+        this.scheduleRetry(epoch)
+      }
 
       return
     }
@@ -289,7 +352,18 @@ export class PeerHost {
       environmentId, endpoint, expiresAtMs: setAt + 45 * 60_000
     }, identity.enrollmentEpoch, setAt)
     this.lastWrite = write.catch(() => undefined)
-    await write
+
+    try {
+      await write
+    } catch (error) {
+      if (this.liveFor(epoch) && !signal.aborted && isTransientPeerError(error)) {
+        this.scheduleRetry(epoch)
+
+        return
+      }
+
+      throw error
+    }
 
     if (this.liveFor(epoch)) {
       this.retryAttempt = 0

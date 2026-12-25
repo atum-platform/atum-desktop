@@ -74,4 +74,9 @@ export interface MatrixSdkHostPort {
  *   token. No credential crosses in the command itself. Its result is whether the SDK took
  *   a new token; an SDK without a refresh handle takes none.
  */
-export type MatrixSdkHostCommand = MatrixSdkCommand | { kind: 'stop' } | { kind: 'renewed' } | { kind: 'snapshotFull' }
+export type MatrixSdkHostCommand =
+  | MatrixSdkCommand
+  | { kind: 'stop' }
+  | { kind: 'renewed' }
+  | { kind: 'resumeSync' }
+  | { kind: 'snapshotFull' }

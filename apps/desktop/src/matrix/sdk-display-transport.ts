@@ -1,4 +1,4 @@
-import type { MatrixSdkConfiguration, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixRoom, MatrixSdkConfiguration, MatrixSnapshot } from '../../shared/matrix'
 import {
   applyDisplayDecisionToSnapshot,
   carryDisconnectedDisplay,
@@ -13,13 +13,15 @@ import {
   type MatrixDisplayPortSdkMessage,
   type MatrixDisplayPortTelemetry,
   type MatrixSdkDisplayPortBridge,
+  measureJsonUtf8Bytes,
   parseDisplayPortEnvelope,
   parseDisplayPortUiMessage
 } from '../../shared/matrix-display-port'
 import {
   createMatrixSnapshotEncoder,
   type MatrixEphemeralUpdate,
-  matrixJsonSnapshotEquality
+  matrixJsonSnapshotEquality,
+  matrixSnapshotValueEqual
 } from '../../shared/matrix-snapshot-lanes'
 
 import { startMatrixSdk } from './sdk'
@@ -53,7 +55,13 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
   let isHumanDesktop = false
   let sdkRef: MatrixSdk | undefined
   let authorityRevision = 0
-  let authorityKey = ''
+  let lastAuthority: {
+    state: MatrixSnapshot['state']
+    cacheOnly: MatrixSnapshot['cacheOnly']
+    rev: number
+    roomId: string | null
+    rooms: readonly MatrixRoom[]
+  } | null = null
   let latestRawSnapshot: MatrixSnapshot | undefined
   let activeDecision: MatrixDisplayDecision | null = null
   let expectedEnvelope: MatrixDisplayPortEnvelope | null = null
@@ -80,11 +88,63 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
   }
 
   const estimateBytes = (value: unknown): number => {
-    try {
-      return JSON.stringify(value).length
-    } catch {
-      return 0
+    const measured = measureJsonUtf8Bytes(value, Number.MAX_SAFE_INTEGER)
+
+    return measured >= 0 ? measured : 0
+  }
+
+  const sameRoomAuthority = (a: MatrixRoom, b: MatrixRoom): boolean =>
+    a === b || (
+      a.id === b.id &&
+      a.membership === b.membership &&
+      a.roomType === b.roomType &&
+      a.assistant === b.assistant &&
+      a.agentPrincipal === b.agentPrincipal &&
+      a.plainAgent === b.plainAgent &&
+      a.managedSignupRoom === b.managedSignupRoom &&
+      a.encryptionPending === b.encryptionPending &&
+      a.conversation === b.conversation &&
+      a.conversationOwnerId === b.conversationOwnerId &&
+      a.legacyAppBotMoved === b.legacyAppBotMoved &&
+      a.encrypted === b.encrypted &&
+      matrixSnapshotValueEqual(a.companyChannel, b.companyChannel) &&
+      matrixSnapshotValueEqual(a.companyConversation, b.companyConversation) &&
+      matrixSnapshotValueEqual(a.companyPrivateCos, b.companyPrivateCos) &&
+      matrixSnapshotValueEqual(a.companyPrivateCosClaim, b.companyPrivateCosClaim) &&
+      matrixSnapshotValueEqual(a.participants, b.participants) &&
+      matrixSnapshotValueEqual(a.appGroup, b.appGroup) &&
+      matrixSnapshotValueEqual(a.appBot, b.appBot)
+    )
+
+  const sameDisplayAuthority = (
+    prev: NonNullable<typeof lastAuthority>,
+    snapshot: MatrixSnapshot,
+    rev: number
+  ): boolean => {
+    if (
+      prev.state !== snapshot.state ||
+      prev.cacheOnly !== snapshot.cacheOnly ||
+      prev.rev !== rev ||
+      prev.roomId !== snapshot.roomId
+    ) {
+      return false
     }
+
+    if (prev.rooms === snapshot.rooms) {
+      return true
+    }
+
+    if (prev.rooms.length !== snapshot.rooms.length) {
+      return false
+    }
+
+    for (let i = 0; i < prev.rooms.length; i++) {
+      if (!sameRoomAuthority(prev.rooms[i]!, snapshot.rooms[i]!)) {
+        return false
+      }
+    }
+
+    return true
   }
 
   const detachActivePort = (ackGeneration?: string) => {
@@ -199,8 +259,9 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
       ...(sameSelectedRoom && ephemeral.readBy ? { readBy: ephemeral.readBy } : {})
     }
 
-    const projected = applyDisplayDecisionToSnapshot(snapshot, activeDecision)
-    const rawUpdate = displayEncoder.ephemeral(safeEphemeral, projected)
+    const rawUpdate = displayEncoder.last()
+      ? displayEncoder.ephemeral(safeEphemeral)
+      : displayEncoder.ephemeral(safeEphemeral, applyDisplayDecisionToSnapshot(snapshot, activeDecision))
 
     if (!rawUpdate) {
       return
@@ -634,13 +695,14 @@ export function serveDesktopMatrixSdk(host: DesktopMatrixSdkHostPort): { started
 
       const rev = sdkRef?.getSelectionRevision?.() ?? 0
       // Never apply the last decision to a new claim, selection or membership.
-      const nextAuthority = JSON.stringify([snapshot.state, snapshot.cacheOnly, rev, snapshot.roomId,
-        snapshot.rooms.map(r => [r.id, r.membership, r.roomType, r.companyChannel, r.companyConversation,
-          r.companyPrivateCos, r.companyPrivateCosClaim, r.assistant, r.agentPrincipal, r.participants,
-          r.appGroup, r.appBot, r.plainAgent, r.managedSignupRoom, r.encryptionPending, r.conversation,
-          r.conversationOwnerId, r.legacyAppBotMoved, r.encrypted])])
-      if (authorityKey !== nextAuthority) {
-        authorityKey = nextAuthority
+      if (!lastAuthority || !sameDisplayAuthority(lastAuthority, snapshot, rev)) {
+        lastAuthority = {
+          state: snapshot.state,
+          cacheOnly: snapshot.cacheOnly,
+          rev,
+          roomId: snapshot.roomId,
+          rooms: snapshot.rooms
+        }
         authorityRevision += 1
       }
       const facts = extractMainControlFacts(snapshot, engineId, rev, authorityRevision)

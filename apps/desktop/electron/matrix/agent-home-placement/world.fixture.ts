@@ -59,10 +59,11 @@ export async function createWorld(options: { lazy?: boolean; at?: 'a' | 'b' | 'c
 }
 
 /**
- * A manual move of the agent from A to B, asked for as the owner would ask (nothing drains yet): B is from now on the target
- * of the placement's one active move, which is what lets it read the home's archive and key before it is the home.
+ * A manual move of the agent to `target` (defaults to B), asked for as the owner would ask (nothing drains yet):
+ * the target is from now on the target of the placement's one active move, which is what lets it read the home's
+ * archive and key before it is the home.
  */
-export async function requestMove(w: World): Promise<void> {
+export async function requestMove(w: World, target: TestMac = w.b): Promise<string> {
   const placed = w.stub.placement(w.agent)
 
   const answer = await w.a.platform.requestMove(
@@ -70,16 +71,41 @@ export async function requestMove(w: World): Promise<void> {
     {
       moveId: randomUUID(),
       idempotencyKey: randomUUID(),
-      target: { kind: 'mac', deviceServiceId: w.b.deviceServiceId },
+      target: { kind: 'mac', deviceServiceId: target.deviceServiceId },
       expectedHomeEpoch: placed.homeEpoch,
       expectedPlacementRevision: placed.placementRevision
     },
     signal()
   )
 
-  if (!answer.ok) {
-    throw new Error('move_not_requested')
+  if (answer.ok === false) {
+    throw new Error(`move_not_requested:${answer.kind}`)
   }
+
+  return answer.value.move.moveId
+}
+
+/** Cancel the active move in flight on the platform. */
+export async function cancelMove(w: World): Promise<boolean> {
+  const placed = w.stub.placement(w.agent)
+
+  if (!placed.activeMove) {
+    return false
+  }
+
+  const answer = await w.a.platform.abortMove(
+    w.agent,
+    {
+      moveId: placed.activeMove.moveId,
+      idempotencyKey: placed.activeMove.idempotencyKey,
+      expectedHomeEpoch: placed.homeEpoch,
+      expectedPlacementRevision: placed.placementRevision,
+      reason: 'owner_cancelled'
+    },
+    signal()
+  )
+
+  return answer.ok === true && ['aborted', 'already_aborted'].includes(answer.value)
 }
 
 /** The next generation of the agent's home, reserved as the home Mac reserves it: the only thing an archive upload can be for. */

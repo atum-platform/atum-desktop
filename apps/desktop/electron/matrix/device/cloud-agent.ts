@@ -18,7 +18,7 @@
  * Main (`electron/matrix/main.ts`, its cloud-agent section) keeps a cloud agent off every local
  * writer: no executor, lease, listening or cron, and its questions go to the room for the cloud.
  */
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
@@ -1003,25 +1003,82 @@ export interface MacDeviceIdentityOptions {
 /** This Mac's device service as the renderer sees it (`shared/matrix.ts`). */
 export type MacDevicePresence = MatrixDevicePresence
 
+let cachedMacComputerName: string | undefined
+let macComputerNameWarmup: Promise<string> | undefined
+
+function fallbackMacHostName(): string {
+  return Array.from(hostname().replace(/\.local$/u, '') || 'Mac')
+    .slice(0, 64)
+    .join('')
+}
+
+/** Asynchronously pre-warms `scutil --get ComputerName` during boot so subsequent reads never block. */
+export function prewarmMacComputerName(): Promise<string> {
+  if (cachedMacComputerName !== undefined) {
+    return Promise.resolve(cachedMacComputerName)
+  }
+
+  if (process.platform !== 'darwin') {
+    cachedMacComputerName = fallbackMacHostName()
+
+    return Promise.resolve(cachedMacComputerName)
+  }
+
+  macComputerNameWarmup ??= new Promise<string>(resolve => {
+    execFile('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 5_000 }, (error, stdout) => {
+      if (!error && typeof stdout === 'string') {
+        const trimmed = stdout.trim()
+
+        if (trimmed) {
+          cachedMacComputerName = Array.from(trimmed).slice(0, 64).join('')
+          resolve(cachedMacComputerName)
+
+          return
+        }
+      }
+
+      cachedMacComputerName = fallbackMacHostName()
+      resolve(cachedMacComputerName)
+    })
+  })
+
+  return macComputerNameWarmup
+}
+
 /** This Mac's name as the owner set it (System Settings › General › About), for the registry;
  * the host name when it cannot be read. */
-export function macComputerName(
-  read: () => string = () =>
-    execFileSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 5_000 })
-): string {
+export function macComputerName(read?: () => string): string {
+  if (!read && cachedMacComputerName !== undefined) {
+    return cachedMacComputerName
+  }
+
+  const reader =
+    read ??
+    (() => execFileSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 5_000 }))
+
   try {
-    const name = read().trim()
+    const name = reader().trim()
 
     if (name) {
-      return Array.from(name).slice(0, 64).join('')
+      const normalized = Array.from(name).slice(0, 64).join('')
+
+      if (!read) {
+        cachedMacComputerName = normalized
+      }
+
+      return normalized
     }
   } catch {
     // Not macOS, or no name set.
   }
 
-  return Array.from(hostname().replace(/\.local$/u, '') || 'Mac')
-    .slice(0, 64)
-    .join('')
+  const fallback = fallbackMacHostName()
+
+  if (!read) {
+    cachedMacComputerName = fallback
+  }
+
+  return fallback
 }
 
 export class MacDeviceIdentity {

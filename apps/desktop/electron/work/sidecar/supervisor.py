@@ -331,14 +331,17 @@ def run(spec, children, channel):
                             return
                         continue
                     return
-                line_buffer += chunk
-                while b"\n" in line_buffer:
-                    line, line_buffer = line_buffer.split(b"\n", 1)
-                    if line.lstrip().startswith(b"pairingUrl:"):
-                        pairing_seen = True
-                        publish("pairing", url=line.strip().removeprefix(b"pairingUrl:").strip().decode("ascii"))
-                if len(line_buffer) > 65536:
-                    raise RuntimeError("work_stdout_limit")
+                if desktop is None and not pairing_seen:
+                    line_buffer += chunk
+                    while b"\n" in line_buffer:
+                        line, line_buffer = line_buffer.split(b"\n", 1)
+                        if line.lstrip().startswith(b"pairingUrl:"):
+                            pairing_seen = True
+                            line_buffer = b""
+                            publish("pairing", url=line.strip().removeprefix(b"pairingUrl:").strip().decode("ascii"))
+                            break
+                    if not pairing_seen and len(line_buffer) > 65536:
+                        raise RuntimeError("work_stdout_limit")
             rss = children.scan()
             if len(children.seen) > 128:
                 raise RuntimeError("work_process_limit")
@@ -406,8 +409,18 @@ def main():
             fresh_settings = False
             try:
                 with settings_path.open(encoding="utf-8") as file:
-                    settings = json.load(file)
+                    loaded_settings = json.load(file)
+                if not isinstance(loaded_settings, dict):
+                    raise ValueError("work_settings_not_object")
+                settings = loaded_settings
             except FileNotFoundError:
+                settings = {}
+                fresh_settings = True
+            except ValueError:
+                # Only malformed content permits a reset. A failed read or
+                # quarantine must leave the owner's original settings intact.
+                backup = settings_path.with_name(f"{settings_path.name}.corrupt-{time.time_ns()}")
+                settings_path.replace(backup)
                 settings = {}
                 fresh_settings = True
             import yaml
@@ -429,9 +442,22 @@ def main():
                 **(security if isinstance(security, dict) else {}),
                 "allow_lazy_installs": False,
             }
-            path = Path(spec["gateway"]["HERMES_HOME"]) / "config.yaml"
-            path.write_text(yaml.safe_dump(owner), encoding="utf-8")
-            path.chmod(0o600)
+            config_path = Path(spec["gateway"]["HERMES_HOME"]) / "config.yaml"
+            config_temp = config_path.with_name(f"{config_path.name}.work-next-{os.getpid()}")
+            fd = os.open(config_temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(yaml.safe_dump(owner))
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except BaseException:
+                try:
+                    os.unlink(config_temp)
+                except OSError:
+                    pass
+                raise
+            os.replace(config_temp, config_path)
             if spec.get("companyMode", {}).get("enabled"):
                 # Company homes have no personal defaults or saved provider instances.
                 instances = {"atum-managed": spec["settings"]["providerInstances"]["atum-managed"]}
@@ -446,9 +472,12 @@ def main():
                 settings.setdefault("continueThreadsAfterServerUpdate", False)
             settings["providerInstances"] = instances
             settings["textGenerators"] = {}
-            for override in settings.get("projectSettingsOverrides", {}).values():
-                override.pop("textGenerationModelSelection", None)
-                override.pop("providerInstances", None)
+            overrides = settings.get("projectSettingsOverrides")
+            if isinstance(overrides, dict):
+                for override in overrides.values():
+                    if isinstance(override, dict):
+                        override.pop("textGenerationModelSelection", None)
+                        override.pop("providerInstances", None)
             theme_marker = settings_path.with_name(".atum-theme-installed")
             theme = Path(spec["executable"]).with_name("atum.json")
             theme_bytes = theme.read_bytes() if theme.is_file() else None

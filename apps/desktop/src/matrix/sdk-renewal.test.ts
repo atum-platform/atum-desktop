@@ -246,3 +246,23 @@ it('asks nothing more of the host when a renewal already swapped the token under
   expect(f.host).toHaveBeenCalledOnce()
   expect(f.signedOut).not.toHaveBeenCalled()
 })
+
+it('nudges client.retryImmediately() on resumeSync() and window online events, and detaches on stop()', async () => {
+  const f = await realClient(async () => ({ ok: false, reauthenticate: false }))
+  const retry = vi.spyOn(f.client, 'retryImmediately').mockReturnValue(true)
+
+  f.sdk.resumeSync()
+  expect(retry).toHaveBeenCalledTimes(1)
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('online'))
+    expect(retry).toHaveBeenCalledTimes(2)
+  }
+
+  await f.sdk.stop()
+  f.sdk.resumeSync()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('online'))
+  }
+  expect(retry).toHaveBeenCalledTimes(typeof window !== 'undefined' ? 2 : 1)
+})

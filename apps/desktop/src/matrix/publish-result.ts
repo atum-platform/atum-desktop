@@ -20,10 +20,9 @@ import { requireAgentPostRoom } from './conversations'
 import { groupChainPublication } from './group-chain-publish'
 import { matrixInterimPayload, matrixNoticeEditPayload, matrixRedactableProgressLine, matrixRedactionTransaction } from './notice-edit'
 import { confirmedPlainRoom } from './plain-room'
-import { type MatrixPreparedEvent, prepareMatrixEvent } from './prepare-event'
 import { sendWithTransaction } from './turn'
 
-type ResultCommand = Extract<MatrixSdkCommand, { kind: 'publishResult' | 'prepareResult' }>
+type ResultCommand = Extract<MatrixSdkCommand, { kind: 'publishResult' }>
 
 /** The same SDK publication path for local Hermes and owner-local app proxies. */
 export async function publishMatrixResult(
@@ -38,22 +37,7 @@ export async function publishMatrixResult(
   )
 }
 
-/**
- * The event `publishMatrixResult` would send, prepared as the final bytes and NOT sent (the room's encryption
- * applied, its keys shared, nothing PUT): an agent whose home the placement model governs hands these bytes to the
- * platform, whose worker sends them (atum.agent-home/2.1). Every check and every field of the send path applies.
- */
-export async function prepareMatrixResult(
-  client: MatrixClient,
-  command: Extract<MatrixSdkCommand, { kind: 'prepareResult' }>,
-  deviceIsolation?: MatrixDeviceIsolation
-): Promise<MatrixPreparedEvent> {
-  const { room, content } = await buildMatrixResult(client, command, deviceIsolation)
-
-  return prepareMatrixEvent(client, room, EventType.RoomMessage, content)
-}
-
-/** Everything a result needs before it is sent or prepared: the room it may be said in, and the event itself. */
+/** Everything a result needs before it is sent: the room it may be said in, and the event itself. */
 async function buildMatrixResult(
   client: MatrixClient,
   command: ResultCommand,
