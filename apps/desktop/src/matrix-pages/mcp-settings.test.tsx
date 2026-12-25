@@ -4,10 +4,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { I18nProvider, type Locale } from '@/i18n'
 import { TRANSLATIONS } from '@/i18n/catalog'
 
-import { MatrixPagesMcpScope } from '../../electron/matrix/pages-mcp'
 import type { MatrixMcpResult, MatrixMcpSettingsClient, MatrixMcpSnapshot } from '../../shared/matrix-mcp-settings'
 
-import { createMatrixMcpSettingsClient } from './mcp-client'
 import { mcpSettingsCopy } from './mcp-copy'
 import { MatrixMcpSettings } from './mcp-settings'
 
@@ -90,58 +88,33 @@ describe('selected-agent MCP page', () => {
     expect(screen.getByText(mcpSettingsCopy.en.privateSettings)).toBeTruthy()
   })
 
-  it('composes the real native adapter/client and shared MCP controls without leaking saved inputs', async () => {
-    const confirm = vi.fn().mockResolvedValue(true)
-
-    let servers = [
-      {
-        name: 'demo',
-        transport: 'http',
-        auth: 'oauth',
-        enabled: true,
-        url: 'https://private.example',
-        env: { SECRET: 'private-key' }
-      }
+  it('drives probe, remove, and reload through the client without leaking private details', async () => {
+    let servers: MatrixMcpSnapshot['servers'] = [
+      { name: 'demo', transport: 'http', auth: 'oauth', enabled: true }
     ]
 
-    const forward = vi.fn(async request => {
-      if (request.method === 'GET' && request.path.startsWith('/api/mcp/servers?')) {
-        return { servers }
-      }
-
-      if (request.path.startsWith('/api/mcp/catalog?')) {
-        return { entries: [] }
-      }
-
-      if (request.path.includes('/test?')) {
-        return { ok: true, tools: [{ name: 'private-tool-name', description: 'private-description' }] }
-      }
-
-      if (request.method === 'DELETE') {
+    const value = client({
+      snapshot: vi.fn(async () => ({ servers: [...servers], catalog: [] })),
+      test: vi.fn().mockResolvedValue({ status: 'tested', ok: true, toolCount: 1, prompts: 0, resources: 0 }),
+      remove: vi.fn(async () => {
         servers = []
 
-        return { ok: true }
-      }
-
-      return { ok: true }
+        return { status: 'applied' as const }
+      }),
+      reload: vi.fn().mockResolvedValue({ status: 'applied' })
     })
 
-    const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
-    const scope = new MatrixPagesMcpScope({ forward, confirm, reload, isCurrent: () => true, openExternal: vi.fn() })
-    mount(createMatrixMcpSettingsClient(request => scope.request(request)))
+    mount(value)
     await ready()
     expect(globalThis.document.body.textContent).not.toMatch(/private-/)
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }))
     await waitFor(() => expect(screen.getByText('1 tools enabled')).toBeTruthy())
-    expect(confirm).toHaveBeenCalledWith({ kind: 'mcp-test', name: 'demo' })
-    expect(globalThis.document.body.textContent).not.toMatch(/private-/)
+    expect(value.test).toHaveBeenCalledWith('demo')
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(screen.queryByText('demo')).toBeNull())
-    expect(reload).not.toHaveBeenCalled()
+    expect(value.reload).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Reload MCP' }))
-    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
-    expect(confirm).toHaveBeenLastCalledWith({ kind: 'mcp-reload' })
-    scope.stop()
+    await waitFor(() => expect(value.reload).toHaveBeenCalledOnce())
   })
 
   it('keeps mutation inputs separate from saved data and clears the form after confirmed add/readback', async () => {

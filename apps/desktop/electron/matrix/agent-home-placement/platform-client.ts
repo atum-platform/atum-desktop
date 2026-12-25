@@ -42,12 +42,8 @@ import {
   parseMoveCommitResult,
   parseMoveRequestResult,
   parsePlacement,
-  parsePublicationReceipt,
   parseReadinessObservation,
-  parseRefusal,
-  type PublicationEnvelope,
-  type PublicationReceipt,
-  validPublicationEnvelope
+  parseRefusal
 } from './contract'
 
 export type HomePlatformFailure =
@@ -62,27 +58,10 @@ export type HomePlatformFailure =
   /** 409: a stale epoch or revision, a busy reservation, a move that is not the active one. */
   | { ok: false; kind: 'conflict'; status: number }
   /**
-   * 503 `details.reason: "publication_disabled"`, exactly: the platform's publication worker is switched off
-   * (`ATUM_AGENT_HOME_PUBLICATION_ENABLED`). The enqueue route answers it before it looks at anything, so a Mac may
-   * send an agent's result itself, and only if no outbox row of that result was ever accepted (publication.ts).
-   */
-  | { ok: false; kind: 'publication_disabled'; status: number }
-  /**
    * 409 `details.reason: "agent_home_publication_in_flight"`, exactly: a move commit (or an erase) met a publication the
    * worker is sending right now. Retryable: the lease ends in about 45 seconds. Never forced and never sent around.
    */
   | { ok: false; kind: 'publication_in_flight'; status: number }
-  /**
-   * 409 `details.reason: "agent_home_publication_changed_replay"`, exactly: this outbox id is already on the platform under
-   * other bytes, another transaction, part or signer (a Mac that lost its record prepared the result again). The original
-   * is the one that publishes; this attempt is over, whatever it would have said.
-   */
-  | { ok: false; kind: 'publication_changed_replay'; status: number }
-  /**
-   * 429 `details.reason: "agent_home_publication_queue_full"`, exactly, with `Retry-After` (60 s): the agent has too many
-   * rows waiting. Nothing is lost; the Mac keeps what it prepared and asks again no sooner than the platform said.
-   */
-  | { ok: false; kind: 'publication_queue_full'; status: number; retryAfterSeconds: number }
   /** 400, or an answer that is not what the contract says. */
   | { ok: false; kind: 'invalid'; status: number }
   | { ok: false; kind: 'unavailable'; status: number }
@@ -146,11 +125,6 @@ export interface HomePlatform {
   reserveCheckpoint(agent: string, body: CheckpointReserveBody, signal: AbortSignal): Promise<HomePlatformResult<CheckpointReserveOutcome>>
   commitCheckpoint(agent: string, body: CheckpointCommitBody, signal: AbortSignal): Promise<HomePlatformResult<CheckpointCommitOutcome>>
   reportReadiness(agent: string, body: HomeReadinessReport, signal: AbortSignal): Promise<HomePlatformResult<HomeReadinessObservation>>
-  /**
-   * Hand the platform the final Matrix event bytes to send (`matrix.publication.enqueue`). The answer is the outbox
-   * row's receipt, whatever its state: a refusal is a receipt with `state: "refused"`, not a failure of the call.
-   */
-  enqueuePublication(agent: string, envelope: PublicationEnvelope, signal: AbortSignal): Promise<HomePlatformResult<PublicationReceipt>>
 }
 
 const RESPONSE_LIMIT_BYTES = 64 * 1024
@@ -169,12 +143,10 @@ export class ShellHomePlatform implements HomePlatform {
 
   private async call<T>(
     agent: string,
-    suffix: '' | '/moves' | '/drain' | '/checkpoints' | '/readiness' | '/publications',
+    suffix: '' | '/moves' | '/drain' | '/checkpoints' | '/readiness',
     body: unknown | undefined,
     signal: AbortSignal,
-    parse: (value: unknown) => T | null,
-    /** The answer is the same shape under a 403 too (a refused publication is a receipt). */
-    answerOn403 = false
+    parse: (value: unknown) => T | null
   ): Promise<HomePlatformResult<T>> {
     if (!isUuid(agent)) {
       return { ok: false, kind: 'invalid', status: 0 }
@@ -184,7 +156,6 @@ export class ShellHomePlatform implements HomePlatform {
 
     let status = 0
     let value: unknown
-    let retryAfter: string | null = null
 
     try {
       const response = await this.options.request(async (accessToken, resource) => {
@@ -207,7 +178,6 @@ export class ShellHomePlatform implements HomePlatform {
       }, bounded)
 
       status = response.status
-      retryAfter = response.headers.get('retry-after')
 
       if (response.headers.get('content-type')?.startsWith('application/json')) {
         try {
@@ -228,15 +198,7 @@ export class ShellHomePlatform implements HomePlatform {
       return { ok: false, kind: 'unavailable', status }
     }
 
-    if (answerOn403 && status === 403) {
-      const answer = parse(value)
-
-      if (answer !== null) {
-        return { ok: true, value: answer }
-      }
-    }
-
-    return interpret(status, value, parse, retryAfter)
+    return interpret(status, value, parse)
   }
 
   readPlacement(agent: string, signal: AbortSignal) {
@@ -276,20 +238,6 @@ export class ShellHomePlatform implements HomePlatform {
   reportReadiness(agent: string, body: HomeReadinessReport, signal: AbortSignal) {
     return this.call(agent, '/readiness', body, signal, parseReadinessObservation)
   }
-
-  async enqueuePublication(agent: string, envelope: PublicationEnvelope, signal: AbortSignal): Promise<HomePlatformResult<PublicationReceipt>> {
-    // Nothing the platform would refuse as malformed leaves this Mac: the bytes, their hash and the part are checked here.
-    if (!validPublicationEnvelope(envelope) || envelope.publication.fence.agentPrincipal !== agent) {
-      return { ok: false, kind: 'invalid', status: 0 }
-    }
-
-    return this.call(agent, '/publications', envelope, signal, value => {
-      const receipt = parsePublicationReceipt(value)
-
-      // The receipt is for the row that was asked about, under the fence that was sent.
-      return receipt && receipt.outboxId === envelope.publication.outboxId ? receipt : null
-    }, true)
-  }
 }
 
 /**
@@ -311,18 +259,8 @@ export function refusalReason(value: unknown): HomeRefusalReason | null {
   return named ? named.reason : null
 }
 
-/** The codes of atum-platform#658 and #664's publication rollout, matched exactly (a longer or shorter word is none of them). */
-export const PUBLICATION_DISABLED = 'publication_disabled'
+/** The 409 reason when a move commit meets a publication in flight. */
 export const PUBLICATION_IN_FLIGHT = 'agent_home_publication_in_flight'
-export const PUBLICATION_CHANGED_REPLAY = 'agent_home_publication_changed_replay'
-export const PUBLICATION_QUEUE_FULL = 'agent_home_publication_queue_full'
-
-/** The platform's `Retry-After` in whole seconds: what it said when sensible, else the minute it always says. */
-function retryAfterSeconds(header: string | null): number {
-  const seconds = header !== null && /^[0-9]{1,5}$/u.test(header.trim()) ? Number(header.trim()) : 60
-
-  return Math.min(Math.max(seconds, 1), 3600)
-}
 
 /** `details.reason` of a Shell error body, when it is a string. */
 function detailReason(value: unknown): string | null {
@@ -336,9 +274,7 @@ function detailReason(value: unknown): string | null {
 export function interpret<T>(
   status: number,
   value: unknown,
-  parse: (value: unknown) => T | null,
-  /** The `Retry-After` header of the answer, when it had one (seconds). */
-  retryAfter: string | null = null
+  parse: (value: unknown) => T | null
 ): HomePlatformResult<T> {
   if (status === 200) {
     const parsed = parse(value)
@@ -365,17 +301,9 @@ export function interpret<T>(
   }
 
   if (status === 409) {
-    const named = detailReason(value)
-
-    if (named === PUBLICATION_IN_FLIGHT) {
-      return { ok: false, kind: 'publication_in_flight', status }
-    }
-
-    return named === PUBLICATION_CHANGED_REPLAY ? { ok: false, kind: 'publication_changed_replay', status } : { ok: false, kind: 'conflict', status }
-  }
-
-  if (status === 429 && detailReason(value) === PUBLICATION_QUEUE_FULL) {
-    return { ok: false, kind: 'publication_queue_full', status, retryAfterSeconds: retryAfterSeconds(retryAfter) }
+    return detailReason(value) === PUBLICATION_IN_FLIGHT
+      ? { ok: false, kind: 'publication_in_flight', status }
+      : { ok: false, kind: 'conflict', status }
   }
 
   if (status === 400) {
@@ -383,14 +311,10 @@ export function interpret<T>(
   }
 
   if (status === 503) {
-    const named = detailReason(value)
-
     // The route exists in the build but is switched off for this deployment.
-    if (named === 'not_configured') {
-      return { ok: false, kind: 'unsupported', status }
-    }
-
-    return named === PUBLICATION_DISABLED ? { ok: false, kind: 'publication_disabled', status } : { ok: false, kind: 'unavailable', status }
+    return detailReason(value) === 'not_configured'
+      ? { ok: false, kind: 'unsupported', status }
+      : { ok: false, kind: 'unavailable', status }
   }
 
   return { ok: false, kind: 'unavailable', status }

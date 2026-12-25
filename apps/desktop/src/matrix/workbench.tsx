@@ -12,7 +12,7 @@ import { ErrorState, NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
-import { ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH } from '@/lib/atum-shell-geometry'
+import { ATUM_SIDE_PANEL_DEFAULT_WIDTH } from '@/lib/atum-shell-geometry'
 import { ChevronLeft, Code, FileText, RefreshCw, Spinner, World } from '@/lib/icons'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { phosphorIcon } from '@/lib/phosphor-icon'
@@ -33,7 +33,7 @@ import { agentScreenAskEvent } from './agent-screen/use-status'
 import { directAppBot } from './app-bots/direct-app'
 import { type AppPageTab, type AppPanelPages, closePageTab, openPageTab, reconcilePageTabs } from './app-bots/page-tabs'
 import { AppBotPanel } from './app-bots/panel'
-import { APP_PANEL_MIN_WIDTH, fitAppPanelWidth, MIN_CHAT_WIDTH_BESIDE_PANEL, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
+import { APP_PANEL_MIN_WIDTH, fitAppPanelWidth, readAppPanelWidth, saveAppPanelWidth } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
 import { MatrixAgentPanel, type MatrixAgentPanelFocus } from './assistant-info-panel'
 import { registerBrowserUpdateCheckpoint, saveBrowserUpdate, takeBrowserUpdate } from './browser-update-checkpoint'
@@ -52,6 +52,9 @@ import { MatrixTextDocumentPane } from './text-document-pane'
 import { useMatrixCloudStop } from './use-cloud-stop'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 import { MatrixWorkbenchLauncher } from './workbench-launcher'
+import { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope } from './workbench-scope'
+
+export { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope }
 import {
   activateMatrixWorkbenchRecentAccount,
   type MatrixWorkbenchRecent,
@@ -152,19 +155,6 @@ function formatDrivePreviewDate(value: number, locale: string): string {
  * compact) window, rail + roster + an even split leave the chat a column a few words
  * wide. The sidebar toggle brings the roster back.
  */
-export function matrixWorkbenchCrowdsRoster(windowWidth: number, panelPercent: number): boolean {
-  const split = windowWidth - ATUM_DESTINATION_RAIL_WIDTH - ATUM_ROSTER_WIDTH
-
-  return split * (1 - panelPercent / 100) < MIN_CHAT_WIDTH_BESIDE_PANEL
-}
-
-export function matrixWorkbenchScope(snapshot: MatrixSnapshot): string {
-  // A local document capability is scoped by the Matrix account/device and
-  // selected room. Never let a previously selected room paint while this
-  // component remains mounted across navigation.
-  return `${snapshot.identity?.userId ?? ''}\u0000${snapshot.identity?.deviceId ?? ''}\u0000${snapshot.roomId ?? ''}`
-}
-
 /** Keyed by account/room/selection, never the legacy workbench store. */
 export function MatrixWorkbench({
   snapshot,

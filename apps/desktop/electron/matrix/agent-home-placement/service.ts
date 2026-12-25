@@ -11,7 +11,7 @@
  *   every other agent                    every `slowMs`   (is a move being asked for? is it managed now?)
  */
 import type { CheckpointCadence } from './cadence'
-import type { AgentHomeController, AgentHomeView, RequestMoveResult } from './controller'
+import type { AgentHomeController, AgentHomeView } from './controller'
 import type { AgentHomeHolds } from './holds'
 import type { HomePlatform } from './platform-client'
 
@@ -80,36 +80,6 @@ export class AgentHomeService {
   /** Ends when the account changes or the app stops: what waits on the platform for this Mac stops waiting with it. */
   get signal(): AbortSignal {
     return this.abort.signal
-  }
-
-  /** The owner asks to move the agent to another of their Macs. */
-  async move(agent: string, target: string): Promise<RequestMoveResult> {
-    if (!this.options.ready()) {
-      return { ok: false, reason: 'unavailable' }
-    }
-
-    const result = await this.options.controller.requestMove(agent, target, AbortSignal.any([this.abort.signal, AbortSignal.timeout(30_000)]))
-
-    if (result.ok === true) {
-      this.kick(agent)
-    }
-
-    return result
-  }
-
-  /** The owner cancels the move in flight. */
-  async cancel(agent: string): Promise<{ ok: boolean }> {
-    if (!this.options.ready()) {
-      return { ok: false }
-    }
-
-    const result = await this.options.controller.cancelMove(agent, AbortSignal.any([this.abort.signal, AbortSignal.timeout(30_000)]))
-
-    if (result.ok) {
-      this.kick(agent)
-    }
-
-    return result
   }
 
   // ------------------------------------------------------------------------------------------- the loop
@@ -291,7 +261,6 @@ export function rememberUnsupported(inner: HomePlatform, options: { now(): numbe
     ackDrain: (agent, body, signal) => inner.ackDrain(agent, body, signal),
     reserveCheckpoint: (agent, body, signal) => inner.reserveCheckpoint(agent, body, signal),
     commitCheckpoint: (agent, body, signal) => inner.commitCheckpoint(agent, body, signal),
-    reportReadiness: (agent, body, signal) => inner.reportReadiness(agent, body, signal),
-    enqueuePublication: (agent, envelope, signal) => inner.enqueuePublication(agent, envelope, signal)
+    reportReadiness: (agent, body, signal) => inner.reportReadiness(agent, body, signal)
   }
 }

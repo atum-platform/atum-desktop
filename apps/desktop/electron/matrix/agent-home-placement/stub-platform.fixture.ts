@@ -56,16 +56,11 @@ import {
   isUuid,
   type MoveIntent,
   type MoveStatus,
-  type PublicationEventType,
-  publicationPayloadBytes,
-  type PublicationReason,
-  type PublicationState,
   sameLocation,
   SIGNED_MESSAGE_MAX_MS,
   validAuthorityFence,
   validExecutorMeta,
-  validLeaseFence,
-  validPublicationEnvelope
+  validLeaseFence
 } from './contract'
 import { STORAGE_BUCKET, StubStorage, TUS_CHUNK_BYTES } from './stub-storage.fixture'
 
@@ -125,65 +120,6 @@ interface StubCheckpoint {
   reservedAt: number
 }
 
-/** One row of the platform's publication outbox (`agent_home_publication_outbox` plus its payload). */
-export interface StubOutboxRow {
-  outboxId: string
-  homeEpoch: number
-  placementRevision: number
-  executorTerm: number
-  operation: { kind: 'invocation' | 'job'; id: string }
-  roomId: string
-  transactionId: string
-  payloadSha256: string
-  eventType: PublicationEventType
-  payload: Buffer
-  partIndex: number
-  partCount: number
-  state: PublicationState
-  eventId: string | null
-  reason: PublicationReason | null
-  attempts: number
-  createdAt: number
-  /** Platform time (ms) the row was created: compared with the drain acknowledgement. */
-  createdAtMs: number
-  /** The move that was only `requested` when the row was admitted (0284 `source_move_id`), or null. */
-  sourceMoveId: string | null
-}
-
-/** A homeserver as the platform's worker sees it: events by transaction, so a retried PUT is the same event. */
-export class StubMatrixServer {
-  readonly events: Array<{ roomId: string; eventType: string; transactionId: string; bytes: Buffer; eventId: string }> = []
-  /** The next PUTs fail this way: `retry` (a 5xx before anything was stored), `permanent` (a 4xx), `lost` (stored, answer lost). */
-  failNext: Array<'retry' | 'permanent' | 'lost'> = []
-  private counter = 0
-
-  put(roomId: string, eventType: string, transactionId: string, bytes: Buffer): string {
-    const failure = this.failNext.shift()
-
-    if (failure === 'retry') {
-      throw new Error('matrix_retryable')
-    }
-
-    if (failure === 'permanent') {
-      throw new Error('matrix_permanent')
-    }
-
-    let found = this.events.find(event => event.roomId === roomId && event.transactionId === transactionId)
-
-    if (!found) {
-      this.counter += 1
-      found = { roomId, eventType, transactionId, bytes, eventId: `$stub-event-${this.counter}:atum.example` }
-      this.events.push(found)
-    }
-
-    if (failure === 'lost') {
-      throw new Error('matrix_response_lost')
-    }
-
-    return found.eventId
-  }
-}
-
 interface StubAgent {
   agentPrincipal: string
   homeId: string
@@ -202,9 +138,7 @@ interface StubAgent {
   lease: StubLease | null
   term: number
   readiness: { receivedAt: number; lastReadyAt: number | null; reachable: boolean; powerState: string; homeEpoch: number } | null
-  /** The publication outbox, by outbox id. */
-  outbox: Map<string, StubOutboxRow>
-  /** The invocation and occurrence ledgers: an operation exists, and the event the worker recorded for it. */
+  /** The invocation and occurrence ledgers: an operation exists. */
   ledger: Map<string, { published: string | null }>
 }
 
@@ -360,13 +294,6 @@ export class StubHomePlatform {
   unsupported: 'absent' | 'not_configured' | null = null
   /** The archive and key routes exist (atum-platform #664); without them the Shell answers its framework's page. */
   archiveRoutes = true
-  /** The publications route exists (atum-platform PR #658); without it the Shell answers its framework's page. */
-  publicationsRoute = true
-  /**
-   * The publication worker is switched on (`ATUM_AGENT_HOME_PUBLICATION_ENABLED`). Off, the enqueue route answers
-   * exactly 503 `{error, details: {reason: "publication_disabled"}}` before it looks at the request, as the Shell does.
-   */
-  publicationsEnabled = true
   /**
    * While the platform clock is before this, a move commit meets a publication the worker is sending and answers
    * exactly 409 `{details: {reason: "agent_home_publication_in_flight"}}`, as 0281's commit does for a live lease.
@@ -378,19 +305,8 @@ export class StubHomePlatform {
    * Storage client, `storageConfigured`, not the root: the root only derives keys.)
    */
   sealingConfigured = true
-  /** The agent's queue is saturated: an enqueue answers exactly 429 `agent_home_publication_queue_full` with `Retry-After: 60`. */
-  publicationQueueFull = false
-  /**
-   * The homeserver the Shell publishes to inline: an accepted row is claimed, sent and completed before the enqueue
-   * answers (the minute-cron worker being only the recovery). Absent: the row waits for `sweepPublications`.
-   */
-  inlineMatrix: StubMatrixServer | null = null
   /** The next `begin` meets another live upload of the generation: 409 `agent_home_archive_upload_busy` with the attempt's remaining seconds as `Retry-After`. */
   archiveUploadBusy = false
-  /** The next enqueue (and no other call) is answered this way, whatever it said. */
-  failNextPublication: { status: number; body?: unknown } | null = null
-  /** A checkpoint commit advances the placement revision just before the next enqueue is looked at (the race the revision fence is for). */
-  advanceRevisionBeforeNextPublication = false
   /** Tests make the platform fail the next call this way. */
   failNext: { status: number; body?: unknown } | null = null
   /** Tests make the Storage client fail when an upload is begun, after the checkpoint is reserved: 503 `archive_store_unavailable`. */
@@ -474,117 +390,8 @@ export class StubHomePlatform {
       lease: null,
       term: options.term ?? 7,
       readiness: null,
-      outbox: new Map(),
       ledger: new Map()
     })
-  }
-
-  // ------------------------------------------------------------------- publication: the ledger and the worker
-
-  /** The invocation (or occurrence) exists in the ledger, completed and not yet published: the only thing a publication can name. */
-  registerOperation(agentPrincipal: string, operation: { kind: 'invocation' | 'job'; id: string }): void {
-    this.agent(agentPrincipal).ledger.set(`${operation.kind}:${operation.id}`, { published: null })
-  }
-
-  /** What the ledger says was published for an operation (`published_event`), or null. */
-  ledgerPublished(agentPrincipal: string, operation: { kind: 'invocation' | 'job'; id: string }): string | null {
-    return this.agent(agentPrincipal).ledger.get(`${operation.kind}:${operation.id}`)?.published ?? null
-  }
-
-  outboxRows(agentPrincipal: string): StubOutboxRow[] {
-    return [...this.agent(agentPrincipal).outbox.values()]
-  }
-
-  /**
-   * One sweep of the platform's worker (`agent-home-publication-worker.ts`): each claimable row is checked against the
-   * placement once more under its lock, moved to `sending`, PUT to the homeserver with its own transaction id, and
-   * published. A row the move no longer admits is refused (a `sending` one becomes `uncertain`); a retryable failure
-   * keeps `sending`. This is also the recovery of an inline publish that died after the homeserver took the event.
-   */
-  sweepPublications(matrix: StubMatrixServer): { published: number; refused: number; uncertain: number; retry: number } {
-    const result = { published: 0, refused: 0, uncertain: 0, retry: 0 }
-
-    for (const agent of this.agents.values()) {
-      const rows = [...agent.outbox.values()].filter(row => ['queued', 'admitted', 'sending'].includes(row.state)).sort((left, right) => left.createdAt - right.createdAt)
-
-      for (const row of rows) {
-        this.publishRow(agent, row, matrix, result)
-      }
-    }
-
-    return result
-  }
-
-  /**
-   * `agent_home_publication_move_admitted` (0284): a row created before the drain acknowledgement belongs to the source
-   * epoch and may finish while the move runs; one created after it, or for another epoch, may not.
-   */
-  private moveAdmits(agent: StubAgent, row: StubOutboxRow): boolean {
-    if (!agent.activeMoveId) {
-      return true
-    }
-
-    const move = agent.moves.get(agent.activeMoveId)
-
-    return (
-      Boolean(move) &&
-      ['requested', 'draining', 'ready_to_commit'].includes(move!.status) &&
-      move!.expectedHomeEpoch === row.homeEpoch &&
-      (move!.drainAckedAt === null || row.createdAtMs <= move!.drainAckedAt)
-    )
-  }
-
-  private publishRow(agent: StubAgent, row: StubOutboxRow, matrix: StubMatrixServer, result = { published: 0, refused: 0, uncertain: 0, retry: 0 }): void {
-    // The worker's lease rechecks the home epoch, the tombstone and the move; a checkpoint that advanced the placement
-    // revision does not move the home, so it does not invalidate a row.
-    const stale = agent.erased || row.homeEpoch !== agent.homeEpoch
-
-    if (stale || !this.moveAdmits(agent, row)) {
-      if (row.state === 'sending') {
-        row.state = 'uncertain'
-        row.reason = 'effect_unknown'
-        result.uncertain += 1
-      } else {
-        row.state = 'refused'
-        row.reason = stale ? 'stale_authority' : 'move_in_progress'
-        result.refused += 1
-      }
-
-      return
-    }
-
-    row.state = 'sending'
-    row.attempts += 1
-
-    try {
-      row.eventId = matrix.put(row.roomId, row.eventType, row.transactionId, row.payload)
-    } catch (error) {
-      if (error instanceof Error && error.message === 'matrix_permanent') {
-        row.state = 'refused'
-        row.reason = 'matrix_error'
-        result.refused += 1
-      } else {
-        result.retry += 1
-      }
-
-      return
-    }
-
-    row.state = 'published'
-    row.reason = null
-    result.published += 1
-
-    // The receipt on the ledger is the last part's event, written once every part of the operation is out.
-    const siblings = [...agent.outbox.values()].filter(other => other.operation.kind === row.operation.kind && other.operation.id === row.operation.id)
-
-    if (siblings.every(other => other.state === 'published')) {
-      const last = siblings.find(other => other.partIndex === other.partCount - 1)
-      const entry = agent.ledger.get(`${row.operation.kind}:${row.operation.id}`)
-
-      if (last && entry) {
-        entry.published = last.eventId
-      }
-    }
   }
 
   private agent(agentPrincipal: string): StubAgent {
@@ -664,9 +471,7 @@ export class StubHomePlatform {
     const move = agent.activeMoveId ? agent.moves.get(agent.activeMoveId) : undefined
     const checkpoint = [...agent.checkpoints.values()].find(each => each.generation === move?.checkpointGeneration && each.state === 'committed')
 
-    if (!move || move.target.kind !== 'cloud' || move.status !== 'ready_to_commit' || !checkpoint ||
-        [...agent.outbox.values()].some(row => row.homeEpoch === agent.homeEpoch &&
-          (['queued', 'admitted', 'sending'].includes(row.state) || (row.sourceMoveId === move.moveId && row.state !== 'published')))) {
+    if (!move || move.target.kind !== 'cloud' || move.status !== 'ready_to_commit' || !checkpoint) {
       throw new Error('stub_cloud_commit_refused')
     }
 
@@ -958,7 +763,7 @@ export class StubHomePlatform {
     }
 
     const match =
-      /\/api\/matrix\/v1\/agents\/([0-9a-f-]{36})\/home(?:\/(moves|drain|checkpoints|readiness|publications|key))?(?:\/(\d+)\/(archive))?$/u.exec(url.pathname)
+      /\/api\/matrix\/v1\/agents\/([0-9a-f-]{36})\/home(?:\/(moves|drain|checkpoints|readiness|key))?(?:\/(\d+)\/(archive))?$/u.exec(url.pathname)
 
     if (!match) {
       log.status = 404
@@ -979,8 +784,8 @@ export class StubHomePlatform {
     const agent = this.agent(match[1]!)
     const action = match[2] ?? ''
 
-    // A platform that has #653 but not the two PROPOSED routes (the archive bytes and the data key), or not #658's.
-    if ((!this.archiveRoutes && (match[4] === 'archive' || action === 'key')) || (!this.publicationsRoute && action === 'publications')) {
+    // A platform that has #653 but not the two PROPOSED routes (the archive bytes and the data key).
+    if (!this.archiveRoutes && (match[4] === 'archive' || action === 'key')) {
       log.status = 404
 
       return new Response('<html>not found</html>', { status: 404, headers: { 'content-type': 'text/html' } })
@@ -1006,21 +811,9 @@ export class StubHomePlatform {
       throw new StubHttpError(400, 'invalid')
     }
 
-    if (action === 'publications' && !this.publicationsEnabled) {
-      throw new StubHttpError(503, 'publication_disabled')
-    }
-
-    if (action === 'publications' && this.failNextPublication) {
-      const next = this.failNextPublication
-      this.failNextPublication = null
-
-      return finish(next.status, next.body ?? { error: `matrix_${next.status}` })
-    }
-
     const text = await request.text()
 
-    // A publication carries the event bytes (base64, up to 174,764 characters); every other body is small.
-    if (text.length > (action === 'publications' ? 196_608 : 16_384)) {
+    if (text.length > 16_384) {
       throw new StubHttpError(400, 'invalid')
     }
 
@@ -1056,141 +849,9 @@ export class StubHomePlatform {
       return this.checkpoint(agent, body, finish)
     }
 
-    if (action === 'publications') {
-      log.action = 'MatrixPublicationEnqueue'
-
-      return this.publication(agent, body, finish)
-    }
-
     log.action = 'ReadinessReport'
 
     return this.readinessReport(agent, body, finish)
-  }
-
-  // ------------------------------------------------------------------------ SQL: publication enqueue
-
-  /**
-   * `agent_home_publication_enqueue` (0280) behind the 0281 envelope: the exact bytes are checked against the signed
-   * hash, the authority is admitted against the lease, epoch, term and a ledger operation that exists, a move in
-   * flight refuses, the placement revision is the one signed, and an enqueue is idempotent by outbox id: the same
-   * transaction, bytes and part return the row, anything else is a conflict. Refusals are answered as the frozen
-   * receipt (403, `state: "refused"`); a stale authority or a move in progress creates no row.
-   */
-  private publication(agent: StubAgent, body: Record<string, unknown>, finish: Finish): Response {
-    if (!validPublicationEnvelope(body) || body.publication.fence.agentPrincipal !== agent.agentPrincipal) {
-      throw new StubHttpError(400, 'invalid')
-    }
-
-    const { publication, eventType, payloadBase64, part } = body
-    this.verifiedSignature(agent, 'MatrixPublicationEnqueue', publication as unknown as { meta: ExecutorSignedMeta } & Record<string, unknown>)
-
-    if (this.advanceRevisionBeforeNextPublication) {
-      this.advanceRevisionBeforeNextPublication = false
-      agent.placementRevision += 1
-    }
-
-    if (agent.erased) {
-      throw new StubHttpError(403)
-    }
-
-    // The route answers an authority, move or revision refusal with the SQL's own body, `{outcome: "refused", reason}`,
-    // in a 403 and creates no row; only a row that is itself refused is answered as a receipt (below).
-    const refuse = (reason: PublicationReason) => finish(403, { outcome: 'refused', reason })
-
-    const replay = this.replayRefusal(agent, publication.meta)
-
-    if (replay) {
-      return finish(403, replay)
-    }
-
-    const admitted = this.admit(agent, publication.fence, publication.meta, true)
-
-    if (admitted.outcome === 'refused') {
-      return refuse('stale_authority')
-    }
-
-    // 0284: a move that is only requested (no drain acknowledgement yet) still takes the source term's publications, tagged
-    // with it; from the acknowledgement on, nothing new enters.
-    let sourceMoveId: string | null = null
-
-    if (agent.activeMoveId) {
-      const move = agent.moves.get(agent.activeMoveId)
-
-      if (!move || move.status !== 'requested' || move.drainAckedAt !== null || move.expectedHomeEpoch !== agent.homeEpoch) {
-        return refuse('move_in_progress')
-      }
-
-      sourceMoveId = move.moveId
-    }
-
-    if (agent.placementRevision !== publication.expectedPlacementRevision) {
-      return refuse('stale_authority')
-    }
-
-    const bytes = publicationPayloadBytes(payloadBase64)!
-    const partIndex = part?.index ?? 0
-    const partCount = part?.count ?? 1
-    let row = agent.outbox.get(publication.outboxId)
-
-    if (row) {
-      // The same outbox id under anything else is a changed replay, said so by name.
-      if (
-        row.transactionId !== publication.transactionId ||
-        row.payloadSha256 !== publication.payloadSha256 ||
-        row.eventType !== eventType ||
-        !row.payload.equals(bytes) ||
-        row.partIndex !== partIndex ||
-        row.partCount !== partCount ||
-        row.roomId !== publication.roomId ||
-        row.operation.kind !== publication.fence.operation.kind ||
-        row.operation.id !== publication.fence.operation.id
-      ) {
-        throw new StubHttpError(409, 'agent_home_publication_changed_replay')
-      }
-    } else {
-      if (this.publicationQueueFull) {
-        throw new StubHttpError(429, 'agent_home_publication_queue_full', { 'retry-after': '60' })
-      }
-
-      row = {
-        outboxId: publication.outboxId,
-        homeEpoch: publication.fence.homeEpoch,
-        placementRevision: agent.placementRevision,
-        executorTerm: publication.fence.executorTerm,
-        operation: publication.fence.operation,
-        roomId: publication.roomId,
-        transactionId: publication.transactionId,
-        payloadSha256: publication.payloadSha256,
-        eventType,
-        payload: bytes,
-        partIndex,
-        partCount,
-        state: 'queued',
-        eventId: null,
-        reason: null,
-        attempts: 0,
-        createdAt: this.now() * 1000 + agent.outbox.size,
-        createdAtMs: this.now(),
-        sourceMoveId
-      }
-      agent.outbox.set(row.outboxId, row)
-    }
-
-    // The Shell publishes the accepted row before it answers; the minute-cron worker is only the recovery.
-    if (this.inlineMatrix && ['queued', 'admitted', 'sending'].includes(row.state)) {
-      this.publishRow(agent, row, this.inlineMatrix)
-    }
-
-    const receipt = {
-      outboxId: row.outboxId,
-      fence: publication.fence,
-      moveSerializationRevision: row.placementRevision,
-      state: row.state,
-      eventId: row.eventId,
-      reason: row.reason
-    }
-
-    return finish(row.state === 'refused' ? 403 : 200, receipt)
   }
 
   // --------------------------------------------------------------------------------- SQL: ensure
@@ -1370,16 +1031,8 @@ export class StubHomePlatform {
       throw new StubHttpError(403)
     }
 
-    // 0281 and 0284: a commit that meets a publication the worker is sending right now waits for its lease to end, and
-    // waits for every queued, admitted or sending row of the home and every unpublished row tagged to this move.
-    if (
-      (this.publicationSendingUntil !== null && this.now() < this.publicationSendingUntil) ||
-      [...agent.outbox.values()].some(
-        row =>
-          row.homeEpoch === agent.homeEpoch &&
-          (['queued', 'admitted', 'sending'].includes(row.state) || (row.sourceMoveId === move.moveId && row.state !== 'published'))
-      )
-    ) {
+    // 0281: a commit that meets a publication the worker is sending right now waits for its lease to end.
+    if (this.publicationSendingUntil !== null && this.now() < this.publicationSendingUntil) {
       throw new StubHttpError(409, 'agent_home_publication_in_flight')
     }
 

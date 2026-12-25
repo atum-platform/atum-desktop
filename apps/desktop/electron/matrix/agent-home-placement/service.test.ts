@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHomeRuntimeOps } from './runtime-adapter'
 import { AgentHomeService } from './service'
 import { createServiceNode, type ServiceNode, settleServices } from './service.fixture'
-import { createWorld, signal } from './world.fixture'
+import { cancelMove, createWorld, requestMove, signal } from './world.fixture'
 
 const read = (node: ServiceNode, relative: string): string | null => {
   const file = path.join(node.home, relative)
@@ -88,14 +88,13 @@ describe('an agent the model has not taken over', () => {
     expect(w.stub.requests).toHaveLength(1)
     expect(a.service.view(w.agent)).toBeNull()
     expect(a.service.holds(w.agent)).toBe(false)
-    expect(await a.service.move(w.agent, w.b.deviceServiceId)).toEqual({ ok: false, reason: 'unsupported' })
   })
 })
 
 describe('a manual move between two Macs and back', () => {
   it('resumes a returned forced-ready source after cancellation, including a stale acknowledgement from an older move', async () => {
     const { w, a, b } = await twoMacs()
-    await a.service.move(w.agent, b.mac.deviceServiceId)
+    await requestMove(w, b.mac)
     await a.controller.reconcile(w.agent, signal())
     const move = a.journal.read(w.agent).move!
     // This source returns with only an older move journal. The platform has accepted offline recovery already.
@@ -109,7 +108,7 @@ describe('a manual move between two Macs and back', () => {
     a.restart()
     a.holds.seed(w.agent)
     expect(a.holds.reasons(w.agent)).toContain('standDown')
-    expect(await a.controller.cancelMove(w.agent, signal())).toEqual({ ok: true })
+    expect(await cancelMove(w)).toBe(true)
     await a.controller.reconcile(w.agent, signal())
     expect(a.journal.read(w.agent).move).toBeUndefined()
     expect(a.holds.has(w.agent)).toBe(false)
@@ -119,7 +118,7 @@ describe('a manual move between two Macs and back', () => {
 
   it('keeps a quarantine copy when a forced-ready source commits elsewhere', async () => {
     const { w, a, b } = await twoMacs()
-    await a.service.move(w.agent, b.mac.deviceServiceId)
+    await requestMove(w, b.mac)
     await a.controller.reconcile(w.agent, signal())
     a.journal.update(w.agent, entry => { entry.move = undefined })
     writeFileSync(path.join(a.home, 'memories/MEMORY.md'), 'post-checkpoint source state')
@@ -142,7 +141,7 @@ describe('a manual move between two Macs and back', () => {
     // Use the app's real runtime adapter with a live model gate; the fake host acquires a real stub lease.
     const ops = createHomeRuntimeOps({ handle: () => b.handle, holds: b.holds, modelGate })
     Object.assign(b.controller.ctx.runtime, ops)
-    await a.service.move(w.agent, b.mac.deviceServiceId)
+    await requestMove(w, b.mac)
     await a.controller.reconcile(w.agent, signal())
     if (interrupted) {
       b.controller.ctx.step = name => {
@@ -181,8 +180,7 @@ describe('a manual move between two Macs and back', () => {
     const { w, a, b } = await twoMacs()
     await settleServices(w, [a, b], 2)
 
-    const asked = await a.service.move(w.agent, w.b.deviceServiceId)
-    expect(asked.ok).toBe(true)
+    await requestMove(w, w.b)
     await settleServices(w, [a, b])
 
     expect(w.stub.placement(w.agent)).toMatchObject({ location: { kind: 'mac', deviceServiceId: w.b.deviceServiceId }, homeEpoch: 2, activeMove: null })
@@ -204,7 +202,7 @@ describe('a manual move between two Macs and back', () => {
 
     // And back again, with what the Mac mini learnt meanwhile.
     writeFileSync(path.join(b.home, 'memories/learned-on-b.md'), 'learned on B')
-    expect((await b.service.move(w.agent, w.a.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.a)
     await settleServices(w, [a, b])
 
     expect(w.stub.placement(w.agent)).toMatchObject({ location: { kind: 'mac', deviceServiceId: w.a.deviceServiceId }, homeEpoch: 3, activeMove: null })
@@ -221,7 +219,7 @@ describe('a manual move between two Macs and back', () => {
   it('keeps the target Mac off the agent while the move is still being prepared', async () => {
     const { w, a, b } = await twoMacs()
     await settleServices(w, [a, b], 2)
-    expect((await a.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
 
     // The target hears of the move and is held at once; the source has not finished draining yet.
     b.service.kick()
@@ -231,7 +229,7 @@ describe('a manual move between two Macs and back', () => {
     expect(b.handle.up).toBe(false)
 
     // Cancelled before anything was committed: the target stays off it, the source goes on.
-    expect((await a.service.cancel(w.agent)).ok).toBe(true)
+    expect(await cancelMove(w)).toBe(true)
     await settleServices(w, [a, b], 4)
     expect(w.stub.placement(w.agent).location).toEqual({ kind: 'mac', deviceServiceId: w.a.deviceServiceId })
     expect(a.service.holds(w.agent)).toBe(false)
@@ -243,7 +241,7 @@ describe('a manual move between two Macs and back', () => {
     const { w, a, b } = await twoMacs()
     await settleServices(w, [a, b], 2)
     a.handle.startTurn()
-    expect((await a.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
 
     // The drain waits for the turn: the MacBook is held, still the home, and can still publish.
     a.service.kick()
@@ -269,7 +267,7 @@ describe('a restart', () => {
   it('leaves a Mac that stood down stopped before the platform has been asked, and unable to speak when it is down', async () => {
     const { w, a, b } = await twoMacs()
     await settleServices(w, [a, b], 2)
-    expect((await a.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await settleServices(w, [a, b])
     expect(a.service.holds(w.agent)).toBe(true)
 
@@ -289,7 +287,7 @@ describe('a restart', () => {
   it('finishes a move whose commit landed while the source was closed', async () => {
     const { w, a, b } = await twoMacs()
     await settleServices(w, [a, b], 2)
-    expect((await a.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
 
     // The source drains and checkpoints, then the app quits; the target commits meanwhile.
     a.service.kick()
@@ -309,39 +307,7 @@ describe('a restart', () => {
   })
 })
 
-describe('what the owner can do', () => {
-  it('is told before anything is disturbed when the platform cannot finish a move', async () => {
-    const { w, a, b } = await twoMacs()
-    await settleServices(w, [a, b], 2)
-
-    // The placement routes are there; the archive and key routes are not (they are not in #653).
-    w.stub.archiveRoutes = false
-
-    expect(await a.service.move(w.agent, w.b.deviceServiceId)).toEqual({ ok: false, reason: 'unsupported' })
-    await settleServices(w, [a, b], 3)
-
-    expect(w.stub.placement(w.agent).activeMove).toBeNull()
-    expect(a.handle.calls).toEqual([])
-    expect(b.handle.calls).toEqual([])
-    expect(a.service.holds(w.agent)).toBe(false)
-    expect(await a.handle.say('still here')).toBe('sent')
-  })
-
-  it('cannot move an agent that is not on a Mac of theirs, or onto the Mac it already is on', async () => {
-    const { w, a } = await twoMacs()
-    await settleServices(w, [a], 1)
-
-    expect(await a.service.move(w.agent, w.a.deviceServiceId)).toEqual({ ok: false, reason: 'already_there' })
-  })
-
-  it('is told when nothing can be done because the account is not ready', async () => {
-    const w = await createWorld({ at: 'a' })
-    const a = createServiceNode(w, w.a, { ready: () => false })
-
-    expect(await a.service.move(w.agent, w.b.deviceServiceId)).toEqual({ ok: false, reason: 'unavailable' })
-    expect(await a.service.cancel(w.agent)).toEqual({ ok: false })
-  })
-
+describe('view updates', () => {
   it('is told when the view changes, once per change', async () => {
     const { w, a, b } = await twoMacs()
     await settleServices(w, [a, b], 2)
@@ -349,7 +315,7 @@ describe('what the owner can do', () => {
     await settleServices(w, [a, b], 2)
     expect(a.changes).toBe(before)
 
-    expect((await a.service.move(w.agent, w.b.deviceServiceId)).ok).toBe(true)
+    await requestMove(w, w.b)
     await settleServices(w, [a, b], 4)
     expect(a.changes).toBeGreaterThan(before)
   })

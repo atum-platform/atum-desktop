@@ -242,3 +242,33 @@ it.each(['corrupt-index', 'corrupt-binding', 'locked-binding'])('a first-upgrade
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+it('caches parsed records and decrypted values across scopes while invalidating on external disk edits', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'encrypted-cache-'))
+
+  try {
+    const file = join(folder, 'vault.json')
+    const decrypt = vi.fn((value: Buffer) => value.toString())
+    const customSafe = { ...safeStorage, decryptString: decrypt }
+    const root = new EncryptedStore(file, customSafe)
+    const scoped = root.scope('agent:a:')
+
+    root.setItem('token', 'alpha')
+    scoped.setItem('secret', 'beta')
+
+    // First read decrypts once; subsequent reads across root and scope hit the decrypt cache.
+    expect(root.getItem('token')).toBe('alpha')
+    expect(root.getItem('token')).toBe('alpha')
+    expect(scoped.getItem('secret')).toBe('beta')
+    expect(scoped.getItem('secret')).toBe('beta')
+    expect(decrypt).toHaveBeenCalledTimes(2)
+
+    // External write to the same file invalidates the stat-fingerprinted cache immediately.
+    const external = new EncryptedStore(file, safeStorage)
+    external.setItem('token', 'gamma')
+    expect(root.getItem('token')).toBe('gamma')
+    expect(scoped.getItem('secret')).toBe('beta')
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})

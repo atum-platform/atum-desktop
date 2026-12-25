@@ -327,4 +327,33 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
     resetMatrixSnapshotStore()
     expect($matrixOpenRoom.get().state).toBe('signed_out')
   })
+
+  it('keeps $composer stable on incoming human messages and $account stable on open-room metadata changes', () => {
+    const base = makeReadySnapshot()
+    const store = createMatrixSnapshotStore(base)
+    const composerBefore = store.$composer.get()
+
+    // An incoming human message in an ordinary chat should not re-render $composer.
+    store.publish(
+      makeReadySnapshot({
+        messages: [
+          ...base.messages,
+          makeMessage('$m4', { body: 'Incoming ping', timestamp: 4_000 })
+        ]
+      })
+    )
+    expect(store.$composer.get()).toBe(composerBefore)
+
+    // Open-room-only metadata changes should not re-render $account.
+    const accountBeforeMetadata = store.$account.get()
+    store.publish({
+      ...store.$snapshot.get(),
+      readMarkerEventId: '$m3',
+      unreadFromEventId: '$m2',
+      historyStart: true,
+      historyFocused: true,
+      confirmedZeroOwnMessages: true
+    })
+    expect(store.$account.get()).toBe(accountBeforeMetadata)
+  })
 })

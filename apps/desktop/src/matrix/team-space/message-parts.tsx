@@ -1,4 +1,4 @@
-import { type ComponentProps, useEffect, useState } from 'react'
+import { type ComponentProps } from 'react'
 
 import { useI18n } from '@/i18n'
 import { ChevronRight } from '@/lib/icons'
@@ -7,6 +7,7 @@ import type { MatrixAgentView, MatrixMessage } from '../../../shared/matrix'
 import { CompanyAIAvatar } from '../company-ai-status'
 import { MatrixPersonAvatar } from '../member-avatar'
 import { matrixAgo, matrixDayLabel, matrixNewDay } from '../message-time'
+import { useMinuteNow } from '../minute-clock'
 import { mobileChatCopy } from '../mobile-copy'
 import { matrixThreadCopy } from '../thread-copy'
 
@@ -139,19 +140,6 @@ export interface ThreadSummaryFace {
 
 /** Slack shows up to five repliers' faces on the line. */
 export const THREAD_SUMMARY_FACES_MAX = 5
-
-/** The relative "Last reply …" moves on once a minute while the line is on screen. */
-function useMinuteNow(): number {
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
-
-    return () => clearInterval(timer)
-  }, [])
-
-  return now
-}
 
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
 export function TeamSpaceThreadSummary({ faces, lastReplyAt, messageId, onOpen, replyCount, unread }: {

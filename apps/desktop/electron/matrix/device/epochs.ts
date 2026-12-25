@@ -9,7 +9,7 @@
  * - **Local generation:** this process's sleep and stop counter. Sleep invalidates the connection
  *   epoch: a connection, and every grant on it, made under an older generation is dead.
  */
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 
 /** The subset of `EncryptedStore` the device service keeps its records in. */
 export interface DeviceStateStore {
@@ -24,15 +24,58 @@ export const DEVICE_ACCOUNT_EPOCH_KEY = 'device-account-epoch-v1'
 
 const BOOT_ID = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/
 
-/** `kern.bootsessionuuid`: changes on every boot. Null where it cannot be read. */
-export function readBootSessionId(
-  read: () => string = () =>
-    execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', timeout: 5_000 })
-): string | null {
-  try {
-    const value = read().trim()
+let cachedBootSessionId: string | undefined
+let bootSessionWarmup: Promise<string | null> | undefined
 
-    return BOOT_ID.test(value) ? value.toUpperCase() : null
+/** Asynchronously pre-warms `kern.bootsessionuuid` during boot so subsequent reads never block. */
+export function prewarmBootSessionId(): Promise<string | null> {
+  if (cachedBootSessionId !== undefined) {
+    return Promise.resolve(cachedBootSessionId)
+  }
+
+  if (process.platform !== 'darwin') {
+    return Promise.resolve(null)
+  }
+
+  bootSessionWarmup ??= new Promise<string | null>(resolve => {
+    execFile('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', timeout: 5_000 }, (error, stdout) => {
+      if (!error && typeof stdout === 'string') {
+        const value = stdout.trim()
+
+        if (BOOT_ID.test(value)) {
+          cachedBootSessionId = value.toUpperCase()
+          resolve(cachedBootSessionId)
+
+          return
+        }
+      }
+
+      resolve(null)
+    })
+  })
+
+  return bootSessionWarmup
+}
+
+/** `kern.bootsessionuuid`: changes on every boot. Null where it cannot be read. */
+export function readBootSessionId(read?: () => string): string | null {
+  if (!read && cachedBootSessionId !== undefined) {
+    return cachedBootSessionId
+  }
+
+  const reader =
+    read ??
+    (() => execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', timeout: 5_000 }))
+
+  try {
+    const value = reader().trim()
+    const normalized = BOOT_ID.test(value) ? value.toUpperCase() : null
+
+    if (!read && normalized) {
+      cachedBootSessionId = normalized
+    }
+
+    return normalized
   } catch {
     return null
   }

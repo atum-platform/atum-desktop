@@ -301,7 +301,7 @@ import { matrixPresence } from './presence'
 import { confirmedPreview, invalidatedPreview, reconcilePreview } from './preview-reconciliation'
 import { openPreviewSummaries, previewMetadata, type RoomPreviewRecord } from './preview-summary-store'
 import { matrixProfile } from './profile'
-import { prepareMatrixResult, publishMatrixGroupNotice, publishMatrixNotice, publishMatrixResult } from './publish-result'
+import { publishMatrixGroupNotice, publishMatrixNotice, publishMatrixResult } from './publish-result'
 import { readMatrixInvocation } from './read-invocation'
 import { matrixReadReceipts } from './read-receipts'
 import { readMatrixResult } from './read-result'
@@ -952,6 +952,8 @@ export async function startMatrixSdk(
     }
   }
 
+  const pendingEventWaits = new Set<() => void>()
+
   async function waitInFlightPendingEvent(
     room: Room,
     event: MatrixEvent,
@@ -964,10 +966,12 @@ export async function startMatrixSdk(
     const result = await new Promise<WaitResult>(resolve => {
       const ownUserId = client.getSafeUserId()
       let settled = false
+      const cancel = () => finish({ kind: 'cancelled' })
       const finish = (value: WaitResult) => {
         if (settled) { return }
         settled = true
         clearTimeout(timer)
+        pendingEventWaits.delete(cancel)
         event.off(MatrixEventEvent.Status, check)
         room.off(RoomEvent.LocalEchoUpdated, check)
         resolve(value)
@@ -982,6 +986,7 @@ export async function startMatrixSdk(
         if (event.status === EventStatus.CANCELLED) { return finish({ kind: 'cancelled' }) }
       }
       const timer = setTimeout(() => finish({ kind: 'timeout' }), 25_000)
+      pendingEventWaits.add(cancel)
       event.on(MatrixEventEvent.Status, check)
       room.on(RoomEvent.LocalEchoUpdated, check)
       check()
@@ -1353,6 +1358,18 @@ export async function startMatrixSdk(
 
   let activityIgnored: ReadonlySet<string> = new Set()
   let activityProjectionRevision = 0
+  let threadContinuationRevision = 0
+  let memoizedCompanyActivity: {
+    cacheKey: string
+    rooms: readonly MatrixRoom[]
+    value: ReturnType<typeof matrixCompanyActivity>
+  } | null = null
+  let memoizedCompanyThreads: {
+    cacheKey: string
+    continuationRevision: number
+    rooms: readonly MatrixRoom[]
+    value: ReturnType<typeof matrixCompanyThreads>
+  } | null = null
   const activityMessage = (event: MatrixEvent, eventRoom: Room) => message(event, activityIgnored, eventRoom)
   const typingIn = (room: Room, ignored: ReadonlySet<string>) => matrixTyping(room, configuration.userId, ignored)
 
@@ -1377,11 +1394,11 @@ export async function startMatrixSdk(
 
   const ensureThreadList = (room: Room) => {
     if (threadRooms.has(room)) { return }
-    const onThread = () => { roomProjection.markRoomDirty(room.roomId); changed() }
+    const onThread = () => { activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() }
     let seen = unreadCounts(room)
     const onUnread = () => {
       const next = unreadCounts(room)
-      if (next !== seen) { seen = next; roomProjection.markRoomDirty(room.roomId); changed() }
+      if (next !== seen) { seen = next; activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() }
     }
     threadRooms.add(room)
     threadHandlers.set(room, onThread)
@@ -1389,7 +1406,7 @@ export async function startMatrixSdk(
     room.on(RoomEvent.UnreadNotifications, onUnread)
     room.on(ThreadEvent.New, onThread); room.on(ThreadEvent.Update, onThread); room.on(ThreadEvent.NewReply, onThread); room.on(ThreadEvent.Delete, onThread)
     void room.createThreadsTimelineSets().then(sets => {
-      if (sets) { roomProjection.markRoomDirty(room.roomId); changed() } else { forgetThreadRoom(room) }
+      if (sets) { activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() } else { forgetThreadRoom(room) }
     }).catch(() => forgetThreadRoom(room))
   }
 
@@ -1746,6 +1763,36 @@ export async function startMatrixSdk(
     const stableMessages = roomProjection.stabilizeMessages(roomId, messages)
     const latestIncomingMessageId = room ? latestIncomingIdInRoom(room, ignored, threadKind === 'group') : undefined
     const activityCacheKey = `${activityProjectionRevision}\0${ignoredKey}`
+    const companyActivity =
+      memoizedCompanyActivity &&
+      memoizedCompanyActivity.cacheKey === activityCacheKey &&
+      memoizedCompanyActivity.rooms === projectedRooms
+        ? memoizedCompanyActivity.value
+        : (memoizedCompanyActivity = {
+            cacheKey: activityCacheKey,
+            rooms: projectedRooms,
+            value: matrixCompanyActivity(projectedRooms, id => client.getRoom(id), configuration.userId, activityMessage, activityCacheKey)
+          }).value
+    const companyThreads =
+      memoizedCompanyThreads &&
+      memoizedCompanyThreads.cacheKey === activityCacheKey &&
+      memoizedCompanyThreads.continuationRevision === threadContinuationRevision &&
+      memoizedCompanyThreads.rooms === projectedRooms
+        ? memoizedCompanyThreads.value
+        : (memoizedCompanyThreads = {
+            cacheKey: activityCacheKey,
+            continuationRevision: threadContinuationRevision,
+            rooms: projectedRooms,
+            value: matrixCompanyThreads(
+              projectedRooms,
+              id => client.getRoom(id),
+              configuration.userId,
+              activityMessage,
+              MATRIX_COMPANY_THREADS_MAX,
+              activityCacheKey,
+              cid => threadContinuation.budget(cid)
+            )
+          }).value
     const publishedDepartedRoomIds = hiddenCaptureRoomIds.size > 0
       ? [...new Set([...departedRoomIds, ...hiddenCaptureRoomIds])]
       : [...departedRoomIds]
@@ -1773,8 +1820,8 @@ export async function startMatrixSdk(
       presence: presence.snapshot(presenceUsers),
       rooms: projectedRooms,
       redactedEventIds: [...redactedEventIds],
-      companyActivity: matrixCompanyActivity(projectedRooms, id => client.getRoom(id), configuration.userId, activityMessage, activityCacheKey),
-      companyThreads: matrixCompanyThreads(projectedRooms, id => client.getRoom(id), configuration.userId, activityMessage, MATRIX_COMPANY_THREADS_MAX, activityCacheKey, cid => threadContinuation.budget(cid)),
+      companyActivity,
+      companyThreads,
       roomId,
       destination: roomId ? { kind: 'room', roomId } : destination,
       appShortcuts: shortcuts.snapshot(appIds ?? [], state === 'ready'),
@@ -2084,7 +2131,7 @@ export async function startMatrixSdk(
     const own = Object.values(content ?? {}).some(types =>
       Object.values(types ?? {}).some(readers => Boolean(readers && Object.hasOwn(readers, configuration.userId)))
     )
-    if (own) { roomProjection.markRoomDirty(room.roomId); changed() }
+    if (own) { activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() }
     else if (room.roomId === lastPublished?.roomId) { ephemeralChanged(room.roomId) }
   }
 
@@ -2417,19 +2464,21 @@ export async function startMatrixSdk(
       }
     }
   })
-  if (!appBotMode) {
-    previewStore = await openPreviewSummaries(indexedDB, configuration).catch(() => undefined)
-    for (const [id, rec] of previewStore?.records ?? []) {
+  const [loadedPreviewStore] = await Promise.all([
+    !appBotMode ? openPreviewSummaries(indexedDB, configuration).catch(() => undefined) : Promise.resolve(undefined),
+    store.startup(),
+    client.initRustCrypto({
+      cryptoDatabasePrefix: `crypto-${configuration.deviceId}`,
+      storageKey: Uint8Array.from(atob(configuration.storageKey), c => c.charCodeAt(0))
+    })
+  ])
+  if (loadedPreviewStore) {
+    previewStore = loadedPreviewStore
+    for (const [id, rec] of previewStore.records) {
       durablePreviews.set(id, rec)
       rememberedPreviews.set(id, rec.encrypted && rec.summary && rec.summary.preview.kind !== 'deleted' ? scrubPreviewRecord(rec) : rec)
     }
   }
-
-  await store.startup()
-  await client.initRustCrypto({
-    cryptoDatabasePrefix: `crypto-${configuration.deviceId}`,
-    storageKey: Uint8Array.from(atob(configuration.storageKey), c => c.charCodeAt(0))
-  })
   const crypto = client.getCrypto()!
   security = matrixSecurity(client, recoveryKeys, changed)
   const agentIdentity = agentIdentityCarrier(client)
@@ -2442,6 +2491,12 @@ export async function startMatrixSdk(
     ...(configuration.threadSupport ? { threadSupport: true } : {}),
     ...(detachedPendingEvents ? { pendingEventOrdering: PendingEventOrdering.Detached } : {})
   })
+  const onOnline = () => {
+    if (!stopped) { client.retryImmediately() }
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', onOnline)
+  }
   snapshot()
 
   const joinedRoom = (id: string) => joinedConversation(client, id)
@@ -3236,7 +3291,6 @@ export async function startMatrixSdk(
       case 'readContinuity': return readMatrixContinuity(client, cmd)
       case 'readResult': return readMatrixResult(client, cmd)
       case 'publishResult': return publishMatrixResult(client, cmd, configuration.deviceIsolation)
-      case 'prepareResult': return prepareMatrixResult(client, cmd, configuration.deviceIsolation)
       case 'sendAgentScreenContinuation':
         await requireAgentPostRoom(client, joinedRoom(cmd.roomId))
         await requireMatrixRoomPeerTrust(client, cmd.roomId, configuration.deviceIsolation, isReady)
@@ -3825,6 +3879,7 @@ export async function startMatrixSdk(
         })
         admitted.forEach(ensureThreadList)
         const page = await threadContinuation.page(cmd.companyId, admitted, r => loadOlderMatrixThreads(client, r))
+        threadContinuationRevision++
         admitted.forEach(r => roomProjection.markRoomDirty(r.roomId))
         snapshot()
         return page
@@ -4584,6 +4639,9 @@ export async function startMatrixSdk(
 
       return result.page
     },
+    resumeSync(): void {
+      if (!stopped) { client.retryImmediately() }
+    },
     async renewed(): Promise<boolean> {
       if (stopped || !configuration.refreshToken) { return false }
       const result = await refreshOnce(client.getRefreshToken() ?? configuration.refreshToken)
@@ -4594,6 +4652,10 @@ export async function startMatrixSdk(
     },
     async stop() {
       stopped = true
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', onOnline)
+      }
+      for (const cancel of [...pendingEventWaits]) { cancel() }
       for (const cancel of [...appBotRoomWaits]) { cancel() }
       lateAssistantReconciliations.clear()
       syncHealth.dispose()

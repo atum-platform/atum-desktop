@@ -95,10 +95,16 @@ export function runAtumAppleBridge(options: RunAppleBridgeOptions): Promise<Reco
     const chunks: Buffer[] = []
     let totalBytes = 0
     let settled = false
+    let safetyTimer: ReturnType<typeof setTimeout> | undefined
 
     const cleanup = () => {
       if (timer) {
         clearTimeout(timer)
+      }
+
+      if (safetyTimer) {
+        clearTimeout(safetyTimer)
+        safetyTimer = undefined
       }
 
       options.signal?.removeEventListener('abort', onAbort)
@@ -132,10 +138,39 @@ export function runAtumAppleBridge(options: RunAppleBridgeOptions): Promise<Reco
     }
 
     const onAbort = () => {
+      if (settled) {
+        return
+      }
+
       // For JXA reads and target inspection the Swift process owns the ten-second
-      // watchdog. Keep it alive to reap osascript even after the caller stops.
+      // watchdog. Keep it alive to reap osascript even after the caller stops,
+      // but settle immediately, drain stdout, and arm a safety-net reaper if Swift hangs.
       const target = options.payload.target_op ?? options.payload.op
+
       if (typeof target === 'string' && /^(notes|mail)\./.test(target)) {
+        settled = true
+        cleanup()
+        chunks.length = 0
+        child.stdout.removeAllListeners('data')
+        child.stdout.resume()
+
+        safetyTimer = setTimeout(() => {
+          safetyTimer = undefined
+
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Already exited.
+          }
+        }, APPLE_MAC_PARAMS.jxa_exec_timeout_ms + 5_000)
+        safetyTimer.unref?.()
+        child.once('close', () => {
+          if (safetyTimer) {
+            clearTimeout(safetyTimer)
+            safetyTimer = undefined
+          }
+        })
+
         reject(new Error('cancelled'))
 
         return

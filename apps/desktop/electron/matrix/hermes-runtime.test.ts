@@ -768,3 +768,14 @@ it('a development JSON file cannot inject native workspace facts or startup call
   mocks.read.mockReturnValue(JSON.stringify({ ...config, workspaceHome: '/untrusted/home', knownDriveRoots: [], beforeOpen: 'bypass' }))
   expect(readMatrixHermesRuntime('/fixture/runtime.json')).toEqual(config)
 })
+
+it('resumes stdout after ready and guards stdin against EPIPE errors', async () => {
+  const child = childFixture()
+  const resumeSpy = vi.spyOn(child.stdout, 'resume')
+  const opened = await openMatrixHermes(config, input(controller()))
+
+  expect(resumeSpy).toHaveBeenCalled()
+  // EPIPE on stdin after spawn must be swallowed rather than crashing the process.
+  expect(() => child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))).not.toThrow()
+  await opened.close()
+})

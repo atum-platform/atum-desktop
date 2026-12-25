@@ -612,6 +612,236 @@ export function filterAllowlistedDisplayUpdate(update: MatrixSnapshotUpdate): Ma
   }
 }
 
+const JSON_BYTE_BUDGET_MAX_DEPTH = 64
+
+/**
+ * Computes exact UTF-8 byte length of `JSON.stringify(str)` without allocating a serialized string.
+ * Returns `maxBytes + 1` immediately when the running budget is exceeded.
+ */
+function addJsonStringUtf8Bytes(str: string, current: number, maxBytes: number): number {
+  const len = str.length
+  let bytes = current + 2 // surrounding quotes
+
+  // Fast fail-closed lower bound: every UTF-16 code unit produces at least 1 UTF-8 byte
+  // (surrogate pairs of 2 code units produce 4 UTF-8 bytes >= 2).
+  if (bytes + len > maxBytes) {
+    return maxBytes + 1
+  }
+
+  for (let i = 0; i < len; i++) {
+    const code = str.charCodeAt(i)
+
+    if (code < 0x80) {
+      if (code === 0x22 || code === 0x5c || code === 0x08 || code === 0x0c || code === 0x0a || code === 0x0d || code === 0x09) {
+        bytes += 2
+      } else if (code < 0x20) {
+        bytes += 6
+      } else {
+        bytes += 1
+      }
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < len) {
+        const next = str.charCodeAt(i + 1)
+
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i += 1
+        } else {
+          bytes += 6
+        }
+      } else {
+        bytes += 6
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6
+    } else {
+      bytes += 3
+    }
+
+    if (bytes > maxBytes) {
+      return maxBytes + 1
+    }
+  }
+
+  return bytes
+}
+
+/**
+ * Single-pass, zero-allocation UTF-8 JSON byte estimator with hard budget short-circuit.
+ * Returns the exact UTF-8 JSON byte size when `<= maxBytes`, or `-1` (fail closed) when the
+ * payload exceeds `maxBytes`, contains cycles, exceeds depth 64, or is non-JSON-serializable.
+ */
+export function measureJsonUtf8Bytes(value: unknown, maxBytes: number): number {
+  const seen = new Set<object>()
+
+  const walk = (node: unknown, current: number, depth: number): number => {
+    if (current > maxBytes || depth > JSON_BYTE_BUDGET_MAX_DEPTH) {
+      return -1
+    }
+
+    if (node === null) {
+      const next = current + 4
+
+      return next > maxBytes ? -1 : next
+    }
+
+    switch (typeof node) {
+      case 'boolean': {
+        const next = current + (node ? 4 : 5)
+
+        return next > maxBytes ? -1 : next
+      }
+
+      case 'number': {
+        const next = current + (Number.isFinite(node) ? String(node).length : 4)
+
+        return next > maxBytes ? -1 : next
+      }
+
+      case 'string': {
+        const next = addJsonStringUtf8Bytes(node, current, maxBytes)
+
+        return next > maxBytes ? -1 : next
+      }
+
+      case 'bigint':
+        return -1
+
+      case 'undefined':
+      case 'function':
+      case 'symbol':
+        return current
+
+      case 'object':
+        break
+    }
+
+    const obj = node as object
+
+    // Display updates carry JSON records. Binary views have numeric JSON
+    // keys of varying length and their backing buffers can be much larger.
+    if (!Array.isArray(obj) && Object.getPrototypeOf(obj) !== Object.prototype && Object.getPrototypeOf(obj) !== null) {
+      return -1
+    }
+
+    if (seen.has(obj)) {
+      return -1
+    }
+
+    seen.add(obj)
+    let bytes = current + 2 // [] or {}
+
+    if (bytes > maxBytes) {
+      seen.delete(obj)
+
+      return -1
+    }
+
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length; i++) {
+        if (i > 0) {
+          bytes += 1
+
+          if (bytes > maxBytes) {
+            seen.delete(obj)
+
+            return -1
+          }
+        }
+
+        const item = obj[i]
+
+        if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+          bytes += 4
+
+          if (bytes > maxBytes) {
+            seen.delete(obj)
+
+            return -1
+          }
+        } else {
+          bytes = walk(item, bytes, depth + 1)
+
+          if (bytes < 0) {
+            seen.delete(obj)
+
+            return -1
+          }
+        }
+      }
+
+      seen.delete(obj)
+
+      return bytes
+    }
+
+    const record = obj as Record<string, unknown>
+
+    if (typeof record.toJSON === 'function') {
+      seen.delete(obj)
+
+      return -1
+    }
+
+    let first = true
+
+    for (const key in record) {
+      if (!Object.hasOwn(record, key)) {
+        continue
+      }
+
+      const item = record[key]
+
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+        continue
+      }
+
+      if (!first) {
+        bytes += 1
+
+        if (bytes > maxBytes) {
+          seen.delete(obj)
+
+          return -1
+        }
+      }
+
+      first = false
+      bytes = addJsonStringUtf8Bytes(key, bytes, maxBytes)
+
+      if (bytes > maxBytes) {
+        seen.delete(obj)
+
+        return -1
+      }
+
+      bytes += 1 // ':'
+
+      if (bytes > maxBytes) {
+        seen.delete(obj)
+
+        return -1
+      }
+
+      bytes = walk(item, bytes, depth + 1)
+
+      if (bytes < 0) {
+        seen.delete(obj)
+
+        return -1
+      }
+    }
+
+    seen.delete(obj)
+
+    return bytes
+  }
+
+  return walk(value, 0, 0)
+}
+
 /**
  * Strict parser for SDK -> UI direct port messages (§3.4).
  * Rejects unknown kinds, excess fields, invalid shapes, and scrubs all updates via allowlist.
@@ -624,14 +854,6 @@ export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdk
   const keys = Object.keys(value)
 
   if (value.kind === 'displayUpdate') {
-    try {
-      const json = JSON.stringify(value)
-      if (json.length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES ||
-          (json.length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES / 3 &&
-           new TextEncoder().encode(json).length > MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES)) { return null }
-    } catch {
-      return null
-    }
     if (
       keys.length !== 6 ||
       !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
@@ -642,7 +864,8 @@ export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdk
       typeof value.selectionRevision !== 'number' ||
       !Number.isSafeInteger(value.selectionRevision) ||
       value.selectionRevision < 0 ||
-      !matrixSnapshotUpdate(value.update)
+      !matrixSnapshotUpdate(value.update) ||
+      measureJsonUtf8Bytes(value, MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES) < 0
     ) {
       return null
     }

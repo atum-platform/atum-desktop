@@ -103,7 +103,6 @@ async function main(): Promise<void> {
     runtime: () => ({ python: config.python, source: config.source }),
     dirs: { work: path.join(config.root, 'work'), backups: path.join(config.root, 'backups'), quarantine: path.join(config.root, 'quarantine') },
     handle: () => handle,
-    publicationStore: () => null,
     agents: () => [config.agent],
     ready: () => true,
     scope: () => '@owner:atum.example',

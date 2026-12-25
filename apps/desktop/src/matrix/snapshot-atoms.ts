@@ -1,8 +1,9 @@
 import { atom, type ReadableAtom } from 'nanostores'
 import { createContext, useContext } from 'react'
 
-import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
+import { isBotApiRoom } from './app-bots/bot-api'
 import { roomAgentActivity } from './room-agent'
 import { matrixWorkingRooms } from './roster-working'
 
@@ -390,12 +391,22 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
   'readiness'
 ]
 
-/** Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral slices handle them. */
+/** Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them. */
 const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'presence',
   'degraded',
   'cacheOnly',
-  'typing'
+  'typing',
+  'membershipLines',
+  'readMarkerEventId',
+  'unreadFromEventId',
+  'latestIncomingMessageId',
+  'historyStart',
+  'historyFocused',
+  'confirmedZeroOwnMessages',
+  'localTurns',
+  'departedRoomIds',
+  'rosterPrivateHistoryRevision'
 ])
 
 function findRoom(snapshot: MatrixSnapshot, roomId: string | null): MatrixRoom | undefined {
@@ -422,7 +433,6 @@ const ROOM_PREVIEW_KEYS = new Set<keyof MatrixRoom>([
   'typing', 'unread', 'unreadNotifications', 'highlights', 'firstLine', 'lastActiveAt', 'preview'
 ])
 const OPEN_ROOM_IGNORED = new Set<keyof MatrixRoom>(['typing'])
-const COMPOSER_MESSAGE_IGNORED = new Set<keyof MatrixMessage>(['readBy', 'reactions'])
 
 function sameConversationRoomList(
   prevRooms: readonly MatrixRoom[],
@@ -453,11 +463,108 @@ function sameOpenRoomListening(previous: MatrixSnapshot, next: MatrixSnapshot, r
   return prevListening === nextListening
 }
 
-function sameComposerMessages(previous: readonly MatrixMessage[], next: readonly MatrixMessage[]): boolean {
-  return previous === next || (
-    previous.length === next.length &&
-    previous.every((message, index) => sameExcept(message, next[index]!, COMPOSER_MESSAGE_IGNORED))
-  )
+/**
+ * Compact scalar projection of the few message-derived facts `MatrixComposer` actually reads:
+ * - `lastEditableId` / `lastEditableBody`: ArrowUp quick-edit target (last own editable message)
+ * - `hasOwnMessage`: starter-chips visibility on empty rooms
+ * - `botApiRoomDetected` & `latestBotMessageId`: Bot API composer actions & chat chips
+ * - `latestAssistantTailKey`: cloud Stop / turn-hold / fallback status in assistant rooms
+ *
+ * Ordinary incoming human messages, reactions, receipts, and edits to older messages leave this
+ * summary unchanged, preventing `MatrixComposer` from re-rendering on every incoming chat event.
+ */
+function composerMessageSummary(snapshot: MatrixSnapshot, room: MatrixRoom | undefined): string {
+  const messages = snapshot.messages
+  let lastEditableId = ''
+  let lastEditableBody = ''
+  let hasOwnMessage = false
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+
+    if (message.own) {
+      hasOwnMessage = true
+
+      if (
+        !lastEditableId &&
+        !message.redacted &&
+        !message.attachment &&
+        !message.pending &&
+        !message.failed &&
+        !message.decryptionFailed &&
+        message.body.trim()
+      ) {
+        lastEditableId = message.id
+        lastEditableBody = message.body
+      }
+
+      if (lastEditableId) {
+        break
+      }
+    }
+  }
+
+  let botApiDetected = false
+  let latestBotMessageId = ''
+
+  if (room) {
+    botApiDetected = isBotApiRoom(messages, snapshot.apps?.apps, room.encrypted, {
+      room,
+      ownUserId: snapshot.identity?.userId
+    })
+    const botUserId = room.appBot?.botUserId
+
+    if (botUserId) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]!
+
+        if (!message.own && !message.redacted && message.sender === botUserId) {
+          latestBotMessageId = message.id
+          break
+        }
+      }
+    }
+  }
+
+  let assistantTail = ''
+
+  if (room?.assistant) {
+    // Capture the latest own message and latest non-own message relevant to cloud Stop, turn hold,
+    // and subscription fallback notices without comparing the entire transcript array.
+    let latestOwn = ''
+    let latestReply = ''
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!
+
+      if (!latestOwn && m.own) {
+        latestOwn = `${m.id}:${m.pending ? 1 : 0}:${m.failed ? 1 : 0}:${m.redacted ? 1 : 0}:${m.turn ?? ''}`
+      } else if (!latestReply && !m.own) {
+        latestReply = `${m.id}:${m.sender}:${m.replyTo ?? ''}:${m.turn ?? ''}:${m.notice ? 1 : 0}:${m.interim ? 1 : 0}:${m.progress ? 1 : 0}:${m.redacted ? 1 : 0}:${m.answeredByFallback?.plan ?? ''}:${m.answeredByFallback?.reason ?? ''}:${m.cloudStatus?.code ?? ''}`
+      }
+
+      if (latestOwn && latestReply) {
+        break
+      }
+    }
+
+    assistantTail = `${latestOwn}|${latestReply}`
+  }
+
+  return `${lastEditableId}\0${lastEditableBody}\0${hasOwnMessage ? 1 : 0}\0${botApiDetected ? 1 : 0}\0${latestBotMessageId}\0${assistantTail}`
+}
+
+function sameComposerMessages(
+  previous: MatrixSnapshot,
+  next: MatrixSnapshot,
+  prevRoom: MatrixRoom | undefined,
+  nextRoom: MatrixRoom | undefined
+): boolean {
+  if (previous.messages === next.messages && prevRoom === nextRoom) {
+    return true
+  }
+
+  return composerMessageSummary(previous, prevRoom) === composerMessageSummary(next, nextRoom)
 }
 
 function selectShellSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
@@ -534,7 +641,7 @@ function selectComposerSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Ma
     return next
   }
 
-  if (!sameComposerMessages(previous.messages, next.messages)) {
+  if (!sameComposerMessages(previous, next, prevRoom, nextRoom)) {
     return next
   }
 

@@ -1,6 +1,14 @@
 import { isDeepStrictEqual } from 'node:util'
 
-import type { BrowserWindow, BrowserWindowConstructorOptions, IpcMain, IpcMainInvokeEvent, Screen } from 'electron'
+import type {
+  BrowserWindow,
+  BrowserWindowConstructorOptions,
+  Display,
+  IpcMain,
+  IpcMainInvokeEvent,
+  PowerMonitor,
+  Screen
+} from 'electron'
 
 import {
   MATRIX_PET_OVERLAY_IPC as IPC,
@@ -40,7 +48,8 @@ export interface MatrixPetOverlayData {
 export interface MatrixPetOverlayHost {
   createWindow(options: BrowserWindowConstructorOptions): BrowserWindow
   ipc: Pick<IpcMain, 'handle' | 'removeHandler'>
-  screen: Pick<Screen, 'getAllDisplays' | 'getCursorScreenPoint'>
+  screen: Pick<Screen, 'getAllDisplays' | 'getCursorScreenPoint'> & Partial<Pick<Screen, 'on' | 'removeListener'>>
+  powerMonitor?: Pick<PowerMonitor, 'on' | 'removeListener'>
   preload: string
   url: string
   signed: boolean
@@ -60,6 +69,10 @@ interface Entry {
   chatOpen: boolean
   lastActive: number
   worldSignature: string
+  displayEpoch: number
+  lastCursor?: { x: number; y: number }
+  lastIgnoreMouseEvents?: boolean
+  hitDirty: boolean
   timer?: ReturnType<typeof setTimeout>
   pointerTimer?: ReturnType<typeof setInterval>
   drag?: { cursor: { x: number; y: number }; bounds: { x: number; y: number } }
@@ -95,11 +108,65 @@ export class MatrixPetOverlays {
   private readonly entries = new Map<string, Entry>()
   private disposed = false
   private allowExcerpt = false
+  private cachedDisplays: Display[] | null = null
+  private displayEpoch = 0
+  private readonly displayEventsSupported: boolean
+  private pointersPaused = false
+  private readonly onDisplaysChanged = () => {
+    this.cachedDisplays = null
+    this.displayEpoch += 1
+
+    for (const entry of [...this.entries.values()]) {
+      entry.hitDirty = true
+      this.pointer(entry)
+    }
+  }
+  private readonly onPausePointers = () => {
+    this.pointersPaused = true
+
+    for (const entry of this.entries.values()) {
+      clearInterval(entry.pointerTimer)
+      entry.pointerTimer = undefined
+    }
+  }
+  private readonly onResumePointers = () => {
+    this.pointersPaused = false
+
+    for (const entry of this.entries.values()) {
+      if (!entry.window.isDestroyed() && !entry.pointerTimer) {
+        entry.hitDirty = true
+        entry.pointerTimer = setInterval(() => this.pointer(entry), 80)
+      }
+    }
+  }
 
   constructor(private readonly host: MatrixPetOverlayHost) {
     for (const channel of [IPC.drag, IPC.click, IPC.menu, IPC.popIn, IPC.setInteractive, IPC.submit]) {
       host.ipc.handle(channel, (event, value) => this.receive(channel, event, value))
     }
+
+    this.displayEventsSupported = Boolean(host.screen.on && host.screen.removeListener)
+
+    if (this.displayEventsSupported) {
+      host.screen.on!('display-metrics-changed', this.onDisplaysChanged)
+      host.screen.on!('display-added', this.onDisplaysChanged)
+      host.screen.on!('display-removed', this.onDisplaysChanged)
+    }
+
+    if (host.powerMonitor) {
+      host.powerMonitor.on('lock-screen', this.onPausePointers)
+      host.powerMonitor.on('suspend', this.onPausePointers)
+      host.powerMonitor.on('unlock-screen', this.onResumePointers)
+      host.powerMonitor.on('resume', this.onResumePointers)
+    }
+  }
+
+  private displays(): Display[] {
+    if (!this.displayEventsSupported) {
+      return this.host.screen.getAllDisplays()
+    }
+
+    return (this.cachedDisplays ??= this.host.screen.getAllDisplays())
   }
 
   /** One chat action, applied only to an open overlay of this exact pet. */
@@ -144,7 +211,7 @@ export class MatrixPetOverlays {
     const size = stageSize({ w: data.sprite.frameW ?? 192, h: data.sprite.frameH ?? 208 }, data.sprite, 'overlay')
     const width = Math.ceil(Math.max(PANEL_WIDTH, size.width))
     const height = Math.ceil(PANEL_HEIGHT + size.height)
-    const displays = this.host.screen.getAllDisplays()
+    const displays = this.displays()
     const first = displays[0]?.workArea
 
     const initial = cascadeBounds(
@@ -204,6 +271,9 @@ export class MatrixPetOverlays {
       chatOpen: false,
       lastActive: now,
       worldSignature: this.worldSignature(world),
+      displayEpoch: this.displayEpoch,
+      lastIgnoreMouseEvents: true,
+      hitDirty: true,
       state: createEngineState({
         now,
         x: world.point.x,
@@ -223,7 +293,10 @@ export class MatrixPetOverlays {
       this.beat(entry, [])
       window.showInactive()
     })
-    entry.pointerTimer = setInterval(() => this.pointer(entry), 80)
+
+    if (!this.pointersPaused) {
+      entry.pointerTimer = setInterval(() => this.pointer(entry), 80)
+    }
     void window.loadURL(this.host.url).catch(() => {
       if (this.entries.get(data.agentKey) === entry) {
         this.close(data.agentKey)
@@ -287,6 +360,19 @@ export class MatrixPetOverlays {
     for (const channel of [IPC.drag, IPC.click, IPC.menu, IPC.popIn, IPC.setInteractive, IPC.submit]) {
       this.host.ipc.removeHandler(channel)
     }
+
+    if (this.displayEventsSupported) {
+      this.host.screen.removeListener!('display-metrics-changed', this.onDisplaysChanged)
+      this.host.screen.removeListener!('display-added', this.onDisplaysChanged)
+      this.host.screen.removeListener!('display-removed', this.onDisplaysChanged)
+    }
+
+    if (this.host.powerMonitor) {
+      this.host.powerMonitor.removeListener('lock-screen', this.onPausePointers)
+      this.host.powerMonitor.removeListener('suspend', this.onPausePointers)
+      this.host.powerMonitor.removeListener('unlock-screen', this.onResumePointers)
+      this.host.powerMonitor.removeListener('resume', this.onResumePointers)
+    }
   }
 
   private retire(key: string, entry: Entry) {
@@ -325,7 +411,7 @@ export class MatrixPetOverlays {
   private world(entry: Entry) {
     const bounds = entry.window.getBounds()
 
-    return petScreenWorld(this.host.screen.getAllDisplays(), bounds, bounds.width, PANEL_HEIGHT + this.foot(entry))
+    return petScreenWorld(this.displays(), bounds, bounds.width, PANEL_HEIGHT + this.foot(entry))
   }
 
   private beat(entry: Entry, commands: readonly PetCommand[]) {
@@ -409,6 +495,7 @@ export class MatrixPetOverlays {
       x: Math.round(screen.origin.x + entry.state.x),
       y: Math.round(screen.origin.y + entry.state.y - foot - PANEL_HEIGHT)
     })
+    entry.hitDirty = true
     const direction = entry.state.motion ? (entry.state.motion.toX > entry.state.motion.fromX ? 1 : -1) : 0
 
     const snapshot: MatrixPetOverlaySnapshot = {
@@ -432,9 +519,7 @@ export class MatrixPetOverlays {
     entry.window.webContents.send(IPC.snapshot, snapshot)
   }
 
-  private overPet(entry: Entry) {
-    const point = this.host.screen.getCursorScreenPoint()
-    const bounds = entry.window.getBounds()
+  private overPetAt(entry: Entry, point: { x: number; y: number }, bounds: { x: number; y: number; width: number; height: number }) {
     const hit = petHitBox(entry.data.sprite, entry.state.intent.pose, entry.size.zoom, entry.state.intent.mirror)
     const x = point.x - bounds.x - (bounds.width - entry.size.width) / 2
     const y = point.y - bounds.y - PANEL_HEIGHT
@@ -442,22 +527,28 @@ export class MatrixPetOverlays {
     return x >= hit.left && x < hit.left + hit.width && y >= hit.top && y < hit.top + hit.height
   }
 
+  private overPet(entry: Entry) {
+    return this.overPetAt(entry, this.host.screen.getCursorScreenPoint(), entry.window.getBounds())
+  }
+
   private pointer(entry: Entry) {
     if (entry.window.isDestroyed()) {
       return
     }
 
+    const cursor = this.host.screen.getCursorScreenPoint()
+    const displayChanged = !this.displayEventsSupported || entry.displayEpoch !== this.displayEpoch
+
     if (entry.drag) {
-      const point = this.host.screen.getCursorScreenPoint()
       const bounds = entry.window.getBounds()
 
       const target = {
-        x: entry.drag.bounds.x + point.x - entry.drag.cursor.x,
-        y: entry.drag.bounds.y + point.y - entry.drag.cursor.y
+        x: entry.drag.bounds.x + cursor.x - entry.drag.cursor.x,
+        y: entry.drag.bounds.y + cursor.y - entry.drag.cursor.y
       }
 
       const screen = petScreenWorld(
-        this.host.screen.getAllDisplays(),
+        this.displays(),
         target,
         bounds.width,
         PANEL_HEIGHT + this.foot(entry)
@@ -470,7 +561,9 @@ export class MatrixPetOverlays {
           y: Math.round(screen.origin.y + screen.point.y)
         })
       }
-    } else {
+
+      entry.hitDirty = true
+    } else if (displayChanged) {
       const screen = this.world(entry)
 
       if (!screen || !screen.world.free.length) {
@@ -479,6 +572,7 @@ export class MatrixPetOverlays {
         return
       }
 
+      entry.displayEpoch = this.displayEpoch
       const bounds = entry.window.getBounds()
 
       if (
@@ -491,7 +585,18 @@ export class MatrixPetOverlays {
       }
     }
 
-    const cursor = this.host.screen.getCursorScreenPoint()
+    if (
+      !entry.drag &&
+      !entry.hitDirty &&
+      entry.lastCursor &&
+      entry.lastCursor.x === cursor.x &&
+      entry.lastCursor.y === cursor.y
+    ) {
+      return
+    }
+
+    entry.lastCursor = { x: cursor.x, y: cursor.y }
+    entry.hitDirty = false
     const bounds = entry.window.getBounds()
     const left = bounds.x + (bounds.width - PANEL_WIDTH) / 2
 
@@ -502,7 +607,12 @@ export class MatrixPetOverlays {
       cursor.y >= bounds.y &&
       cursor.y < bounds.y + PANEL_HEIGHT
 
-    entry.window.setIgnoreMouseEvents(!(entry.drag || overPanel || this.overPet(entry)), { forward: true })
+    const ignore = !(entry.drag || overPanel || this.overPetAt(entry, cursor, bounds))
+
+    if (entry.lastIgnoreMouseEvents !== ignore) {
+      entry.lastIgnoreMouseEvents = ignore
+      entry.window.setIgnoreMouseEvents(ignore, { forward: true })
+    }
   }
 
   private async receive(channel: string, event: IpcMainInvokeEvent, value: unknown) {

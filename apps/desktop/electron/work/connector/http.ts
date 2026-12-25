@@ -38,11 +38,16 @@ export class ConnectorHttp {
     const secret = Buffer.from(`Bearer ${this.secret}`)
     const mcpSecret = Buffer.from(`Bearer ${mac('atum-work-mcp-bearer-v1')}`)
 
-    const server = createServer(async (req, res) => {
+    const server = createServer((req, res) => {
+      void (async () => {
       const auth = Buffer.from(req.headers.authorization ?? '')
       res.setHeader('cache-control', 'no-store')
 
       const reply = (status: number, value: unknown) => {
+        if (res.headersSent || res.destroyed || res.writableEnded) {
+          return
+        }
+
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(JSON.stringify(value))
       }
@@ -224,6 +229,11 @@ export class ConnectorHttp {
       } catch {
         reply(400, { error: 'work_question_unavailable' })
       }
+      })().catch(() => {
+        if (!res.destroyed) {
+          res.destroy()
+        }
+      })
     })
 
     server.requestTimeout = 55_000

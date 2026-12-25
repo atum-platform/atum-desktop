@@ -1954,7 +1954,7 @@ export type MatrixCommand =
   | { kind: 'reportUser'; roomId: string; userId: string; reason?: string }
   | { kind: 'devices'; userId: string }
 
-/** What a result carries to the SDK window, whether it is sent (`publishResult`) or only prepared (`prepareResult`). */
+/** What a result carries to the SDK window (`publishResult`). */
 // A type alias, not an interface: the command it replaces was an object literal type, which callers read as a record.
 type MatrixPublishResultBase = {
   /** Validated cosmetic reply data, retained with the native outcome for retries. */
@@ -2278,12 +2278,6 @@ export type MatrixSdkCommand =
   | ({ kind: 'readContinuity' } & MatrixContinuityTarget)
   | ({ kind: 'readResult' } & MatrixResultBinding)
   | ({ kind: 'publishResult' } & MatrixPublishResultFields)
-  /**
-   * The same event as `publishResult`, prepared as the final Matrix bytes (`m.room.encrypted` for an encrypted room)
-   * and NOT sent. For an agent whose home the placement model governs: the platform's worker sends what this Mac signs
-   * (atum.agent-home/2.1 `matrix.publication.enqueue`), and this window never does. Answers `{ eventType, content }`.
-   */
-  | ({ kind: 'prepareResult' } & MatrixPublishResultFields)
   /** A local-path question: the fixed transaction ID is reused on every attempt. */
   /** `handoff`: the question is for the Mac that answers this agent, so it carries the handoff
    * marker (`io.atum.handoff`), never the local-turn marker that every answering Mac skips.

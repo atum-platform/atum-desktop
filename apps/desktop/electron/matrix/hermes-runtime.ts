@@ -542,6 +542,7 @@ export async function openMatrixHermes(
   }
 
   safeCall(() => input.diagnostics?.spawned())
+  child.stdin?.on('error', () => undefined)
   child.stderr!.resume()
   const ready = waitForDashboardPort(child)
   void ready.catch(() => {})
@@ -605,6 +606,7 @@ export async function openMatrixHermes(
   try {
     input.signal.throwIfAborted()
     const port = await ready
+    child.stdout?.resume()
     safeCall(() => input.diagnostics?.portReady(Date.now() - spawnedAt))
     releaseStart()
 

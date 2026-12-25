@@ -384,3 +384,45 @@ it('reports slow or failing GET /native-consent without changing the normal wire
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('guards reply() when the client disconnects before an async handler responds', async () => {
+  let releaseVerify!: () => void
+  let markStarted!: () => void
+  const verifyStarted = new Promise<void>(resolve => {
+    markStarted = resolve
+  })
+  const service = { cancel: vi.fn() } as unknown as ConnectorService
+  const verify = vi.fn(async () => {
+    markStarted()
+    await new Promise<void>(done => {
+      releaseVerify = done
+    })
+
+    return binding
+  })
+
+  const server = new ConnectorHttp(service, 'fixture-secret', undefined, undefined, verify)
+  const url = new URL('/desktop-peer/verify', await server.start())
+
+  try {
+    const abort = new AbortController()
+    const pending = fetch(url, {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture-secret' },
+      body: JSON.stringify({ assertion: 'signed', environmentId: 'env' }),
+      signal: abort.signal
+    }).catch(() => undefined)
+
+    await verifyStarted
+    abort.abort()
+    await pending
+    releaseVerify()
+    await new Promise(done => setTimeout(done, 20))
+
+    // Server stays healthy after the disconnected client's handler finishes.
+    const followUp = await fetch(url, { method: 'POST' })
+    expect(followUp.status).toBe(401)
+  } finally {
+    await server.close()
+  }
+})

@@ -35,14 +35,15 @@ function serve(split = true) {
     },
     result: (id, ok, value) => results.push([id, ok, value])
   }
+  const resumeSync = vi.fn()
   const start = vi.fn(async (_config: unknown, _refresh: unknown, deliver: Publish) => {
     publish = deliver
 
-    return { stop: vi.fn(), renewed: vi.fn(), command: vi.fn() }
+    return { stop: vi.fn(), renewed: vi.fn(), resumeSync, command: vi.fn() }
   }) as unknown as Parameters<typeof serveMatrixSdk>[1]
   const { started } = serveMatrixSdk(host, start)
 
-  return { started, updates, wholes, results, publish: (...args: Parameters<Publish>) => publish(...args), command: (id: string, value: MatrixSdkHostCommand) => listener(id, value) }
+  return { started, updates, wholes, results, resumeSync, publish: (...args: Parameters<Publish>) => publish(...args), command: (id: string, value: MatrixSdkHostCommand) => listener(id, value) }
 }
 
 describe('SDK seam split delivery (M-C2)', () => {
@@ -92,5 +93,13 @@ describe('SDK seam split delivery (M-C2)', () => {
     f.publish(value)
 
     expect(f.wholes).toEqual([value])
+  })
+
+  it('forwards resumeSync host command to sdk.resumeSync()', async () => {
+    const f = serve()
+    await f.started
+    f.command('wake-1', { kind: 'resumeSync' })
+    await vi.waitFor(() => expect(f.results).toEqual([['wake-1', true, null]]))
+    expect(f.resumeSync).toHaveBeenCalledOnce()
   })
 })

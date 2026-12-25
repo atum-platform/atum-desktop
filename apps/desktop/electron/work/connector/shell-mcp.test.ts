@@ -162,3 +162,48 @@ it('forwards /mcp/agent-learning with derived mcpSecret, single 401 refresh, and
 
   await expect(call('/mcp/agent-learning')).rejects.toThrow()
 })
+
+it('aborts hung upstream Shell MCP requests when timeoutMs elapses and returns 502', async () => {
+  const lifetime = new AbortController()
+  const shell = vi.fn<typeof fetch>(
+    (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+      })
+  )
+
+  const service = new ConnectorService('unused-receipts', {
+    current: () => true,
+    resolve: async () => undefined,
+    send: async () => '$never',
+    read: async () => undefined,
+    admit: async () => true
+  })
+
+  const secret = 'connector-timeout-fixture'
+  const auth = `Bearer ${createHmac('sha256', secret).update('atum-work-mcp-bearer-v1').digest('base64url')}`
+  const connector = new ConnectorHttp(service, secret, {
+    resource: 'https://shell.example.test/api/matrix/v1',
+    current: () => true,
+    matrixToken: () => 'matrix-token',
+    refreshMatrixToken: async () => 'matrix-token',
+    signal: lifetime.signal,
+    fetch: shell,
+    timeoutMs: 40
+  })
+
+  const endpoint = await connector.start()
+
+  try {
+    const res = await fetch(new URL('/mcp/google', endpoint), {
+      method: 'POST',
+      headers: { Authorization: auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    })
+    expect(res.status).toBe(502)
+    expect(shell).toHaveBeenCalledTimes(1)
+  } finally {
+    lifetime.abort()
+    await connector.close()
+  }
+})

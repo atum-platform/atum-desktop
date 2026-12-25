@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -157,7 +157,7 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
     })
     expect(fourth.decision).toBe('limit_reached')
 
-    // Capacity limit (maxEntries: 5, currently 4 used -> 5th proceeds, 6th returns unavailable)
+    // An unknown outcome may already have saved a calendar event.
     const fifth = await restarted.begin({
       effect_id: makeUuidV4(),
       owner_turn_id: '$turn-other',
@@ -173,6 +173,45 @@ describe('AppleMacSettingsStore & AppleMacWriteLedger', () => {
       args: { title: 'Note2', body: 'hi', external_content_read_in_turn: false }
     })
     expect(sixth.decision).toBe('unavailable')
+    expect(await restarted.size()).toBe(5)
+
+    const retry = await restarted.begin({
+      effect_id: effect1,
+      owner_turn_id: '$turn1',
+      op: 'calendar.create',
+      args: { title: 'Sync', start: '2026-12-22T10:00:00Z', end: '2026-12-22T11:00:00Z', external_content_read_in_turn: false }
+    })
+    expect(retry.decision).toBe('outcome_unknown')
+  })
+
+  it('preserves saved effects across capacity and restart, and rolls back finish() on failure', async () => {
+    const dir = makeTempDir()
+    let clock = 1_000
+    const ledger = new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-evict', maxEntries: 2, now: () => ++clock })
+
+    const e1 = makeUuidV4()
+    const e2 = makeUuidV4()
+    const e3 = makeUuidV4()
+
+    expect((await ledger.begin({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })).decision).toBe('proceed')
+    await ledger.finish(e1, 'saved')
+    expect((await ledger.begin({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).decision).toBe('proceed')
+    const next = await ledger.begin({ effect_id: e3, owner_turn_id: '$t3', op: 'notes.create', args: { title: '3', body: 'c' } })
+    const restarted = new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-evict', maxEntries: 2 })
+    const retry = await restarted.begin({ effect_id: e1, owner_turn_id: '$t1', op: 'notes.create', args: { title: '1', body: 'a' } })
+    expect(retry.decision).toBe('replay')
+    expect(next.decision).toBe('unavailable')
+
+    // Simulate persist() failure during finish(e2).
+    const origPersist = (ledger as unknown as { persist: () => void }).persist.bind(ledger)
+    ;(ledger as unknown as { persist: () => void }).persist = () => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    }
+    await expect(ledger.finish(e2, 'saved')).rejects.toThrow('ENOSPC')
+    ;(ledger as unknown as { persist: () => void }).persist = origPersist
+
+    expect((await ledger.lookup({ effect_id: e2, owner_turn_id: '$t2', op: 'notes.create', args: { title: '2', body: 'b' } })).record).toBe('pending')
+    expect(readdirSync(dir).filter(name => name.includes('.tmp-'))).toEqual([])
   })
 })
 
@@ -905,6 +944,64 @@ describe('Compiled Swift helper, 0600 Aqua Unix socket UID fencing, Seatbelt den
     }
     expect(permRes.granted).toBe(true)
     expect(permRes.settingsUrl).toBe(APPLE_MAC_SETTINGS_URLS.contacts)
+  })
+
+  it('settles cancelled notes/mail runner calls cleanly, drains stdout, caps turnCounts, and unlinks socket on stop()', async () => {
+    const dir = makeTempDir()
+
+    // 1. Cancelled notes.* runner settles immediately and drains >128 KiB stdout without leaking or double-settling.
+    const fakeHelper = path.join(dir, 'fake-jxa-helper')
+    writeFileSync(
+      fakeHelper,
+      `#!${process.execPath}
+process.stdin.resume()
+setTimeout(() => {
+  process.stdout.write('x'.repeat(200_000) + '\\n')
+  process.exit(0)
+}, 40)
+`,
+      { mode: 0o700 }
+    )
+    const abort = new AbortController()
+    const runPromise = runAtumAppleBridge({
+      binaryPath: fakeHelper,
+      payload: { op: 'notes.search', args: {} },
+      timeoutMs: 5_000,
+      signal: abort.signal
+    })
+    setTimeout(() => abort.abort(), 10)
+    await expect(runPromise).rejects.toThrow('cancelled')
+    // Let the child finish writing 200 KiB to stdout; drained pipe lets it exit cleanly.
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    // 2. AppleMacBridge caps turnCounts with the same FIFO bound as seenIds.
+    const now = 1_797_818_400_000
+    const bridge = new AppleMacBridge({
+      settings: new AppleMacSettingsStore({ directory: dir, ownerId: 'owner-cap' }),
+      ledger: new AppleMacWriteLedger({ directory: dir, ownerId: 'owner-cap' }),
+      backend: { status: async () => defaultReadyStatus(), execute: async () => ({ ok: true, result: {} }) },
+      now: () => now,
+      maxSeenIds: 3
+    })
+    for (let i = 0; i < 5; i++) {
+      await bridge.handleRequest(
+        { v: 1, id: makeUuidV4(), op: 'status', args: {}, owner_turn_id: `$turn-${i}`, expires_at: now + 30_000 },
+        { channelAuthenticated: true, transport: 'device_hub' }
+      )
+    }
+    expect((bridge as unknown as { turnCounts: Map<string, number> }).turnCounts.size).toBe(3)
+
+    // 3. AppleMacSocketServer unlinks its own socket in stop() and leaves no stale socket behind.
+    const sockPath = path.join(dir, 'cleanup.sock')
+    const server = new AppleMacSocketServer({
+      bridge,
+      socketPath: sockPath,
+      verifyPeerUid: async () => process.getuid?.() ?? 0
+    })
+    await server.start()
+    expect(existsSync(sockPath)).toBe(true)
+    await server.stop()
+    expect(existsSync(sockPath)).toBe(false)
   })
 })
 

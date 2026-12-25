@@ -39,6 +39,7 @@ async function proxy(
     checkInCall?: ConstructorParameters<typeof MatrixManagedModel>[0]['checkInCall']
     scheduledRun?: ConstructorParameters<typeof MatrixManagedModel>[0]['scheduledRun']
     route?: ConstructorParameters<typeof MatrixManagedModel>[0]['route']
+    upstreamHeadersTimeoutMs?: number
   } = {}
 ) {
   const bearer = vi.fn(
@@ -57,7 +58,10 @@ async function proxy(
     scheduledRun: options.scheduledRun,
     route: options.route,
     model: options.model ?? (() => 'nguyet-thuc'),
-    ...(options.effort ? { effort: options.effort } : {})
+    ...(options.effort ? { effort: options.effort } : {}),
+    ...(options.upstreamHeadersTimeoutMs !== undefined
+      ? { upstreamHeadersTimeoutMs: options.upstreamHeadersTimeoutMs }
+      : {})
   })
 
   await model.start()
@@ -1048,5 +1052,97 @@ describe('the request body ceiling', () => {
     expect(tooLarge.status).toBe(413)
     expect(tooLarge.body).toContain('atum_request_too_large')
     expect(upstream).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('loopback proxy reliability guards', () => {
+  it('returns 401 sign_in_required instead of unhandled rejection when bearer() throws', async () => {
+    const upstream = vi.fn()
+    vi.stubGlobal('fetch', upstream)
+    const { port } = await proxy({
+      bearer: async () => {
+        throw new Error('vault_temporarily_locked')
+      }
+    })
+
+    const res = await call(port)
+    expect(res.status).toBe(401)
+    expect(res.body).toContain('atum_sign_in_required')
+    expect(upstream).not.toHaveBeenCalled()
+  })
+
+  it('aborts hung upstream header establishment on timeout, but releases the timer once SSE headers arrive', async () => {
+    const upstream = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+    )
+    vi.stubGlobal('fetch', upstream)
+
+    const { port } = await proxy({ upstreamHeadersTimeoutMs: 60 })
+    const hung = await call(port)
+    expect(hung.status).toBe(502)
+    expect(hung.body).toContain('atum_gateway_unavailable')
+
+    // Once headers arrive immediately, a stream lasting longer than upstreamHeadersTimeoutMs completes intact.
+    upstream.mockImplementationOnce(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"part":1}\n\n'))
+          await new Promise(resolve => setTimeout(resolve, 110))
+          controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'))
+          controller.close()
+        }
+      })
+
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    })
+
+    const streamed = await call(port)
+    expect(streamed.status).toBe(200)
+    expect(streamed.body).toBe('data: {"part":1}\n\ndata: [DONE]\n\n')
+  })
+
+  it('cancels upstream streaming cleanly when the loopback client disconnects mid-response', async () => {
+    let upstreamAborted!: () => void
+    const aborted = new Promise<void>(resolve => {
+      upstreamAborted = resolve
+    })
+    let chunkEmitted!: () => void
+    const emitted = new Promise<void>(resolve => {
+      chunkEmitted = resolve
+    })
+
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
+      init.signal?.addEventListener('abort', () => upstreamAborted(), { once: true })
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"chunk":1}\n\n'))
+          chunkEmitted()
+        },
+        cancel() {
+          upstreamAborted()
+        }
+      })
+
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    })
+    vi.stubGlobal('fetch', upstream)
+
+    const { port } = await proxy()
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: '/v1/chat/completions',
+      headers: { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' }
+    })
+    req.on('error', () => {})
+    req.end(JSON.stringify({ model: 'nguyet-thuc', messages: [], stream: true }))
+
+    await emitted
+    req.destroy()
+    await expect(aborted).resolves.toBeUndefined()
   })
 })

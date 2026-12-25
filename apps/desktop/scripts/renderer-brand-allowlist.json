@@ -35,9 +35,6 @@
   "src/lib/local-tab-close.ts": [
     "hermes:close-focused-local-tab"
   ],
-  "src/matrix-pages/providers.tsx": [
-    "nous"
-  ],
   "src/matrix/agent-desk-model.ts": [
     "hermes"
   ],

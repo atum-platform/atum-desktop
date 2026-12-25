@@ -514,6 +514,18 @@ export class AppleMacBridge {
     }
   }
 
+  private recordTurnCount(ownerTurnId: string, nextCount: number): void {
+    this.turnCounts.set(ownerTurnId, nextCount)
+
+    if (this.turnCounts.size > this.maxSeenIds) {
+      const oldest = this.turnCounts.keys().next().value
+
+      if (oldest !== undefined) {
+        this.turnCounts.delete(oldest)
+      }
+    }
+  }
+
   private makeRefusal(
     request: Pick<AppleMacRequestEnvelope, 'id' | 'effect_id'>,
     status: Exclude<AppleMacStatus, 'ok' | 'needs_permission'>
@@ -702,7 +714,7 @@ export class AppleMacBridge {
       return refuseWithRecordedHonesty('limit_reached')
     }
 
-    this.turnCounts.set(request.owner_turn_id, servedForTurn + 1)
+    this.recordTurnCount(request.owner_turn_id, servedForTurn + 1)
 
     // Track in-flight execution for `apple_mac.cancel`
     const controller = new AbortController()

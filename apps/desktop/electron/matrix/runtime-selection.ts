@@ -3,7 +3,16 @@ import { readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { BUNDLED_PYTHON_VERSION, bundledRuntimeLayout, cleanupVerifiedBundledRuntime, resolveBundledHermesRuntime } from '../bundled-runtime'
+import {
+  BUNDLED_PYTHON_VERSION,
+  bundledRuntimeLayout,
+  cleanupVerifiedBundledRuntime,
+  invalidateVerifiedProbeCache,
+  readVerifiedProbeCache,
+  resolveBundledHermesRuntime,
+  type VerifiedProbeStamp,
+  writeVerifiedProbeCache
+} from '../bundled-runtime'
 import { resolveSharedAuthDirEnv } from '../hermes-home'
 
 import { type MatrixHermesRuntimeConfig, readMatrixHermesRuntime } from './hermes-runtime'
@@ -45,6 +54,35 @@ export function selectMatrixHermesRuntime(options: {
 
   const stamp = JSON.parse(readFileSync(path.join(options.assets, 'matrix-build-stamp.json'), 'utf8'))
   const profiles = path.join(options.userData, 'hermes')
+  const sourceRoot = path.join(options.resources, 'runtime', 'hermes-agent')
+  const cacheEligible =
+    stamp?.dirty === false && typeof stamp?.commit === 'string' && /^[0-9a-f]{40}$/iu.test(stamp.commit)
+  let verifiedFromCache = false
+
+  const pythonProbeStamp = (python: string): VerifiedProbeStamp | null => {
+    if (!cacheEligible) {
+      return null
+    }
+
+    try {
+      const stat = statSync(python)
+
+      if (!stat || !stat.isFile()) {
+        return null
+      }
+
+      return {
+        commit: stamp.commit,
+        python,
+        source: sourceRoot,
+        pythonVersion: BUNDLED_PYTHON_VERSION,
+        mtimeMs: stat.mtimeMs,
+        size: stat.size
+      }
+    } catch {
+      return null
+    }
+  }
 
   const resolved = resolveBundledHermesRuntime({
     isPackaged: true,
@@ -53,28 +91,57 @@ export function selectMatrixHermesRuntime(options: {
     currentEnv: {},
     expectedProductCommit: stamp.commit,
     expectedProductDirty: stamp.dirty,
-    cleanupRuntime: cleanupVerifiedBundledRuntime,
+    cleanupRuntime: (python, source, home) => {
+      if (verifiedFromCache) {
+        return
+      }
+
+      cleanupVerifiedBundledRuntime(python, source, home)
+    },
     // Isolated import probe: only this bundle is added, with no user-site,
     // working-directory, dotenv or provider configuration fallback.
-    probeRuntime: python =>
-      spawnSync(
-        python,
-        [
-          '-I',
-          '-B',
-          '-c',
-          // The expected version comes from the bundle's own constant: a hard-coded 3.11 here refused
-          // every packaged 0.20.38 runtime after the Python 3.14 upgrade (no local agent could start).
-          "import sys; assert '%d.%d' % sys.version_info[:2] == sys.argv[2]; sys.path.insert(0, sys.argv[1]); import hermes_cli.config, yaml",
-          path.join(options.resources, 'runtime', 'hermes-agent'),
-          BUNDLED_PYTHON_VERSION
-        ],
-        {
-          env: { PYTHON_DOTENV_DISABLED: '1' },
-          timeout: 5_000,
-          stdio: 'ignore'
+    // Repeat launches of the exact same verified signed bundle hit the stat-validated
+    // probe cache and skip synchronous Python 3.14 process spawning.
+    probeRuntime: python => {
+      const probeStamp = pythonProbeStamp(python)
+
+      if (probeStamp && readVerifiedProbeCache(profiles, probeStamp)) {
+        verifiedFromCache = true
+
+        return true
+      }
+
+      verifiedFromCache = false
+      const ok =
+        spawnSync(
+          python,
+          [
+            '-I',
+            '-B',
+            '-c',
+            // The expected version comes from the bundle's own constant: a hard-coded 3.11 here refused
+            // every packaged 0.20.38 runtime after the Python 3.14 upgrade (no local agent could start).
+            "import sys; assert '%d.%d' % sys.version_info[:2] == sys.argv[2]; sys.path.insert(0, sys.argv[1]); import hermes_cli.config, yaml",
+            sourceRoot,
+            BUNDLED_PYTHON_VERSION
+          ],
+          {
+            env: { PYTHON_DOTENV_DISABLED: '1' },
+            timeout: 5_000,
+            stdio: 'ignore'
+          }
+        ).status === 0
+
+      if (probeStamp) {
+        if (ok) {
+          writeVerifiedProbeCache(profiles, probeStamp)
+        } else {
+          invalidateVerifiedProbeCache(profiles)
         }
-      ).status === 0
+      }
+
+      return ok
+    }
   })
 
   if (!resolved) {

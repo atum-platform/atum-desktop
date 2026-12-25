@@ -118,6 +118,7 @@ export class AppleMacSocketServer {
   private readonly expectedUid: number | undefined
   private readonly maxConcurrentClients: number
   private server: net.Server | null = null
+  private boundSocket: { dev: number; ino: number } | null = null
   private readonly clients = new Set<net.Socket>()
 
   constructor(private readonly options: AppleMacSocketServerOptions) {
@@ -156,17 +157,33 @@ export class AppleMacSocketServer {
 
       // Only remove a stale socket. A second instance must not steal a live listener.
       const stale = await new Promise<boolean>(resolve => {
+        let done = false
+        const settle = (value: boolean) => {
+          if (done) {return}
+          done = true
+          probe.destroy()
+          resolve(value)
+        }
         const probe = net.createConnection(this.socketPath)
-        probe.once('connect', () => {probe.destroy(); resolve(false)})
-        probe.once('error', err => resolve((err as NodeJS.ErrnoException).code === 'ECONNREFUSED'))
+        probe.setTimeout(1_000, () => settle(false))
+        probe.once('connect', () => settle(false))
+        probe.once('error', err => settle((err as NodeJS.ErrnoException).code === 'ECONNREFUSED'))
       })
-      const current = lstatSync(this.socketPath)
+      const current = lstatSync(this.socketPath, { throwIfNoEntry: false })
 
-      if (!stale || !current.isSocket() || current.dev !== stat.dev || current.ino !== stat.ino) {
-        throw new Error('apple_pim_socket_busy')
+      if (current) {
+        if (!stale || !current.isSocket() || current.dev !== stat.dev || current.ino !== stat.ino) {
+          throw new Error('apple_pim_socket_busy')
+        }
+
+        try {
+          unlinkSync(this.socketPath)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error
+          }
+        }
       }
-
-      unlinkSync(this.socketPath)
     }
 
     const server = net.createServer(socket => {
@@ -184,7 +201,9 @@ export class AppleMacSocketServer {
 
           if (!bound.isSocket() || bound.uid !== process.getuid?.()) {throw new Error('apple_pim_socket_owner')}
           chmodSync(this.socketPath, 0o600)
-          if ((lstatSync(this.socketPath).mode & 0o777) !== 0o600) {throw new Error('apple_pim_socket_mode')}
+          const verified = lstatSync(this.socketPath)
+          if ((verified.mode & 0o777) !== 0o600) {throw new Error('apple_pim_socket_mode')}
+          this.boundSocket = { dev: verified.dev, ino: verified.ino }
         } catch (error) {
           server.close()
           reject(error)
@@ -217,6 +236,21 @@ export class AppleMacSocketServer {
       await new Promise<void>(resolve => {
         server.close(() => resolve())
       })
+    }
+
+    const bound = this.boundSocket
+    this.boundSocket = null
+
+    if (bound) {
+      try {
+        const current = lstatSync(this.socketPath, { throwIfNoEntry: false })
+
+        if (current?.isSocket() && current.dev === bound.dev && current.ino === bound.ino) {
+          unlinkSync(this.socketPath)
+        }
+      } catch {
+        // Best-effort cleanup; ignore ENOENT or race with a replacement listener.
+      }
     }
   }
 
