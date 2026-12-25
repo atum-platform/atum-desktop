@@ -1358,6 +1358,18 @@ export async function startMatrixSdk(
 
   let activityIgnored: ReadonlySet<string> = new Set()
   let activityProjectionRevision = 0
+  let threadContinuationRevision = 0
+  let memoizedCompanyActivity: {
+    cacheKey: string
+    rooms: readonly MatrixRoom[]
+    value: ReturnType<typeof matrixCompanyActivity>
+  } | null = null
+  let memoizedCompanyThreads: {
+    cacheKey: string
+    continuationRevision: number
+    rooms: readonly MatrixRoom[]
+    value: ReturnType<typeof matrixCompanyThreads>
+  } | null = null
   const activityMessage = (event: MatrixEvent, eventRoom: Room) => message(event, activityIgnored, eventRoom)
   const typingIn = (room: Room, ignored: ReadonlySet<string>) => matrixTyping(room, configuration.userId, ignored)
 
@@ -1382,11 +1394,11 @@ export async function startMatrixSdk(
 
   const ensureThreadList = (room: Room) => {
     if (threadRooms.has(room)) { return }
-    const onThread = () => { roomProjection.markRoomDirty(room.roomId); changed() }
+    const onThread = () => { activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() }
     let seen = unreadCounts(room)
     const onUnread = () => {
       const next = unreadCounts(room)
-      if (next !== seen) { seen = next; roomProjection.markRoomDirty(room.roomId); changed() }
+      if (next !== seen) { seen = next; activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() }
     }
     threadRooms.add(room)
     threadHandlers.set(room, onThread)
@@ -1394,7 +1406,7 @@ export async function startMatrixSdk(
     room.on(RoomEvent.UnreadNotifications, onUnread)
     room.on(ThreadEvent.New, onThread); room.on(ThreadEvent.Update, onThread); room.on(ThreadEvent.NewReply, onThread); room.on(ThreadEvent.Delete, onThread)
     void room.createThreadsTimelineSets().then(sets => {
-      if (sets) { roomProjection.markRoomDirty(room.roomId); changed() } else { forgetThreadRoom(room) }
+      if (sets) { activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() } else { forgetThreadRoom(room) }
     }).catch(() => forgetThreadRoom(room))
   }
 
@@ -1751,6 +1763,36 @@ export async function startMatrixSdk(
     const stableMessages = roomProjection.stabilizeMessages(roomId, messages)
     const latestIncomingMessageId = room ? latestIncomingIdInRoom(room, ignored, threadKind === 'group') : undefined
     const activityCacheKey = `${activityProjectionRevision}\0${ignoredKey}`
+    const companyActivity =
+      memoizedCompanyActivity &&
+      memoizedCompanyActivity.cacheKey === activityCacheKey &&
+      memoizedCompanyActivity.rooms === projectedRooms
+        ? memoizedCompanyActivity.value
+        : (memoizedCompanyActivity = {
+            cacheKey: activityCacheKey,
+            rooms: projectedRooms,
+            value: matrixCompanyActivity(projectedRooms, id => client.getRoom(id), configuration.userId, activityMessage, activityCacheKey)
+          }).value
+    const companyThreads =
+      memoizedCompanyThreads &&
+      memoizedCompanyThreads.cacheKey === activityCacheKey &&
+      memoizedCompanyThreads.continuationRevision === threadContinuationRevision &&
+      memoizedCompanyThreads.rooms === projectedRooms
+        ? memoizedCompanyThreads.value
+        : (memoizedCompanyThreads = {
+            cacheKey: activityCacheKey,
+            continuationRevision: threadContinuationRevision,
+            rooms: projectedRooms,
+            value: matrixCompanyThreads(
+              projectedRooms,
+              id => client.getRoom(id),
+              configuration.userId,
+              activityMessage,
+              MATRIX_COMPANY_THREADS_MAX,
+              activityCacheKey,
+              cid => threadContinuation.budget(cid)
+            )
+          }).value
     const publishedDepartedRoomIds = hiddenCaptureRoomIds.size > 0
       ? [...new Set([...departedRoomIds, ...hiddenCaptureRoomIds])]
       : [...departedRoomIds]
@@ -1778,8 +1820,8 @@ export async function startMatrixSdk(
       presence: presence.snapshot(presenceUsers),
       rooms: projectedRooms,
       redactedEventIds: [...redactedEventIds],
-      companyActivity: matrixCompanyActivity(projectedRooms, id => client.getRoom(id), configuration.userId, activityMessage, activityCacheKey),
-      companyThreads: matrixCompanyThreads(projectedRooms, id => client.getRoom(id), configuration.userId, activityMessage, MATRIX_COMPANY_THREADS_MAX, activityCacheKey, cid => threadContinuation.budget(cid)),
+      companyActivity,
+      companyThreads,
       roomId,
       destination: roomId ? { kind: 'room', roomId } : destination,
       appShortcuts: shortcuts.snapshot(appIds ?? [], state === 'ready'),
@@ -2089,7 +2131,7 @@ export async function startMatrixSdk(
     const own = Object.values(content ?? {}).some(types =>
       Object.values(types ?? {}).some(readers => Boolean(readers && Object.hasOwn(readers, configuration.userId)))
     )
-    if (own) { roomProjection.markRoomDirty(room.roomId); changed() }
+    if (own) { activityProjectionRevision++; roomProjection.markRoomDirty(room.roomId); changed() }
     else if (room.roomId === lastPublished?.roomId) { ephemeralChanged(room.roomId) }
   }
 
@@ -2422,19 +2464,21 @@ export async function startMatrixSdk(
       }
     }
   })
-  if (!appBotMode) {
-    previewStore = await openPreviewSummaries(indexedDB, configuration).catch(() => undefined)
-    for (const [id, rec] of previewStore?.records ?? []) {
+  const [loadedPreviewStore] = await Promise.all([
+    !appBotMode ? openPreviewSummaries(indexedDB, configuration).catch(() => undefined) : Promise.resolve(undefined),
+    store.startup(),
+    client.initRustCrypto({
+      cryptoDatabasePrefix: `crypto-${configuration.deviceId}`,
+      storageKey: Uint8Array.from(atob(configuration.storageKey), c => c.charCodeAt(0))
+    })
+  ])
+  if (loadedPreviewStore) {
+    previewStore = loadedPreviewStore
+    for (const [id, rec] of previewStore.records) {
       durablePreviews.set(id, rec)
       rememberedPreviews.set(id, rec.encrypted && rec.summary && rec.summary.preview.kind !== 'deleted' ? scrubPreviewRecord(rec) : rec)
     }
   }
-
-  await store.startup()
-  await client.initRustCrypto({
-    cryptoDatabasePrefix: `crypto-${configuration.deviceId}`,
-    storageKey: Uint8Array.from(atob(configuration.storageKey), c => c.charCodeAt(0))
-  })
   const crypto = client.getCrypto()!
   security = matrixSecurity(client, recoveryKeys, changed)
   const agentIdentity = agentIdentityCarrier(client)
@@ -3835,6 +3879,7 @@ export async function startMatrixSdk(
         })
         admitted.forEach(ensureThreadList)
         const page = await threadContinuation.page(cmd.companyId, admitted, r => loadOlderMatrixThreads(client, r))
+        threadContinuationRevision++
         admitted.forEach(r => roomProjection.markRoomDirty(r.roomId))
         snapshot()
         return page

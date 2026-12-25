@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -398,15 +398,84 @@ function resolveBundledHermesRuntime(options: ResolveBundledRuntimeOptions) {
   }
 }
 
-/** Called only after the bundle identity and import probe pass. PM owns retention and leases. */
+const VERIFIED_PROBE_CACHE_SCHEMA = 1
+
+export interface VerifiedProbeStamp {
+  commit: string
+  python: string
+  source: string
+  pythonVersion: string
+  mtimeMs: number
+  size: number
+}
+
+function verifiedProbeCachePath(hermesHome: string): string {
+  return path.join(hermesHome, 'desktop-runtime', 'verified-probe.json')
+}
+
+function readVerifiedProbeCache(hermesHome: string, expected: VerifiedProbeStamp): boolean {
+  try {
+    const raw = fs.readFileSync(verifiedProbeCachePath(hermesHome), 'utf8')
+    const parsed = JSON.parse(raw) as Partial<VerifiedProbeStamp & { schemaVersion: number }>
+
+    return (
+      parsed.schemaVersion === VERIFIED_PROBE_CACHE_SCHEMA &&
+      parsed.commit === expected.commit &&
+      parsed.python === expected.python &&
+      parsed.source === expected.source &&
+      parsed.pythonVersion === expected.pythonVersion &&
+      parsed.mtimeMs === expected.mtimeMs &&
+      parsed.size === expected.size
+    )
+  } catch {
+    return false
+  }
+}
+
+function writeVerifiedProbeCache(hermesHome: string, stamp: VerifiedProbeStamp): void {
+  try {
+    const filePath = verifiedProbeCachePath(hermesHome)
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
+    const temporary = `${filePath}.tmp`
+    fs.writeFileSync(
+      temporary,
+      JSON.stringify({ schemaVersion: VERIFIED_PROBE_CACHE_SCHEMA, ...stamp }),
+      { mode: 0o600 }
+    )
+    fs.renameSync(temporary, filePath)
+  } catch {
+    // Cache persistence is best-effort; a read-only or full disk simply probes next launch.
+  }
+}
+
+function invalidateVerifiedProbeCache(hermesHome: string): void {
+  try {
+    fs.rmSync(verifiedProbeCachePath(hermesHome), { force: true })
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+/** Called only after the bundle identity and import probe pass. PM owns retention and leases.
+ * Runs asynchronously so cleanup never blocks BrowserWindow creation on cold start. */
 function cleanupVerifiedBundledRuntime(python: string, source: string, home: string): void {
-  spawnSync(python, ['-I', '-B', '-c',
-    'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from pm.desktop_runtime import cleanup_desktop_installs; cleanup_desktop_installs(Path(sys.argv[1]), verified_bundle=True)',
-    source], {
-    env: { ...process.env, HERMES_HOME: home, HERMES_DISABLE_LAZY_INSTALLS: '1', PYTHON_DOTENV_DISABLED: '1' },
-    timeout: 5_000,
-    stdio: 'ignore'
-  })
+  const child = execFile(
+    python,
+    [
+      '-I',
+      '-B',
+      '-c',
+      'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from pm.desktop_runtime import cleanup_desktop_installs; cleanup_desktop_installs(Path(sys.argv[1]), verified_bundle=True)',
+      source
+    ],
+    {
+      env: { ...process.env, HERMES_HOME: home, HERMES_DISABLE_LAZY_INSTALLS: '1', PYTHON_DOTENV_DISABLED: '1' },
+      timeout: 5_000,
+      windowsHide: true
+    },
+    () => {}
+  )
+  child.unref?.()
 }
 
 export {
@@ -415,8 +484,11 @@ export {
   BundledRuntimeIdentityError,
   bundledRuntimeLayout,
   cleanupVerifiedBundledRuntime,
+  invalidateVerifiedProbeCache,
   readBundledRuntimeManifest,
+  readVerifiedProbeCache,
   requiresImmutableBundledRuntime,
   resolveBundledHermesRuntime,
-  usesBundledHermesRuntime
+  usesBundledHermesRuntime,
+  writeVerifiedProbeCache
 }

@@ -1044,12 +1044,41 @@ const bridge: MatrixUiBridge = {
           .catch(() => {})
       }
 
-      const timer = setInterval(poll, 1_500)
+      const pollIfVisible = () => {
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+          poll()
+        }
+      }
+
+      const onVisibilityOrFocus = () => {
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+          poll()
+        }
+      }
+
+      const timer = setInterval(pollIfVisible, 1_500)
+
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibilityOrFocus)
+      }
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('focus', onVisibilityOrFocus)
+      }
+
       poll()
 
       return () => {
         stopped = true
         clearInterval(timer)
+
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', onVisibilityOrFocus)
+        }
+
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('focus', onVisibilityOrFocus)
+        }
       }
     }
   },

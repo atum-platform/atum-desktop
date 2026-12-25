@@ -665,6 +665,8 @@ export class MatrixAccount {
   /** A38: one acknowledged time zone per account, carried by the roster read. */
   private languageAck?: { accountKey: string; generation: number; language: DesktopLocale }
   private readonly timeZoneReports: OwnerTimeZoneReports
+  /** Coherent parsed-record cache keyed by the exact raw vault payload string. */
+  private cachedRecord?: { raw: string; record: AccountRecord }
 
   constructor(
     private readonly config: MatrixConfig,
@@ -708,15 +710,23 @@ export class MatrixAccount {
     return configuration
   }
 
-  private read(): AccountRecord | null {
+  /** Read-only cached AccountRecord validated against the exact vault string (never mutated by callers). */
+  private readCached(): AccountRecord | null {
     const raw = this.store.getItem('matrix-account')
 
     if (this.store.failureCode()) {
+      this.cachedRecord = undefined
       throw new Error('matrix_vault_unavailable')
     }
 
     if (!raw) {
+      this.cachedRecord = undefined
+
       return null
+    }
+
+    if (this.cachedRecord && this.cachedRecord.raw === raw) {
+      return this.cachedRecord.record
     }
 
     const record = JSON.parse(raw) as AccountRecord
@@ -733,10 +743,19 @@ export class MatrixAccount {
       Buffer.from(record.storageKey ?? '', 'base64').length !== 32 ||
       (record.combinedGrant === true && (!record.clientId || !record.sessionId))
     ) {
+      this.cachedRecord = undefined
       throw new Error('matrix_vault_invalid')
     }
 
+    this.cachedRecord = { raw, record }
+
     return record
+  }
+
+  private read(): AccountRecord | null {
+    const record = this.readCached()
+
+    return record ? structuredClone(record) : null
   }
 
   private isCombinedRecord(record: AccountRecord): boolean {
@@ -785,6 +804,7 @@ export class MatrixAccount {
    */
   private write(record: AccountRecord) {
     const value = JSON.stringify(record)
+    this.cachedRecord = undefined
 
     try {
       this.store.setItem('matrix-account', value)
@@ -797,6 +817,7 @@ export class MatrixAccount {
       this.store.setItem('matrix-account', value)
     }
 
+    this.cachedRecord = { raw: value, record: structuredClone(record) }
     this.hooks.reserve?.ensure()
   }
 
@@ -807,7 +828,7 @@ export class MatrixAccount {
   }
 
   identity(): MatrixIdentity | null {
-    const record = this.read()
+    const record = this.readCached()
 
     return record && !record.signingOut && !this.sessionOver(record)
       ? { userId: record.userId, deviceId: record.deviceId }
@@ -820,16 +841,16 @@ export class MatrixAccount {
    * Null for a live session, no account, or a sign-out in progress.
    */
   sessionEnded(): MatrixSessionEnd | null {
-    const record = this.read()
+    const record = this.readCached()
 
     return record && !record.signingOut ? (record.sessionEnded ?? this.ended ?? null) : null
   }
 
   /** Main-only identity facts from the verified MAS grant. Never a Drive bearer. */
   driveOwner(): { issuer: string; subject: string; generation: number } | null {
-    const record = this.read()
+    const record = this.readCached()
 
-    return record && this.identity()
+    return record && !record.signingOut && !this.sessionOver(record)
       ? { issuer: record.issuer, subject: record.subject, generation: this.generation }
       : null
   }
@@ -2235,6 +2256,7 @@ export class MatrixAccount {
         this.timeZoneReports.clear(this.accountKey(remaining))
       }
 
+      this.cachedRecord = undefined
       this.store.removeItem('matrix-account')
     }
 

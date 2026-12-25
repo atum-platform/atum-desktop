@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 /**
@@ -82,26 +83,47 @@ export function isDarwinUserTemporaryDirectory(value: string): boolean {
   return DARWIN_USER_TEMP_DIRECTORY.test(value)
 }
 
+/** Process-lifetime cache of the login session's raw Darwin T directory (constant per macOS login session). */
+let cachedDarwinUserTempDir: string | null | undefined
+
 /**
- * `os.tmpdir` follows a caller's TMPDIR. macOS programs such as git and mktemp use the login
- * session's Darwin T directory, so obtain and validate that narrow root through getconf instead.
+ * `os.tmpdir` follows a caller's TMPDIR. When `os.tmpdir()` already points at the narrow per-user
+ * Darwin T directory we validate and canonicalize it without spawning `getconf`; otherwise we query
+ * `getconf DARWIN_USER_TEMP_DIR` at most once per process and validate that narrow root.
  */
 function darwinUserTemporaryDirectory(resolve: (path: string) => string): string | null {
   if (process.platform !== 'darwin') {
     return null
   }
 
-  try {
-    const temp = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 1000
-    }).trim()
+  const rawFromEnv = os.tmpdir().replace(/\/+$/u, '')
+  let temp: string | null
 
-    if (!isDarwinUserTemporaryDirectory(temp)) {
-      return null
+  if (isDarwinUserTemporaryDirectory(rawFromEnv)) {
+    temp = rawFromEnv
+  } else {
+    if (cachedDarwinUserTempDir === undefined) {
+      try {
+        const queried = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 1000
+        }).trim()
+
+        cachedDarwinUserTempDir = isDarwinUserTemporaryDirectory(queried) ? queried : null
+      } catch {
+        cachedDarwinUserTempDir = null
+      }
     }
 
+    temp = cachedDarwinUserTempDir
+  }
+
+  if (!temp) {
+    return null
+  }
+
+  try {
     const canonical = resolve(temp)
 
     return CANONICAL_DARWIN_USER_TEMP_DIRECTORY.test(canonical) ? canonical : null

@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs'
+import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { type AtumCloudMemory, type AtumMemorySnapshot, parseMemorySnapshot } from '../../../shared/atum-agent-content'
@@ -68,6 +70,45 @@ function applied(value: unknown, desired: AtumMemorySnapshot): boolean {
   return response.ok === true && result.success === true && equal(parseMemorySnapshot(result.snapshot), desired)
 }
 
+interface SyncedMemoryStatEntry {
+  revision: number
+  statSignature: string
+  cloudSnapshot: AtumMemorySnapshot
+}
+
+const syncedMemoryStatCache = new Map<string, SyncedMemoryStatEntry>()
+
+function statFileToken(filePath: string): string | null {
+  try {
+    const stat = statSync(filePath, { bigint: true })
+
+    return `${stat.mtimeNs}:${stat.size}:${stat.ino}`
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+
+    return code === 'ENOENT' ? 'missing' : null
+  }
+}
+
+/** Returns a deterministic `(mtimeNs, size, ino)` signature for MEMORY.md, USER.md, and the
+ * local receipt file when the receipt actually exists on disk; null otherwise (fail-open to read). */
+function memoryHomeStatSignature(home: string): string | null {
+  const receipt = statFileToken(path.join(home, '.atum-agent-content', 'memory.json'))
+
+  if (!receipt || receipt === 'missing') {
+    return null
+  }
+
+  const memoryFile = statFileToken(path.join(home, 'memories', 'MEMORY.md'))
+  const userFile = statFileToken(path.join(home, 'memories', 'USER.md'))
+
+  if (!memoryFile || !userFile) {
+    return null
+  }
+
+  return `${receipt}|${memoryFile}|${userFile}`
+}
+
 /**
  * Conservative three-way sync through the account's revisioned memory relay. Ambiguous edits
  * on both Macs remain untouched and report `conflict`; no last-write-wins path exists.
@@ -77,6 +118,8 @@ export async function syncMatrixAgentMemory(
   signal: AbortSignal,
   helper: MatrixAgentContentHelper = runMatrixAgentContentHelper
 ): Promise<MatrixAgentMemoryState> {
+  const cacheKey = path.resolve(target.home)
+
   try {
     const allowed = () => target.memoryAllowed?.() !== false
     signal.throwIfAborted()
@@ -101,7 +144,23 @@ export async function syncMatrixAgentMemory(
     // represents an absent row as revision zero with enabled=true; never turn an ambiguous
     // zero/disabled response on from the Mac.
     if (!cloud.enabled) {
+      syncedMemoryStatCache.delete(cacheKey)
+
       return 'disabled'
+    }
+
+    // Fast path: when neither the cloud revision/snapshot nor MEMORY.md / USER.md / receipt
+    // changed on disk since the last clean sync, skip spawning Python 3.14 for `memory-read`.
+    if (cloud.revision >= 1) {
+      const cached = syncedMemoryStatCache.get(cacheKey)
+
+      if (cached && cached.revision === cloud.revision && equal(cached.cloudSnapshot, cloud.snapshot)) {
+        const signature = memoryHomeStatSignature(target.home)
+
+        if (signature !== null && signature === cached.statSignature) {
+          return 'synced'
+        }
+      }
     }
 
     const local = readResult(await helper(target.runtime, target.home, 'memory-read', {}, signal))
@@ -130,6 +189,8 @@ export async function syncMatrixAgentMemory(
       } else if (!base && local.snapshot[kind].length === 0) {
         desired[kind] = cloud.snapshot[kind]
       } else {
+        syncedMemoryStatCache.delete(cacheKey)
+
         return 'conflict'
       }
     }
@@ -156,8 +217,25 @@ export async function syncMatrixAgentMemory(
       signal
     )
 
-    return applied(result, desired) ? 'synced' : 'conflict'
+    if (applied(result, desired)) {
+      const signature = memoryHomeStatSignature(target.home)
+
+      if (signature !== null && cloud.revision >= 1) {
+        syncedMemoryStatCache.set(cacheKey, {
+          revision: cloud.revision,
+          statSignature: signature,
+          cloudSnapshot: structuredClone(cloud.snapshot)
+        })
+      }
+
+      return 'synced'
+    }
+
+    syncedMemoryStatCache.delete(cacheKey)
+
+    return 'conflict'
   } catch (error) {
+    syncedMemoryStatCache.delete(cacheKey)
     signal.throwIfAborted()
 
     return error instanceof MatrixAgentDefinitionError && error.code === 'conflict' ? 'conflict' : 'unavailable'

@@ -175,7 +175,8 @@ import {
   createMatrixSnapshotDecoder,
   matrixEphemeralOnly,
   type MatrixSnapshotDecoder,
-  matrixSnapshotUpdate
+  matrixSnapshotUpdate,
+  matrixSnapshotValueEqual
 } from '../../shared/matrix-snapshot-lanes'
 import { MATRIX_CHATGPT_SIGN_IN_URL } from '../../shared/matrix-subscriptions'
 import { MATRIX_VOICE_IPC, MATRIX_VOICE_MAX_RECORDING_SECONDS } from '../../shared/matrix-voice'
@@ -520,6 +521,7 @@ import {
   parseAgentServiceStatus,
   parseCloudAccess,
   parseCloudTrial,
+  prewarmMacComputerName,
   requestS1,
   resolveDeviceOwner,
   type S1Resource,
@@ -532,6 +534,7 @@ import {
 import { deviceHubUrl } from './device/connection'
 import { verifyControllerSignature } from './device/device-key'
 import { type DeviceEnrollmentOwner, DeviceRegistryError } from './device/enrollment'
+import { prewarmBootSessionId } from './device/epochs'
 import { requestHostAgentControl } from './device/host-agent-control'
 import { requestHostDesk } from './device/host-desk'
 import { resolveDisclaimLauncher } from './device/launcher'
@@ -6754,6 +6757,7 @@ let humanAppBotEvidenceRoomId: string | null = null
 let humanAppBotEvidence = new Map<string, NonNullable<MatrixMessage['appBot']>>()
 let lastDisplayDecision: MatrixDisplayDecision | null = null
 let lastUiControlState: MatrixUiControlState | null = null
+let lastSentUiControlState: MatrixUiControlState | null = null
 let securitySheet: MatrixSecuritySheetController | undefined
 let displayPortRecoveryExhausted = false
 let displayQuitting = false
@@ -6789,6 +6793,7 @@ const displayBroker = new MatrixDisplayPortBroker({
   },
   onPairInvalidated: (_generation, reason) => {
     lastDisplayDecision = null
+    lastSentUiControlState = null
     if (lastUiControlState) {
       lastUiControlState = { ...lastUiControlState, displayGeneration: null, personalPaginateRoomId: null }
     }
@@ -6866,7 +6871,7 @@ function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boo
         appBotEvidence: humanAppBotEvidenceRoomId === projected.roomId ? humanAppBotEvidence : new Map()
       })
     : null
-  const changed = JSON.stringify(decision) !== JSON.stringify(lastDisplayDecision)
+  const changed = !matrixSnapshotValueEqual(decision, lastDisplayDecision)
   if (changed) { humanDisplayDecisionRevision += 1 }
   const decisionRevision = humanDisplayDecisionRevision
   const personalPaginateRoomId = decision?.personalPaginateRoomId ?? null
@@ -6884,7 +6889,8 @@ function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boo
 
   lastUiControlState = controlState
 
-  if (ui && !ui.isDestroyed()) {
+  if (ui && !ui.isDestroyed() && (!lastSentUiControlState || !matrixSnapshotValueEqual(controlState, lastSentUiControlState))) {
+    lastSentUiControlState = controlState
     ui.webContents.send(channel.uiDisplayControlState, controlState)
   }
 
@@ -6902,6 +6908,10 @@ function watchDisplayWindow(contents: Electron.WebContents, role: 'ui' | 'sdk', 
 
   contents.on('did-finish-load', () => {
     if (!contents.isDestroyed() && contents.mainFrame?.url === expectedUrl) {
+      if (role === 'ui') {
+        lastSentUiControlState = null
+      }
+
       displayBroker.documentLoaded(role, contents, hostRef)
     }
   })
@@ -12464,6 +12474,11 @@ async function start() {
     }
   })
 
+  // Pre-warm immutable macOS host facts asynchronously in parallel with BrowserWindow creation
+  // so later calls to `readBootSessionId()` and `macComputerName()` never spawn synchronously.
+  void prewarmBootSessionId()
+  void prewarmMacComputerName()
+
   try {
     runtime = selectMatrixHermesRuntime({
       packaged: app.isPackaged,
@@ -12950,6 +12965,7 @@ async function start() {
       createWindow: options => new BrowserWindow(options),
       ipc: ipcMain,
       screen,
+      powerMonitor,
       preload: path.join(assets, 'matrix-pet-preload.js'),
       url: pathToFileURL(path.join(assets, 'matrix-pet.html')).href,
       signed: app.isPackaged
