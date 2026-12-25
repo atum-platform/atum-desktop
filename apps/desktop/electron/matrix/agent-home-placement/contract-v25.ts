@@ -19,7 +19,6 @@ export const AgentHomePlacementConnectionProfileV25Schema = z.enum(AGENT_HOME_V2
 export const AGENT_HOME_V25_PIN = '2ed85610e7e866b40946a5a27f840998c78a88664ca3cf5a46b38a95d22eabb7' as const
 export const AGENT_HOME_V25_WIRE_HEADER = 'Atum-Agent-Home-Wire' as const
 export const AGENT_HOME_V25_WIRE_VERSION = '2.5' as const
-export const AGENT_HOME_OFFLINE_POLICY = 'wait_for_home' as const
 export const ATUM_MANAGED_CONNECTION_REF = 'conn_atummanaged000001' as const
 export const MAC_CATALOG_CLOCK_SKEW_MS = 300_000
 export const MAC_CATALOG_FRESHNESS_MAX_MS = 300_000
@@ -1140,8 +1139,4 @@ export function placementConnectionSignedBytes(
 /** Content-only catalog digest. Home/move binding and publication ids are deliberately excluded. */
 export function macConnectionCatalogContentSha256(connectionsValue: readonly SanitizedMacConnectionV25[]): string {
   return createHash('sha256').update(canonicalJson(connectionsValue), 'utf8').digest('hex')
-}
-
-export function isMacCatalogFreshAtV25(catalog: MacConnectionCatalogV25, nowPlatform: number): boolean {
-  return catalog.freshness === 'fresh' && nowPlatform < catalog.freshUntilPlatform
 }

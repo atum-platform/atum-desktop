@@ -307,22 +307,6 @@ export interface EmissionGuard {
    * request, not a question: the send does not wait for it and does not depend on its answer.
    */
   discover?(agent: string): void
-  /**
-   * An agent the placement model governs does not send its results into a room itself: this takes a `publishResult`
-   * of such an agent and returns the event id once the platform has sent it. The command is never sent from here on
-   * this path: `send` is the raw queue (for preparing the bytes), and `direct` is the one exception, a send the hook
-   * may make only when the platform's worker is switched off and nothing of the result was ever enqueued. `direct`
-   * is fenced like any other direct send. Absent: a result is fenced like every other command.
-   */
-  outbox?(
-    command: Record<string, unknown>,
-    context: {
-      agent: string
-      send: (value: unknown, timeoutMs?: number) => Promise<unknown>
-      direct: (value: unknown, timeoutMs?: number) => Promise<unknown>
-      timeoutMs?: number
-    }
-  ): Promise<unknown>
 }
 
 /**
@@ -332,15 +316,13 @@ export interface EmissionGuard {
  *   1. This Mac stood the agent down: refused, with no question to anyone.
  *   2. The model does not govern the agent (the journal says so, synchronously): `send` at once. Nothing waits on the
  *      platform; the app's background pass is what finds out that an agent has been given a move.
- *   3. A governed agent's `publishResult` goes only through the platform's outbox (`outbox`), and nowhere else.
- *   4. Everything else of a governed agent (a routine's result, a notice, a status line, a group notice, a task
- *      event, an owner's task files) has no ledger operation the outbox could carry, so it is sent directly, and only
- *      from the Mac the platform names as the home RIGHT NOW (a fresh read, never a remembered one), only while the
- *      drain barrier is down, and counted while it is in flight so a drain waits for it.
+ *   3. Everything of a governed agent is sent directly only from the Mac the platform names as the home RIGHT NOW
+ *      (a fresh read, never a remembered one), only while the drain barrier is down, and counted while it is in
+ *      flight so a drain waits for it.
  *
- * The barrier (`AgentEmissions`) closes the rest: when a move away begins draining, the agent is switched to
- * outbox-only and what was in flight is waited for before the drain is acknowledged. A direct send before that comes
- * from the current home; none follows.
+ * The barrier (`AgentEmissions`) closes the rest: when a move away begins draining, the barrier is raised and what was
+ * in flight is waited for before the drain is acknowledged. A direct send before that comes from the current home;
+ * none follows.
  */
 export async function fenceEmission(
   guard: EmissionGuard,
@@ -350,6 +332,7 @@ export async function fenceEmission(
   send: (value: unknown, timeoutMs?: number) => Promise<unknown>,
   timeoutMs?: number
 ): Promise<unknown> {
+  void kind
   guard.activity?.(agent)
 
   if (guard.stoodDown?.(agent)) {
@@ -398,10 +381,6 @@ export async function fenceEmission(
     }
 
     return flights ? flights.track(agent, run) : run()
-  }
-
-  if (kind === 'publishResult' && guard.outbox) {
-    return guard.outbox(command as Record<string, unknown>, { agent, send, direct, timeoutMs })
   }
 
   return direct(command, timeoutMs)

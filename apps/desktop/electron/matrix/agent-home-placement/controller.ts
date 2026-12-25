@@ -29,7 +29,7 @@ import type { MacExecutorAuth } from './executor-auth'
 import type { HomeTool } from './home-tool'
 import { AgentHomeJournal, type JournalStore } from './journal'
 import { checkpointDepsOf, finishSource, runSource } from './move-source'
-import { activate, recoverTarget, runTarget } from './move-target'
+import { recoverTarget, runTarget } from './move-target'
 import type { HomePlatform } from './platform-client'
 import { type ReadinessResult, reportReadiness } from './readiness'
 import { RetryLedger } from './retry-ledger'
@@ -54,10 +54,6 @@ export interface AgentHomeView {
   issue: string | null
   activation?: { state: 'ready' | 'not_ready'; reason: string | null }
 }
-
-export type RequestMoveResult =
-  | { ok: true; moveId: string }
-  | { ok: false; reason: 'unsupported' | 'not_enrolled' | 'cloud_source' | 'already_there' | 'busy' | 'stale' | 'forbidden' | 'unavailable' }
 
 export interface ControllerOptions {
   platform: HomePlatform
@@ -294,13 +290,6 @@ export class AgentHomeController {
     return reportReadiness(this.ctx, agent, signal)
   }
 
-  /** A readiness report now, whatever the interval (also the way a test or a status check asks). */
-  async report(agent: string, signal: AbortSignal): Promise<ReadinessResult> {
-    this.lastReport.set(agent, this.ctx.now())
-
-    return reportReadiness(this.ctx, agent, signal)
-  }
-
   // ------------------------------------------------------------------------------ the view
 
   private remember(agent: string, view: AgentHomeView | null): AgentHomeView | null {
@@ -345,104 +334,9 @@ export class AgentHomeController {
     return { state: ready ? 'ready' : 'not_ready', reason: ready ? null : modelReason ?? issue ?? 'runtime_not_ready' }
   }
 
-  // -------------------------------------------------------------------- the owner's operations
-
-  async requestMove(agent: string, targetDeviceServiceId: string, signal: AbortSignal): Promise<RequestMoveResult> {
-    const { ctx } = this
-
-    if (!ctx.me()) {
-      return { ok: false, reason: 'not_enrolled' }
-    }
-
-    const read = await ctx.platform.readPlacement(agent, signal)
-
-    if (read.ok === false) {
-      return { ok: false, reason: read.kind === 'unsupported' ? 'unsupported' : read.kind === 'forbidden' ? 'forbidden' : 'unavailable' }
-    }
-
-    const placement = read.value
-
-    if (placement.location.kind !== 'mac') {
-      return { ok: false, reason: 'cloud_source' }
-    }
-
-    if (placement.location.deviceServiceId === targetDeviceServiceId) {
-      return { ok: false, reason: 'already_there' }
-    }
-
-    // A move needs the platform's archive and key routes to finish. Find out before the agent is disturbed:
-    // asking for a move that cannot end would stop the agent for as long as it takes to find that out. The routes admit
-    // the placement's Mac and the target of its active move (atum-platform #664), so only the home Mac can ask them
-    // yet; from the owner's other Mac the move is asked without the probe, and the home Mac finds out when it takes the
-    // final checkpoint (a move that cannot finish ends there, after the tries it is allowed).
-    if (placement.location.deviceServiceId === ctx.me()) {
-      const probe = await ctx.keys.key({ agent, homeId: placement.homeId }, signal)
-
-      if (probe.ok === false) {
-        return { ok: false, reason: probe.kind === 'unsupported' ? 'unsupported' : probe.kind === 'forbidden' ? 'forbidden' : 'unavailable' }
-      }
-    }
-
-    const answer = await ctx.platform.requestMove(
-      agent,
-      {
-        moveId: ctx.uuid(),
-        idempotencyKey: ctx.uuid(),
-        target: { kind: 'mac', deviceServiceId: targetDeviceServiceId },
-        expectedHomeEpoch: placement.homeEpoch,
-        expectedPlacementRevision: placement.placementRevision
-      },
-      signal
-    )
-
-    if (answer.ok === false) {
-      return { ok: false, reason: answer.kind === 'conflict' ? 'stale' : answer.kind === 'forbidden' ? 'forbidden' : answer.kind === 'unsupported' ? 'unsupported' : 'unavailable' }
-    }
-
-    ctx.journal.update(agent, entry => {
-      entry.managed = true
-      entry.homeId = placement.homeId
-    })
-    this.standing.invalidate(agent)
-    this.issues.delete(agent)
-
-    return { ok: true, moveId: answer.value.move.moveId }
-  }
-
-  /** Cancel the move in flight. The agent goes on answering from where it is: nothing was committed. */
-  async cancelMove(agent: string, signal: AbortSignal): Promise<{ ok: boolean }> {
-    const { ctx } = this
-    const read = await ctx.platform.readPlacement(agent, signal)
-
-    if (read.ok === false || !read.value.activeMove) {
-      return { ok: false }
-    }
-
-    const answer = await ctx.platform.abortMove(
-      agent,
-      {
-        moveId: read.value.activeMove.moveId,
-        idempotencyKey: read.value.activeMove.idempotencyKey,
-        expectedHomeEpoch: read.value.homeEpoch,
-        expectedPlacementRevision: read.value.placementRevision,
-        reason: 'owner_cancelled'
-      },
-      signal
-    )
-
-    this.standing.invalidate(agent)
-
-    return { ok: answer.ok === true && ['aborted', 'already_aborted'].includes(answer.value) }
-  }
-
   /** A checkpoint of the home this Mac holds: the owner's ('manual', the default) or the cadence's ('cadence_dirty', 'idle'). */
   checkpoint(agent: string, signal: AbortSignal, reason: CheckpointReason = 'manual'): Promise<CheckpointOutcome> {
     return takeCheckpoint(checkpointDepsOf(this.ctx), { agent, reason }, signal)
-  }
-
-  /** Finish an activation that a restart interrupted (also called by the pass). */
-  resumeActivation(agent: string, signal: AbortSignal) {
-    return activate(this.ctx, agent, signal)
   }
 }
 

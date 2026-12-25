@@ -5,12 +5,10 @@
  * (`app.test.ts`); `main.ts` supplies the closures and calls four things:
  *
  *   `holds(agent)`        added to `isMovingAgent`: the agent stays off while this Mac is not its home
- *   `keepsLease(agent)`   `reconcileLease` leaves the answering lease alone while a drain or checkpoint needs it
  *   `guard(queue, agent)` on an agent host's command queue: a Mac that is not the home publishes nothing
  *   `fence(agent, kind, send)`  the same decision for a send that does not go through that queue (the owner's task files)
  *   `service`             the loop, the views, and the owner's move and cancel
  */
-import type { MatrixPublishResultFields } from '../../../shared/matrix'
 import type { MatrixModelCatalog, MatrixModelRoute } from '../../../shared/matrix-models'
 
 import { ArchiveCustody } from './archive-custody'
@@ -28,8 +26,6 @@ import { type HomeTool, HomeToolError, PythonHomeTool, type PythonRuntime } from
 import { AgentHomeJournal, type JournalStore } from './journal'
 import { AgentHomeOwnerController } from './owner-controller'
 import { ShellHomePlatform } from './platform-client'
-import type { PublicationRequest } from './publication'
-import { MacPublications, PublicationError, type PublicationStore } from './publication'
 import { createHomeRuntimeOps, type MacAgentHandle } from './runtime-adapter'
 import type { HomeContext } from './runtime-ops'
 import { AgentHomeService, rememberUnsupported } from './service'
@@ -68,8 +64,6 @@ export interface AgentHomeAppDeps {
      */
     keepExecutor?(agent: string, signal: AbortSignal, force: boolean): Promise<void>
   }
-  /** The agent's encrypted store (where its invocation outcomes live): the event bytes handed to the platform are kept there. */
-  publicationStore(agent: string): PublicationStore | null
   /** The agent principals whose placement this Mac should look at. */
   agents(): readonly string[]
   /** Signed in and not closing. */
@@ -94,8 +88,6 @@ export interface AgentHomeAppDeps {
   step?(name: string): void
   /** The checkpoint cadence's clocks (tests; the defaults are the owner's: 15 minutes when dirty, 5 idle). */
   cadence?: Partial<Pick<CadenceOptions, 'every' | 'idleAfter' | 'tickMs' | 'minGapMs' | 'retryMs' | 'unsupportedRetryMs'>>
-  /** How a result waits for the platform's worker (tests; the defaults are the worker's own minute). */
-  publicationTiming?: { sleep?: (ms: number, signal: AbortSignal) => Promise<void>; pollMs?: number; waitMs?: number }
 }
 
 export interface AgentHomeApp {
@@ -110,18 +102,6 @@ export interface AgentHomeApp {
   kick(agent: string): void
   /** The agent must stay off on this Mac (the placement model's answer for `isMovingAgent`). */
   isHeld(agent: string): boolean
-  /** The answering lease is what signs a drain or a checkpoint right now: leave it as it is. */
-  keepsLease(agent: string): boolean
-  /**
-   * The placement model governs this agent (a move was asked for, or has happened): its results reach a room only
-   * through the platform's outbox, and its typed questions go through the platform's ledger like a cloud agent's.
-   * An agent this Mac has not seen under the model keeps today's path.
-   */
-  isMigrated(agent: string): boolean
-  /** The result of this invocation was handed to the platform's outbox: the ledger records it, so no legacy acknowledgement follows. */
-  outboxed(agent: string, invocationId: string): boolean
-  /** Managed jobs always use the fenced D1 outbox, including while draining. No rollout direct-send fallback. */
-  publishJob(request: PublicationRequest, signal: AbortSignal): Promise<string>
   /** Put the stand-down fence on an agent host's command queue. */
   guard<Q extends { command(value: unknown, timeoutMs?: number): Promise<unknown> }>(queue: Q, agent: () => string | undefined): Q
   /**
@@ -325,79 +305,6 @@ export function createAgentHomeApp(deps: AgentHomeAppDeps): AgentHomeApp {
     log: deps.log
   })
 
-  const publications = new MacPublications({
-    platform,
-    auth,
-    standing: controller.standing,
-    leaseFacts: agent => ops.leaseFacts(agent),
-    store: deps.publicationStore,
-    now,
-    log: deps.log,
-    ...deps.publicationTiming
-  })
-
-  /**
-   * A migrated agent's `publishResult`: prepared by the SDK as final bytes, signed, and handed to the platform. The one
-   * exception is the rollout's: while the platform's worker is switched off (`publication_disabled`) and nothing of the
-   * result was ever enqueued, the result is sent the legacy way, through the same fence as any other direct send.
-   */
-  const outbox: NonNullable<EmissionGuard['outbox']> = async (command, context) => {
-    const result = command as unknown as MatrixPublishResultFields
-
-    // Only a result of the platform's ledger can be recorded by the worker; anything else has nowhere to be recorded.
-    if (result.ledger !== true || !isUuid(result.invocationId)) {
-      throw new PublicationError('matrix_publication_refused', 'not_ledgered')
-    }
-
-    try {
-      return await throughPlatform(command, context)
-    } catch (error) {
-      if (error instanceof PublicationError && error.code === 'matrix_publication_disabled') {
-        return context.direct(command, context.timeoutMs)
-      }
-
-      throw error
-    }
-  }
-
-  const throughPlatform = (
-    command: Record<string, unknown>,
-    context: { agent: string; send: (value: unknown, timeoutMs?: number) => Promise<unknown>; timeoutMs?: number }
-  ): Promise<unknown> => {
-    const result = command as unknown as MatrixPublishResultFields
-
-    return publications.publish(
-      {
-        agent: context.agent,
-        operation: { kind: 'invocation', id: result.invocationId },
-        roomId: result.roomId,
-        transactionId: result.matrixTransactionId ?? result.transactionId,
-        ...(result.part ? { part: result.part } : {}),
-        prepare: async () => {
-          const prepared = (await context.send({ ...command, kind: 'prepareResult' }, context.timeoutMs)) as {
-            eventType?: unknown
-            content?: unknown
-          } | null
-
-          if (
-            !prepared ||
-            (prepared.eventType !== 'm.room.message' && prepared.eventType !== 'm.room.encrypted') ||
-            !prepared.content ||
-            typeof prepared.content !== 'object'
-          ) {
-            throw new PublicationError('matrix_publication_unavailable', 'prepare_invalid')
-          }
-
-          return { eventType: prepared.eventType, content: prepared.content }
-        }
-      },
-      // The platform's worker comes round about once a minute: a call waits for it, and stops when the app does.
-      AbortSignal.any([service.signal, AbortSignal.timeout(180_000)])
-    )
-  }
-
-  /** Whether the model governs the agent: the journal's word, kept a moment so the questions asked all the time stay cheap. */
-  const migrated = new Map<string, { at: number; value: boolean }>()
   /** When each never-moved agent was last asked to be looked at because it spoke. */
   const discovered = new Map<string, number>()
 
@@ -424,8 +331,7 @@ export function createAgentHomeApp(deps: AgentHomeAppDeps): AgentHomeApp {
         discovered.set(each, now())
         service.kick(each)
       }
-    },
-    outbox
+    }
   }
 
   return {
@@ -441,29 +347,6 @@ export function createAgentHomeApp(deps: AgentHomeAppDeps): AgentHomeApp {
       service.kick(agent)
     },
     isHeld: agent => service.holds(agent),
-    keepsLease: agent => {
-      service.holds(agent)
-
-      return holds.keepsLease(agent)
-    },
-    isMigrated: agent => {
-      const known = migrated.get(agent)
-
-      if (known && now() - known.at < 2_000) {
-        return known.value
-      }
-
-      const value = controller.ctx.journal.read(agent).managed
-      migrated.set(agent, { at: now(), value })
-
-      return value
-    },
-    publishJob: (request, signal) => {
-      if (request.operation.kind !== 'job') {throw new PublicationError('matrix_publication_refused', 'not_job')}
-
-      return publications.publish(request, AbortSignal.any([service.signal, signal]))
-    },
-    outboxed: (agent, invocationId) => publications.has(agent, { kind: 'invocation', id: invocationId }),
     guard: (queue, agent) => guardAgentPublication(queue, { ...emissionGuard, agent }),
     fence: <T>(agent: string, kind: string, send: () => Promise<T>) =>
       fenceEmission(emissionGuard, agent, kind, { kind }, async () => send()) as Promise<T>,

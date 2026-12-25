@@ -21,7 +21,7 @@ import { type CheckpointOutcome, takeCheckpoint } from './checkpoint'
 import { PythonHomeTool, readArchiveHeader } from './home-tool'
 import { checkpointDepsOf } from './move-source'
 import { createNode, type Node, pass, shellArchive, storedGeneration } from './node.fixture'
-import { createWorld, signal, type World } from './world.fixture'
+import { createWorld, requestMove, signal, type World } from './world.fixture'
 
 const python = process.env.ATUM_HOME_PYTHON
 const source = process.env.ATUM_HOME_SOURCE ?? fileURLToPath(new URL('../../../../../', import.meta.url))
@@ -94,8 +94,7 @@ test.skipIf(!python)('a move there and back with the real tool, a live database 
   ])
 
   try {
-    const moved = await a.controller.requestMove(w.agent, w.b.deviceServiceId, signal())
-    expect(moved.ok).toBe(true)
+    await requestMove(w, w.b)
     await settle(w, [a, b], 4)
 
     expect(w.stub.placement(w.agent)).toMatchObject({ homeEpoch: 2, location: { deviceServiceId: w.b.deviceServiceId }, selectedGeneration: 2 })
@@ -156,8 +155,7 @@ test.skipIf(!python)('a move there and back with the real tool, a live database 
 
     // And back, with something learned on the other Mac.
     writeFileSync(path.join(b.home, 'memories', 'learned-on-b.md'), 'learned on B')
-    const back = await b.controller.requestMove(w.agent, w.a.deviceServiceId, signal())
-    expect(back.ok).toBe(true)
+    await requestMove(w, w.a)
     await settle(w, [a, b], 4)
 
     expect(w.stub.placement(w.agent)).toMatchObject({ homeEpoch: 3, location: { deviceServiceId: w.a.deviceServiceId }, selectedGeneration: 3 })
@@ -198,8 +196,7 @@ test.skipIf(!python)('names a Mac spells in decomposed form travel under their c
   write(b, `memories/${nfd('café.md')}`, 'coffee, old')
   write(b, 'memories/only-on-b.md', 'stale on B')
 
-  const moved = await a.controller.requestMove(w.agent, w.b.deviceServiceId, signal())
-  expect(moved.ok).toBe(true)
+  await requestMove(w, w.b)
   await settle(w, [a, b], 4)
 
   expect(w.stub.placement(w.agent)).toMatchObject({ homeEpoch: 2, location: { deviceServiceId: w.b.deviceServiceId } })

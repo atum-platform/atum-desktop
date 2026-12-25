@@ -301,7 +301,7 @@ import { matrixPresence } from './presence'
 import { confirmedPreview, invalidatedPreview, reconcilePreview } from './preview-reconciliation'
 import { openPreviewSummaries, previewMetadata, type RoomPreviewRecord } from './preview-summary-store'
 import { matrixProfile } from './profile'
-import { prepareMatrixResult, publishMatrixGroupNotice, publishMatrixNotice, publishMatrixResult } from './publish-result'
+import { publishMatrixGroupNotice, publishMatrixNotice, publishMatrixResult } from './publish-result'
 import { readMatrixInvocation } from './read-invocation'
 import { matrixReadReceipts } from './read-receipts'
 import { readMatrixResult } from './read-result'
@@ -3236,7 +3236,6 @@ export async function startMatrixSdk(
       case 'readContinuity': return readMatrixContinuity(client, cmd)
       case 'readResult': return readMatrixResult(client, cmd)
       case 'publishResult': return publishMatrixResult(client, cmd, configuration.deviceIsolation)
-      case 'prepareResult': return prepareMatrixResult(client, cmd, configuration.deviceIsolation)
       case 'sendAgentScreenContinuation':
         await requireAgentPostRoom(client, joinedRoom(cmd.roomId))
         await requireMatrixRoomPeerTrust(client, cmd.roomId, configuration.deviceIsolation, isReady)

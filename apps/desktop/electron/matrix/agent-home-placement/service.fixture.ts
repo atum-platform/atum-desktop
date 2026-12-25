@@ -32,11 +32,6 @@ class FakeQueue {
     this.sent.push(command)
     await this.pause?.(command)
 
-    // A result prepared, not sent: the final bytes of a room without encryption.
-    if (command.kind === 'prepareResult') {
-      return { eventType: 'm.room.message', content: { msgtype: 'm.text', body: command.body } }
-    }
-
     return { ok: true }
   }
 }
@@ -96,10 +91,6 @@ export class FakeHandle implements MacAgentHandle {
   async say(body: string, options: { ledger?: boolean; invocationId?: string } = {}): Promise<'sent' | 'refused'> {
     const invocationId = options.invocationId ?? randomUUID()
     const ledgered = options.ledger !== false
-
-    if (ledgered) {
-      this.world.stub.registerOperation(this.world.agent, { kind: 'invocation', id: invocationId })
-    }
 
     try {
       await (this.guarded ?? this.queue).command({

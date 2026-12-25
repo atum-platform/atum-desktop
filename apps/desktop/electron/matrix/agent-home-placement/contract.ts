@@ -28,8 +28,6 @@ export const AGENT_HOME_SIGNING_DOMAIN = `${AGENT_HOME_PROFILE}${NUL}`
 /** Every executor frame lives at most two hours (`executorAuthentication.expiry`). */
 export const SIGNED_MESSAGE_MAX_MS = 7_200_000
 
-export const AGENT_HOME_DEFAULT_CHECKPOINT_CADENCE_MS = 900_000
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const SHA256 = /^[0-9a-f]{64}$/u
 const B64U_SHA256 = /^[A-Za-z0-9_-]{43}$/u
@@ -85,9 +83,6 @@ export function sameLocation(left: HomeLocation, right: HomeLocation): boolean {
       left.deviceServiceId === (right as Extract<HomeLocation, { kind: 'mac' }>).deviceServiceId)
   )
 }
-
-export const locationKey = (location: HomeLocation): string =>
-  location.kind === 'cloud' ? 'cloud' : `mac:${location.deviceServiceId}`
 
 export type MoveIntent = 'manual' | 'automatic_failover' | 'sleep_handoff' | 'go_home_when_idle'
 export type MoveStatus = 'requested' | 'draining' | 'ready_to_commit' | 'committed' | 'aborted' | 'superseded'
@@ -301,7 +296,6 @@ export type HomeSignedAction =
   | 'CheckpointReserve'
   | 'CheckpointCommit'
   | 'ReadinessReport'
-  | 'MatrixPublicationEnqueue'
   // The archive and key routes (atum-platform #664): one action per call, so none can be replayed as another.
   | 'HomeKeyRead'
   | 'CheckpointArchiveBegin'
@@ -1163,203 +1157,4 @@ export function parseCheckpointCommitResult(value: unknown): CheckpointCommitOut
   }
 
   return null
-}
-
-// ------------------------------------------------------------------ publication (the platform's outbox)
-
-/**
- * A migrated agent never sends into a room itself. It hands the platform the final Matrix event bytes, signed
- * (`matrix.publication.enqueue`), and the platform's worker sends them under the placement lock, so the database
- * orders a send against a move commit. The Mac observes the result through the invocation or occurrence ledger.
- */
-export const PUBLICATION_MAX_PAYLOAD_BYTES = 131_072
-export const PUBLICATION_MAX_PAYLOAD_BASE64 = 174_764
-export const PUBLICATION_MAX_PARTS = 1_024
-
-const MATRIX_ROOM = /^![!-~]+$/u
-const MATRIX_EVENT = /^\$[!-~]+$/u
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u
-
-export const isMatrixRoomId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length >= 2 && value.length <= 1024 && MATRIX_ROOM.test(value)
-
-export const isMatrixEventId = (value: unknown): value is string =>
-  typeof value === 'string' && value.length >= 2 && value.length <= 1024 && MATRIX_EVENT.test(value)
-
-export type PublicationEventType = 'm.room.message' | 'm.room.encrypted'
-
-/** The frozen `matrix.publication.enqueue` frame: signed, and carrying the hash of the exact bytes. */
-export interface PublicationEnqueueFrame {
-  meta: ExecutorSignedMeta
-  fence: HomeAuthorityFence
-  expectedPlacementRevision: number
-  moveSerializationRevision: number
-  outboxId: string
-  roomId: string
-  transactionId: string
-  payloadSha256: string
-}
-
-export function validPublicationEnqueue(value: unknown): value is PublicationEnqueueFrame {
-  const row = record(value)
-
-  return Boolean(
-    row &&
-    exactly(row, [
-      'meta',
-      'fence',
-      'expectedPlacementRevision',
-      'moveSerializationRevision',
-      'outboxId',
-      'roomId',
-      'transactionId',
-      'payloadSha256'
-    ]) &&
-    validExecutorMeta(row.meta) &&
-    validAuthorityFence(row.fence) &&
-    positive(row.expectedPlacementRevision) &&
-    // The serialization revision IS the placement revision the Mac saw: the platform refuses any other.
-    row.moveSerializationRevision === row.expectedPlacementRevision &&
-    isUuid(row.outboxId) &&
-    isMatrixRoomId(row.roomId) &&
-    typeof row.transactionId === 'string' &&
-    row.transactionId.length >= 1 &&
-    row.transactionId.length <= 255 &&
-    isSha256(row.payloadSha256)
-  )
-}
-
-/** What is POSTed to `…/home/publications`: the frame plus the exact bytes it hashes (and, for a split answer, the part). */
-export interface PublicationEnvelope {
-  publication: PublicationEnqueueFrame
-  eventType: PublicationEventType
-  payloadBase64: string
-  part?: { index: number; count: number }
-}
-
-/** The bytes of a base64 payload when it is canonical base64 of 2..131072 bytes, else null. */
-export function publicationPayloadBytes(payloadBase64: unknown): Buffer | null {
-  if (
-    typeof payloadBase64 !== 'string' ||
-    payloadBase64.length < 4 ||
-    payloadBase64.length > PUBLICATION_MAX_PAYLOAD_BASE64 ||
-    !BASE64.test(payloadBase64)
-  ) {
-    return null
-  }
-
-  const bytes = Buffer.from(payloadBase64, 'base64')
-
-  return bytes.length >= 2 && bytes.length <= PUBLICATION_MAX_PAYLOAD_BYTES && bytes.toString('base64') === payloadBase64 ? bytes : null
-}
-
-export function validPublicationEnvelope(value: unknown): value is PublicationEnvelope {
-  const row = record(value)
-
-  if (
-    !row ||
-    !(exactly(row, ['publication', 'eventType', 'payloadBase64']) || exactly(row, ['publication', 'eventType', 'payloadBase64', 'part'])) ||
-    !validPublicationEnqueue(row.publication) ||
-    (row.eventType !== 'm.room.message' && row.eventType !== 'm.room.encrypted')
-  ) {
-    return false
-  }
-
-  const bytes = publicationPayloadBytes(row.payloadBase64)
-
-  if (!bytes || createHash('sha256').update(bytes).digest('hex') !== row.publication.payloadSha256) {
-    return false
-  }
-
-  try {
-    const parsed = JSON.parse(bytes.toString('utf8')) as unknown
-
-    if (!record(parsed)) {
-      return false
-    }
-  } catch {
-    return false
-  }
-
-  if (row.part === undefined) {
-    return true
-  }
-
-  const part = record(row.part)
-
-  return Boolean(
-    part &&
-    exactly(part, ['index', 'count']) &&
-    nonnegative(part.index) &&
-    positive(part.count) &&
-    part.index < part.count &&
-    part.index <= PUBLICATION_MAX_PARTS - 1 &&
-    part.count <= PUBLICATION_MAX_PARTS
-  )
-}
-
-export type PublicationState = 'queued' | 'admitted' | 'sending' | 'published' | 'refused' | 'uncertain'
-export type PublicationReason = 'stale_authority' | 'move_in_progress' | 'matrix_error' | 'effect_unknown'
-
-const PUBLICATION_REASONS: readonly string[] = ['stale_authority', 'move_in_progress', 'matrix_error', 'effect_unknown']
-
-/** The frozen `matrix.publication.receipt`: where an outbox row stands. */
-export interface PublicationReceipt {
-  outboxId: string
-  fence: HomeAuthorityFence
-  moveSerializationRevision: number
-  state: PublicationState
-  eventId: string | null
-  reason: PublicationReason | null
-}
-
-export function parsePublicationReceipt(value: unknown): PublicationReceipt | null {
-  const row = record(value)
-
-  if (
-    !row ||
-    !exactly(row, ['outboxId', 'fence', 'moveSerializationRevision', 'state', 'eventId', 'reason']) ||
-    !isUuid(row.outboxId) ||
-    !validAuthorityFence(row.fence) ||
-    !positive(row.moveSerializationRevision)
-  ) {
-    return null
-  }
-
-  const eventId = row.eventId === null ? null : isMatrixEventId(row.eventId) ? row.eventId : undefined
-  const reason = row.reason === null ? null : typeof row.reason === 'string' && PUBLICATION_REASONS.includes(row.reason) ? (row.reason as PublicationReason) : undefined
-
-  if (eventId === undefined || reason === undefined) {
-    return null
-  }
-
-  const shape = (state: PublicationState): PublicationReceipt => ({
-    outboxId: row.outboxId as string,
-    fence: row.fence as HomeAuthorityFence,
-    moveSerializationRevision: row.moveSerializationRevision as number,
-    state,
-    eventId,
-    reason
-  })
-
-  switch (row.state) {
-    case 'published':
-      return eventId !== null && reason === null ? shape('published') : null
-
-    case 'refused':
-      return eventId === null && reason !== null ? shape('refused') : null
-
-    case 'sending':
-      return reason === null ? shape('sending') : null
-
-    case 'queued':
-
-    case 'admitted':
-
-    case 'uncertain':
-      return shape(row.state)
-
-    default:
-      return null
-  }
 }

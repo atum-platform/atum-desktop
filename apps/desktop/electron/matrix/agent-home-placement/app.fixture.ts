@@ -6,16 +6,14 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { type AgentHomeApp, type AgentHomeAppDeps, createAgentHomeApp } from './app'
-import { MemoryStore, type TestMac } from './mac.fixture'
+import { type TestMac } from './mac.fixture'
 import { FakeHomeTool } from './node.fixture'
 import { FakeHandle } from './service.fixture'
-import { StubMatrixServer } from './stub-platform.fixture'
 import { scratchDirectory, type World } from './world.fixture'
 
 export interface MacAppOptions {
   runtime?: boolean
   ready?: () => boolean
-  matrix?: StubMatrixServer
   cadence?: AgentHomeAppDeps['cadence']
   sleep?: AgentHomeAppDeps['sleep']
   /** The platform answers through this instead (a platform that never answers, say). */
@@ -30,7 +28,6 @@ export interface MacAppOptions {
 }
 
 export function macApp(world: World, mac: TestMac, options: MacAppOptions = {}) {
-  const matrix = options.matrix ?? new StubMatrixServer()
   const root = scratchDirectory(`atum-home-app-${mac.name.replace(/\W+/gu, '-')}-`)
   const home = path.join(root, 'hermes-home')
   mkdirSync(path.join(home, 'memories'), { recursive: true })
@@ -45,7 +42,6 @@ export function macApp(world: World, mac: TestMac, options: MacAppOptions = {}) 
   options.beforeStart?.({ work: path.join(root, 'work') })
 
   const handle = new FakeHandle(world, mac, home)
-  const agentStore = new MemoryStore()
   const logs: string[] = []
   let changes = 0
 
@@ -58,21 +54,6 @@ export function macApp(world: World, mac: TestMac, options: MacAppOptions = {}) 
     tool: options.runtime === false ? undefined : (options.tool ?? new FakeHomeTool()),
     dirs: { work: path.join(root, 'work'), backups: path.join(root, 'backups'), quarantine: path.join(root, 'quarantine') },
     handle: () => handle,
-    publicationStore: () => agentStore,
-    // The platform's worker comes round whenever this Mac looks: time passes, the lease is renewed, the row is sent.
-    publicationTiming: {
-      pollMs: 1_000,
-      waitMs: 30_000,
-      sleep: async ms => {
-        world.clock.advance(ms)
-
-        if (world.stub.lease(world.agent)) {
-          world.stub.renewLease(world.agent)
-        }
-
-        world.stub.sweepPublications(matrix)
-      }
-    },
     agents: () => [world.agent],
     ready: options.ready ?? (() => true),
     scope: () => '@owner:atum.example',
@@ -90,7 +71,7 @@ export function macApp(world: World, mac: TestMac, options: MacAppOptions = {}) 
   // The agent host's queue, wrapped by the very function main.ts wraps it with.
   handle.guardWith((queue, agent) => app.guard(queue, agent))
 
-  return { app, handle, home, logs, matrix, store: agentStore, changes: () => changes }
+  return { app, handle, home, logs, changes: () => changes }
 }
 
 export async function beats(world: World, nodes: Array<ReturnType<typeof macApp>>, rounds = 12): Promise<void> {
