@@ -1,5 +1,11 @@
+import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+
+export interface DurableWriteOptions {
+  mode?: number
+  dirMode?: number
+}
 
 export function syncDirectory(path: string) {
   try {
@@ -16,29 +22,35 @@ export function syncDirectory(path: string) {
 }
 
 /** Write-then-rename with fsync, so a crash leaves the old file or the new one, never half. */
-export function writeFileDurably(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = `${path}.next`
-  rmSync(temporary, { force: true })
+export function writeFileDurably(path: string, data: string, options?: DurableWriteOptions): void {
+  const mode = options?.mode ?? 0o600
+  const dirMode = options?.dirMode ?? 0o700
+  mkdirSync(dirname(path), { recursive: true, mode: dirMode })
+  const temporary = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
-  const fd = openSync(temporary, flags, 0o600)
+  let fd: number | undefined
 
   try {
+    fd = openSync(temporary, flags, mode)
+
     if (process.platform !== 'win32') {
-      fchmodSync(fd, 0o600)
+      fchmodSync(fd, mode)
     }
 
     writeFileSync(fd, data)
     fsyncSync(fd)
-  } catch (error) {
     closeSync(fd)
+    fd = undefined
+    renameSync(temporary, path)
+    syncDirectory(dirname(path))
+  } catch (error) {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+
     rmSync(temporary, { force: true })
     throw error
   }
-
-  closeSync(fd)
-  renameSync(temporary, path)
-  syncDirectory(dirname(path))
 }
 
 export function readJson(path: string): unknown {

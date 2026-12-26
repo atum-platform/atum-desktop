@@ -1,6 +1,5 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import path from 'node:path'
 
 import { type DiagnosticError, parseProductEvent, type ReportingStatus, type TurnObservation } from '../shared/atum-observability'
 
@@ -8,6 +7,7 @@ import { analyticsInstallationId } from './desktop-installation'
 import type { AtumObservabilityConfig } from './desktop-services-config'
 import { diagnosticFrames, diagnosticKind, redactSecrets } from './diagnostic-redaction'
 import { processExitCode } from './process-exit'
+import { writeFileDurably } from './work/session/files'
 
 export interface ReportingSink {
   event(name: string, properties: Record<string, unknown>): void
@@ -63,13 +63,7 @@ export class AtumObservability {
   setEnabled(enabled: boolean): ReportingStatus {
     if (typeof enabled !== 'boolean') {throw new Error('atum_reporting_preference_invalid')}
     // Persist before publishing success; atomic rename avoids a half-written opt-out.
-    fs.mkdirSync(path.dirname(this.options.settingsPath), { recursive: true })
-    const temp = `${this.options.settingsPath}.${crypto.randomUUID()}.tmp`
-
-    try {
-      fs.writeFileSync(temp, JSON.stringify({ enabled }), { mode: 0o600, flag: 'wx' })
-      fs.renameSync(temp, this.options.settingsPath)
-    } finally {fs.rmSync(temp, { force: true })}
+    writeFileDurably(this.options.settingsPath, JSON.stringify({ enabled }))
 
     this.enabled = enabled
     this.turns.clear()

@@ -2,6 +2,7 @@ import type { MatrixCompanyFileRefV1 as MatrixCompanyFileRef } from '../../share
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
@@ -366,7 +367,7 @@ async function platformError(response: Response): Promise<never> {
     throw new MatrixCompanyFileError('authentication')
   }
   const code = ({ 400: 'invalid', 403: 'denied', 404: 'missing', 409: 'conflict', 429: 'limit', 503: 'unavailable' } as const)[response.status]
-  if (!code || !response.headers.get('content-type')?.startsWith('application/json')) {
+  if (!code || !isJsonContentType(response)) {
     await response.body?.cancel()
     throw new MatrixCompanyFileError('unavailable')
   }
@@ -446,7 +447,7 @@ export async function requestMatrixCompanyFile(
   if (responseValue.status !== 200) {
     return platformError(responseValue)
   }
-  if (!responseValue.headers.get('content-type')?.startsWith('application/json')) {
+  if (!isJsonContentType(responseValue)) {
     await responseValue.body?.cancel()
     throw new MatrixCompanyFileError('unavailable')
   }

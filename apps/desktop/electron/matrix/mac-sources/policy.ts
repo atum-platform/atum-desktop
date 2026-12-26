@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+
+import { writeFileDurably } from '../../work/session/files'
 
 import type { MacSourceConsentSnapshot } from './contract'
 
@@ -56,13 +56,5 @@ export function writeMacSourcesPolicy(file: string, consent: MacSourceConsentSna
     throw new Error('matrix_mac_sources_policy_invalid')
   }
 
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${randomUUID()}.tmp`
-
-  writeFileSync(temporary, `${JSON.stringify(macSourcesPolicy(consent))}\n`, {
-    encoding: 'utf8',
-    flag: 'wx',
-    mode: 0o600
-  })
-  renameSync(temporary, file)
+  writeFileDurably(file, `${JSON.stringify(macSourcesPolicy(consent))}\n`)
 }

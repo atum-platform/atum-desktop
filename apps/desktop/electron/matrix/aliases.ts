@@ -3,6 +3,7 @@ import { MATRIX_INVITE_LINK_TOKEN_PATTERN } from '../../shared/matrix-invite-lin
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType, parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const HANDLE = /^[a-z][a-z0-9_]{2,31}$/
@@ -205,15 +206,6 @@ export function parseMatrixAliasResponse(value: unknown, input: MatrixAliasReque
     : { kind: 'claim', handle: value.handle, generation: value.generation, ...replayed }
 }
 
-/** A 403 says why only when handles are not open yet; anything unreadable stays a denial. */
-async function refusalReason(response: Response): Promise<string | undefined> {
-  try {
-    const body = await readDomainJson(response, 1024)
-
-    return object(body) && object(body.details) && typeof body.details.reason === 'string' ? body.details.reason : undefined
-  } catch { return undefined }
-}
-
 /** Named native domain resource. Redirects and cookies cannot move the MAS bearer. */
 export async function requestMatrixAlias(resource: string, grant: NativeGrant, value: MatrixAliasRequest, signal: AbortSignal): Promise<MatrixAliasView> {
   const input = parseMatrixAliasRequest(value)
@@ -262,21 +254,19 @@ export async function requestMatrixAlias(resource: string, grant: NativeGrant, v
     // The domain authority answers JSON, so its 404 means the target is gone. Any other 404 is a
     // Shell without this route (rename, before 0208's Shell): unavailable, and the change can be
     // retried once it is deployed. Never "this assistant is no longer available".
-    if (code === 'missing' && !response.headers.get('content-type')?.startsWith('application/json')) { code = 'unavailable' }
-    const raw = response.headers.get('Retry-After')
+    if (code === 'missing' && !isJsonContentType(response)) { code = 'unavailable' }
     // A check budget waits at most a day; a rename can wait the rest of its 30 days.
-    const longest = input.action === 'rename' ? RENAME_WAIT_MAX_SECONDS : 86400
-    const seconds = raw !== null && /^\d+$/.test(raw) && Number(raw) >= 1 && Number(raw) <= longest ? Number(raw) : undefined
+    const seconds = parseRetryAfter(response.headers, input.action === 'rename' ? RENAME_WAIT_MAX_SECONDS : 86400)
 
     // Only a change reads its refusal: the reader consumes (and closes) the body itself.
     if (code === 'denied' && !read) {
-      if (await refusalReason(response) === 'alias_claims_closed') { code = 'closed' }
+      if ((await readDomainErrorEnvelope(response, 1024)).reason === 'alias_claims_closed') { code = 'closed' }
     } else { await response.body?.cancel() }
 
     throw new MatrixAliasError(code, code === 'limit' ? seconds : undefined)
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) { await response.body?.cancel(); throw new MatrixAliasError('unavailable') }
+  if (!isJsonContentType(response)) { await response.body?.cancel(); throw new MatrixAliasError('unavailable') }
 
   try {
     const result = parseMatrixAliasResponse(await readDomainJson(response), input)

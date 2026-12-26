@@ -4,10 +4,10 @@
  * the cloud, not this Mac, holds the sessions: this is only the memory of what the person did here.
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
+import { readFileSync } from 'node:fs'
 
 import type { MatrixBrowserImportLast } from '../../../shared/matrix-browser-import'
+import { writeFileDurably } from '../../work/session/files'
 
 export interface LastImportStore {
   read(ownerUserId: string): MatrixBrowserImportLast | null
@@ -62,13 +62,7 @@ export function fileLastImportStore(file: string): LastImportStore {
     },
 
     write(ownerUserId, last) {
-      mkdirSync(path.dirname(file), { recursive: true })
-      const temporary = `${file}.${process.pid}.tmp`
-      writeFileSync(temporary, JSON.stringify({ v: 1, owners: { ...load(), [key(ownerUserId)]: last } }), {
-        mode: 0o600
-      })
-      chmodSync(temporary, 0o600)
-      renameSync(temporary, file)
+      writeFileDurably(file, JSON.stringify({ v: 1, owners: { ...load(), [key(ownerUserId)]: last } }))
     }
   }
 }

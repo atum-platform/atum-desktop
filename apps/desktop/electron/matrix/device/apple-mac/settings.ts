@@ -5,8 +5,10 @@
  * Persisted atomically with 0600 permissions.
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+
+import { writeFileDurably } from '../../../work/session/files'
 
 import { APPLE_MAC_SOURCES, type AppleMacSource } from './contract'
 
@@ -94,22 +96,7 @@ export class AppleMacSettingsStore {
       enabled: { ...this.state }
     }
 
-    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
-    writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
-
-    try {
-      chmodSync(tmpPath, 0o600)
-    } catch {
-      // Best effort.
-    }
-
-    renameSync(tmpPath, this.filePath)
-
-    try {
-      chmodSync(this.filePath, 0o600)
-    } catch {
-      // Best effort.
-    }
+    writeFileDurably(this.filePath, JSON.stringify(payload))
   }
 
   snapshot(): AppleMacEnabledSources {

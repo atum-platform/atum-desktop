@@ -7,6 +7,7 @@ import type {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType, parseRetryAfterMs } from './domain-http'
 import type { MatrixAppTurn } from './invocation'
 
 /** One delivery attempt. The platform consumes the dispatch fence, strips
@@ -294,7 +295,7 @@ export async function requestEnrollment(
   if (
     method !== 'POST' ||
     response.status !== 200 ||
-    !response.headers.get('content-type')?.startsWith('application/json')
+    !isJsonContentType(response)
   ) {
     await response.body?.cancel()
     throw new Error('matrix_enrollment_unavailable')
@@ -311,21 +312,10 @@ export class MatrixEnrollmentRateLimited extends Error {
   }
 }
 
-const RETRY_AFTER_DEFAULT_MS = 60_000
-const RETRY_AFTER_MAX_MS = 24 * 60 * 60_000
-
 /** Retry-After as milliseconds: delay-seconds (what the platform sends) or an HTTP date,
  * between 1 s and a day. Missing or unreadable, a minute. */
 export function matrixRetryAfterMs(header: string | null, now = Date.now()): number {
-  const value = header?.trim() ?? ''
-
-  const ms = /^\d{1,9}$/.test(value)
-    ? Number(value) * 1000
-    : /[a-z]/i.test(value) && Number.isFinite(Date.parse(value))
-      ? Date.parse(value) - now
-      : RETRY_AFTER_DEFAULT_MS
-
-  return Math.min(RETRY_AFTER_MAX_MS, Math.max(1000, ms))
+  return parseRetryAfterMs(header, now)
 }
 
 function uuid(value: unknown): value is string {

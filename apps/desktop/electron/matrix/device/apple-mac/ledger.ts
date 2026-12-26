@@ -11,8 +11,10 @@
  * `done` and `outcome_unknown` are terminal. Atomic 0600 JSON persistence per owner.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
+
+import { writeFileDurably } from '../../../work/session/files'
 
 import {
   APPLE_MAC_PARAMS,
@@ -195,30 +197,15 @@ export class AppleMacWriteLedger {
   }
 
   private persist(): void {
-    mkdirSync(this.options.directory, { recursive: true, mode: 0o700 })
-
     const payload: PersistedLedgerFile = {
       v: 1,
       owner_id: this.options.ownerId,
       records: Object.fromEntries(this.records.entries())
     }
 
-    const tmpPath = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`
     this.loadedInode = undefined
-
-    try {
-      writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true })
-      renameSync(tmpPath, this.filePath)
-      this.loadedInode = statSync(this.filePath, { bigint: true }).ino
-    } catch (error) {
-      try {
-        unlinkSync(tmpPath)
-      } catch {
-        // Ignore missing temp file.
-      }
-
-      throw error
-    }
+    writeFileDurably(this.filePath, JSON.stringify(payload))
+    this.loadedInode = statSync(this.filePath, { bigint: true }).ino
   }
 
   /**

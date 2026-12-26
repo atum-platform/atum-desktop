@@ -2,6 +2,11 @@ import { readDomainJson } from './domain'
 
 const MAX_BEARER_TOKEN_LENGTH = 16_384
 const DEFAULT_RETRY_AFTER_MAX_SECONDS = 86_400
+const DEFAULT_RETRY_AFTER_MS = 60_000
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 
 function hasDisallowedBearerChar(token: string): boolean {
   for (let index = 0; index < token.length; index += 1) {
@@ -80,5 +85,41 @@ export async function readJsonSafely(response: Response, maxBytes: number): Prom
     return await readDomainJson(response, maxBytes)
   } catch {
     return undefined
+  }
+}
+
+export function parseRetryAfterMs(
+  header: string | null,
+  now = Date.now(),
+  defaultMs = DEFAULT_RETRY_AFTER_MS,
+  maxMs = DEFAULT_RETRY_AFTER_MAX_SECONDS * 1000
+): number {
+  const value = header?.trim() ?? ''
+
+  const ms = /^\d{1,9}$/.test(value)
+    ? Number(value) * 1000
+    : /[a-z]/i.test(value) && Number.isFinite(Date.parse(value))
+      ? Date.parse(value) - now
+      : defaultMs
+
+  return Math.min(maxMs, Math.max(1000, ms))
+}
+
+export async function readDomainErrorEnvelope(
+  response: Response,
+  maxBytes: number
+): Promise<{ error?: string; reason?: string; details: Record<string, unknown> }> {
+  const body = await readJsonSafely(response, maxBytes)
+
+  if (!isPlainRecord(body)) {
+    return { details: {} }
+  }
+
+  const details = isPlainRecord(body.details) ? body.details : {}
+
+  return {
+    error: typeof body.error === 'string' ? body.error : undefined,
+    reason: typeof details.reason === 'string' ? details.reason : undefined,
+    details
   }
 }

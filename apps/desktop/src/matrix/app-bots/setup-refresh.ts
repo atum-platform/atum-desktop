@@ -6,13 +6,13 @@
  * exactly that owner, device, room and app version reads again from the start.
  */
 
-import { useSyncExternalStore } from 'react'
+import { useStore } from '@nanostores/react'
+import { map } from 'nanostores'
 
 import type { AppDescriptor } from '../../../shared/app-catalog'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 
-const generations = new Map<string, number>()
-const listeners = new Set<() => void>()
+const $generations = map<Record<string, number>>({})
 
 /** The card's own scope: never shared across an account, device, room or app version. */
 export function appBotSetupScope(
@@ -23,22 +23,12 @@ export function appBotSetupScope(
 }
 
 export function requestAppBotSetupRefresh(scope: string): void {
-  generations.set(scope, (generations.get(scope) ?? 0) + 1)
-
-  for (const listener of listeners) {
-    listener()
-  }
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener)
-
-  return () => {
-    listeners.delete(listener)
-  }
+  $generations.setKey(scope, ($generations.get()[scope] ?? 0) + 1)
 }
 
 /** This scope's hand-off generation; it changes only when the panel hands off to this card. */
 export function useAppBotSetupRefresh(scope: string): number {
-  return useSyncExternalStore(subscribe, () => generations.get(scope) ?? 0)
+  const generations = useStore($generations, { keys: [scope] })
+
+  return generations[scope] ?? 0
 }

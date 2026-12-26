@@ -15,6 +15,7 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
 
 export type MatrixGuestIntroInternalErrorCode = MatrixGuestIntroErrorCode | 'cancelled'
 
@@ -30,7 +31,6 @@ export class MatrixGuestIntroError extends Error {
 const MAX_LIST_BYTES = 131_072
 const MAX_ITEM_BYTES = 16_384
 const MAX_ERROR_BYTES = 2_048
-const RETRY_AFTER_MAX_SECONDS = 86_400
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -42,50 +42,11 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
   return keys.length === expected.length && expected.every(key => Object.hasOwn(value, key))
 }
 
-function parseRetryAfter(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= RETRY_AFTER_MAX_SECONDS
-    ? seconds
-    : undefined
-}
-
-async function readErrorEnvelope(response: Response): Promise<{ error?: string; reason?: string }> {
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return {}
-  }
-
-  try {
-    const body = await readDomainJson(response, MAX_ERROR_BYTES)
-
-    if (!isPlainObject(body)) {
-      return {}
-    }
-
-    const error = typeof body.error === 'string' ? body.error : undefined
-
-    const reason =
-      isPlainObject(body.details) && typeof body.details.reason === 'string' ? body.details.reason : undefined
-
-    return { error, reason }
-  } catch {
-    return {}
-  }
-}
-
 async function throwGuestHttpError(response: Response, allowIntroReasons: boolean): Promise<never> {
   const retryAfter = response.status === 429 ? parseRetryAfter(response.headers) : undefined
 
   if (response.status === 403) {
-    const { reason } = await readErrorEnvelope(response)
+    const { reason } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
 
     if (allowIntroReasons && reason === 'invite_denied') {
       throw new MatrixGuestIntroError('invite_denied')
@@ -99,7 +60,7 @@ async function throwGuestHttpError(response: Response, allowIntroReasons: boolea
   }
 
   if (response.status === 503) {
-    const { error } = await readErrorEnvelope(response)
+    const { error } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
 
     if (error === 'matrix_503') {
       throw new MatrixGuestIntroError('disabled')

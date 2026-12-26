@@ -23,6 +23,7 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
 
 /**
  * D2 native client for Platform #1220's assistant reach routes (see `shared/matrix-assistant-reach.ts`).
@@ -45,46 +46,6 @@ const MAX_POLICY_BYTES = 32_768
 const MAX_BLOCKS_BYTES = 262_144
 const MAX_RECEIPT_BYTES = 4_096
 const MAX_ERROR_BYTES = 2_048
-const RETRY_AFTER_MAX_SECONDS = 86_400
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function retryAfter(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= RETRY_AFTER_MAX_SECONDS ? seconds : undefined
-}
-
-async function errorEnvelope(response: Response): Promise<{ error?: string; details: Record<string, unknown> }> {
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return { details: {} }
-  }
-
-  try {
-    const body = await readDomainJson(response, MAX_ERROR_BYTES)
-
-    if (!isPlainObject(body)) {
-      return { details: {} }
-    }
-
-    return {
-      error: typeof body.error === 'string' ? body.error : undefined,
-      details: isPlainObject(body.details) ? body.details : {}
-    }
-  } catch {
-    return { details: {} }
-  }
-}
 
 const REFUSALS_409: ReadonlySet<string> = new Set([
   'funding_required',
@@ -98,7 +59,7 @@ export async function assistantReachHttpError(response: Response): Promise<Assis
   const status = response.status
 
   if (status === 409) {
-    const { details } = await errorEnvelope(response)
+    const { details } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
     const reason = typeof details.reason === 'string' && REFUSALS_409.has(details.reason) ? details.reason : 'conflict'
     const allocated = details.allocatedMicroUsd
 
@@ -112,12 +73,12 @@ export async function assistantReachHttpError(response: Response): Promise<Assis
   }
 
   if (status === 503) {
-    const { error, details } = await errorEnvelope(response)
+    const { error, details } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
 
     return new AssistantReachError(error === 'matrix_503' && !Object.keys(details).length ? 'disabled' : 'unavailable')
   }
 
-  const after = status === 429 ? retryAfter(response.headers) : undefined
+  const after = status === 429 ? parseRetryAfter(response.headers) : undefined
   await response.body?.cancel()
 
   switch (status) {

@@ -1,4 +1,4 @@
-import { atom } from 'nanostores'
+import { atom, onMount } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 
 const MINUTE_MS = 60_000
@@ -10,76 +10,46 @@ const MINUTE_MS = 60_000
  */
 export const $minuteNow = atom<number>(Date.now())
 
-const listeners = new Set<() => void>()
-let timer: ReturnType<typeof setInterval> | null = null
-let visibilityListener: (() => void) | null = null
-
 function updateNow(): void {
   const next = Date.now()
 
-  if ($minuteNow.get() === next) {
-    return
-  }
-
-  $minuteNow.set(next)
-
-  for (const listener of listeners) {
-    listener()
+  if ($minuteNow.get() !== next) {
+    $minuteNow.set(next)
   }
 }
 
-function startClock(): void {
+onMount($minuteNow, () => {
+  $minuteNow.set(Date.now())
+
   const tick = () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
       updateNow()
     }
   }
 
-  $minuteNow.set(Date.now())
-  timer = setInterval(tick, MINUTE_MS)
+  const timer = setInterval(tick, MINUTE_MS)
+
+  const onVisibility = () => {
+    if (document.visibilityState !== 'hidden') {
+      updateNow()
+    }
+  }
 
   if (typeof document !== 'undefined') {
-    visibilityListener = () => {
-      if (document.visibilityState !== 'hidden') {
-        updateNow()
-      }
-    }
-
-    document.addEventListener('visibilitychange', visibilityListener)
-  }
-}
-
-function stopClock(): void {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
-  }
-
-  if (visibilityListener !== null && typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', visibilityListener)
-    visibilityListener = null
-  }
-}
-
-const noopSubscribe = () => () => {}
-
-const subscribeMinuteNow = (listener: () => void) => {
-  const wasEmpty = listeners.size === 0
-  listeners.add(listener)
-
-  if (wasEmpty) {
-    startClock()
+    document.addEventListener('visibilitychange', onVisibility)
   }
 
   return () => {
-    listeners.delete(listener)
+    clearInterval(timer)
 
-    if (listeners.size === 0) {
-      stopClock()
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }
-}
+})
 
+const noopSubscribe = () => () => {}
+const subscribeMinuteNow = (listener: () => void) => $minuteNow.listen(listener)
 const readMinuteNow = () => $minuteNow.get()
 
 /** Subscribes to the shared visibility-aware minute clock when `active`, else does not subscribe. */
