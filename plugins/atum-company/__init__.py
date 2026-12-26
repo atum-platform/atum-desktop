@@ -21,11 +21,31 @@ from __future__ import annotations
 import importlib.util
 import logging
 from pathlib import Path
+import threading
 from types import ModuleType
-from typing import Optional
+from typing import Any, Optional
 from collections.abc import Callable, Sequence
 
 logger = logging.getLogger(__name__)
+
+_HOOK_LOCK = threading.RLock()
+_PLUGIN_REGISTRARS: list[Callable[[Any], None]] = []
+
+
+def register_plugin_registrar(fn: Callable[[Any], None]) -> None:
+    """Register an additional setup callback invoked at the start of :func:`register`."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _PLUGIN_REGISTRARS:
+            _PLUGIN_REGISTRARS.append(fn)
+
+
+def unregister_plugin_registrar(fn: Callable[[Any], None]) -> None:
+    """Remove a previously registered plugin registrar callback."""
+    with _HOOK_LOCK:
+        if fn in _PLUGIN_REGISTRARS:
+            _PLUGIN_REGISTRARS.remove(fn)
 
 # Deterministic order (T0 startup step 4): board, files, brain, people. C7 adds names here only.
 ACCEPTED_MODULES: Sequence[str] = ()
@@ -76,6 +96,10 @@ def accepted_modules(
 
 
 def register(ctx) -> None:
+    with _HOOK_LOCK:
+        registrars = tuple(_PLUGIN_REGISTRARS)
+    for registrar in registrars:
+        registrar(ctx)
     for module in accepted_modules().values():
         ctx.register_tool(
             name=module.TOOL_NAME,

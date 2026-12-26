@@ -66,6 +66,8 @@ def transition(home, action):
 
 def _main():
     try:
+        from hermes_cli.bootstrap_hooks import run_bootstrap_hooks
+        run_bootstrap_hooks(bootstrap_only=True, strict=True)
         value = json.loads(sys.stdin.buffer.read(4096))
         result = transition(value['home'], value['action'])
         sys.stdout.write(json.dumps(result))

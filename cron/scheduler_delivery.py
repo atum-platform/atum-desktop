@@ -15,7 +15,7 @@ import os
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
@@ -25,6 +25,71 @@ from cron import inbox as _inbox
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
+
+_HOOK_LOCK = threading.RLock()
+_DELIVERY_TARGET_FILTERS: list[Callable[[dict, list[dict], bool], list[dict]]] = []
+_DELIVERY_METADATA_HOOKS: list[Callable[[dict, dict, dict], None]] = []
+_STANDALONE_FALLBACK_GUARDS: list[Callable[[Any, str], bool]] = []
+
+
+def register_delivery_target_filter(
+    fn: Callable[[dict, list[dict], bool], list[dict]],
+) -> None:
+    """Register a fail-closed filter applied to targets returned by ``_resolve_delivery_targets``."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _DELIVERY_TARGET_FILTERS:
+            _DELIVERY_TARGET_FILTERS.append(fn)
+
+
+def unregister_delivery_target_filter(
+    fn: Callable[[dict, list[dict], bool], list[dict]],
+) -> None:
+    """Remove a previously registered delivery target filter."""
+    with _HOOK_LOCK:
+        if fn in _DELIVERY_TARGET_FILTERS:
+            _DELIVERY_TARGET_FILTERS.remove(fn)
+
+
+def register_delivery_metadata_hook(
+    fn: Callable[[dict, dict, dict], None],
+) -> None:
+    """Register a callback mutating ``(route_metadata, media_metadata)`` for ``job``."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _DELIVERY_METADATA_HOOKS:
+            _DELIVERY_METADATA_HOOKS.append(fn)
+
+
+def unregister_delivery_metadata_hook(
+    fn: Callable[[dict, dict, dict], None],
+) -> None:
+    """Remove a previously registered delivery metadata hook."""
+    with _HOOK_LOCK:
+        if fn in _DELIVERY_METADATA_HOOKS:
+            _DELIVERY_METADATA_HOOKS.remove(fn)
+
+
+def register_standalone_fallback_guard(
+    fn: Callable[[Any, str], bool],
+) -> None:
+    """Register a fail-closed guard checked before standalone cron delivery fallback."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _STANDALONE_FALLBACK_GUARDS:
+            _STANDALONE_FALLBACK_GUARDS.append(fn)
+
+
+def unregister_standalone_fallback_guard(
+    fn: Callable[[Any, str], bool],
+) -> None:
+    """Remove a previously registered standalone fallback guard."""
+    with _HOOK_LOCK:
+        if fn in _STANDALONE_FALLBACK_GUARDS:
+            _STANDALONE_FALLBACK_GUARDS.remove(fn)
 
 
 # Validates user-supplied delivery platform names, preventing env-var enumeration via crafted names.
@@ -970,6 +1035,32 @@ def _snapshot_delivery_job(job: Mapping[str, Any]) -> dict[str, Any]:
 def _resolve_delivery_targets(
     job: dict, *, for_failure: bool = False, skipped: Optional[list] = None
 ) -> list[dict]:
+    """Resolve auto-delivery targets and apply any registered fail-closed target filters."""
+    targets = _resolve_unbound_delivery_targets(job, for_failure=for_failure, skipped=skipped)
+    with _HOOK_LOCK:
+        filters = tuple(_DELIVERY_TARGET_FILTERS)
+    for target_filter in filters:
+        try:
+            filtered = target_filter(job, targets, for_failure)
+        except Exception:
+            logger.warning(
+                "Job '%s': delivery target filter failed; refusing delivery",
+                job.get("id", "?"), exc_info=True,
+            )
+            return []
+        if not isinstance(filtered, list):
+            logger.warning(
+                "Job '%s': delivery target filter returned non-list; refusing delivery",
+                job.get("id", "?"),
+            )
+            return []
+        targets = filtered
+    return targets
+
+
+def _resolve_unbound_delivery_targets(
+    job: dict, *, for_failure: bool = False, skipped: Optional[list] = None
+) -> list[dict]:
     """Resolve auto-delivery targets from comma-separated ``deliver``; ``all`` expands to every
     platform with a home channel and combines with explicit targets. Dedup by (platform, chat_id,
     thread_id). ``for_failure=True`` (failure summaries, interrupted-run notices, drift/preflight
@@ -1335,17 +1426,20 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         route_thread_id = None
         route_metadata = {
             "direct_messages_topic_id": str(thread_id), "job_id": job["id"],
-            "notify": t.notify_delivery,
+            "cron_delivery": True, "notify": t.notify_delivery,
         }
-        media_metadata = {"direct_messages_topic_id": str(thread_id), "notify": t.notify_delivery}
+        media_metadata = {
+            "direct_messages_topic_id": str(thread_id), "job_id": job["id"],
+            "cron_delivery": True, "notify": t.notify_delivery,
+        }
     else:
         # Explicit thread_id bypasses the router's private-chat reply-anchor check: cron has none (#52060).
         route_thread_id = str(thread_id) if thread_id is not None else None
-        route_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
+        route_metadata = {"job_id": job["id"], "cron_delivery": True, "notify": t.notify_delivery}
         # Leave named DM topics on the target so the router can resolve and refresh them (#80483).
         if route_thread_id and _named_dm_topic(t) is None:
             route_metadata["thread_id"] = route_thread_id
-        media_metadata = {"notify": t.notify_delivery}
+        media_metadata = {"job_id": job["id"], "cron_delivery": True, "notify": t.notify_delivery}
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
@@ -1359,6 +1453,10 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
     if job.get("execution_id"):
         route_metadata["execution_id"] = job["execution_id"]
         media_metadata["execution_id"] = job["execution_id"]
+    with _HOOK_LOCK:
+        metadata_hooks = tuple(_DELIVERY_METADATA_HOOKS)
+    for hook in metadata_hooks:
+        hook(job, route_metadata, media_metadata)
     return route_thread_id, route_metadata, media_metadata
 
 
@@ -1632,6 +1730,30 @@ def _deliver_via_live_adapter(
             target_errors.append(err_msg)
         _warn_live_lane_failure(job, err_msg, t.is_relay)
     return delivered
+
+
+def _is_terminal_delivery_refusal(t: _TargetDelivery, target_errors: list) -> bool:
+    """True when pre_platform_send refused delivery; standalone fallback MUST NOT bypass it."""
+    if t.live_error == "delivery_refused" or (isinstance(t.live_error, str) and "delivery_refused" in t.live_error):
+        return True
+    return any("delivery_refused" in str(err) for err in target_errors)
+
+
+def _standalone_fallback_allowed(t: _TargetDelivery, content: str) -> bool:
+    """Evaluate all registered standalone fallback guards fail-closed."""
+    with _HOOK_LOCK:
+        guards = tuple(_STANDALONE_FALLBACK_GUARDS)
+    for guard in guards:
+        try:
+            if not guard(t, content):
+                return False
+        except Exception:
+            logger.warning(
+                "Job '%s': standalone fallback guard failed; refusing standalone delivery",
+                t.job.get("id", "?"), exc_info=True,
+            )
+            return False
+    return True
 
 
 def _deliver_standalone(
@@ -2019,17 +2141,26 @@ def _deliver_result(
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
             t, cleaned_delivery_content, media_files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        if delivered:
-            reached += 1
-        elif getattr(t.runtime_adapter, "host_delivery", False) is True:
-            if not target_errors:
-                target_errors.append(
-                    f"host delivery to {t.where} is unavailable"
-                    + ("" if t.live_adapter_ready else " (no running event loop)")
-                )
-            delivery_errors.extend(target_errors)
+        if not delivered:
+            if _is_terminal_delivery_refusal(t, target_errors):
+                if not target_errors:
+                    target_errors.append(f"delivery_refused for {t.where}")
+                delivery_errors.extend(target_errors)
+            elif getattr(t.runtime_adapter, "host_delivery", False) is True:
+                if not target_errors:
+                    target_errors.append(
+                        f"host delivery to {t.where} is unavailable"
+                        + ("" if t.live_adapter_ready else " (no running event loop)")
+                    )
+                delivery_errors.extend(target_errors)
+            elif not _standalone_fallback_allowed(t, cleaned_delivery_content):
+                if not target_errors:
+                    target_errors.append(f"delivery_refused for {t.where}")
+                delivery_errors.extend(target_errors)
+            else:
+                reached += bool(_deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
         else:
-            reached += bool(_deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+            reached += 1
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.

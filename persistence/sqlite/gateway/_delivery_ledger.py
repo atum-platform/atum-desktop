@@ -57,8 +57,8 @@ def _ensure_obligations_table(conn) -> None:
         add_column_if_missing(conn, "delivery_obligations", "routing_metadata", "routing_metadata TEXT")
 
 
-# Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
-def _prune_unlocked(conn, now: float) -> None:
+# Drops settled rows past retention, then the oldest settled rows over the row cap (never owed rows).
+def _prune_unlocked(conn, now: float, *, keep: Optional[str] = None) -> None:
     """Retention DELETEs on the caller's open connection; must run inside the caller's transaction."""
     conn.execute(
         """DELETE FROM delivery_obligations
@@ -66,14 +66,12 @@ def _prune_unlocked(conn, now: float) -> None:
     total = conn.execute("SELECT COUNT(*) FROM delivery_obligations").fetchone()[0]
     if total > OBLIGATION_MAX_ROWS:
         conn.execute(
-            """DELETE FROM delivery_obligations WHERE obligation_id IN (
+            """DELETE FROM delivery_obligations
+               WHERE state IN ('delivered', 'abandoned') AND obligation_id IN (
                  SELECT obligation_id FROM delivery_obligations
-                 ORDER BY CASE state
-                            WHEN 'delivered' THEN 0
-                            WHEN 'abandoned' THEN 1
-                            ELSE 2
-                          END, updated_at ASC
-                 LIMIT ?)""", (total - OBLIGATION_MAX_ROWS,))
+                 WHERE state IN ('delivered', 'abandoned') AND obligation_id IS NOT ?
+                 ORDER BY CASE state WHEN 'delivered' THEN 0 ELSE 1 END, updated_at ASC, obligation_id ASC
+                 LIMIT ?)""", (keep, total - OBLIGATION_MAX_ROWS,))
 
 
 def _claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts, profile, *,
