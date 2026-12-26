@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar, AppCatalogRow } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -542,8 +543,8 @@ export function MatrixRosterConversations({
   const apps = projection.apps ?? []
   const searching = Boolean(normalizeMatrixRosterQuery(query))
   const attentionNow = useMatrixAttentionNow(snapshot)
-  const groups = new Map(projectionAll.groups.map(g => [g.agent.principal, g]))
-  const chatEntries = rosterChatEntries(rest, apps)
+  const groups = useMemo(() => new Map(projectionAll.groups.map(g => [g.agent.principal, g])), [projectionAll.groups])
+  const chatEntries = useMemo(() => rosterChatEntries(rest, apps), [apps, rest])
   const totalResultCount = projection.groups.length + projection.requests.length + rest.length + (founder ? 1 : 0) + (projection.founderDraft ? 1 : 0) + apps.length + externalResultCount
   const selectedRoom = snapshot.roomId ? snapshot.rooms.find(r => r.id === snapshot.roomId) : undefined
   const appSelected = (app: AppDescriptor) => Boolean(selectedRoom && isAppBotRoom(selectedRoom, app)) || (snapshot.destination?.kind === 'app' && snapshot.destination.appId === app.app_id)
@@ -629,9 +630,52 @@ export function MatrixRosterConversations({
   }, [chat.chatOn, liveProjectionAll, locale, now, onCacheRoster, ready, snapshot.degraded, snapshot.error, snapshot.homeserver, snapshot.identity, t.atum.roster.untitledChat])
 
   const openRoomPeople = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
-  const knownPeopleNames = new Map(knownPeople(snapshot).map(p => [p.userId, p.name] as const))
-  const appBotNames = new Map((snapshot.apps?.apps ?? []).flatMap(a => (a.bot ? [[a.bot.user_id, a.bot.display_name] as const] : [])))
-  const agentNames = new Map((snapshot.agents ?? []).map(a => [a.userId, matrixRosterAgentName(a, t.matrixShell.assistantName)] as const))
+  const knownPeopleNames = useMemo(() => new Map(knownPeople(snapshot).map(p => [p.userId, p.name] as const)), [snapshot])
+  const appBotNames = useMemo(
+    () => new Map((snapshot.apps?.apps ?? []).flatMap(a => (a.bot ? [[a.bot.user_id, a.bot.display_name] as const] : []))),
+    [snapshot.apps?.apps]
+  )
+  const agentNames = useMemo(
+    () => new Map((snapshot.agents ?? []).map(a => [a.userId, matrixRosterAgentName(a, t.matrixShell.assistantName)] as const)),
+    [snapshot.agents, t.matrixShell.assistantName]
+  )
+
+  const getChatScrollElement = useCallback(() => {
+    const node = rosterRef.current
+
+    if (!node) {
+      return null
+    }
+
+    let parent: HTMLElement | null = node.parentElement
+
+    while (parent) {
+      if (parent.classList.contains('overflow-y-auto') || parent.classList.contains('overflow-auto')) {
+        return parent
+      }
+
+      parent = parent.parentElement
+    }
+
+    return node.parentElement
+  }, [])
+
+  const chatEntryVirtualizer = useVirtualizer({
+    enabled: chatEntries.length > 40,
+    count: chatEntries.length,
+    getScrollElement: getChatScrollElement,
+    getItemKey: useCallback(
+      (index: number) => {
+        const entry = chatEntries[index]!
+
+        return entry.kind === 'room' ? `room:${entry.room.id}` : `app:${entry.app.app_id}`
+      },
+      [chatEntries]
+    ),
+    estimateSize: () => 52,
+    overscan: 8,
+    initialRect: { width: 280, height: 640 }
+  })
 
   const roomTyping = (room: MatrixRoom, title: string, workingLabel?: string): { label: string; names?: string } | undefined => {
     const typingUsers = room.membership === 'join' ? roomTypingUsers(room, snapshot) : []
@@ -785,36 +829,96 @@ export function MatrixRosterConversations({
             subtitle={searching && founderHandle ? `@${founderHandle.replace(/^@/u, '')}` : undefined} typing={roomTyping(founder, founderCopy.name)} />
         )}
         {projectionAll.founder && <FounderProfileSheet fail={fail} onOpenChat={onOpen} snapshot={snapshot} />}
-        {chatEntries.map(entry => {
-          if (entry.kind === 'room') {
-            const roomTitle = matrixChatTitle(entry.room, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn }, now)
+        {chatEntries.length > 40 ? (
+          <div className="relative" style={{ height: chatEntryVirtualizer.getTotalSize() }}>
+            {chatEntryVirtualizer.getVirtualItems().map(virtualRow => {
+              const entry = chatEntries[virtualRow.index]!
+              const rowContent = (() => {
+                if (entry.kind === 'room') {
+                  const roomTitle = matrixChatTitle(entry.room, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn }, now)
+
+                  return (
+                    <MatrixRoomRow disabled={!ready} fail={fail} handle={roomHandle(entry.room)} now={now}
+                      onOpen={() => selectRoom(entry.room.id)} room={entry.room} searching={searching} selected={entry.room.id === snapshot.roomId} snapshot={snapshot}
+                      typing={roomTyping(entry.room, roomTitle, workingRooms.has(entry.room.id) ? workingCopy.assistantWorking : undefined)} />
+                  )
+                }
+
+                const { app, room } = entry
+
+                if (!app.bot) {
+                  return (
+                    <RosterAppMenu onInfo={onAppInfo ? () => onAppInfo(app) : undefined}>
+                      <AppCatalogRow app={app} disabled={appDisabled(app)} locale={locale} onSelect={() => onOpenApp?.(app)}
+                        pending={openingApp === app.app_id ? appWords.openingChat : undefined} selected={appSelected(app)} />
+                    </RosterAppMenu>
+                  )
+                }
+
+                const readable = appDisabled(app) ? appBotReadableRoom(room) : undefined
+                const direct = appDisabled(app) ? undefined : appBotDirectRoom(app, room, snapshot.rooms, snapshot.identity?.userId)
+                const visibleBotRoom = room && !room.appBot?.hidden ? room : undefined
+
+                return (
+                  <MatrixAppBotRow app={{ ...app, bot: app.bot }} disabled={readable ? (!ready || Boolean(openingApp)) : appDisabled(app)}
+                    locale={locale} now={now} onInfo={onAppInfo ? () => onAppInfo(app) : undefined}
+                    onOpen={() => { const c = readable ?? direct; if (c) { selectRoom(c.id) } else { onOpenApp?.(app) } }}
+                    pending={openingApp === app.app_id ? appWords.openingChat : undefined} room={room}
+                    searchHandle={searching ? handles[app.bot.user_id] ?? app.bot.handle : undefined} selected={appSelected(app)}
+                    typing={Boolean(visibleBotRoom && roomTypingUsers(visibleBotRoom, snapshot).length > 0)} />
+                )
+              })()
+
+              return (
+                <div
+                  data-index={virtualRow.index}
+                  key={virtualRow.key}
+                  ref={chatEntryVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`
+                  }}
+                >
+                  {rowContent}
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          chatEntries.map(entry => {
+            if (entry.kind === 'room') {
+              const roomTitle = matrixChatTitle(entry.room, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn }, now)
+              return (
+                <MatrixRoomRow disabled={!ready} fail={fail} handle={roomHandle(entry.room)} key={entry.room.id} now={now}
+                  onOpen={() => selectRoom(entry.room.id)} room={entry.room} searching={searching} selected={entry.room.id === snapshot.roomId} snapshot={snapshot}
+                  typing={roomTyping(entry.room, roomTitle, workingRooms.has(entry.room.id) ? workingCopy.assistantWorking : undefined)} />
+              )
+            }
+            const { app, room } = entry
+            if (!app.bot) {
+              return (
+                <RosterAppMenu key={app.app_id} onInfo={onAppInfo ? () => onAppInfo(app) : undefined}>
+                  <AppCatalogRow app={app} disabled={appDisabled(app)} locale={locale} onSelect={() => onOpenApp?.(app)}
+                    pending={openingApp === app.app_id ? appWords.openingChat : undefined} selected={appSelected(app)} />
+                </RosterAppMenu>
+              )
+            }
+            const readable = appDisabled(app) ? appBotReadableRoom(room) : undefined
+            const direct = appDisabled(app) ? undefined : appBotDirectRoom(app, room, snapshot.rooms, snapshot.identity?.userId)
+            const visibleBotRoom = room && !room.appBot?.hidden ? room : undefined
             return (
-              <MatrixRoomRow disabled={!ready} fail={fail} handle={roomHandle(entry.room)} key={entry.room.id} now={now}
-                onOpen={() => selectRoom(entry.room.id)} room={entry.room} searching={searching} selected={entry.room.id === snapshot.roomId} snapshot={snapshot}
-                typing={roomTyping(entry.room, roomTitle, workingRooms.has(entry.room.id) ? workingCopy.assistantWorking : undefined)} />
+              <MatrixAppBotRow app={{ ...app, bot: app.bot }} disabled={readable ? (!ready || Boolean(openingApp)) : appDisabled(app)}
+                key={app.app_id} locale={locale} now={now} onInfo={onAppInfo ? () => onAppInfo(app) : undefined}
+                onOpen={() => { const c = readable ?? direct; if (c) { selectRoom(c.id) } else { onOpenApp?.(app) } }}
+                pending={openingApp === app.app_id ? appWords.openingChat : undefined} room={room}
+                searchHandle={searching ? handles[app.bot.user_id] ?? app.bot.handle : undefined} selected={appSelected(app)}
+                typing={Boolean(visibleBotRoom && roomTypingUsers(visibleBotRoom, snapshot).length > 0)} />
             )
-          }
-          const { app, room } = entry
-          if (!app.bot) {
-            return (
-              <RosterAppMenu key={app.app_id} onInfo={onAppInfo ? () => onAppInfo(app) : undefined}>
-                <AppCatalogRow app={app} disabled={appDisabled(app)} locale={locale} onSelect={() => onOpenApp?.(app)}
-                  pending={openingApp === app.app_id ? appWords.openingChat : undefined} selected={appSelected(app)} />
-              </RosterAppMenu>
-            )
-          }
-          const readable = appDisabled(app) ? appBotReadableRoom(room) : undefined
-          const direct = appDisabled(app) ? undefined : appBotDirectRoom(app, room, snapshot.rooms, snapshot.identity?.userId)
-          const visibleBotRoom = room && !room.appBot?.hidden ? room : undefined
-          return (
-            <MatrixAppBotRow app={{ ...app, bot: app.bot }} disabled={readable ? (!ready || Boolean(openingApp)) : appDisabled(app)}
-              key={app.app_id} locale={locale} now={now} onInfo={onAppInfo ? () => onAppInfo(app) : undefined}
-              onOpen={() => { const c = readable ?? direct; if (c) { selectRoom(c.id) } else { onOpenApp?.(app) } }}
-              pending={openingApp === app.app_id ? appWords.openingChat : undefined} room={room}
-              searchHandle={searching ? handles[app.bot.user_id] ?? app.bot.handle : undefined} selected={appSelected(app)}
-              typing={Boolean(visibleBotRoom && roomTypingUsers(visibleBotRoom, snapshot).length > 0)} />
-          )
-        })}
+          })
+        )}
         {!searching && !filtered && children}
       </RosterMenuHost>
     </nav>

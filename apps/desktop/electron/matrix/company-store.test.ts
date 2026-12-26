@@ -480,7 +480,7 @@ describe('company Store bridge through a fake Shell', () => {
 
   it('fails closed on a corrupt recovery journal before any request', async () => {
     const h = harness()
-    h.journal.write(scope.accountKey, companyId, [])
+    await h.journal.write(scope.accountKey, companyId, [])
     const dir = roots.at(-1)!
     fs.writeFileSync(path.join(dir, scope.accountKey, `${companyId}.json`), '[{"payer":"personal"}]')
     const engine = h.controller()

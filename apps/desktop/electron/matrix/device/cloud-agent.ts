@@ -18,7 +18,7 @@
  * Main (`electron/matrix/main.ts`, its cloud-agent section) keeps a cloud agent off every local
  * writer: no executor, lease, listening or cron, and its questions go to the room for the cloud.
  */
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
@@ -1017,37 +1017,28 @@ export function prewarmMacComputerName(): Promise<string> {
 /** This Mac's name as the owner set it (System Settings › General › About), for the registry;
  * the host name when it cannot be read. */
 export function macComputerName(read?: () => string): string {
-  if (!read && cachedMacComputerName !== undefined) {
-    return cachedMacComputerName
+  if (!read) {
+    if (cachedMacComputerName !== undefined) {
+      return cachedMacComputerName
+    }
+
+    // Never block the Electron main thread on scutil; warm asynchronously and fall back to hostname until ready.
+    void prewarmMacComputerName()
+
+    return fallbackMacHostName()
   }
 
-  const reader =
-    read ??
-    (() => execFileSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 5_000 }))
-
   try {
-    const name = reader().trim()
+    const name = read().trim()
 
     if (name) {
-      const normalized = Array.from(name).slice(0, 64).join('')
-
-      if (!read) {
-        cachedMacComputerName = normalized
-      }
-
-      return normalized
+      return Array.from(name).slice(0, 64).join('')
     }
   } catch {
     // Not macOS, or no name set.
   }
 
-  const fallback = fallbackMacHostName()
-
-  if (!read) {
-    cachedMacComputerName = fallback
-  }
-
-  return fallback
+  return fallbackMacHostName()
 }
 
 export class MacDeviceIdentity {

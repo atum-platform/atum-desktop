@@ -2,7 +2,7 @@
 import './network-startup'
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { chmod, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -233,6 +233,7 @@ import {
   readCompanyWorkSystemPolicy
 } from '../work/company'
 import { type EventLoopWatchdog, startEventLoopWatchdog } from '../work/connector/loop-watchdog'
+import { writeFileAtomicallyQueued } from '../work/session/files'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
 import { startCompanyWorkRuntime } from '../work/sidecar/process'
 import {
@@ -535,6 +536,7 @@ import { deviceHubUrl } from './device/connection'
 import { verifyControllerSignature } from './device/device-key'
 import { type DeviceEnrollmentOwner, DeviceRegistryError } from './device/enrollment'
 import { prewarmBootSessionId } from './device/epochs'
+import { prewarmDarwinUserTemporaryDirectory } from './device/guard/profile'
 import { requestHostAgentControl } from './device/host-agent-control'
 import { requestHostDesk } from './device/host-desk'
 import { resolveDisclaimLauncher } from './device/launcher'
@@ -714,7 +716,7 @@ import {
 import { MATRIX_GOOGLE_ASSISTANT_ROLE, MatrixGoogleAssistant } from './main-google'
 import { dispatchMatrixStop } from './main-host-stop'
 import { registerMatrixLinkPreviewIpc } from './main-link-previews'
-import { mirrorTaggedConsole } from './main-log'
+import { type MainLogMirror, mirrorTaggedConsole } from './main-log'
 import { handleMatrixModelDestinationsRequest } from './main-model-destinations'
 import { handleMatrixPeoplePrivacy, handleMatrixPeopleSearch } from './main-people-search'
 import {
@@ -4321,7 +4323,12 @@ async function cloudAgentRequest(request: {
         : { action: 'stopTurn', roomId, eventId: request.eventId }
     }, {
       s1Request: account.s1Request.bind(account), s1Call,
-      fetcher: (url, init) => session.defaultSession.fetch(url, init)
+      fetcher: (url, init) => session.defaultSession.fetch(url, {
+        ...init,
+        signal: init?.signal
+          ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)])
+          : AbortSignal.timeout(30_000)
+      })
     })
 
     const current = account.appScope()
@@ -6563,14 +6570,11 @@ function readMatrixKeepAwakePreference(): MatrixKeepAwakePreference {
 }
 
 function writeMatrixKeepAwakePreference(): void {
-  try {
-    writeFileSync(matrixKeepAwakePath(), JSON.stringify(keepAwakePreference, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600
-    })
-  } catch (error) {
+  const payload = JSON.stringify(keepAwakePreference, null, 2)
+
+  void writeFileAtomicallyQueued(matrixKeepAwakePath(), payload).catch(error => {
     console.warn(`[keep-awake] preference write failed: ${error instanceof Error ? error.message : 'unexpected'}`)
-  }
+  })
 }
 
 function registerAtumKeepAwake(): void {
@@ -11008,6 +11012,13 @@ function keepRosterFresh() {
   rosterRefresh.unref?.()
 }
 
+function stopRosterRefresh() {
+  if (rosterRefresh) {
+    clearInterval(rosterRefresh)
+    rosterRefresh = undefined
+  }
+}
+
 /** The assistant card (2026-10-05): its name and persona, written to the platform record. */
 const assistantCards = new MatrixAssistantCards({
   appNames,
@@ -11916,6 +11927,7 @@ function endChatSession(): Promise<void> {
       nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
     ])
     const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
+    stopRosterRefresh()
     deviceIdentity?.signOut('sign_out')
     executionDeviceNames.invalidate()
     s1Reads.invalidate()
@@ -12123,9 +12135,11 @@ function appUpdaterReleaseChannel(resources: string): 'latest' | 'beta' | null {
   }
 }
 
+let mainLogMirror: MainLogMirror | undefined
+
 async function start() {
   // Tagged main-process warnings to main.log for diagnosis (app-identity.ts pins the folder).
-  mirrorTaggedConsole(app.getPath('logs'))
+  mainLogMirror = mirrorTaggedConsole(app.getPath('logs'))
   eventLoopWatchdog?.stop()
   eventLoopWatchdog = startEventLoopWatchdog({
     powerMonitor,
@@ -12481,12 +12495,13 @@ async function start() {
   })
 
   // Pre-warm immutable macOS host facts asynchronously in parallel with BrowserWindow creation
-  // so later calls to `readBootSessionId()` and `macComputerName()` never spawn synchronously.
+  // so later calls to `readBootSessionId()`, `macComputerName()`, and `darwinUserTemporaryDirectory()` never spawn synchronously.
   void prewarmBootSessionId()
   void prewarmMacComputerName()
+  void prewarmDarwinUserTemporaryDirectory()
 
   try {
-    runtime = selectMatrixHermesRuntime({
+    runtime = await selectMatrixHermesRuntime({
       packaged: app.isPackaged,
       resources: process.resourcesPath,
       assets,
@@ -20526,10 +20541,12 @@ if (stagedRecovery === 'exiting') {
     displayQuitting = true
     void displayBroker.revoke('quitting')
     securitySheet?.dispose()
+    stopRosterRefresh()
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
     agentBootstrapCache?.flush()
     retireAppleMacRuntime()
+    mainLogMirror?.flushSync()
   })
   app.on(
     'before-quit',

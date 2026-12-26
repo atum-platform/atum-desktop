@@ -62,6 +62,15 @@ function mountSecuritySheet(): void {
     }
   }
 
+  const startCountdown = (element: HTMLElement, expiresAt: number) => {
+    clearCountdown()
+    countdownTimer = setInterval(() => {
+      element.textContent = `Hidden in ${formatRemaining(expiresAt)}`
+    }, 1_000)
+  }
+
+  window.addEventListener('beforeunload', clearCountdown, { once: true })
+
   const dispatch = (action: MatrixSecuritySheetAction) => {
     if (!currentView) {
       return
@@ -112,9 +121,7 @@ function mountSecuritySheet(): void {
       root.append(el('h1', undefined, view.kind === 'recoveryWriteDown' ? 'Write down your recovery key' : 'Recovery key'))
       const countdown = el('span', { class: 'countdown', 'data-sheet-countdown': '' }, `Hidden in ${formatRemaining(view.expiresAt)}`)
       root.append(countdown)
-      countdownTimer = setInterval(() => {
-        countdown.textContent = `Hidden in ${formatRemaining(view.expiresAt)}`
-      }, 1_000)
+      startCountdown(countdown, view.expiresAt)
 
       const keyArea = el('textarea', {
         'aria-label': 'Recovery key',
@@ -167,9 +174,7 @@ function mountSecuritySheet(): void {
       if (view.created) {
         const countdown = el('span', { class: 'countdown', 'data-sheet-countdown': '' }, `Hidden in ${formatRemaining(view.expiresAt)}`)
         root.append(countdown)
-        countdownTimer = setInterval(() => {
-          countdown.textContent = `Hidden in ${formatRemaining(view.expiresAt)}`
-        }, 1_000)
+        startCountdown(countdown, view.expiresAt)
 
         const keyArea = el('textarea', {
           'aria-label': 'Recovery key',

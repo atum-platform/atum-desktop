@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { EncryptedStore, type SafeStorageLike } from '../../encrypted-store'
 
-import { DEVICE_ACCOUNT_EPOCH_KEY, DeviceEpochs, readBootSessionId } from './epochs'
+import { DEVICE_ACCOUNT_EPOCH_KEY, DeviceEpochs, prewarmBootSessionId, readBootSessionId } from './epochs'
 
 const directories: string[] = []
 
@@ -95,11 +95,12 @@ describe('boot and local generation', () => {
     ).toThrow('device_epoch_boot_unavailable')
   })
 
-  it('reads the real boot session on this Mac', () => {
+  it('reads the real boot session on this Mac', async () => {
     if (process.platform !== 'darwin') {
       return
     }
 
+    await prewarmBootSessionId()
     expect(readBootSessionId()).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/)
   })
 

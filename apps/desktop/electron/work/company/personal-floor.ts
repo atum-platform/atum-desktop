@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { z } from 'zod'
@@ -14,7 +14,7 @@ import {
   CompanyWorkPersonalFloorRefusalResponseSchema,
   isCompanyWorkUuid
 } from '../../../shared/company-work/protocol'
-import { writeFileDurably } from '../session/files'
+import { writeFileAtomicallyQueued } from '../session/files'
 
 /**
  * §4.4 Personal Work Floor Read & 7 -> 8 Drain-Then-Accept Recovery (+ §20 Amendment R4-2).
@@ -240,7 +240,7 @@ export class PersonalFloorRecoveryController {
         this.state?.deviceServiceId === deviceServiceId ? this.state.drainedBelowEpoch : null,
       updatedAtMs: this.now()
     }
-    this.persist(this.state)
+    await this.persist(this.state)
 
     return reply
   }
@@ -269,7 +269,7 @@ export class PersonalFloorRecoveryController {
         this.state?.deviceServiceId === deviceServiceId ? this.state.drainedBelowEpoch : null,
       updatedAtMs: this.now()
     }
-    this.persist(this.state)
+    void this.persist(this.state).catch(() => undefined)
 
     return this.state
   }
@@ -342,7 +342,7 @@ export class PersonalFloorRecoveryController {
       drainedBelowEpoch: minEpoch,
       updatedAtMs: this.now()
     }
-    this.persist(this.state)
+    await this.persist(this.state)
 
     return {
       outcome: 'fresh_acceptance_required',
@@ -401,7 +401,7 @@ export class PersonalFloorRecoveryController {
       cutoffPending: false,
       updatedAtMs: acceptedAtMs
     }
-    this.persist(this.state)
+    await this.persist(this.state)
 
     return { routeEpoch: targetEpoch, acceptedAtMs }
   }
@@ -421,9 +421,8 @@ export class PersonalFloorRecoveryController {
     }
   }
 
-  private persist(next: PersistedPersonalFloor): void {
-    mkdirSync(dirname(this.options.stateFilePath), { recursive: true, mode: 0o700 })
-    writeFileDurably(this.options.stateFilePath, `${JSON.stringify(next, null, 2)}\n`)
+  private persist(next: PersistedPersonalFloor): Promise<void> {
+    return writeFileAtomicallyQueued(this.options.stateFilePath, `${JSON.stringify(next, null, 2)}\n`)
   }
 }
 
@@ -517,6 +516,7 @@ function importLegacyOutbox(accountRoot: string, journal: PersistedPersonalRoute
 export class PersonalRouteJournal {
   private readonly filePath: string
   private state: PersistedPersonalRouteJournal
+  private pendingWrite: Promise<void> = Promise.resolve()
 
   constructor(
     accountRoot: string,
@@ -524,6 +524,10 @@ export class PersonalRouteJournal {
   ) {
     this.filePath = personalRouteJournalPath(accountRoot)
     this.state = this.load(accountRoot)
+  }
+
+  flush(): Promise<void> {
+    return this.pendingWrite
   }
 
   snapshot(): PersistedPersonalRouteJournal {
@@ -624,8 +628,9 @@ export class PersonalRouteJournal {
   }
 
   private persist(): void {
-    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 })
-    writeFileDurably(this.filePath, `${JSON.stringify(this.state, null, 2)}\n`)
+    const payload = `${JSON.stringify(this.state, null, 2)}\n`
+    const write = writeFileAtomicallyQueued(this.filePath, payload)
+    this.pendingWrite = write.catch(() => undefined)
   }
 }
 
@@ -727,6 +732,7 @@ export function createProductionPersonalFloorHooks(
     async drainAtOldEpoch(oldRouteEpoch: number): Promise<void> {
       const { deviceServiceId, accountId } = options
 
+      try {
       // Step 1: Drain all sync pages at oldRouteEpoch so cutoff/revocations are pulled.
       for (let pageIndex = 0; pageIndex < MAX_SYNC_PULL_DRAIN_PAGES; pageIndex += 1) {
         const current = journal.snapshot()
@@ -872,10 +878,14 @@ export function createProductionPersonalFloorHooks(
       }
 
       journal.clearPendingCloses()
+      } finally {
+        await journal.flush()
+      }
     },
 
-    setLocalRouteEpoch(newRouteEpoch: number): void {
+    async setLocalRouteEpoch(newRouteEpoch: number): Promise<void> {
       journal.setRouteEpoch(newRouteEpoch)
+      await journal.flush()
       options.setPlanFactsRouteEpoch?.(newRouteEpoch)
     },
 
@@ -912,6 +922,7 @@ export function createProductionPersonalFloorHooks(
       }
 
       journal.setRouteEpoch(input.routeEpoch)
+      await journal.flush()
       options.setPlanFactsRouteEpoch?.(input.routeEpoch)
     }
   }

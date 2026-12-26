@@ -1510,7 +1510,7 @@ describe('Store purchase diagnostics', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-store-log-'))
     roots.push(directory)
     const target = { warn: vi.fn(), error: vi.fn() }
-    mirrorTaggedConsole(directory, target, () => new Date('2026-10-10T05:00:00Z'))
+    const logger = mirrorTaggedConsole(directory, target, () => new Date('2026-10-10T05:00:00Z'))
 
     const { store } = logged(
       async () => {
@@ -1521,6 +1521,7 @@ describe('Store purchase diagnostics', () => {
 
     await store.refresh()
     await store.purchase(intent)
+    await logger.flush()
 
     expect(fs.readFileSync(path.join(directory, 'main.log'), 'utf8')).toContain(
       '2026-10-10T05:00:00.000Z warn [Matrix] store purchase kind=skill outcome=refused code=invalid_request\n'

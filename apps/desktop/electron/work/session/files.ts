@@ -1,5 +1,51 @@
+import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+
+const atomicWriteQueues = new Map<string, Promise<void>>()
+
+/**
+ * Queued non-blocking atomic file write (`temp + rename`, mode `0o600` in a `0o700` parent)
+ * that strictly serializes concurrent writes to the same target path so later callers never
+ * race or lose updates while keeping the Electron main thread unblocked.
+ */
+export function writeFileAtomicallyQueued(filePath: string, data: string): Promise<void> {
+  const key = resolve(filePath)
+  const previous = atomicWriteQueues.get(key) ?? Promise.resolve()
+
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
+      const temporary = `${filePath}.${randomUUID()}.tmp`
+
+      try {
+        await writeFile(temporary, data, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+        await rename(temporary, filePath)
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined)
+        throw error
+      }
+    })
+
+  const settled = next.then(
+    () => {
+      if (atomicWriteQueues.get(key) === settled) {
+        atomicWriteQueues.delete(key)
+      }
+    },
+    () => {
+      if (atomicWriteQueues.get(key) === settled) {
+        atomicWriteQueues.delete(key)
+      }
+    }
+  )
+
+  atomicWriteQueues.set(key, settled)
+
+  return next
+}
 
 export function syncDirectory(path: string) {
   try {

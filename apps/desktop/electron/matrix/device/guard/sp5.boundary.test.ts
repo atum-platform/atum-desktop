@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { resolveProtectedPaths } from '../protected-paths'
 
-import { generateSeatbeltProfile, isDarwinUserTemporaryDirectory } from './profile'
+import { generateSeatbeltProfile, isDarwinUserTemporaryDirectory, prewarmDarwinUserTemporaryDirectory } from './profile'
 
 const strict = process.env.ATUM_SEATBELT_PROOF === '1'
 
@@ -179,7 +179,8 @@ describe.skipIf(process.platform !== 'darwin')('SP-5 real Mac boundary regressio
     }
   })
 
-  it('allows only the login session Darwin T root for ordinary temporary work, independent of TMPDIR', () => {
+  it('allows only the login session Darwin T root for ordinary temporary work, independent of TMPDIR', async () => {
+    await prewarmDarwinUserTemporaryDirectory()
     const configuredTmpdir = process.env.TMPDIR
     process.env.TMPDIR = path.join(root, 'caller-selected-tmp')
 

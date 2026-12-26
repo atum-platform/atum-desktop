@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readFileSync, renameSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+
+import { writeFileAtomicallyQueued } from '../session/files'
 
 import { type Answer, type Caller, type Result, validQuestion, type WorkQuestion } from './contract'
 
@@ -32,6 +33,7 @@ export class ConnectorService {
   private readonly active = new Map<string, Promise<void>>()
   private readonly stop = new AbortController()
   private readonly maxTombstones: number
+  private persistTail: Promise<void> = Promise.resolve()
   constructor(
     private readonly file: string,
     private readonly ports: ConnectorPorts,
@@ -68,12 +70,13 @@ export class ConnectorService {
   cancel(): void {
     this.stop.abort()
   }
-  private persist(): void {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    writeFileSync(`${this.file}.tmp`, JSON.stringify([...this.receipts]), { mode: 0o600 })
-    renameSync(`${this.file}.tmp`, this.file)
+  private persist(): Promise<void> {
+    const write = writeFileAtomicallyQueued(this.file, JSON.stringify([...this.receipts]))
+    this.persistTail = write.catch(() => undefined)
+
+    return write
   }
-  private collectExpired(): void {
+  private collectExpired(): Promise<void> | undefined {
     const expired = [...this.receipts].filter(
       ([id, receipt]) => receipt && Date.now() >= receipt.deadline && !this.active.has(id)
     )
@@ -90,7 +93,7 @@ export class ConnectorService {
     const excess = Math.max(0, totalTombstonesAfter - this.maxTombstones)
 
     if (!expired.length && excess === 0) {
-      return
+      return undefined
     }
 
     const snapshot = [...this.receipts]
@@ -115,9 +118,9 @@ export class ConnectorService {
       }
     }
 
-    try {
-      this.persist()
-    } catch (error) {
+    const write = this.persist()
+
+    return write.catch(error => {
       this.receipts.clear()
 
       for (const [id, receipt] of snapshot) {
@@ -125,7 +128,7 @@ export class ConnectorService {
       }
 
       throw error
-    }
+    })
   }
 
   async ask(caller: Caller, input: unknown, waitMs = 45_000): Promise<Result> {
@@ -163,10 +166,16 @@ export class ConnectorService {
       return this.ask(caller, q, waitMs)
     }
 
-    this.collectExpired()
+    const expiredWrite = this.collectExpired()
     let r = this.receipts.get(q.request_id)
 
     if (r === null) {
+      if (expiredWrite) {
+        await expiredWrite
+      } else {
+        await this.persistTail
+      }
+
       return result('timed_out')
     }
 
@@ -193,6 +202,10 @@ export class ConnectorService {
       )
 
       try {
+        if (expiredWrite) {
+          await expiredWrite
+        }
+
         if (!r) {
           const target = await this.ports.resolve(q.agent)
 
@@ -214,7 +227,7 @@ export class ConnectorService {
           this.receipts.set(q.request_id, r)
 
           try {
-            this.persist()
+            await this.persist()
           } catch (error) {
             this.receipts.delete(q.request_id)
             throw error
@@ -236,7 +249,7 @@ export class ConnectorService {
         }
 
         r.event = event
-        this.persist()
+        await this.persist()
       } catch {
         return result(current() ? 'unavailable' : 'cancelled', r)
       } finally {

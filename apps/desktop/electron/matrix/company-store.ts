@@ -19,6 +19,7 @@ import type {
 } from '../../shared/matrix-company-store'
 import { storeEntitlement, storeUuid } from '../../shared/matrix-store-contract'
 import { DESKTOP_VERSION_HEADER, desktopVersionHeaderValue } from '../desktop-version-header'
+import { writeFileAtomicallyQueued } from '../work/session/files'
 
 import { readDomainJson } from './domain'
 import { definiteStoreRefusal, MatrixStoreResponseError } from './store'
@@ -28,7 +29,7 @@ export type CompanyStoreResource =
   'catalog' | 'agents' | 'entitlements' | 'purchases' | `purchases/${string}` | `entitlements/${string}/cancel`
 export interface CompanyStoreJournal {
   read(accountKey: string, companyId: string): MatrixCompanyStorePending[]
-  write(accountKey: string, companyId: string, pending: MatrixCompanyStorePending[]): void
+  write(accountKey: string, companyId: string, pending: MatrixCompanyStorePending[]): void | Promise<void>
 }
 
 function pendingRows(value: unknown): MatrixCompanyStorePending[] {
@@ -76,13 +77,11 @@ export class FileCompanyStoreJournal implements CompanyStoreJournal {
 
     return pendingRows(JSON.parse(raw))
   }
-  write(accountKey: string, companyId: string, pending: MatrixCompanyStorePending[]) {
+  write(accountKey: string, companyId: string, pending: MatrixCompanyStorePending[]): Promise<void> {
     const file = this.file(accountKey, companyId)
     const data = JSON.stringify(pendingRows(pending))
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const temporary = `${file}.tmp`
-    fs.writeFileSync(temporary, data, { mode: 0o600 })
-    fs.renameSync(temporary, file)
+
+    return writeFileAtomicallyQueued(file, data)
   }
 }
 
@@ -287,8 +286,8 @@ export class MatrixCompanyStoreController {
 
     return read
   }
-  private save(pending: MatrixCompanyStorePending[]) {
-    this.options.journal.write(this.owner!.accountKey, this.companyId, pending)
+  private async save(pending: MatrixCompanyStorePending[]): Promise<void> {
+    await this.options.journal.write(this.owner!.accountKey, this.companyId, pending)
     this.state = { ...this.state, pending }
   }
   async purchase(value: MatrixCompanyStoreIntent): Promise<MatrixCompanyStoreActionResult> {
@@ -329,11 +328,22 @@ export class MatrixCompanyStoreController {
       return { outcome: 'uncertain' }
     }
 
-    this.save([...this.state.pending, { ...input, purchaseId: null }])
+    const previousPending = this.state.pending
+    const nextPending = [...previousPending, { ...input, purchaseId: null }]
+    this.state = { ...this.state, pending: nextPending }
 
-    return this.resume(input.idempotencyKey)
+    const persisted = Promise.resolve(this.options.journal.write(this.owner.accountKey, this.companyId, nextPending))
+      .catch(error => {
+        if (this.state.pending === nextPending) {
+          this.state = { ...this.state, pending: previousPending }
+        }
+
+        throw error
+      })
+
+    return this.resume(input.idempotencyKey, persisted)
   }
-  resume(key: string): Promise<MatrixCompanyStoreActionResult> {
+  resume(key: string, beforeDispatch?: Promise<void>): Promise<MatrixCompanyStoreActionResult> {
     const inflight = this.writes.get(key)
 
     if (inflight) {
@@ -355,6 +365,11 @@ export class MatrixCompanyStoreController {
 
     const promise = (async (): Promise<MatrixCompanyStoreActionResult> => {
       try {
+        if (beforeDispatch) {
+          await beforeDispatch
+          this.live(owner)
+        }
+
         const { purchaseId, ...body } = intent
 
         const raw = await this.options.request(
@@ -393,13 +408,13 @@ export class MatrixCompanyStoreController {
         }
 
         if (result.outcome === 'purchased' && !['completed', 'reversed'].includes(result.purchase.state)) {
-          this.save(
+          await this.save(
             this.state.pending.map(row =>
               row.idempotencyKey === key ? { ...row, purchaseId: result.purchase.id } : row
             )
           )
         } else {
-          this.save(this.state.pending.filter(row => row.idempotencyKey !== key))
+          await this.save(this.state.pending.filter(row => row.idempotencyKey !== key))
         }
 
         await this.refresh()

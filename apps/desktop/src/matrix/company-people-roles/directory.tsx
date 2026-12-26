@@ -1,4 +1,5 @@
-import { type KeyboardEvent, type MutableRefObject, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { type KeyboardEvent, type MutableRefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -160,10 +161,22 @@ function PeopleRolesDirectory({
 }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<PeopleRolesFilter>('all')
+  const scrollRef = useRef<HTMLDivElement>(null)
   const shown = useMemo(() => filterPeopleRolesRows(rows, filter, query, copy, locale), [copy, filter, locale, query, rows])
   const canEdit = canEditPeopleRoles(state.viewer)
   const hasRoster = state.snapshotDigest !== null
   const refresh = () => void store.load()
+
+  const directoryVirtualizer = useVirtualizer({
+    enabled: shown.length > 40,
+    count: shown.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: useCallback((index: number) => shown[index]!.memberRef, [shown]),
+    estimateSize: () => 76,
+    gap: 12,
+    overscan: 6,
+    initialRect: { width: 480, height: 480 }
+  })
 
   const filters: ReadonlyArray<{ id: PeopleRolesFilter; label: string }> = [
     { id: 'all', label: copy.filterAll },
@@ -195,6 +208,36 @@ function PeopleRolesDirectory({
     body = query.trim()
       ? <EmptyState className="min-h-32" description={copy.searchEmptyBody} title={copy.searchEmptyTitle} />
       : <EmptyState className="min-h-32" description={copy.filterEmptyBody} title={copy.filterEmptyTitle} />
+  } else if (shown.length > 40) {
+    body = (
+      <ul
+        aria-label={copy.title}
+        className="relative"
+        data-people-roles-list
+        style={{ height: directoryVirtualizer.getTotalSize() }}
+      >
+        {directoryVirtualizer.getVirtualItems().map(virtualRow => {
+          const row = shown[virtualRow.index]!
+
+          return (
+            <div
+              data-index={virtualRow.index}
+              key={virtualRow.key}
+              ref={directoryVirtualizer.measureElement}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${virtualRow.start}px)`
+              }}
+            >
+              <PeopleRolesMemberRow canEdit={canEdit} copy={copy} onEdit={() => onEdit(row.memberRef)} row={row} />
+            </div>
+          )
+        })}
+      </ul>
+    )
   } else {
     body = (
       <ul aria-label={copy.title} className="grid gap-3" data-people-roles-list>
@@ -264,7 +307,7 @@ function PeopleRolesDirectory({
           )}
         </>
       )}
-      <div className="max-h-[60vh] overflow-y-auto">{body}</div>
+      <div className="max-h-[60vh] overflow-y-auto" ref={scrollRef}>{body}</div>
     </div>
   )
 }
@@ -407,6 +450,23 @@ function PeopleRolesEditor({
   )
   const highlightedPickerIndex = Math.min(pickerActive, Math.max(pickerOptions.length - 1, 0))
   const activePickerOption = pickerOptions[highlightedPickerIndex]
+  const pickerListRef = useRef<HTMLUListElement>(null)
+  const pickerVirtualizer = useVirtualizer({
+    enabled: picking && pickerOptions.length > 40,
+    count: pickerOptions.length,
+    getScrollElement: () => pickerListRef.current,
+    getItemKey: useCallback((index: number) => pickerOptions[index]!.id, [pickerOptions]),
+    estimateSize: () => 32,
+    gap: 4,
+    overscan: 8,
+    initialRect: { width: 360, height: 192 }
+  })
+
+  useEffect(() => {
+    if (picking && pickerOptions.length > 40) {
+      pickerVirtualizer.scrollToIndex(highlightedPickerIndex)
+    }
+  }, [highlightedPickerIndex, pickerOptions.length, pickerVirtualizer, picking])
 
   const chooseManager = (nextManager: string | null) => {
     setDraft(current => ({ ...current, reportsTo: nextManager }))
@@ -601,43 +661,99 @@ function PeopleRolesEditor({
               aria-label={copy.reportsToPickerTitle}
               className="grid max-h-48 gap-1 overflow-y-auto"
               id={pickerListId}
+              ref={pickerListRef}
               role="listbox"
             >
-              {pickerOptions.map((option, index) => {
-                const selected = draft.reportsTo === option.memberRef
-                const active = index === highlightedPickerIndex
+              {pickerOptions.length > 40 ? (
+                <div className="relative" style={{ height: pickerVirtualizer.getTotalSize() }}>
+                  {pickerVirtualizer.getVirtualItems().map(virtualOption => {
+                    const index = virtualOption.index
+                    const option = pickerOptions[index]!
+                    const selected = draft.reportsTo === option.memberRef
+                    const active = index === highlightedPickerIndex
 
-                return (
-                  <li className="list-none" key={option.id} role="presentation">
-                    <button
-                      aria-selected={selected}
-                      className={cn(
-                        'flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-(--atum-surface-2) focus-visible:ring-2 focus-visible:ring-(--atum-accent) focus-visible:outline-none',
-                        active && 'bg-(--atum-surface-2)'
-                      )}
-                      data-active={active ? 'true' : undefined}
-                      data-people-roles-picker-none={option.memberRef === null ? '' : undefined}
-                      data-people-roles-picker-option={option.memberRef ?? undefined}
-                      id={`${pickerListId}-${option.id}`}
-                      onClick={() => chooseManager(option.memberRef)}
-                      onKeyDown={event => {
-                        if (event.key === 'Escape') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          setPicking(false)
-                          setPickerActive(0)
-                        }
-                      }}
-                      onMouseEnter={() => setPickerActive(index)}
-                      role="option"
-                      type="button"
-                    >
-                      <span className="truncate">{option.label}</span>
-                      {option.title && <span className="truncate text-xs text-(--atum-ink-muted)">{option.title}</span>}
-                    </button>
-                  </li>
-                )
-              })}
+                    return (
+                      <li
+                        className="list-none"
+                        data-index={index}
+                        key={virtualOption.key}
+                        ref={pickerVirtualizer.measureElement}
+                        role="presentation"
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          transform: `translateY(${virtualOption.start}px)`
+                        }}
+                      >
+                        <button
+                          aria-selected={selected}
+                          className={cn(
+                            'flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-(--atum-surface-2) focus-visible:ring-2 focus-visible:ring-(--atum-accent) focus-visible:outline-none',
+                            active && 'bg-(--atum-surface-2)'
+                          )}
+                          data-active={active ? 'true' : undefined}
+                          data-people-roles-picker-none={option.memberRef === null ? '' : undefined}
+                          data-people-roles-picker-option={option.memberRef ?? undefined}
+                          id={`${pickerListId}-${option.id}`}
+                          onClick={() => chooseManager(option.memberRef)}
+                          onKeyDown={event => {
+                            if (event.key === 'Escape') {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              setPicking(false)
+                              setPickerActive(0)
+                            }
+                          }}
+                          onMouseEnter={() => setPickerActive(index)}
+                          role="option"
+                          type="button"
+                        >
+                          <span className="truncate">{option.label}</span>
+                          {option.title && <span className="truncate text-xs text-(--atum-ink-muted)">{option.title}</span>}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </div>
+              ) : (
+                pickerOptions.map((option, index) => {
+                  const selected = draft.reportsTo === option.memberRef
+                  const active = index === highlightedPickerIndex
+
+                  return (
+                    <li className="list-none" key={option.id} role="presentation">
+                      <button
+                        aria-selected={selected}
+                        className={cn(
+                          'flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-(--atum-surface-2) focus-visible:ring-2 focus-visible:ring-(--atum-accent) focus-visible:outline-none',
+                          active && 'bg-(--atum-surface-2)'
+                        )}
+                        data-active={active ? 'true' : undefined}
+                        data-people-roles-picker-none={option.memberRef === null ? '' : undefined}
+                        data-people-roles-picker-option={option.memberRef ?? undefined}
+                        id={`${pickerListId}-${option.id}`}
+                        onClick={() => chooseManager(option.memberRef)}
+                        onKeyDown={event => {
+                          if (event.key === 'Escape') {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setPicking(false)
+                            setPickerActive(0)
+                          }
+                        }}
+                        onMouseEnter={() => setPickerActive(index)}
+                        role="option"
+                        type="button"
+                      >
+                        <span className="truncate">{option.label}</span>
+                        {option.title && <span className="truncate text-xs text-(--atum-ink-muted)">{option.title}</span>}
+                      </button>
+                    </li>
+                  )
+                })
+              )}
             </ul>
           </div>
         )}

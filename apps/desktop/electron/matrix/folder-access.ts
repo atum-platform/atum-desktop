@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { unlink } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
@@ -14,6 +15,7 @@ import {
   type MatrixFolderMacState,
   type MatrixStandardFolder
 } from '../../shared/matrix-folder-access'
+import { writeFileAtomicallyQueued } from '../work/session/files'
 
 /**
  * The owner's folder choices for this account, and the one place that asks macOS for them.
@@ -245,7 +247,7 @@ export class MatrixFolderAccess {
       }
 
       // Close before asking: a skipped folder is blocked for the tools even if a prompt hangs.
-      this.save(scope, record)
+      await this.save(scope, record)
 
       for (const kind of MATRIX_STANDARD_FOLDERS) {
         const folder = record.standard[kind]
@@ -263,7 +265,7 @@ export class MatrixFolderAccess {
         }
 
         // The owner may have switched accounts while macOS was asking: drop the answer.
-        this.save(scope, record)
+        await this.save(scope, record)
       }
 
       return this.view(record)
@@ -286,7 +288,7 @@ export class MatrixFolderAccess {
         const n = record.added.reduce((max, item) => Math.max(max, item.n + 1), 0)
         record.added.push({ n, path: picked })
         record.removed = (record.removed ?? []).filter(file => file !== picked)
-        this.save(scope, record)
+        await this.save(scope, record)
       }
 
       return this.view(record)
@@ -303,7 +305,7 @@ export class MatrixFolderAccess {
         this.revoke(record, item)
       }
 
-      this.save(scope, record)
+      await this.save(scope, record)
 
       return this.view(record)
     })
@@ -431,12 +433,12 @@ export class MatrixFolderAccess {
   }
 
   /** Nothing is written unless the account the operation started for is still the current one. */
-  private save(scope: FolderAccessScope, record: StoredRecord): void {
+  private async save(scope: FolderAccessScope, record: StoredRecord): Promise<void> {
     this.assertCurrent(scope)
     this.deps.storage.setItem(`${STORE_PREFIX}${scope.accountKey}`, JSON.stringify(record))
 
     try {
-      this.writePolicyFile(scope.accountKey, record)
+      await this.writePolicyFileAsync(scope.accountKey, record)
     } catch (error) {
       // An older, possibly more open, file must not outlive this choice: without one the tools
       // pause every file read until the next write lands.
@@ -444,7 +446,7 @@ export class MatrixFolderAccess {
         const file = this.deps.policyFile(scope.accountKey)
 
         if (file) {
-          unlinkSync(file)
+          await unlink(file)
         }
       } catch {
         // Nothing to remove.
@@ -460,6 +462,17 @@ export class MatrixFolderAccess {
     if (!current || current.accountKey !== scope.accountKey || current.generation !== scope.generation) {
       throw new Error('matrix_folder_access_stale')
     }
+  }
+
+  private async writePolicyFileAsync(accountKey: string, record: StoredRecord, unavailable = false): Promise<void> {
+    const file = this.deps.policyFile(accountKey)
+
+    if (!file || !path.isAbsolute(file)) {
+      return
+    }
+
+    const projection: FolderAccessPolicyFile = unavailable ? { ...this.policy(record), unavailable: true } : this.policy(record)
+    await writeFileAtomicallyQueued(file, `${JSON.stringify(projection)}\n`)
   }
 
   private writePolicyFile(accountKey: string, record: StoredRecord, unavailable = false): void {
