@@ -1,14 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  copyFileSync,
+  createReadStream,
   existsSync,
   mkdirSync,
-  readFileSync,
-  renameSync,
   rmSync,
   statfsSync,
   statSync
 } from 'node:fs'
+import { copyFile, lstat, mkdir, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -117,14 +116,33 @@ interface Manifest {
   files: { name: string; sha256: string; size: number }[]
 }
 
-function sha256File(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex')
+async function sha256FileAsync(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  const stream = createReadStream(path)
+
+  for await (const chunk of stream) {
+    hash.update(chunk as Buffer)
+  }
+
+  return hash.digest('hex')
 }
 
 export async function verifyPinDigest(pin: PinRef): Promise<void> {
   const executable = join(pin.resources, 'work-runtime', 't3')
 
-  if (!pin.sha256 || !existsSync(executable) || sha256File(executable) !== pin.sha256) {
+  if (!pin.sha256 || !existsSync(executable)) {
+    throw new WorkSessionError('work_pin_unverified')
+  }
+
+  let digest: string
+
+  try {
+    digest = await sha256FileAsync(executable)
+  } catch {
+    throw new WorkSessionError('work_pin_unverified')
+  }
+
+  if (digest !== pin.sha256) {
     throw new WorkSessionError('work_pin_unverified')
   }
 }
@@ -224,6 +242,38 @@ export class UpdateDriver {
     return undefined
   }
 
+  /**
+   * Reclaims transient, regenerable npm tarballs under `<home>/caches/npm` when disk space is tight.
+   * Never touches sibling files in `caches/`, `userdata/`, `secrets/`, or `update/`, and never follows symlinks.
+   */
+  async reclaimTransientCaches(): Promise<number> {
+    const homeDir = this.deps.paths.home
+    const cachesDir = join(homeDir, 'caches')
+    const npmDir = join(cachesDir, 'npm')
+
+    for (const dir of [homeDir, cachesDir, npmDir]) {
+      let info
+
+      try {
+        info = await lstat(dir)
+      } catch {
+        return 0
+      }
+
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        return 0
+      }
+    }
+
+    const reclaimed = await removeDirectoryEntries(npmDir)
+
+    if (reclaimed.removed > 0) {
+      this.deps.log?.('update_reclaimed_npm_cache')
+    }
+
+    return reclaimed.bytes
+  }
+
   async update(target: PinRef, planned?: WorkUpdateSelection): Promise<UpdateOutcome> {
     const { deps } = this
 
@@ -237,7 +287,15 @@ export class UpdateDriver {
     try {
       // The pin running today is the baseline a later downgrade is refused against, even when this call is refused.
       this.adopt(deps.currentPin())
-      const refusal = await this.checks(target)
+      let refusal = await this.checks(target)
+
+      if (refusal?.reason === 'insufficient_space') {
+        const reclaimed = await this.reclaimTransientCaches()
+
+        if (reclaimed > 0) {
+          refusal = await this.checks(target)
+        }
+      }
 
       if (refusal) {
         return refusal
@@ -289,7 +347,7 @@ export class UpdateDriver {
       }
 
       this.deps.coordinator.markers.advance('started')
-      this.restoreSnapshot(marker.snapshotId)
+      await this.restoreSnapshot(marker.snapshotId)
       this.deps.coordinator.markers.advance('done')
       // The restore is complete and recorded: the snapshot holds plain-text rows and is no longer needed.
       rmSync(this.deps.paths.snapshot, { recursive: true, force: true })
@@ -312,7 +370,7 @@ export class UpdateDriver {
     // 2. Snapshot the stopped home. The manifest is written last; the marker
     //    moves to `pending` only once the snapshot is durable.
     const snapshotId = planned?.id ?? randomUUID()
-    this.takeSnapshot(snapshotId, current.fromVersion, target.version)
+    await this.takeSnapshot(snapshotId, current.fromVersion, target.version)
     coordinator.markers.advance('pending', snapshotId)
     log('update_snapshot_taken')
 
@@ -392,7 +450,7 @@ export class UpdateDriver {
 
     await failed.stop().catch(() => undefined)
     coordinator.markers.advance('started')
-    this.restoreSnapshot(marker?.snapshotId)
+    await this.restoreSnapshot(marker?.snapshotId)
     coordinator.markers.advance('done')
     rmSync(deps.paths.snapshot, { recursive: true, force: true })
     await coordinator.finish()
@@ -424,10 +482,10 @@ export class UpdateDriver {
     return (this.deps.freeBytes ?? defaultFreeBytes)(paths.work) >= size * 2 + SPACE_MARGIN
   }
 
-  private takeSnapshot(id: string, from: string, to: string): void {
+  private async takeSnapshot(id: string, from: string, to: string): Promise<void> {
     const { paths } = this.deps
-    rmSync(paths.snapshot, { recursive: true, force: true })
-    mkdirSync(paths.snapshot, { recursive: true, mode: 0o700 })
+    await rm(paths.snapshot, { recursive: true, force: true })
+    await mkdir(paths.snapshot, { recursive: true, mode: 0o700 })
     const files: Manifest['files'] = []
 
     for (const name of SQLITE_FILES) {
@@ -435,8 +493,9 @@ export class UpdateDriver {
 
       if (existsSync(source)) {
         const target = join(paths.snapshot, name)
-        copyFileSync(source, target)
-        files.push({ name, sha256: sha256File(target), size: statSync(target).size })
+        await copyFile(source, target)
+        const [sha256, stats] = await Promise.all([sha256FileAsync(target), stat(target)])
+        files.push({ name, sha256, size: stats.size })
       }
     }
 
@@ -445,7 +504,7 @@ export class UpdateDriver {
   }
 
   /** Idempotent: removes the live files first, so a stale WAL never meets a restored main file. */
-  private restoreSnapshot(snapshotId: string | undefined): void {
+  private async restoreSnapshot(snapshotId: string | undefined): Promise<void> {
     const { paths } = this.deps
     const manifest = readJson(join(paths.snapshot, 'manifest.json')) as Manifest | undefined
 
@@ -454,27 +513,89 @@ export class UpdateDriver {
     }
 
     for (const entry of manifest.files) {
-      if (sha256File(join(paths.snapshot, entry.name)) !== entry.sha256) {
+      let digest: string
+
+      try {
+        digest = await sha256FileAsync(join(paths.snapshot, entry.name))
+      } catch {
+        throw new WorkSessionError('work_snapshot_corrupt')
+      }
+
+      if (digest !== entry.sha256) {
         throw new WorkSessionError('work_snapshot_corrupt')
       }
     }
 
     for (const name of SQLITE_FILES) {
-      rmSync(join(paths.userdata, name), { force: true })
+      await rm(join(paths.userdata, name), { force: true })
     }
 
-    mkdirSync(paths.userdata, { recursive: true, mode: 0o700 })
+    await mkdir(paths.userdata, { recursive: true, mode: 0o700 })
 
     for (const entry of manifest.files) {
       const temporary = join(paths.userdata, `${entry.name}.restore`)
-      copyFileSync(join(paths.snapshot, entry.name), temporary)
-      renameSync(temporary, join(paths.userdata, entry.name))
+      await copyFile(join(paths.snapshot, entry.name), temporary)
+      await rename(temporary, join(paths.userdata, entry.name))
     }
   }
 
   private writeState(state: UpdateState): void {
     writeFileDurably(this.deps.paths.updateState, JSON.stringify(state))
   }
+}
+
+async function removeDirectoryEntries(dir: string): Promise<{ bytes: number; removed: number }> {
+  let entries: string[]
+
+  try {
+    entries = await readdir(dir)
+  } catch {
+    return { bytes: 0, removed: 0 }
+  }
+
+  let bytes = 0
+  let removed = 0
+
+  for (const name of entries) {
+    const entryPath = join(dir, name)
+    let info
+
+    try {
+      info = await lstat(entryPath)
+    } catch {
+      continue
+    }
+
+    if (info.isSymbolicLink()) {
+      try {
+        await unlink(entryPath)
+        removed += 1
+      } catch {
+        // Best-effort: skip locked or vanished entries without following symlink targets.
+      }
+    } else if (info.isDirectory()) {
+      const child = await removeDirectoryEntries(entryPath)
+      bytes += child.bytes
+      removed += child.removed
+
+      try {
+        await rmdir(entryPath)
+        removed += 1
+      } catch {
+        // Directory may still hold a locked file or have already disappeared.
+      }
+    } else {
+      try {
+        await unlink(entryPath)
+        bytes += info.size
+        removed += 1
+      } catch {
+        // Best-effort: skip locked or vanished files.
+      }
+    }
+  }
+
+  return { bytes, removed }
 }
 
 function defaultFreeBytes(path: string): number {

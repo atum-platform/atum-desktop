@@ -801,12 +801,16 @@ describe('createMatrixWork', () => {
     writeFileSync(paths.database, 'half-restored-garbage')
     writeFileSync(paths.marker, JSON.stringify({ version: 1, id: 'm1', reason: 'update', restore: 'started', snapshotId: 'snap-1', at: new Date().toISOString() }))
 
-    await work.activate()
+    try {
+      await work.activate()
 
-    expect(readFileSync(paths.database)).toEqual(snapshot)
-    expect(JSON.parse(readFileSync(paths.marker, 'utf8')).restore).toBe('done')
-    // the interrupted snapshot is gone only after the restore completed; it was never reused as a live home
-    expect(existsSync(paths.snapshot)).toBe(false)
+      expect(readFileSync(paths.database)).toEqual(snapshot)
+      expect(JSON.parse(readFileSync(paths.marker, 'utf8')).restore).toBe('done')
+      // the interrupted snapshot is gone only after the restore completed; it was never reused as a live home
+      expect(existsSync(paths.snapshot)).toBe(false)
+    } finally {
+      await work.quit()
+    }
   })
 
   describe('prepareUpdate: Work release identity vs server binary integrity', () => {
@@ -2907,6 +2911,69 @@ describe('createMatrixWork', () => {
       } finally {
         vi.unstubAllGlobals()
         await work.quit().catch(() => undefined)
+      }
+    })
+
+    it('immediately retries failed headless startup on wake/networkOnline when Work is not running, without letting awake activity() spam retries', async () => {
+      const { work, logs } = build({ deviceServicesEndpoint: () => undefined }, true)
+      const incarnation: WorkIncarnation = {
+        id: 'headless-wake-recovery',
+        accountKey: 'a'.repeat(64),
+        generation: 1,
+        origin: 'http://127.0.0.1:34299',
+        home: '/unused-fixture',
+        pid: 459,
+        exited: new Promise(() => {}),
+        takePairingUrl: () => undefined,
+        desktopBootstrapToken: () => 'loopback-bootstrap-hmac'
+      }
+
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+        if (String(input).endsWith('/api/connect/link-state')) {
+          return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+        }
+
+        return new Response(null, { status: 404 })
+      }))
+
+      let running: WorkIncarnation | undefined
+      let attempts = 0
+      const current = vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => running)
+      const startSession = vi.spyOn(WorkSession.prototype, 'start').mockImplementation(async () => {
+        attempts += 1
+        if (attempts === 1) {
+          throw Object.assign(new Error('disk full'), { code: 'work_update_insufficient_space' })
+        }
+
+        running = incarnation
+
+        return incarnation
+      })
+      const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+        ready: Promise.resolve(),
+        refresh: new Promise(() => {})
+      })
+
+      try {
+        await work.activate()
+        await vi.waitFor(() => expect(logs).toContain('[work-surface] headless_start_failed work_update_insufficient_space'))
+        expect(attempts).toBe(1)
+
+        // Ordinary awake UI activity must not reset or bypass headless retry backoff.
+        work.activity()
+        await delay(20)
+        expect(attempts).toBe(1)
+
+        // System wake / networkOnline immediately retries the failed headless startup.
+        work.wake()
+        await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce())
+        expect(attempts).toBe(2)
+      } finally {
+        vi.unstubAllGlobals()
+        await work.quit().catch(() => undefined)
+        watch.mockRestore()
+        startSession.mockRestore()
+        current.mockRestore()
       }
     })
   })

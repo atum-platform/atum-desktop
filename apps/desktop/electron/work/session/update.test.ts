@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ResetCoordinator } from './reset'
 import type { FakeT3Home} from './test-support';
 import { FakeHost, type FakeToken, removeAccount, tempAccount } from './test-support'
-import { type PinRef, type UpdateDeps, UpdateDriver, workPinSwapRefusal } from './update'
+import { type PinRef, type UpdateDeps, UpdateDriver, verifyPinDigest, workPinSwapRefusal } from './update'
 
 const roots: string[] = []
 
@@ -357,5 +358,97 @@ describe('workPinSwapRefusal: Work release identity is separate from the shipped
     expect(workPinSwapRefusal(pin('0.1.40', '1'.repeat(64), A), pin('0.1.40', '2'.repeat(64)))).toBe('work_update_pin_legacy_mismatch')
     // Two manifests with no digests at all are not "the same binary".
     expect(workPinSwapRefusal(pin('0.1.40'), pin('0.1.40'))).toBe('work_update_pin_legacy_mismatch')
+  })
+})
+
+describe('main-owned update: transient npm cache reclamation and streaming verification', () => {
+  it('keeps preflight() strictly read-only and never deletes caches/npm', async () => {
+    const { home, driver, log } = lab({ freeBytes: () => 1024 })
+    const npmDir = join(home.paths.home, 'caches', 'npm', '_cacache')
+    const tarball = join(npmDir, 'codex.tgz')
+    mkdirSync(npmDir, { recursive: true })
+    writeFileSync(tarball, 'x'.repeat(4096))
+
+    expect(await driver.preflight(V2)).toEqual({ outcome: 'refused', reason: 'insufficient_space' })
+    expect(existsSync(tarball)).toBe(true)
+    expect(log).not.toContain('update_reclaimed_npm_cache')
+  })
+
+  it('update() reclaims caches/npm on insufficient_space, logs update_reclaimed_npm_cache, re-checks free space, and preserves siblings & userdata', async () => {
+    let reclaimedOnDisk = false
+    const { home, driver, log } = lab({
+      freeBytes: () => (reclaimedOnDisk ? 1e12 : 1024)
+    })
+
+    const cachesDir = join(home.paths.home, 'caches')
+    const npmDir = join(cachesDir, 'npm')
+    const nestedDir = join(npmDir, '_cacache', 'content-v2')
+    const tarball = join(nestedDir, 'codex-0.1.tgz')
+    const antigravityCache = join(cachesDir, 'antigravity.json')
+    const codexCache = join(cachesDir, 'codex.json')
+    const externalTarget = join(home.root, 'do-not-delete.txt')
+    const symlinkInsideNpm = join(npmDir, 'escape-link')
+
+    mkdirSync(nestedDir, { recursive: true })
+    writeFileSync(tarball, 'x'.repeat(8192))
+    writeFileSync(antigravityCache, '{"provider":"antigravity"}')
+    writeFileSync(codexCache, '{"provider":"codex"}')
+    writeFileSync(externalTarget, 'keep-me')
+    symlinkSync(externalTarget, symlinkInsideNpm)
+
+    const originalReclaim = driver.reclaimTransientCaches.bind(driver)
+    vi.spyOn(driver, 'reclaimTransientCaches').mockImplementation(async () => {
+      const bytes = await originalReclaim()
+      if (bytes > 0) {reclaimedOnDisk = true}
+
+      return bytes
+    })
+
+    const outcome = await driver.update(V2)
+
+    expect(outcome.outcome).toBe('committed')
+    expect(log).toContain('update_reclaimed_npm_cache')
+    expect(existsSync(tarball)).toBe(false)
+    expect(existsSync(symlinkInsideNpm)).toBe(false)
+    // Sibling caches, userdata, and external symlink target remain 100% untouched.
+    expect(readFileSync(antigravityCache, 'utf8')).toBe('{"provider":"antigravity"}')
+    expect(readFileSync(codexCache, 'utf8')).toBe('{"provider":"codex"}')
+    expect(readFileSync(externalTarget, 'utf8')).toBe('keep-me')
+    expect(existsSync(home.paths.database)).toBe(true)
+  })
+
+  it('refuses to traverse or delete caches/npm when caches/npm is a symlink', async () => {
+    const { home, driver, log } = lab({ freeBytes: () => 1024 })
+    const externalDir = join(home.root, 'external-important')
+    const externalFile = join(externalDir, 'important.dat')
+    const cachesDir = join(home.paths.home, 'caches')
+    const npmSymlink = join(cachesDir, 'npm')
+
+    mkdirSync(externalDir, { recursive: true })
+    mkdirSync(cachesDir, { recursive: true })
+    writeFileSync(externalFile, 'do-not-touch')
+    symlinkSync(externalDir, npmSymlink)
+
+    expect(await driver.reclaimTransientCaches()).toBe(0)
+    expect(await driver.update(V2)).toEqual({ outcome: 'refused', reason: 'insufficient_space' })
+    expect(readFileSync(externalFile, 'utf8')).toBe('do-not-touch')
+    expect(log).not.toContain('update_reclaimed_npm_cache')
+  })
+
+  it('verifyPinDigest validates binary digests via async streaming', async () => {
+    const { home } = lab()
+    const resources = join(home.root, 'resources')
+    const runtimeDir = join(resources, 'work-runtime')
+    const binary = join(runtimeDir, 't3')
+    const content = Buffer.from('fake-t3-binary-payload'.repeat(1000))
+    const expectedSha = createHash('sha256').update(content).digest('hex')
+
+    mkdirSync(runtimeDir, { recursive: true })
+    writeFileSync(binary, content)
+
+    await expect(verifyPinDigest({ version: '0.1.53', resources, sha256: expectedSha })).resolves.toBeUndefined()
+    await expect(verifyPinDigest({ version: '0.1.53', resources, sha256: '0'.repeat(64) })).rejects.toMatchObject({
+      code: 'work_pin_unverified'
+    })
   })
 })

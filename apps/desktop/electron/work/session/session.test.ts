@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -578,6 +579,53 @@ describe('W1a view-state recovery ordering and scoped wipes', () => {
     await expect(session.start()).rejects.toMatchObject({ code: 'work_update_insufficient_space' })
     expect(cleared).toEqual([])
     expect(v2.starts).toBe(0)
+  })
+
+  it('shipped-pin start() reclaims work/server/caches/npm on insufficient_space, logs update_reclaimed_npm_cache, and succeeds when space becomes sufficient', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.53')
+    let shipped = { version: '0.1.52', resources: '/p1' }
+    const logs: string[] = []
+    const cachesDir = join(home.paths.home, 'caches')
+    const npmDir = join(cachesDir, 'npm')
+    const tarball = join(npmDir, 'codex-cache.tgz')
+    const antigravity = join(cachesDir, 'antigravity.json')
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      clearPartition: async () => undefined,
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => shipped,
+        hostFor: pin => (pin.version === '0.1.53' ? v2 : host),
+        freeBytes: () => (existsSync(tarball) ? 1024 : 1e12),
+        verifyPin: async () => undefined,
+        log: event => void logs.push(event)
+      }
+    })
+
+    // First launch adopts 0.1.52 baseline.
+    await session.start()
+    await host.stop()
+
+    // Populate transient npm cache + sibling cache file.
+    mkdirSync(npmDir, { recursive: true })
+    writeFileSync(tarball, 'z'.repeat(4096))
+    writeFileSync(antigravity, '{"ok":true}')
+
+    // Shipped 0.1.53 initially hits insufficient_space, reclaims caches/npm, re-checks free space, and commits.
+    shipped = { version: '0.1.53', resources: '/p2' }
+    const incarnation = await session.start()
+
+    expect(incarnation.home).toBe(home.paths.home)
+    expect(v2.starts).toBe(1)
+    expect(logs).toContain('update_reclaimed_npm_cache')
+    expect(existsSync(tarball)).toBe(false)
+    expect(readFileSync(antigravity, 'utf8')).toBe('{"ok":true}')
+    expect(existsSync(home.paths.database)).toBe(true)
   })
 
   it('refreshes prepareViewStateRecovery on same-process restart instead of latching stale initial capture', async () => {

@@ -1958,3 +1958,219 @@ describe('WorkSurface background pairing retry after transient attach timeout', 
     expect(surface.projection()?.view).toBe('ready')
   })
 })
+
+describe('WorkSurface headless startup retry and error logging', () => {
+  it('logs safe error codes on headless_start_failed and never leaks URLs, paths, or tokens', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const errors: unknown[] = [
+        Object.assign(new Error('No space left on /tmp/work-home'), { code: 'work_update_insufficient_space' }),
+        new Error('work_start_failed'),
+        new Error('Failed http://127.0.0.1:4321/pair#token=SECRETTOKEN123'),
+        new Error('/tmp/example/secret.key'),
+        new Error('a'.repeat(80))
+      ]
+      let index = 0
+      const startHeadless = vi.fn(async () => {
+        if (index < errors.length) {
+          throw errors[index++]
+        }
+      })
+
+      const { surface, parts, log } = harness({ startHeadless })
+      surface.attach(parts)
+
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(15_000)
+      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(120_000)
+      await vi.advanceTimersByTimeAsync(240_000)
+
+      expect(log.mock.calls.map(([line]) => line)).toEqual([
+        '[work-surface] headless_start_failed work_update_insufficient_space',
+        '[work-surface] headless_start_failed work_start_failed',
+        '[work-surface] headless_start_failed unknown',
+        '[work-surface] headless_start_failed unknown',
+        '[work-surface] headless_start_failed unknown'
+      ])
+      expect(log.mock.calls.map(([line]) => String(line)).join('\n')).not.toMatch(/SECRETTOKEN123|\/tmp\/|http:\/\//u)
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('retries failed headless startup with bounded exponential backoff (15s -> 30s -> 60s -> 120s -> 240s -> 300s cap) until it succeeds', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let remainingFailures = 7
+      const startHeadless = vi.fn(async () => {
+        if (remainingFailures-- > 0) {
+          throw Object.assign(new Error('disk full'), { code: 'work_update_insufficient_space' })
+        }
+      })
+      const { surface, parts } = harness({ startHeadless })
+      surface.attach(parts)
+
+      // Initial attempt at 0 ms fails -> schedules 15 s retry.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+
+      const expectedDelays = [15_000, 30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
+
+      for (const [i, delayMs] of expectedDelays.entries()) {
+        await vi.advanceTimersByTimeAsync(delayMs - 1)
+        expect(startHeadless).toHaveBeenCalledTimes(i + 1)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(startHeadless).toHaveBeenCalledTimes(i + 2)
+      }
+
+      // 8th attempt succeeded: no more retries should ever fire.
+      await vi.advanceTimersByTimeAsync(1_000_000)
+      expect(startHeadless).toHaveBeenCalledTimes(8)
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('waits on canPrewarm() at retry fire time without burning backoff', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let allow = true
+      let calls = 0
+      const startHeadless = vi.fn(async () => {
+        calls += 1
+        if (calls <= 2) {
+          throw new Error('work_start_failed')
+        }
+      })
+      const { surface, parts } = harness({ startHeadless }, undefined, { canPrewarm: () => allow })
+      surface.attach(parts)
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+
+      // Gate closes before the 15 s retry fires: should poll every 2 s without incrementing backoff.
+      allow = false
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+
+      // Gate re-opens: next 2 s check runs attempt 2, which fails and schedules 30 s (not 60 s+).
+      allow = true
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(startHeadless).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(startHeadless).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(startHeadless).toHaveBeenCalledTimes(3)
+
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(startHeadless).toHaveBeenCalledTimes(3)
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('cancels pending headless retry timers on attach(), open(), and setWork(false)', async () => {
+    vi.useFakeTimers()
+
+    try {
+      // 1. Cancel on attach(undefined)
+      const start1 = vi.fn(async () => { throw new Error('work_start_failed') })
+      const rig1 = harness({ startHeadless: start1 })
+      rig1.surface.attach(rig1.parts)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(start1).toHaveBeenCalledTimes(1)
+      rig1.surface.attach(undefined)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(start1).toHaveBeenCalledTimes(1)
+
+      // 2. Cancel on open()
+      const start2 = vi.fn(async () => { throw new Error('work_start_failed') })
+      const rig2 = harness({ startHeadless: start2 })
+      rig2.surface.attach(rig2.parts)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(start2).toHaveBeenCalledTimes(1)
+      await rig2.surface.open()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(start2).toHaveBeenCalledTimes(1)
+      rig2.surface.attach(undefined)
+
+      // 3. Cancel on setWork(false)
+      const start3 = vi.fn(async () => { throw new Error('work_start_failed') })
+      const rig3 = harness({ startHeadless: start3 })
+      rig3.surface.attach(rig3.parts)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(start3).toHaveBeenCalledTimes(1)
+      await rig3.surface.setWork(false)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(start3).toHaveBeenCalledTimes(1)
+      rig3.surface.attach(undefined)
+
+      // 4. Race: open() starts while startHeadless() is in flight -> rejection does NOT schedule retry.
+      let rejectHeadless!: (error: Error) => void
+      const start4 = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectHeadless = reject }))
+      const rig4 = harness({ startHeadless: start4 })
+      rig4.surface.attach(rig4.parts)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(start4).toHaveBeenCalledTimes(1)
+      await rig4.surface.open()
+      rejectHeadless(new Error('work_start_failed'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(start4).toHaveBeenCalledTimes(1)
+      rig4.surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('retryHeadlessIfNeeded() immediately retries when waiting in backoff and is a no-op otherwise', async () => {
+    vi.useFakeTimers()
+
+    try {
+      // No-op when headless already succeeded.
+      const healthy = vi.fn(async () => undefined)
+      const rigHealthy = harness({ startHeadless: healthy })
+      rigHealthy.surface.attach(rigHealthy.parts)
+      // No-op before prewarm has even failed.
+      rigHealthy.surface.retryHeadlessIfNeeded()
+      expect(healthy).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(healthy).toHaveBeenCalledTimes(1)
+      rigHealthy.surface.retryHeadlessIfNeeded()
+      expect(healthy).toHaveBeenCalledTimes(1)
+      rigHealthy.surface.attach(undefined)
+
+      // Immediately retries when waiting in backoff and resets backoff if it fails again.
+      let calls = 0
+      const flaky = vi.fn(async () => {
+        calls += 1
+        if (calls <= 3) {
+          throw Object.assign(new Error('no space'), { code: 'work_update_insufficient_space' })
+        }
+      })
+      const rig = harness({ startHeadless: flaky })
+      rig.surface.attach(rig.parts)
+      await vi.advanceTimersByTimeAsync(0) // attempt 1 fails -> 15 s
+      await vi.advanceTimersByTimeAsync(15_000) // attempt 2 fails -> 30 s
+      expect(flaky).toHaveBeenCalledTimes(2)
+
+      // System wake / networkOnline triggers immediate retry without waiting 30 s.
+      rig.surface.retryHeadlessIfNeeded()
+      await Promise.resolve()
+      expect(flaky).toHaveBeenCalledTimes(3)
+
+      // Because attempt 3 failed after reset, next retry is fresh 15 s (not 60 s).
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(flaky).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(flaky).toHaveBeenCalledTimes(4)
+
+      // Now succeeded -> retryHeadlessIfNeeded is a no-op.
+      rig.surface.retryHeadlessIfNeeded()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(flaky).toHaveBeenCalledTimes(4)
+      rig.surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+})

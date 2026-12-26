@@ -156,7 +156,15 @@ export class WorkSession {
 
     // Run preflight (disk space, pin verification, in-progress) BEFORE clearing credentials so a refused
     // shipped-pin update leaves credentials and the home untouched — matching `update()`.
-    const refusal = await driver.preflight(shipped)
+    let refusal = await driver.preflight(shipped)
+
+    if (refusal?.reason === 'insufficient_space') {
+      const reclaimed = await driver.reclaimTransientCaches()
+
+      if (reclaimed > 0) {
+        refusal = await driver.preflight(shipped)
+      }
+    }
 
     if (refusal) {
       throw new WorkSessionError(`work_update_${refusal.reason}`)
@@ -297,7 +305,15 @@ export class WorkSession {
 
     // A refusal that can be known up front (a stop owed above all) is answered before a view is closed, the partition cleared or
     // anything restarted: the running home keeps serving exactly as it was.
-    const refusal = await state.driver.preflight(target)
+    let refusal = await state.driver.preflight(target)
+
+    if (refusal?.reason === 'insufficient_space') {
+      const reclaimed = await state.driver.reclaimTransientCaches()
+
+      if (reclaimed > 0) {
+        refusal = await state.driver.preflight(target)
+      }
+    }
 
     if (refusal) {
       return refusal
