@@ -240,8 +240,20 @@ const IconSchema = z.object({
   sha256: z.string().regex(SHA256)
 })
 
+// z.record skips __proto__ before applying its locale key validator.
 const LocalizedCopySchema = z
-  .record(z.string().regex(LOCALE), z.string().transform(s => s.trim()).refine(s => s.length >= 1 && s.length <= 1000))
+  .custom<Record<string, unknown>>(
+    value => value !== null && typeof value === 'object' && !Object.hasOwn(value, '__proto__')
+  )
+  .pipe(
+    z.record(
+      z.string().regex(LOCALE),
+      z
+        .string()
+        .transform(s => s.trim())
+        .refine(s => s.length >= 1 && s.length <= 1000)
+    )
+  )
   .refine(copy => Object.keys(copy).length <= 16)
 
 const LinkSchema = z
@@ -261,11 +273,17 @@ const BotSchema = z
   .object({
     v: z.literal(1),
     user_id: z.string().min(1).max(1024).regex(MATRIX_ID),
-    handle: z.string().max(64).regex(/^[a-z][a-z0-9_]*_bot$/u),
-    display_name: z.string().max(120).refine(s => s.trim().length > 0),
+    handle: z
+      .string()
+      .max(64)
+      .regex(/^[a-z][a-z0-9_]*_bot$/u),
+    display_name: z
+      .string()
+      .max(120)
+      .refine(s => s.trim().length > 0),
     avatar: IconSchema,
     device_generation: zSafePositiveInt,
-    device: BotDeviceSchema.nullable(),
+    device: BotDeviceSchema.nullable().default(null),
     state: z.enum(['starting', 'active', 'paused', 'unavailable']),
     groups: z.boolean(),
     consent: z.enum(['accepted', 'required']),

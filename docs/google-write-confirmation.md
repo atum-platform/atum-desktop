@@ -91,6 +91,12 @@ vendored fixture tests. The card offers Approve only once the recomputed digest 
 proposal's. On a mismatch it shows the `changed` line, offers no action, and reports no
 delivery.
 
+The reader validates the original draft before approval. Required fields must belong to
+the draft itself, including fields on nested attachment and forwarding records. A missing
+or null `cc` or `bcc` counts as an empty recipient list for validation. The reader retains
+the original representation for the digest because changing null to an empty array or
+dropping the field changes the canonical bytes.
+
 ## Card lifecycle
 
 - **Reading.** The window reads the list when an agent chat opens, when the window regains

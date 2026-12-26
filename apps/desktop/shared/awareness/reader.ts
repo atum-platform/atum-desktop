@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { z } from 'zod'
 
+import { strictWireObject } from '../strict-wire-object'
+
 import { normalizeAwarenessRevision, sourceKey, validSource } from './normalize'
 import type {
   AwarenessBatch,
@@ -875,31 +877,31 @@ const OpenOptionsSchema = z.object({
   requestTimeoutMs: z.number().int().min(1).max(60_000).optional()
 })
 
-const FenceNoticeSchema = z.strictObject({ v: z.literal(1), since: zTime })
-const FenceAckSchema = z.strictObject({ active: z.literal(true), since: zTime })
+const FenceNoticeSchema = strictWireObject({ v: z.literal(1), since: zTime })
+const FenceAckSchema = strictWireObject({ active: z.literal(true), since: zTime })
 
-const WithdrawalScopeSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('account') }),
-  z.strictObject({ kind: z.literal('fact'), evidenceId: zUuid }),
-  z.strictObject({ kind: z.literal('source'), source: zValidSource }),
-  z.strictObject({ kind: z.literal('object'), source: zValidSource, objectId: zRef })
+const WithdrawalScopeSchema = z.union([
+  strictWireObject({ kind: z.literal('account') }),
+  strictWireObject({ kind: z.literal('fact'), evidenceId: zUuid }),
+  strictWireObject({ kind: z.literal('source'), source: zValidSource }),
+  strictWireObject({ kind: z.literal('object'), source: zValidSource, objectId: zRef })
 ])
 
-const ReceiptObjectSchema = z.strictObject({
+const ReceiptObjectSchema = strictWireObject({
   kind: zObjectKind,
   id: zRef,
   revision: zPositiveInt
 })
 
-const ReceiptSchema = z.discriminatedUnion('state', [
-  z.strictObject({
+const ReceiptSchema = z.union([
+  strictWireObject({
     operationId: zUuid,
     source: zValidSource,
     object: ReceiptObjectSchema,
     state: z.enum(['accepted', 'duplicate', 'superseded']),
     acceptedRevision: zTime
   }),
-  z.strictObject({
+  strictWireObject({
     operationId: zUuid,
     source: zValidSource,
     object: ReceiptObjectSchema,
@@ -926,19 +928,17 @@ function readReceipt(value: unknown, envelope: AwarenessEnvelope): AwarenessRece
   return structuredClone(parsed.data)
 }
 
-const WithdrawalReceiptSchema = z
-  .strictObject({
-    withdrawalId: zUuid,
-    state: z.literal('recorded'),
-    recordedAt: zTime,
-    purgeBy: zTime,
-    suppressionIds: z
-      .array(zUuid)
-      .min(1)
-      .max(1000)
-      .refine(ids => new Set(ids).size === ids.length)
-  })
-  .refine(r => r.purgeBy >= r.recordedAt && r.purgeBy - r.recordedAt <= 86_400_000)
+const WithdrawalReceiptSchema = strictWireObject({
+  withdrawalId: zUuid,
+  state: z.literal('recorded'),
+  recordedAt: zTime,
+  purgeBy: zTime,
+  suppressionIds: z
+    .array(zUuid)
+    .min(1)
+    .max(1000)
+    .refine(ids => new Set(ids).size === ids.length)
+}).refine(r => r.purgeBy >= r.recordedAt && r.purgeBy - r.recordedAt <= 86_400_000)
 
 function readWithdrawalReceipt(value: unknown, request: AwarenessWithdrawal): AwarenessWithdrawalReceipt {
   const parsed = WithdrawalReceiptSchema.safeParse(value)
@@ -950,14 +950,14 @@ function readWithdrawalReceipt(value: unknown, request: AwarenessWithdrawal): Aw
   return structuredClone(parsed.data)
 }
 
-const PendingObjectSchema = z.strictObject({
+const PendingObjectSchema = strictWireObject({
   kind: zObjectKind,
   id: zRef,
   revision: zPositiveInt,
   replaces: zRef.optional()
 })
 
-const PendingRevisionSchema = z.strictObject({
+const PendingRevisionSchema = strictWireObject({
   operationId: zUuid,
   fingerprint: z.string().regex(SHA256_RE),
   observedTime: zTime,
@@ -968,7 +968,7 @@ const SourceStateSchema = z
   .custom<Record<string, unknown>>(v => Boolean(v) && typeof v === 'object' && !Array.isArray(v))
   .refine(row => !Object.hasOwn(row, 'pending') || row.pending !== undefined)
   .pipe(
-    z.strictObject({
+    strictWireObject({
       source: zValidSource,
       epoch: zPositiveInt,
       inclusion: z.enum(['included', 'excluded', 'left']),
@@ -981,18 +981,18 @@ const SourceStateSchema = z
   )
 
 const WithdrawalRequestSchema = z
-  .discriminatedUnion('reason', [
-    z.strictObject({
+  .union([
+    strictWireObject({
       operationId: zUuid,
       withdrawalId: zUuid,
       scope: WithdrawalScopeSchema,
       reason: z.enum(['forget', 'delete', 'account_deleted']),
       requestedAt: zTime
     }),
-    z.strictObject({
+    strictWireObject({
       operationId: zUuid,
       withdrawalId: zUuid,
-      scope: z.strictObject({ kind: z.literal('source'), source: zValidSource }),
+      scope: strictWireObject({ kind: z.literal('source'), source: zValidSource }),
       reason: z.enum(['exclude', 'left_room', 'revoked']),
       requestedAt: zTime,
       policyEpoch: zPositiveInt
@@ -1000,7 +1000,7 @@ const WithdrawalRequestSchema = z
   ])
   .refine(req => req.reason !== 'account_deleted' || req.scope.kind === 'account')
 
-const WithdrawalStateSchema = z.strictObject({
+const WithdrawalStateSchema = strictWireObject({
   request: WithdrawalRequestSchema,
   receipt: z.unknown().optional()
 })
@@ -1009,7 +1009,7 @@ const ReaderStateSchema = z
   .custom<Record<string, unknown>>(v => Boolean(v) && typeof v === 'object' && !Array.isArray(v))
   .refine(state => !Object.hasOwn(state, 'fence') || state.fence !== undefined)
   .pipe(
-    z.strictObject({
+    strictWireObject({
       v: z.literal(1),
       binding: z.string(),
       destination: z.enum(['managed', 'local']),
@@ -1017,18 +1017,14 @@ const ReaderStateSchema = z
         .array(SourceStateSchema)
         .refine(list => new Set(list.map(row => sourceKey(row.source))).size === list.length),
       withdrawals: z.array(WithdrawalStateSchema),
-      fence: z.strictObject({ since: zTime, acknowledged: z.boolean() }).optional()
+      fence: strictWireObject({ since: zTime, acknowledged: z.boolean() }).optional()
     })
   )
 
 function readState(value: unknown, options: AwarenessReaderOptions): ReaderState {
   const parsed = ReaderStateSchema.safeParse(value)
 
-  if (
-    !parsed.success ||
-    parsed.data.binding !== options.binding ||
-    parsed.data.destination !== options.destination
-  ) {
+  if (!parsed.success || parsed.data.binding !== options.binding || parsed.data.destination !== options.destination) {
     throw new Error('awareness_store_invalid')
   }
 

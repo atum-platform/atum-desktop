@@ -29,6 +29,7 @@
     "shared/app-manage.ts",
     "shared/app-panel.ts",
     "shared/app-panel-context.ts",
+    "shared/strict-wire-object.ts",
     "shared/app-public-url.ts",
     "shared/gmail-compose.ts",
     "shared/gmail-mail.ts",

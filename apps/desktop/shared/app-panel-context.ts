@@ -7,6 +7,8 @@
  */
 import { z } from 'zod'
 
+import { strictWireObject } from './strict-wire-object'
+
 export const APP_PANEL_CONTEXT_PROFILE = 'atum.panel-context/1'
 export const APP_PANEL_CONTEXT_NEGOTIATION_HEADER = 'Atum-Panel-Context-Profile'
 /** The key on the person's own `m.room.message` in the app's bot DM. */
@@ -86,7 +88,7 @@ export interface AppPanelContextGrant {
 const utf8Encoder = new TextEncoder()
 
 /** Plain JSON object (works across structured-clone realms, refuses class instances & symbol keys). */
-function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+function isPlainJsonObject(value: unknown, shape: z.ZodRawShape): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false
   }
@@ -98,11 +100,11 @@ function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
     return false
   }
 
-  return Reflect.ownKeys(value).every(key => typeof key === 'string')
+  return Reflect.ownKeys(value).every(key => typeof key === 'string' && Object.hasOwn(shape, key))
 }
 
 const strictJsonObject = <T extends z.ZodRawShape>(shape: T) =>
-  z.custom<Record<string, unknown>>(isPlainJsonObject).pipe(z.strictObject(shape))
+  z.custom<Record<string, unknown>>(value => isPlainJsonObject(value, shape)).pipe(strictWireObject(shape))
 
 function fits(value: unknown): boolean {
   return utf8Encoder.encode(JSON.stringify(value)).length <= APP_PANEL_CONTEXT_MAX_BYTES

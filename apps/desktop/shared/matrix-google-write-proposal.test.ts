@@ -10,6 +10,7 @@ import {
   matrixGoogleWriteKind,
   parseMatrixGoogleWorkProposalList,
   parseMatrixGoogleWriteActionInput,
+  parseMatrixGoogleWriteDraft,
   parseMatrixGoogleWriteProposalList
 } from './matrix-google-write-proposal'
 import {
@@ -25,6 +26,20 @@ import {
 const list = (...proposals: unknown[]) => parseMatrixGoogleWriteProposalList({ proposals })
 
 describe('Google write pending list reader', () => {
+  it('requires own wire fields and preserves nullable recipient lists for canonical approval', async () => {
+    const { subject, ...fields } = googleWriteEmail()
+    const inherited = Object.assign(Object.create({ subject }), fields)
+
+    expect(parseMatrixGoogleWriteDraft(inherited)).toBeUndefined()
+    expect(parseMatrixGoogleWriteDraft({ ...fields, subject, ['__proto__']: {} })).toBeUndefined()
+
+    const draft = Object.freeze({ ...fields, subject, cc: null, bcc: null })
+    const parsed = parseMatrixGoogleWriteDraft(draft)
+
+    expect(parsed).toBe(draft)
+    expect(await matrixGoogleWriteDigest(parsed!)).toBe(createHash('sha256').update(canonicalJson(draft)).digest('hex'))
+  })
+
   it('reads an email and a calendar proposal and digests exactly the drafts it returns, as Shell does', async () => {
     const email = googleWriteEmail()
     const event = googleWriteEvent()

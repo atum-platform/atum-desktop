@@ -46,6 +46,22 @@ describe('awareness/normalize', () => {
     expect(sourceKey(source)).toBe('["human_group","!room:test",null]')
   })
 
+  it('keeps malformed attachment kinds invalid before classifying future parse modes', () => {
+    const content = { text: '', attachments: [{ parse: 'future' }] } as unknown as AwarenessRevision['content']
+
+    expect(normalizeAwarenessRevision(baseRevision({ content }), baseContext())).toEqual({ kind: 'invalid' })
+    content.attachments[0]!.kind = 'file'
+    expect(normalizeAwarenessRevision(baseRevision({ content }), baseContext())).toEqual({ kind: 'unsupported' })
+  })
+
+  it.each(['__proto__', 'constructor', 'prototype'])('refuses extra source and provenance key %s', key => {
+    expect(validSource({ ...source, [key]: true })).toBe(false)
+    const revision = baseRevision({ provenance: { v: 1, google: true, [key]: true } })
+
+    expect(normalizeAwarenessRevision(revision, baseContext({ destination: 'local' }))).toEqual({ kind: 'invalid' })
+    expect(normalizeAwarenessRevision(revision, baseContext())).toEqual({ kind: 'blocked', reason: 'google_fence' })
+  })
+
   it('normalizes valid revisions, strips extra keys, and enforces google fence', () => {
     const ok = normalizeAwarenessRevision(
       { ...baseRevision(), source: { ...source, extra: 'drop' } as AwarenessSource },
@@ -169,6 +185,8 @@ describe('awareness/reader', () => {
     await expect(AwarenessReader.open(opts)).rejects.toThrow('awareness_store_missing')
     const reader = await AwarenessReader.open({ ...opts, create: true })
     await reader.register(source)
+    expect(() => reader.observeFence(Object.create({ v: 1, since: 1 }))).toThrow('awareness_fence_invalid')
+    expect(() => reader.withdraw(Object.create({ kind: 'account' }), 'forget')).toThrow('awareness_withdrawal_invalid')
 
     const cov = await reader.ingest({
       source,
@@ -192,6 +210,8 @@ describe('awareness/reader', () => {
 
     // Reject corrupted persisted store fail-closed
     const corrupt = structuredClone(persisted) as Record<string, unknown>
+    persisted = { ...corrupt, ['__proto__']: true }
+    await expect(AwarenessReader.open(opts)).rejects.toThrow('awareness_store_invalid')
     corrupt.extra = true
     persisted = corrupt
     await expect(AwarenessReader.open(opts)).rejects.toThrow('awareness_store_invalid')

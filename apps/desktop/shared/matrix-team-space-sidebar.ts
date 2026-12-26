@@ -408,7 +408,9 @@ export function teamSpaceMoveMute(
   const roomToCategory = new Map<string, TeamSpaceCategory>()
 
   for (const section of layout) {
-    for (const entry of section.entries) {roomToCategory.set(entry.roomId, section.category)}
+    for (const entry of section.entries) {
+      if (!roomToCategory.has(entry.roomId)) {roomToCategory.set(entry.roomId, section.category)}
+    }
   }
 
   for (const room of roomIds) {

@@ -17,6 +17,8 @@ import { z } from 'zod'
 
 import { canonicalJson } from '../../../packages/device-protocol/canonical'
 
+import { strictWireObject } from './strict-wire-object'
+
 /** The bridge contract every owner proposal request names (`X-Atum-Host-Bridge-Contract`). */
 export const MATRIX_GOOGLE_HOST_BRIDGE_CONTRACT = 'atum.s2.host-bridge/1.0.0'
 export const MATRIX_GOOGLE_HOST_BRIDGE_HEADER = 'X-Atum-Host-Bridge-Contract'
@@ -213,14 +215,14 @@ const zFilled = zLine().refine(s => s.trim() !== '')
 const zAddresses = z.array(zLine(254).regex(ADDRESS)).max(LIST_MAX)
 const zInstant = z.string().regex(DATE_TIME).refine(s => Number.isFinite(Date.parse(s)))
 
-const AttachmentSchema = z.strictObject({
+const AttachmentSchema = strictWireObject({
   filename: zFilled,
   mimeType: zLine(),
   size: zSize,
   sha256: zDigest.optional()
 })
 
-const ForwardedSchema = z.strictObject({
+const ForwardedSchema = strictWireObject({
   messageId: zLine(),
   from: zLine(),
   date: zLine(),
@@ -232,8 +234,8 @@ const ForwardedSchema = z.strictObject({
 
 const EmailBaseFields = {
   to: zAddresses,
-  cc: zAddresses.optional(),
-  bcc: zAddresses.optional(),
+  cc: zAddresses.nullish(),
+  bcc: zAddresses.nullish(),
   subject: zFilled,
   body: zText(),
   quote: zText(),
@@ -244,12 +246,12 @@ const EmailBaseFields = {
   attachments: z.array(AttachmentSchema).max(LIST_MAX)
 } as const
 
-const hasRecipients = (row: { to: string[]; cc?: string[]; bcc?: string[] }) =>
+const hasRecipients = (row: { to: string[]; cc?: string[] | null; bcc?: string[] | null }) =>
   row.to.length > 0 || (row.cc?.length ?? 0) > 0 || (row.bcc?.length ?? 0) > 0
 
-const EmailSchema = z.strictObject(EmailBaseFields).refine(hasRecipients)
+const EmailSchema = strictWireObject(EmailBaseFields).refine(hasRecipients)
 
-const CreateEventSchema = z.strictObject({
+const CreateEventSchema = strictWireObject({
   action: z.literal('create_event'),
   sourceId: zFilled,
   title: zFilled,
@@ -259,7 +261,7 @@ const CreateEventSchema = z.strictObject({
   description: zText().optional()
 })
 
-const UpdateEventSchema = z.strictObject({
+const UpdateEventSchema = strictWireObject({
   action: z.literal('update_event'),
   sourceId: zFilled,
   eventId: zFilled,
@@ -270,11 +272,20 @@ const UpdateEventSchema = z.strictObject({
   description: zText().optional()
 })
 
-const CreateDraftSchema = z.strictObject({ action: z.literal('create_draft'), sourceId: zFilled, ...EmailBaseFields }).refine(hasRecipients)
+const CalendarSchema = z.union([CreateEventSchema, UpdateEventSchema])
 
-const UpdateDraftSchema = z
-  .strictObject({ action: z.literal('update_draft'), sourceId: zFilled, draftId: zGmailId, ...EmailBaseFields })
-  .refine(hasRecipients)
+const CreateDraftSchema = strictWireObject({
+  action: z.literal('create_draft'),
+  sourceId: zFilled,
+  ...EmailBaseFields
+}).refine(hasRecipients)
+
+const UpdateDraftSchema = strictWireObject({
+  action: z.literal('update_draft'),
+  sourceId: zFilled,
+  draftId: zGmailId,
+  ...EmailBaseFields
+}).refine(hasRecipients)
 
 const MAILBOX_UNLABELLED_OPS = [
   'archive',
@@ -291,28 +302,27 @@ const hasOneTarget = (row: { threadId?: string; messageId?: string }) =>
   (row.threadId === undefined) !== (row.messageId === undefined)
 
 const MailboxSchema = z.union([
-  z
-    .strictObject({
-      action: z.literal('mailbox'),
-      sourceId: zFilled,
-      operation: z.enum(MAILBOX_UNLABELLED_OPS),
-      threadId: zGmailId.optional(),
-      messageId: zGmailId.optional()
-    })
-    .refine(hasOneTarget),
-  z
-    .strictObject({
-      action: z.literal('mailbox'),
-      sourceId: zFilled,
-      operation: z.enum(['add_labels', 'remove_labels']),
-      threadId: zGmailId.optional(),
-      messageId: zGmailId.optional(),
-      labels: z.array(zFilled.refine(s => s.length <= 225)).min(1).max(LABELS_MAX)
-    })
-    .refine(hasOneTarget)
+  strictWireObject({
+    action: z.literal('mailbox'),
+    sourceId: zFilled,
+    operation: z.enum(MAILBOX_UNLABELLED_OPS),
+    threadId: zGmailId.optional(),
+    messageId: zGmailId.optional()
+  }).refine(hasOneTarget),
+  strictWireObject({
+    action: z.literal('mailbox'),
+    sourceId: zFilled,
+    operation: z.enum(['add_labels', 'remove_labels']),
+    threadId: zGmailId.optional(),
+    messageId: zGmailId.optional(),
+    labels: z
+      .array(zFilled.refine(s => s.length <= 225))
+      .min(1)
+      .max(LABELS_MAX)
+  }).refine(hasOneTarget)
 ])
 
-const LabelSchema = z.strictObject({
+const LabelSchema = strictWireObject({
   action: z.literal('create_label'),
   sourceId: zFilled,
   name: zFilled.refine(s => s.length <= 225)
@@ -325,7 +335,7 @@ export function parseMatrixGoogleWriteDraft(value: unknown): MatrixGoogleWriteDr
   }
 
   // A calendar draft names its action; an email draft is Shell's resolved message and names none.
-  const schema = Object.hasOwn(value, 'action') ? z.discriminatedUnion('action', [CreateEventSchema, UpdateEventSchema]) : EmailSchema
+  const schema = Object.hasOwn(value, 'action') ? CalendarSchema : EmailSchema
 
   return schema.safeParse(value).success ? (value as MatrixGoogleWriteDraft) : undefined
 }
@@ -336,16 +346,15 @@ export function matrixGoogleWriteKind(draft: MatrixGoogleWriteDraft): MatrixGoog
 
 const WriteDraftSchema = z.custom<MatrixGoogleWriteDraft>(val => parseMatrixGoogleWriteDraft(val) !== undefined)
 
-const ProposalSchema = z
-  .strictObject({
-    proposalId: zUuid,
-    operationId: zUuid,
-    agent: zUuid,
-    room: zRoom,
-    draft: WriteDraftSchema,
-    digest: zDigest,
-    status: z.literal('awaiting_owner')
-  })
+const ProposalSchema = strictWireObject({
+  proposalId: zUuid,
+  operationId: zUuid,
+  agent: zUuid,
+  room: zRoom,
+  draft: WriteDraftSchema,
+  digest: zDigest,
+  status: z.literal('awaiting_owner')
+})
   .refine(row => row.operationId === row.proposalId)
   .transform((row): MatrixGoogleWriteProposal => ({
     proposalId: row.proposalId,
@@ -362,7 +371,7 @@ export function parseMatrixGoogleWriteProposal(value: unknown): MatrixGoogleWrit
   return parsed.success ? parsed.data : undefined
 }
 
-const ProposalListEnvelopeSchema = z.strictObject({
+const ProposalListEnvelopeSchema = strictWireObject({
   proposals: z.array(z.unknown()).max(PROPOSALS_MAX)
 })
 
@@ -407,7 +416,7 @@ export async function matrixGoogleWriteDigest(value: MatrixGoogleWriteDraft | Ma
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-const ActionInputSchema = z.strictObject({
+const ActionInputSchema = strictWireObject({
   proposalId: zUuid,
   digest: zDigest,
   action: z.enum(['delivered', 'approve', 'decline'])
@@ -448,17 +457,16 @@ export function matrixGoogleWorkKind(draft: MatrixGoogleWorkDraft): MatrixGoogle
 
 const WorkDraftSchema = z.custom<MatrixGoogleWorkDraft>(val => parseMatrixGoogleWorkDraft(val) !== undefined)
 
-const WorkProposalSchema = z
-  .strictObject({
-    proposalId: zUuid,
-    operationId: zUuid,
-    agent: z.null(),
-    room: z.null(),
-    draft: WorkDraftSchema,
-    digest: zDigest,
-    status: z.literal('awaiting_owner'),
-    source: z.literal('work')
-  })
+const WorkProposalSchema = strictWireObject({
+  proposalId: zUuid,
+  operationId: zUuid,
+  agent: z.null(),
+  room: z.null(),
+  draft: WorkDraftSchema,
+  digest: zDigest,
+  status: z.literal('awaiting_owner'),
+  source: z.literal('work')
+})
   .refine(row => row.operationId === row.proposalId)
   .transform((row): MatrixGoogleWorkProposal => ({
     proposalId: row.proposalId,

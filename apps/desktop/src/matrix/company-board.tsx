@@ -1696,7 +1696,19 @@ export function CompanyBoard({
   }, [freshness])
 
   const cards = useMemo(() => page?.cards ?? [], [page?.cards])
-  const membersByRef = useMemo(() => new Map(members.map(member => [member.memberRef, member])), [members])
+
+  const membersByRef = useMemo(() => {
+    const index = new Map<string, CompanyBoardMember>()
+
+    for (const member of members) {
+      if (!index.has(member.memberRef)) {
+        index.set(member.memberRef, member)
+      }
+    }
+
+    return index
+  }, [members])
+
   const supportsV11 = page?.contractVersion === '1.1'
   const selectedCard = cards.find(card => card.cardId === preferences.selectedCardId)
 

@@ -4,9 +4,9 @@
  * repeat and every unfinished one is recorded in the vault, to be resumed at the next launch.
  * Main supplies the steps' effects (MatrixAgentLifecycleDeps); this module owns their order.
  */
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, constants, existsSync, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstat, mkdir, open, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { EncryptedStore } from '../encrypted-store'
@@ -461,9 +461,18 @@ export async function seedMatrixAgentSoul(
   fallback?: MatrixAgentSoulFallback
 ): Promise<void> {
   const file = path.join(home, 'SOUL.md')
-  const existing = await fileExists(file)
 
-  if (existing && !(fallback && (await replaceableAsync(file, fallback)))) {
+  const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') {
+      throw error
+    }
+
+    return undefined
+  })
+
+  const original = existing?.isFile() && fallback ? await replaceableSoul(file, fallback) : undefined
+
+  if (existing && original === undefined) {
     return
   }
 
@@ -489,32 +498,39 @@ export async function seedMatrixAgentSoul(
 
   await mkdir(home, { recursive: true, mode: 0o700 })
 
-  if (existing) {
-    // Swapped in whole, and only while the file still says what was judged replaceable.
-    const staged = path.join(home, `.SOUL.md.${process.pid}.${Date.now()}`)
-    await writeFile(staged, `${text}\n`, { flag: 'wx', mode: 0o600 })
+  const staged = path.join(home, `.SOUL.md.${randomUUID()}`)
+  const handle = await open(staged, 'wx', 0o600)
 
+  try {
     try {
-      if (!(await replaceableAsync(file, fallback!))) {
+      await handle.writeFile(`${text}\n`)
+    } finally {
+      await handle.close()
+    }
+
+    // Keep the final bounded comparison, publication and receipt in the same main-process turn.
+    // A new home gets the complete file only if nobody has created it in the meantime.
+    if (existing) {
+      if (readSoul(file) !== original) {
         return
       }
 
-      await rename(staged, file)
-      await markSoulAppliedAsync(home, text)
-    } finally {
-      await rm(staged, { force: true })
+      renameSync(staged, file)
+    } else {
+      try {
+        linkSync(staged, file)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          return
+        }
+
+        throw error
+      }
     }
 
-    return
-  }
-
-  try {
-    await writeFile(file, `${text}\n`, { flag: 'wx', mode: 0o600 })
-    await markSoulAppliedAsync(home, text)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-      throw error
-    }
+    markSoulApplied(home, text)
+  } finally {
+    await rm(staged, { force: true })
   }
 }
 
@@ -528,28 +544,25 @@ function soulDigest(text: string): string {
 }
 
 function markSoulApplied(home: string, text: string) {
+  // Replace the marker itself, never write through a link at the marker path.
+  const staged = path.join(home, `${SOUL_APPLIED}.${randomUUID()}`)
+
   try {
-    writeFileSync(path.join(home, SOUL_APPLIED), `${soulDigest(text)}\n`, { mode: 0o600 })
+    const fd = openSync(staged, 'wx', 0o600)
+
+    try {
+      try {
+        writeFileSync(fd, `${soulDigest(text)}\n`)
+      } finally {
+        closeSync(fd)
+      }
+
+      renameSync(staged, path.join(home, SOUL_APPLIED))
+    } finally {
+      rmSync(staged, { force: true })
+    }
   } catch {
     // Without the marker a later persona is simply not applied here (the safe direction).
-  }
-}
-
-async function markSoulAppliedAsync(home: string, text: string): Promise<void> {
-  try {
-    await writeFile(path.join(home, SOUL_APPLIED), `${soulDigest(text)}\n`, { mode: 0o600 })
-  } catch {
-    // Without the marker a later persona is simply not applied here (the safe direction).
-  }
-}
-
-async function fileExists(file: string): Promise<boolean> {
-  try {
-    await lstat(file)
-
-    return true
-  } catch {
-    return false
   }
 }
 
@@ -606,11 +619,19 @@ export function replaceMatrixAgentSoul(home: string, expected: string, target: s
   }
 }
 
+const SOUL_READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+
 function readSoul(file: string): string | undefined {
   try {
-    const stats = lstatSync(file)
+    const fd = openSync(file, SOUL_READ_FLAGS)
 
-    return stats.isFile() && stats.size <= 64 * 1024 ? readFileSync(file, 'utf8') : undefined
+    try {
+      const stats = fstatSync(fd)
+
+      return stats.isFile() && stats.size <= 64 * 1024 ? readFileSync(fd, 'utf8') : undefined
+    } finally {
+      closeSync(fd)
+    }
   } catch {
     return undefined
   }
@@ -665,13 +686,7 @@ export function reconcileMatrixAgentSoul(
     return 'matches'
   }
 
-  let marker: string | undefined
-
-  try {
-    marker = readFileSync(path.join(home, SOUL_APPLIED), 'utf8').trim()
-  } catch {
-    marker = undefined
-  }
+  const marker = readSoul(path.join(home, SOUL_APPLIED))?.trim()
 
   const ours =
     marker === soulDigest(current) ||
@@ -700,12 +715,24 @@ export function reconcileMatrixAgentSoul(
 }
 
 /** A regular, small SOUL.md the fallback may replace; anything unreadable is kept. */
-async function replaceableAsync(file: string, fallback: MatrixAgentSoulFallback): Promise<boolean> {
+async function replaceableSoul(file: string, fallback: MatrixAgentSoulFallback): Promise<string | undefined> {
   try {
-    const stats = await lstat(file)
+    const handle = await open(file, SOUL_READ_FLAGS)
 
-    return stats.isFile() && stats.size <= 64 * 1024 && fallback.replaces(await readFile(file, 'utf8'))
+    try {
+      const stats = await handle.stat()
+
+      if (stats.isFile() && stats.size <= 64 * 1024) {
+        const text = await handle.readFile('utf8')
+
+        return fallback.replaces(text) ? text : undefined
+      }
+    } finally {
+      await handle.close()
+    }
   } catch {
-    return false
+    // Never replace an unreadable file.
   }
+
+  return undefined
 }

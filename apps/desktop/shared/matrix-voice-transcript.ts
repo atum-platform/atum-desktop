@@ -21,6 +21,8 @@
  */
 import { z } from 'zod'
 
+import { strictWireObject } from './strict-wire-object'
+
 export const MATRIX_VOICE_TRANSCRIPT_CONTRACT_ID = 'atum.voice-transcript' as const
 export const MATRIX_VOICE_TRANSCRIPT_VERSION = 1 as const
 export const MATRIX_VOICE_TRANSCRIPT_PACK = 'atum.voice-transcript/1' as const
@@ -106,7 +108,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Shallow own-property snapshot so inherited prototype properties are never read. */
 function ownObject(value: unknown): Record<string, unknown> | null {
-  return isRecord(value) ? { ...value } : null
+  return isRecord(value) ? { __proto__: null, ...value } : null
 }
 
 /** Counts Unicode code points (scalar values), NOT UTF-16 code units. */
@@ -196,19 +198,19 @@ const zOriginServerTs = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 const zBoundedPlainText = (maxCodePoints: number) =>
   z.string().refine(v => v.trim().length >= 1 && countUnicodeCodePoints(v) <= maxCodePoints)
 
-const PayloadSchema = z.discriminatedUnion('status', [
-  z.strictObject({
+const PayloadSchema = z.union([
+  strictWireObject({
     v: z.literal(MATRIX_VOICE_TRANSCRIPT_VERSION),
     status: z.literal('ready'),
     text: zBoundedPlainText(MATRIX_VOICE_TRANSCRIPT_MAX_TEXT_CODEPOINTS)
   }),
-  z.strictObject({
+  strictWireObject({
     v: z.literal(MATRIX_VOICE_TRANSCRIPT_VERSION),
     status: z.enum(['empty', 'failed'])
   })
 ])
 
-const ReferenceRelationSchema = z.strictObject({
+const ReferenceRelationSchema = strictWireObject({
   rel_type: z.literal(MATRIX_VOICE_TRANSCRIPT_REL_TYPE),
   event_id: zEventId
 })

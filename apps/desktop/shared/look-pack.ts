@@ -8,6 +8,8 @@
  */
 import { z } from 'zod'
 
+import { strictWireObject } from './strict-wire-object'
+
 export const LOOK_PACK_PROFILE = 'atum.look-pack/1' as const
 export const LOOK_GALLERY_PROFILE = 'atum.look-gallery/1' as const
 export const LOOK_ROOM_ACCOUNT_DATA_TYPE = 'io.atum.chat.look' as const
@@ -139,16 +141,30 @@ const APPEARANCE_ROUTES_MAX = 128
 const zHex6 = z.string().regex(HEX6)
 const zHex8 = z.string().regex(HEX8)
 const zSha256 = z.string().regex(SHA256)
-const zUuidLower = z.string().regex(UUID).transform(s => s.toLowerCase())
+
+const zUuidLower = z
+  .string()
+  .regex(UUID)
+  .transform(s => s.toLowerCase())
+
 const zInt = (min: number, max: number) => z.number().int().min(min).max(max)
 const zFont = z.enum(['system-sans', 'system-serif', 'be-vietnam-pro', 'literata'])
 const zRadius = z.enum(['none', 'sm', 'md', 'lg', 'xl', 'pill', 'xl-tail-start', 'xl-tail-end'])
 const zAppearanceMode = z.enum(['light', 'dark', 'automatic'])
 
+// z.record skips __proto__ before applying its locale key validator.
 const LocalizedCopySchema = z
-  .record(
-    z.string().regex(LOCALE),
-    z.string().transform(s => s.trim()).refine(s => s.length > 0 && [...s].length <= 40)
+  .custom<Record<string, unknown>>(
+    value => value !== null && typeof value === 'object' && !Object.hasOwn(value, '__proto__')
+  )
+  .pipe(
+    z.record(
+      z.string().regex(LOCALE),
+      z
+        .string()
+        .transform(s => s.trim())
+        .refine(s => s.length > 0 && [...s].length <= 40)
+    )
   )
   .refine(copy => {
     const count = Object.keys(copy).length
@@ -156,7 +172,7 @@ const LocalizedCopySchema = z
     return count >= 1 && count <= 16
   })
 
-const AssetVariantSchema = z.strictObject({
+const AssetVariantSchema = strictWireObject({
   mime: z.enum(['image/svg+xml', 'image/webp', 'image/png']),
   sha256: zSha256,
   bytes: zInt(1, 1_500_000),
@@ -165,19 +181,17 @@ const AssetVariantSchema = z.strictObject({
   use: z.enum(['full', 'thumb'])
 })
 
-const AssetRefSchema = z
-  .strictObject({
-    sha256: zSha256,
-    kind: z.enum(['vector', 'raster']),
-    width: zInt(1, 4096),
-    height: zInt(1, 4096),
-    variants: z.array(AssetVariantSchema).min(1).max(6)
-  })
-  .refine(
-    ref =>
-      ref.width * ref.height <= 12_000_000 &&
-      new Set(ref.variants.map(v => `${v.use}:${v.mime}:${v.width}x${v.height}`)).size === ref.variants.length
-  )
+const AssetRefSchema = strictWireObject({
+  sha256: zSha256,
+  kind: z.enum(['vector', 'raster']),
+  width: zInt(1, 4096),
+  height: zInt(1, 4096),
+  variants: z.array(AssetVariantSchema).min(1).max(6)
+}).refine(
+  ref =>
+    ref.width * ref.height <= 12_000_000 &&
+    new Set(ref.variants.map(v => `${v.use}:${v.mime}:${v.width}x${v.height}`)).size === ref.variants.length
+)
 
 const LayerSchema = z
   .object({
@@ -217,8 +231,8 @@ const BackgroundSchema = z
   })
   .transform(row => ({ light: row.light, dark: row.dark ?? null }))
 
-const ChatTokensSchema = z.strictObject({
-  colors: z.strictObject({
+const ChatTokensSchema = strictWireObject({
+  colors: strictWireObject({
     foreground: zHex6,
     background: zHex6,
     owner_bubble: zHex6,
@@ -226,18 +240,16 @@ const ChatTokensSchema = z.strictObject({
     bubble_foreground: zHex6,
     border: zHex6
   }),
-  radii: z.strictObject({
+  radii: strictWireObject({
     owner_bubble: zRadius,
     app_bubble: zRadius,
     composer: zRadius
   }),
-  fonts: z.strictObject({ ui: zFont, body: zFont }),
-  composer: z
-    .strictObject({ fill: zHex6, ink: zHex6, action: zHex6, action_ink: zHex6 })
-    .nullable()
+  fonts: strictWireObject({ ui: zFont, body: zFont }),
+  composer: strictWireObject({ fill: zHex6, ink: zHex6, action: zHex6, action_ink: zHex6 }).nullable()
 })
 
-const DerivedGroundSchema = z.strictObject({
+const DerivedGroundSchema = strictWireObject({
   worst: zHex6,
   ink: zHex8,
   ink_soft: zHex8,
@@ -262,9 +274,12 @@ const PublisherSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('app'), app_id: zUuidLower })
 ])
 
-const AccentSchema = z.strictObject({ light: zHex6, dark: zHex6.nullable() }).nullable()
+const AccentSchema = strictWireObject({ light: zHex6, dark: zHex6.nullable() }).nullable()
 const PageBaseSchema = z.object({ light: zHex6, dark: zHex6.nullable() })
-const PlainRecordSchema = z.record(z.string(), z.unknown())
+
+const PlainRecordSchema = z.custom<Record<string, unknown>>(
+  value => value !== null && typeof value === 'object' && !Array.isArray(value)
+)
 
 function parseOptional<T>(schema: z.ZodType<T>, value: unknown): T | null {
   const parsed = schema.safeParse(value)
@@ -279,7 +294,7 @@ function decodePanel(value: unknown): LookPackPublished['panel'] {
     return null
   }
 
-  const derived = raw.derived === undefined ? {} : parseOptional(StrictDerivedPairSchema, raw.derived)
+  const derived = parseOptional(StrictDerivedPairSchema, parseOptional(PlainRecordSchema, raw.derived) ?? {})
 
   if (!derived) {
     return null
@@ -340,7 +355,10 @@ export function decodeLookPack(value: unknown): LookPackPublished | null {
 
   const row = parsed.data
   const chatRaw = row.chat === null ? null : parseOptional(PlainRecordSchema, row.chat)
-  const tokensDark = chatRaw ? (parseOptional(ChatTokensSchema, chatRaw.tokens_dark) as LookPackChatTokens | null) : null
+
+  const tokensDark = chatRaw
+    ? (parseOptional(ChatTokensSchema, chatRaw.tokens_dark) as LookPackChatTokens | null)
+    : null
 
   const chat: LookPackPublished['chat'] = chatRaw
     ? {
@@ -443,12 +461,12 @@ export function decodeLookGallery(value: unknown): LookPackPublished[] | null {
   return items
 }
 
-const LookRoomAccountDataSchema = z.strictObject({
+const LookRoomAccountDataSchema = strictWireObject({
   v: z.literal(1),
-  background: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('default') }),
-    z.strictObject({ kind: z.literal('none') }),
-    z.strictObject({ kind: z.literal('pack'), pack_id: zUuidLower })
+  background: z.union([
+    strictWireObject({ kind: z.literal('default') }),
+    strictWireObject({ kind: z.literal('none') }),
+    strictWireObject({ kind: z.literal('pack'), pack_id: zUuidLower })
   ])
 })
 

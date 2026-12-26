@@ -97,14 +97,14 @@ type Held = {
 }
 
 const HELD_CAP = 32
-const at = (userId: string, deviceId: string) => `${userId}|${deviceId}`
+const at = (userId: string, deviceId: string) => JSON.stringify([userId, deviceId])
 type Handler = (event: MatrixEvent) => void
 
 export function createCallKeyAdapter(raw: CallRawClient, options: CallKeyAdapterOptions) {
   const now = options.now ?? Date.now
   const handlers = new Set<Handler>()
   const ledger = new Map<string, LedgerEntry>()
-  /** Inbound health, per membership instance: `user|device|created_ts`. */
+  /** Inbound health, per membership instance: the user/device pair and its creation time. */
   const received = new Set<string>()
   const echoed = new Set<string>()
   const refusals: Partial<Record<CallKeyRefusal, number>> = {}
@@ -149,7 +149,16 @@ export function createCallKeyAdapter(raw: CallRawClient, options: CallKeyAdapter
     ]
 
     if (!disposed && targets.length > 0) {
-      const targetsByKey = new Map(targets.map(e => [at(e.userId, e.deviceId), e]))
+      const targetsByKey = new Map<string, LedgerEntry>()
+
+      for (const entry of targets) {
+        const key = at(entry.userId, entry.deviceId)
+
+        if (!targetsByKey.has(key)) {
+          targetsByKey.set(key, entry)
+        }
+      }
+
       const batch = await raw.getCrypto()!.encryptToDeviceMessages(type, targets, content)
 
       // Each recipient gets its own boundary: its final F-2 verdict, then synchronously disposal, the

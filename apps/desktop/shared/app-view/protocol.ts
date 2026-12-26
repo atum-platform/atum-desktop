@@ -17,6 +17,7 @@ import {
   type ParticipantRef
 } from '../atum-participants'
 import type { AppStarterChip } from '../bot-api-chips'
+import { strictWireObject } from '../strict-wire-object'
 
 export const APP_MANIFEST_TTL_MS = 30_000
 export const APP_LAUNCH_PROFILE = 'atum.app-launch/1'
@@ -149,7 +150,7 @@ function protocolError(code: 'app_manifest_invalid' | 'app_launch_invalid'): nev
 
 const zNonEmpty = (max: number) => z.string().min(1).max(max)
 
-const LocalizedTextSchema = z.strictObject({
+const LocalizedTextSchema = strictWireObject({
   vi: zNonEmpty(120),
   en: zNonEmpty(120)
 })
@@ -166,7 +167,12 @@ const zAppLocalPath = z
     try {
       const resolved = new URL(path, 'https://sentinel.invalid')
 
-      return resolved.origin === 'https://sentinel.invalid' && resolved.pathname === path && !resolved.search && !resolved.hash
+      return (
+        resolved.origin === 'https://sentinel.invalid' &&
+        resolved.pathname === path &&
+        !resolved.search &&
+        !resolved.hash
+      )
     } catch {
       return false
     }
@@ -223,18 +229,15 @@ const ManifestRouteSchema = z.object({
   session: z.enum(['required', 'none'])
 })
 
-const ManifestLaunchSchema = z
-  .strictObject({
-    profile: z.enum([APP_LAUNCH_PROFILE, APP_LAUNCH_V2_PROFILE]),
-    path: zAppLocalPath
-  })
-  .nullable()
+const ManifestLaunchSchema = strictWireObject({
+  profile: z.enum([APP_LAUNCH_PROFILE, APP_LAUNCH_V2_PROFILE]),
+  path: zAppLocalPath
+}).nullable()
 
-const ManifestEmbedSchema = z
-  .strictObject({
-    profile: z.literal('atum.panel/1'),
-    chrome: z.literal('host')
-  })
+const ManifestEmbedSchema = strictWireObject({
+  profile: z.literal('atum.panel/1'),
+  chrome: z.literal('host')
+})
   .nullable()
   .optional()
 
@@ -256,7 +259,8 @@ const AppManifestSchema = z
         state: z.enum(['never_linked', 'linked', 'unlinked'])
       })
       .refine(link => link.mode !== 'none' || link.state === 'never_linked'),
-    launch: ManifestLaunchSchema,
+    // A session-free legacy manifest may omit the launch declaration.
+    launch: ManifestLaunchSchema.default(null),
     embed: ManifestEmbedSchema,
     routes: z
       .array(ManifestRouteSchema)
@@ -341,7 +345,7 @@ export function parseAppManifestResponse(value: unknown): AppManifestResponse {
   }
 }
 
-const LaunchIssueSchema = z.strictObject({
+const LaunchIssueSchema = strictWireObject({
   launch_url: zNonEmpty(2048),
   expires_at: zNonEmpty(64).regex(LAUNCH_EXPIRES_PATTERN)
 })
@@ -471,7 +475,7 @@ export interface BotPanelStatus {
   binding_revision: number
 }
 
-const BotPanelStatusSchema = z.strictObject({
+const BotPanelStatusSchema = strictWireObject({
   profile: z.literal('atum.bot-panel-status/1'),
   attempt_id: z.string().regex(UUID_PATTERN),
   state: z.enum(['pending', 'linked', 'unlinked', 'expired']),

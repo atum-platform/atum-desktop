@@ -92,6 +92,7 @@ describe('app catalog parser', () => {
     for (const context of [undefined, null, 'shared_group', 'atum.turn-room/2', true, {}]) {
       expect(parseAppDescriptor({ ...river, matrix_room_context: context }).matrix_room_context).toBeNull()
     }
+
     expect(parseAppDescriptor({ ...river, supported_modes: [], matrix_room_context: 'addressed_only' })).toMatchObject({
       supported_modes: [],
       matrix_room_context: 'addressed_only'
@@ -186,11 +187,13 @@ describe('app catalog parser', () => {
         apps: [{ ...descriptor, intake_profile }],
         omissions_authoritative: true
       })
+
       expect(negotiated.apps[0]?.intake_profile).toBe(intake_profile)
     }
 
     const look = structuredClone(moonLook)
     look.publisher.app_id = river.app_id
+
     const withLook = parseAppCatalog({
       profile: 'atum.app-catalog/2',
       apps: [{ ...descriptor, look }],
@@ -248,6 +251,8 @@ describe('app catalog parser', () => {
       device: { device_id: 'ATUM_APP_BOT_MOON_1' }
     })
     expect(parseAppDescriptor({ ...river, bot: null }).bot).toBeNull()
+    expect(parseAppDescriptor({ ...river, bot: { ...riverBot, state: 'starting', device: undefined } }).bot?.device).toBeNull()
+    expect(() => parseAppDescriptor({ ...river, name: { ...river.name, ['__proto__']: 'extra' } })).toThrow('app_catalog_invalid')
     expect(() => parseAppDescriptor({ ...river, bot: { ...riverBot, device_generation: 0 } })).toThrow(
       'app_catalog_invalid'
     )
@@ -301,6 +306,7 @@ describe('app catalog parser', () => {
       has_history: true,
       bot: { ...moonBot, disclosure_version: MOON_APP_ONBOARDING_DISCLOSURE_VERSION }
     })
+
     const andy = parseAppDescriptor({
       ...river,
       app: 'andy',
@@ -335,9 +341,11 @@ describe('app catalog parser', () => {
     ])
     expect(LEGACY_CONTAINED_APP_ONBOARDING).toHaveLength(2)
     expect(Object.isFrozen(LEGACY_CONTAINED_APP_ONBOARDING)).toBe(true)
+
     for (const row of LEGACY_CONTAINED_APP_ONBOARDING) {
       expect(Object.isFrozen(row)).toBe(true)
     }
+
     expect(() => (LEGACY_CONTAINED_APP_ONBOARDING as unknown as unknown[]).push({ app: 'river', disclosure: 3, has_history: true })).toThrow(TypeError)
     expect(LEGACY_CONTAINED_APP_ONBOARDING).toHaveLength(2)
   })

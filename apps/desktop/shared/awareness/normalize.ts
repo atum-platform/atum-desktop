@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 
 import { z } from 'zod'
 
+import { strictWireObject } from '../strict-wire-object'
+
 import type {
   AwarenessAttachment,
   AwarenessAuthor,
@@ -39,7 +41,12 @@ const OBJECT_KINDS = [
 
 const AUTHOR_KINDS = ['owner', 'human', 'agent', 'app'] as const satisfies readonly AwarenessAuthor['kind'][]
 const ATTACHMENT_KINDS = ['file', 'image', 'audio'] as const satisfies readonly AwarenessAttachment['kind'][]
-const ATTACHMENT_PARSES = ['parsed', 'pending', 'unsupported'] as const satisfies readonly AwarenessAttachment['parse'][]
+
+const ATTACHMENT_PARSES = [
+  'parsed',
+  'pending',
+  'unsupported'
+] as const satisfies readonly AwarenessAttachment['parse'][]
 
 const VISIBILITIES = [
   'joined',
@@ -98,9 +105,11 @@ const SourceSchema = zPlainRecord
 
 const StrictSourceSchema = zPlainRecord
   .refine(r => !hasOwn(r, 'agentPrincipal') || typeof r.agentPrincipal === 'string')
-  .pipe(z.strictObject({ kind: zSourceKind, id: zRef(), agentPrincipal: zUuid.optional() }))
+  .pipe(strictWireObject({ kind: zSourceKind, id: zRef(), agentPrincipal: zUuid.optional() }))
 
-const GoogleProvenanceSchema = zPlainRecord.pipe(z.strictObject({ v: z.literal(1), google: z.literal(true) }))
+const GoogleProvenanceSchema = zPlainRecord
+  .refine(row => Object.keys(row).length === 2)
+  .pipe(strictWireObject({ v: z.literal(1), google: z.literal(true) }))
 
 const ContextSchema = zPlainRecord.pipe(
   z.object({
@@ -253,6 +262,11 @@ export function normalizeAwarenessRevision(
   const attachments: AwarenessAttachment[] = []
 
   for (const item of content.attachments) {
+    // Kind is checked before parse. A missing kind is malformed even for a future parse mode.
+    if (!isRecord(item) || typeof item.kind !== 'string') {
+      return { kind: 'invalid' }
+    }
+
     if (unknownEnumKind(item, 'kind', zAttachmentKind) || unknownEnumKind(item, 'parse', zAttachmentParse)) {
       return { kind: 'unsupported' }
     }

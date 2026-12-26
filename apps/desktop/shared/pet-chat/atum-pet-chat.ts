@@ -3,6 +3,8 @@
  * own ref, a message id, the owner's text and the locale. */
 import { z } from 'zod'
 
+import { strictWireObject } from '../strict-wire-object'
+
 export const ATUM_PET_CHAT_LOCALES = ['vi', 'en', 'ja', 'zh', 'zh-hant'] as const
 export const ATUM_PET_CHAT_BUNDLED_SLUGS = ['gigi', 'cookie', 'mochi', 'bailey'] as const
 export const ATUM_PET_CHAT_MESSAGE_MAX = 500
@@ -101,29 +103,29 @@ const zCpString = (min: number, max: number) =>
     return len >= min && len <= max
   })
 
-const PetChatRefSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('bundled'), slug: z.enum(ATUM_PET_CHAT_BUNDLED_SLUGS) }),
-  z.strictObject({ kind: z.literal('personal'), pet_id: zUuid })
+const PetChatRefSchema = z.union([
+  strictWireObject({ kind: z.literal('bundled'), slug: z.enum(ATUM_PET_CHAT_BUNDLED_SLUGS) }),
+  strictWireObject({ kind: z.literal('personal'), pet_id: zUuid })
 ])
 
-const PetChatRequestSchema = z.strictObject({
+const PetChatRequestSchema = strictWireObject({
   ref: PetChatRefSchema,
   message_id: zUuid,
   message: zCpString(1, ATUM_PET_CHAT_MESSAGE_MAX),
   locale: zLocale
 })
 
-const PetChatHistoryRequestSchema = z.strictObject({
+const PetChatHistoryRequestSchema = strictWireObject({
   ref: PetChatRefSchema
 })
 
-const PetChatTurnSchema = z.discriminatedUnion('role', [
-  z.strictObject({
+const PetChatTurnSchema = z.union([
+  strictWireObject({
     role: z.literal('user'),
     text: zCpString(1, ATUM_PET_CHAT_MESSAGE_MAX),
     at: zTimestamp
   }),
-  z.strictObject({
+  strictWireObject({
     role: z.literal('pet'),
     text: zCpString(1, ATUM_PET_CHAT_REPLY_MAX),
     at: zTimestamp
@@ -133,9 +135,9 @@ const PetChatTurnSchema = z.discriminatedUnion('role', [
 const PetChatTurnsSchema = z.array(PetChatTurnSchema).max(ATUM_PET_CHAT_TURNS_MAX)
 
 const PetChatActionSchema = z
-  .discriminatedUnion('action', [
-    z.strictObject({ action: z.enum(['sit', 'lounge', 'sleep', 'jump', 'wave']) }),
-    z.strictObject({ action: z.literal('go'), place: z.literal('center') })
+  .union([
+    strictWireObject({ action: z.enum(['sit', 'lounge', 'sleep', 'jump', 'wave']) }),
+    strictWireObject({ action: z.literal('go'), place: z.literal('center') })
   ])
   .nullable()
 

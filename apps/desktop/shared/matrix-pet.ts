@@ -5,10 +5,8 @@ import { type AtumPetBinding, parsePetBinding } from './atum-account-preferences
 import type { MatrixPetDiagnostic } from './matrix-pet-diagnostic'
 import type { MatrixStoreOffer } from './matrix-store'
 import type { PetInfo } from './pet'
-import type {
-  AtumPetChatLocale,
-  AtumPetChatRef
-} from './pet-chat/atum-pet-chat'
+import type { AtumPetChatLocale, AtumPetChatRef } from './pet-chat/atum-pet-chat'
+import { strictWireObject } from './strict-wire-object'
 
 export const MATRIX_BUNDLED_PETS = ['gigi', 'cookie', 'bailey', 'mochi'] as const
 /** The size a pet gets when none was saved: the platform seeds new accounts' Gigi at
@@ -229,16 +227,15 @@ export function parseMatrixPetSnapshot(value: unknown, owner: string, agent: str
   }
 }
 
-const StoreOfferSchema = z
-  .strictObject({
-    id: zOfferUuid,
-    version: zSafePositiveInt,
-    priceMicroProtons: zSafeNonNegInt,
-    renewalPriceMicroProtons: zSafeNonNegInt.optional(),
-    scope: z.enum(['account', 'agent']),
-    billingInterval: z.enum(['one_time', 'month']),
-    delivery: z.enum(['cloud', 'bundled'])
-  })
+const StoreOfferSchema = strictWireObject({
+  id: zOfferUuid,
+  version: zSafePositiveInt,
+  priceMicroProtons: zSafeNonNegInt,
+  renewalPriceMicroProtons: zSafeNonNegInt.optional(),
+  scope: z.enum(['account', 'agent']),
+  billingInterval: z.enum(['one_time', 'month']),
+  delivery: z.enum(['cloud', 'bundled'])
+})
   .refine(o => (o.billingInterval === 'month') === (o.renewalPriceMicroProtons !== undefined))
   .transform((o): MatrixStoreOffer => ({
     id: o.id,
@@ -250,9 +247,9 @@ const StoreOfferSchema = z
     ...(o.billingInterval === 'month' ? { renewalPriceMicroProtons: o.renewalPriceMicroProtons! } : {})
   }))
 
-const PetReferenceSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('bundled'), slug: zBundledSlug }),
-  z.strictObject({ kind: z.literal('personal'), pet_id: zUuid })
+const PetReferenceSchema = z.union([
+  strictWireObject({ kind: z.literal('bundled'), slug: zBundledSlug }),
+  strictWireObject({ kind: z.literal('personal'), pet_id: zUuid })
 ])
 
 const CatalogItemSchema = z
