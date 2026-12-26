@@ -5,9 +5,10 @@ import { dirname } from 'node:path'
 export interface DurableWriteOptions {
   mode?: number
   dirMode?: number
+  requireDirectorySync?: boolean
 }
 
-export function syncDirectory(path: string) {
+export function syncDirectory(path: string, required = false) {
   try {
     const fd = openSync(path, 'r')
 
@@ -16,8 +17,9 @@ export function syncDirectory(path: string) {
     } finally {
       closeSync(fd)
     }
-  } catch {
-    // Directory fsync is best effort off macOS/APFS.
+  } catch (error) {
+    // The purchase journals require a durable rename wherever directory fsync is supported.
+    if (required && process.platform !== 'win32') { throw error }
   }
 }
 
@@ -28,29 +30,27 @@ export function writeFileDurably(path: string, data: string, options?: DurableWr
   mkdirSync(dirname(path), { recursive: true, mode: dirMode })
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
-  let fd: number | undefined
+  const fd = openSync(temporary, flags, mode)
 
   try {
-    fd = openSync(temporary, flags, mode)
+    try {
+      if (process.platform !== 'win32') {
+        fchmodSync(fd, mode)
+      }
 
-    if (process.platform !== 'win32') {
-      fchmodSync(fd, mode)
-    }
-
-    writeFileSync(fd, data)
-    fsyncSync(fd)
-    closeSync(fd)
-    fd = undefined
-    renameSync(temporary, path)
-    syncDirectory(dirname(path))
-  } catch (error) {
-    if (fd !== undefined) {
+      writeFileSync(fd, data)
+      fsyncSync(fd)
+    } finally {
       closeSync(fd)
     }
 
+    renameSync(temporary, path)
+  } catch (error) {
     rmSync(temporary, { force: true })
     throw error
   }
+
+  syncDirectory(dirname(path), options?.requireDirectorySync)
 }
 
 export function readJson(path: string): unknown {

@@ -1,7 +1,9 @@
-import { access, copyFile, lstat, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { constants, createWriteStream } from 'node:fs'
+import { lstat, mkdtemp, open, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { pipeline } from 'node:stream/promises'
 
 export interface CopiedSqliteDatabase {
   database: DatabaseSync
@@ -16,13 +18,32 @@ export interface CopySqliteOptions {
 
 const SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const
 
-async function fileExists(target: string): Promise<boolean> {
+// Never follow a source link or wait on a pipe. Only a missing sidecar is optional.
+async function copyRegularFile(source: string, destination: string, optional = false): Promise<void> {
+  let file
   try {
-    await access(target)
+    file = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') { return }
+    throw error
+  }
 
-    return true
-  } catch {
-    return false
+  try {
+    if (!(await file.stat()).isFile()) { throw new Error('invalid_sqlite_source') }
+    await pipeline(file.createReadStream(), createWriteStream(destination, { flags: 'wx', mode: 0o600 }))
+  } finally {
+    await file.close()
+  }
+}
+
+/** SQLite opens its own sidecars when reading a live database in place. */
+export async function assertPlainSqliteFiles(databasePath: string): Promise<void> {
+  for (const suffix of ['', ...SIDECAR_SUFFIXES]) {
+    try {
+      if (!(await lstat(databasePath + suffix)).isFile()) { throw new Error('invalid_sqlite_source') }
+    } catch (error) {
+      if (!suffix || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error }
+    }
   }
 }
 
@@ -37,15 +58,13 @@ export async function openCopiedSqliteDatabase(
 ): Promise<CopiedSqliteDatabase> {
   const directory = await mkdtemp(path.join((options.tmpDir ?? os.tmpdir)(), options.prefix))
   const copy = path.join(directory, options.filename)
-  const clean = () => rm(directory, { recursive: true, force: true }).catch(() => {})
+  const clean = () => rm(directory, { recursive: true, force: true, maxRetries: 3 })
 
   try {
-    await copyFile(databasePath, copy)
+    await copyRegularFile(databasePath, copy)
 
     for (const suffix of SIDECAR_SUFFIXES) {
-      if (await fileExists(databasePath + suffix)) {
-        await copyFile(databasePath + suffix, copy + suffix)
-      }
+      await copyRegularFile(databasePath + suffix, copy + suffix, true)
     }
 
     // Opened read-write on the private copy so SQLite can recover a hot journal without touching the source.

@@ -18,7 +18,7 @@ import {
   parseMatrixCompanySearchQuery
 } from '../../../shared/matrix-company-search-query'
 import { MatrixFileGlyph } from '../file-glyph'
-import { virtualRowLayout } from '../virtual-row-layout'
+import { includeRows, virtualRowLayout } from '../virtual-row-layout'
 
 import { companyErrorText } from './outcome'
 import { forgetRecentSearch, readRecentSearches, rememberRecentSearch } from './recent-searches'
@@ -494,12 +494,15 @@ function CompanySearchResultList({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const virtualized = results.length > VIRTUALIZE_RESULTS_THRESHOLD
+  const [focused, setFocused] = useState(-1)
   const dateFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     [locale]
   )
   const virtualizer = useVirtualizer({
     count: virtualized ? results.length : 0,
+    rangeExtractor: includeRows(0, results.length - 1, focused - 1, focused, focused + 1),
+    getItemKey: index => results[index]!.eventId,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => (pane ? 72 : 84),
     overscan: 6,
@@ -549,6 +552,7 @@ function CompanySearchResultList({
               className={pane ? 'border-b border-(--atum-panel-line) py-(--ak-s3)' : 'pb-(--ak-s2)'}
               data-index={virtualRow.index}
               key={result.eventId}
+              onFocus={() => setFocused(virtualRow.index)}
               ref={virtualizer.measureElement}
               style={{
                 position: 'absolute',

@@ -26,7 +26,6 @@
  */
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync, renameSync } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { writeFileDurably } from '../work/session/files'
@@ -382,80 +381,6 @@ export function declaresMcpServers(config: string): boolean {
   }
 
   return false
-}
-
-async function filesInAsync(folder: string): Promise<Array<{ size: number }>> {
-  try {
-    const entries = await readdir(folder, { withFileTypes: true })
-    const results: Array<{ size: number }> = []
-
-    for (const entry of entries) {
-      if (!entry.isFile()) { continue }
-
-      try {
-        results.push({ size: (await lstat(path.join(folder, entry.name))).size })
-      } catch {
-        results.push({ size: 0 })
-      }
-    }
-
-    return results
-  } catch {
-    return []
-  }
-}
-
-/** Non-blocking `fs/promises` variant of `matrixAgentHomeEvidence` for async Electron main callers. */
-export async function matrixAgentHomeEvidenceAsync(home: string): Promise<MatrixAgentHomeEvidence> {
-  let exists = false
-
-  try {
-    exists = (await lstat(home)).isDirectory()
-  } catch {
-    exists = false
-  }
-
-  if (!exists) {
-    return { exists, memoryBytes: 0, sessionFiles: 0, mcpServers: false }
-  }
-
-  let soul: MatrixAgentHomeEvidence['soul']
-
-  try {
-    const file = path.join(home, 'SOUL.md')
-    const stats = await lstat(file)
-
-    if (stats.isFile() && stats.size > 0) {
-      soul = { sha256: createHash('sha256').update(await readFile(file)).digest('hex'), mtimeMs: stats.mtimeMs }
-    }
-  } catch {
-    soul = undefined
-  }
-
-  let mcpServers = false
-
-  try {
-    const config = path.join(home, 'config.yaml')
-
-    if ((await lstat(config)).isFile()) {
-      mcpServers = declaresMcpServers(await readFile(config, 'utf8'))
-    }
-  } catch {
-    mcpServers = false
-  }
-
-  const [memories, sessions] = await Promise.all([
-    filesInAsync(path.join(home, 'memories')),
-    filesInAsync(path.join(home, 'sessions'))
-  ])
-
-  return {
-    exists,
-    soul,
-    memoryBytes: memories.reduce((total, file) => total + file.size, 0),
-    sessionFiles: sessions.length,
-    mcpServers
-  }
 }
 
 export function matrixAgentHomeEvidence(home: string): MatrixAgentHomeEvidence {

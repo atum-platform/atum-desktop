@@ -60,7 +60,7 @@ export class MacSourcesService {
   readonly sweepReady: Promise<void>
 
   constructor(private readonly dependencies: MacSourcesServiceDependencies) {
-    this.sweepReady = sweepStaleChromeHistoryCopiesAsync(dependencies.browser.tmpDir?.())
+    this.sweepReady = sweepStaleChromeHistoryCopiesAsync(dependencies.browser.tmpDir?.()).catch(() => {})
   }
 
   async request(
@@ -114,7 +114,17 @@ export class MacSourcesService {
           return response(permissionResult('full_disk'))
         }
 
-        return response(await readBrowserHistoryAsync(request, this.dependencies.browser))
+        const result = await readBrowserHistoryAsync(request, this.dependencies.browser)
+        signal.throwIfAborted()
+
+        // Consent may have changed while Chrome's private copy was being read.
+        try {
+          if (!this.dependencies.consent().browser) { return response(disabledResult()) }
+        } catch {
+          return response(disabledResult())
+        }
+
+        return response(result)
       }
 
       return response(

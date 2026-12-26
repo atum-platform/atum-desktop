@@ -33,15 +33,14 @@
  * native helper that never lets a value into V8 is a noted follow-up, not built.
  */
 import { execFile } from 'node:child_process'
-import { createDecipheriv, createHash, pbkdf2, pbkdf2Sync, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { createDecipheriv, createHash, pbkdf2, timingSafeEqual } from 'node:crypto'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 
-import { openCopiedSqliteDatabase } from '../sqlite-copy'
+import { assertPlainSqliteFiles, openCopiedSqliteDatabase } from '../sqlite-copy'
 
 import { type BrowserCookie, cookieViolation } from './contract'
 
@@ -158,42 +157,12 @@ const PROFILE_DIR = /^(?:Default|Profile [0-9]{1,4})$/u
 
 const profileNumber = (dir: string) => (dir === 'Default' ? 0 : Number(dir.slice('Profile '.length)))
 
-function newestExisting(candidates: readonly string[]): string | null {
-  let best: { file: string; mtime: number } | null = null
-
-  for (const file of candidates) {
-    try {
-      const info = statSync(file)
-
-      if (info.isFile() && (!best || info.mtimeMs > best.mtime)) {
-        best = { file, mtime: info.mtimeMs }
-      }
-    } catch {
-      // Not there: another candidate may be.
-    }
-  }
-
-  return best?.file ?? null
-}
-
-function lastUsedProfile(chromeDir: string): string | null {
-  try {
-    const state = JSON.parse(readFileSync(path.join(chromeDir, 'Local State'), 'utf8')) as {
-      profile?: { last_used?: unknown }
-    }
-
-    return typeof state.profile?.last_used === 'string' ? state.profile.last_used : null
-  } catch {
-    return null
-  }
-}
-
 async function newestExistingAsync(candidates: readonly string[]): Promise<string | null> {
   let best: { file: string; mtime: number } | null = null
 
   for (const file of candidates) {
     try {
-      const info = await stat(file)
+      const info = await lstat(file)
 
       if (info.isFile() && (!best || info.mtimeMs > best.mtime)) {
         best = { file, mtime: info.mtimeMs }
@@ -218,7 +187,7 @@ async function lastUsedProfileAsync(chromeDir: string): Promise<string | null> {
   }
 }
 
-/** Non-blocking `fs/promises` variant of `discoverChromeProfiles`. */
+/** Chrome profiles with a cookie database in stable ordinal order. */
 export async function discoverChromeProfilesAsync(env: ChromeEnv): Promise<ChromeProfile[]> {
   if (env.platform !== 'darwin') {
     throw new ChromeImportError('unsupported_platform')
@@ -253,39 +222,6 @@ export async function discoverChromeProfilesAsync(env: ChromeEnv): Promise<Chrom
   return found.map((profile, index) => ({ ...profile, ordinal: index + 1 }))
 }
 
-/** The Chrome profiles on this Mac that have a cookie database, in a stable order. */
-export function discoverChromeProfiles(env: ChromeEnv): ChromeProfile[] {
-  if (env.platform !== 'darwin') {
-    throw new ChromeImportError('unsupported_platform')
-  }
-
-  const chromeDir = path.join(env.appSupportDir, 'Google', 'Chrome')
-  let entries: string[]
-
-  try {
-    entries = readdirSync(chromeDir, { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && PROFILE_DIR.test(entry.name))
-      .map(entry => entry.name)
-  } catch {
-    return []
-  }
-
-  const last = lastUsedProfile(chromeDir)
-
-  return entries
-    .sort((a, b) => profileNumber(a) - profileNumber(b))
-    .flatMap(dir => {
-      // Recent Chrome keeps the database in `Network/` on some platforms and beside the profile on macOS.
-      const cookiesPath = newestExisting([
-        path.join(chromeDir, dir, 'Network', 'Cookies'),
-        path.join(chromeDir, dir, 'Cookies')
-      ])
-
-      return cookiesPath ? [{ dir, cookiesPath, lastUsed: dir === last }] : []
-    })
-    .map((profile, index) => ({ ...profile, ordinal: index + 1 }))
-}
-
 /** One profile, no choices: the one Chrome last used, else `Default`, else the first with cookies. */
 export function chooseChromeProfile(profiles: readonly ChromeProfile[]): ChromeProfile | null {
   return (
@@ -297,11 +233,6 @@ export function chooseChromeProfile(profiles: readonly ChromeProfile[]): ChromeP
 }
 
 // ------------------------------------------------------------------ cookie database
-
-interface OpenDatabase {
-  db: DatabaseSync
-  close(): void
-}
 
 const SQLITE_CORRUPT = 11
 const SQLITE_NOTADB = 26
@@ -316,87 +247,6 @@ function sqliteCode(error: unknown): number | null {
   const message = String((error as { message?: unknown } | null)?.message ?? '')
 
   return /malformed|not a database|corrupt/iu.test(message) ? SQLITE_CORRUPT : null
-}
-
-/** A private copy of a database Chrome has locked: the cookie file, and its journal, WAL and shared memory. */
-function openCopy(dbPath: string, env: ChromeEnv): OpenDatabase {
-  const dir = mkdtempSync(path.join(env.tmpDir(), 'atum-chrome-'))
-  const copy = path.join(dir, 'Cookies')
-  const clean = () => rmSync(dir, { recursive: true, force: true })
-
-  try {
-    copyFileSync(dbPath, copy)
-
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      if (existsSync(dbPath + suffix)) {
-        copyFileSync(dbPath + suffix, copy + suffix)
-      }
-    }
-
-    // Opened read-write because it is ours: SQLite can then roll back a journal Chrome left hot.
-    const db = new DatabaseSync(copy)
-
-    return {
-      db,
-      close: () => {
-        try {
-          db.close()
-        } finally {
-          clean()
-        }
-      }
-    }
-  } catch {
-    clean()
-    throw new ChromeImportError('cookie_db_unreadable')
-  }
-}
-
-/** Chrome's database read-only in place, or a private copy when Chrome holds it locked. */
-function openCookieDb(dbPath: string, env: ChromeEnv): OpenDatabase {
-  let db: DatabaseSync | undefined
-
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true })
-    // A lock shows on the first read, not on open.
-    db.prepare('SELECT 1 FROM cookies LIMIT 1').get()
-
-    const opened = db
-
-    return { db: opened, close: () => opened.close() }
-  } catch (error) {
-    try {
-      db?.close()
-    } catch {
-      // Already closed.
-    }
-
-    const code = sqliteCode(error)
-
-    if (code === SQLITE_CORRUPT || code === SQLITE_NOTADB) {
-      throw new ChromeImportError('cookie_db_corrupt')
-    }
-
-    // Locked by Chrome (the usual reason), or anything else a plain read cannot get past: read a private copy.
-    // If the copy cannot be made or opened either, that is the closed `cookie_db_unreadable`.
-    return openCopy(dbPath, env)
-  }
-}
-
-function withDatabase<T>(profile: ChromeProfile, env: ChromeEnv, read: (db: DatabaseSync) => T): T {
-  const opened = openCookieDb(profile.cookiesPath, env)
-
-  try {
-    return read(opened.db)
-  } catch (error) {
-    if (error instanceof ChromeImportError) {
-      throw error
-    }
-
-    throw new ChromeImportError(sqliteCode(error) === SQLITE_CORRUPT ? 'cookie_db_corrupt' : 'cookie_db_unreadable')
-  } finally {
-    opened.close()
-  }
 }
 
 const chromiumNow = (env: ChromeEnv) => BigInt(Math.trunc(env.now())) * 1000n + BigInt(CHROMIUM_EPOCH_OFFSET_MICROS)
@@ -433,6 +283,12 @@ async function openCopyAsync(dbPath: string, env: ChromeEnv): Promise<{ db: Data
 
 async function openCookieDbAsync(dbPath: string, env: ChromeEnv): Promise<{ db: DatabaseSync; close(): Promise<void> }> {
   let db: DatabaseSync | undefined
+
+  try {
+    await assertPlainSqliteFiles(dbPath)
+  } catch {
+    throw new ChromeImportError('cookie_db_unreadable')
+  }
 
   try {
     db = new DatabaseSync(dbPath, { readOnly: true })
@@ -497,15 +353,11 @@ function queryCookieHosts(db: DatabaseSync, env: ChromeEnv): CookieHostRow[] {
   }))
 }
 
-/** Async non-blocking variant of `listCookieHosts` backed by `fs/promises` SQLite copy. */
+/** Count live cookies per host without decrypting any values. */
 export function listCookieHostsAsync(profile: ChromeProfile, env: ChromeEnv): Promise<CookieHostRow[]> {
   return withDatabaseAsync(profile, env, db => queryCookieHosts(db, env))
 }
 
-/** The hosts that have live cookies, with counts and recency. Never decrypts anything. */
-export function listCookieHosts(profile: ChromeProfile, env: ChromeEnv): CookieHostRow[] {
-  return withDatabase(profile, env, db => queryCookieHosts(db, env))
-}
 
 // ------------------------------------------------------------------ Keychain and decryption
 
@@ -521,6 +373,7 @@ export async function readSafeStoragePassword(
   const result = await env.runSecurity(['find-generic-password', '-s', CHROME_KEYCHAIN_SERVICE, '-w'], timeoutMs)
 
   if (result.timedOut) {
+    result.stdout.fill(0)
     throw new ChromeImportError('keychain_timeout')
   }
 
@@ -559,10 +412,6 @@ export async function readSafeStoragePassword(
 
   return result.stdout.subarray(start, end)
 }
-
-/** PBKDF2-HMAC-SHA1 over the Keychain secret, as Chrome derives its macOS cookie key. The caller zeroes the key. */
-export const deriveCookieKey = (password: Buffer | string): Buffer =>
-  pbkdf2Sync(password, 'saltysalt', 1003, 16, 'sha1')
 
 /** Async non-blocking PBKDF2-HMAC-SHA1 key derivation off the Electron main thread. */
 export const deriveCookieKeyAsync = (password: Buffer | string): Promise<Buffer> =>

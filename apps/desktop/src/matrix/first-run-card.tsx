@@ -1,7 +1,7 @@
-import { lazy, Suspense } from 'react'
+import type { ComponentProps } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
-import type { FirstRunPresentation } from '@/app/connections/first-run-connections'
+import { FirstRunConnections, type FirstRunPresentation } from '@/app/connections/first-run-connections'
 import { useFirstRunGreetingPhase } from '@/app/connections/first-run-controller'
 import { firstRunConnectionsCopy } from '@/app/connections/first-run-copy'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
@@ -17,13 +17,23 @@ import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import { primaryAgent } from './room-agent'
 import { TypingDots } from './typing-indicator'
 
-export const LazyFirstRunConnections = lazy(() =>
-  import('@/app/connections/first-run-connections').then(m => ({ default: m.FirstRunConnections }))
-)
-
 // Where the conversational first run belongs is one rule for the window and for main (which uses
 // it to know that the person's first words answer the welcome): shared/matrix-first-run-place.ts.
 export { matrixFirstRunPlace } from '../../shared/matrix-first-run-place'
+
+// Keep one lazy component identity when the welcome settles into an ordinary chat message.
+export function MatrixFirstRun(props:
+  | { card: ComponentProps<typeof MatrixFirstRunCard> }
+  | { panel: ComponentProps<typeof MatrixFirstRunPanel> }
+  | { connections: ComponentProps<typeof FirstRunConnections> }
+  | { recovery: ComponentProps<typeof MatrixFolderAccessRecovery> }
+) {
+  if ('card' in props) { return <MatrixFirstRunCard {...props.card} /> }
+  if ('panel' in props) { return <MatrixFirstRunPanel {...props.panel} /> }
+  if ('recovery' in props) { return <MatrixFolderAccessRecovery {...props.recovery} /> }
+
+  return <FirstRunConnections {...props.connections} />
+}
 
 const BUBBLE =
   'matrix-chat-bubble max-w-[32.5rem] rounded-[18px] bg-(--atum-user-bubble,var(--ak-fill-quiet)) px-4 py-2.5 text-pretty text-start text-(length:--atum-t-chat) leading-(--atum-lh-chat) text-(--atum-user-bubble-ink,var(--atum-ink))'
@@ -126,19 +136,17 @@ export function MatrixFirstRunCard({
             )}
           </div>
         )}
-        <Suspense fallback={null}>
-          <LazyFirstRunConnections
-            assistantName={name}
-            className="max-w-[32.5rem]"
-            googleAssistant={snapshot.googleAssistant}
-            // The welcome's own list admits first learning (a skipped welcome already said Not now).
-            learningOffered={!skipped}
-            presentation={firstRunPresentation(skipped)}
-            roomId={roomId}
-            trackOpen
-            usesAtumFree={accountUsesAtumFree(snapshot.agents)}
-          />
-        </Suspense>
+        <FirstRunConnections
+          assistantName={name}
+          className="max-w-[32.5rem]"
+          googleAssistant={snapshot.googleAssistant}
+          // The welcome's own list admits first learning (a skipped welcome already said Not now).
+          learningOffered={!skipped}
+          presentation={firstRunPresentation(skipped)}
+          roomId={roomId}
+          trackOpen
+          usesAtumFree={accountUsesAtumFree(snapshot.agents)}
+        />
       </div>
     </div>
   )

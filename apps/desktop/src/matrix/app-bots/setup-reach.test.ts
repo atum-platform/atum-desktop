@@ -62,7 +62,8 @@ describe('the chat mounts its setup card (app.tsx, §4.4)', () => {
     const panel = readFileSync(resolve(__dirname, 'panel.tsx'), 'utf8')
     const card = readFileSync(resolve(__dirname, 'setup-card.tsx'), 'utf8')
 
-    expect(chat).toMatch(/appBotSetupMounted\(\{[^}]*botApiRoom[^}]*\}\) && \(\s*<AppBotSetupCard/u)
+    expect(chat).toContain("const LazyAppBotSetupCard = lazy(() => import('./app-bots/setup-card').then(m => ({ default: m.AppBotSetupCard })))")
+    expect(chat).toMatch(/appBotSetupMounted\(\{[^}]*botApiRoom[^}]*\}\) && \(\s*<Suspense fallback=\{null\}>\s*<LazyAppBotSetupCard/u)
     expect(panel).toContain('appBotSetupMounted({')
     // The card's own guest path and update-only screen read the same helpers the panel does.
     expect(card).toContain('const guestEnabled = appBotSetupGuest(app)')

@@ -63,7 +63,7 @@ import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-co
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
-import { matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
+import { matrixFirstRunPlace, matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
 import { matrixMessageLink, validMatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import { MATRIX_NOTES_SELF_ROOM_TYPE, matrixNotesSelfKnownRoom, matrixNotesSelfRoom } from '../../shared/matrix-notes-self'
 import type { MatrixPageId } from '../../shared/matrix-pages'
@@ -167,7 +167,6 @@ import { MatrixExecutionPolicyControl } from './execution-policy-control'
 import { executionPolicyOffersChoice } from './execution-policy-trigger'
 import { firstSignInLanguage } from './first-language'
 import { MatrixFirstLearningTiles } from './first-learning-tiles'
-import { LazyFirstRunConnections, MatrixFirstRunCard, MatrixFirstRunPanel, matrixFirstRunPlace, MatrixFolderAccessRecovery } from './first-run-card'
 import { $firstRunGreetingFailed, $firstRunGreetingSent, firstRunGreetingSeed, firstRunGreetingSent, isFirstRunDialogueMessage, sendFirstRunGreeting, withoutFirstRunGreetingSeed } from './first-run-greeting'
 import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
@@ -338,6 +337,8 @@ const LazyMatrixCommandPalette = lazy(() => import('./command-palette').then(m =
 const LazyMatrixDrive = lazy(() => import('./drive').then(m => ({ default: m.MatrixDrive })))
 const LazyMatrixDriveSidebar = lazy(() => import('./drive').then(m => ({ default: m.MatrixDriveSidebar })))
 const LazyMatrixDriveTitle = lazy(() => import('./drive').then(m => ({ default: m.MatrixDriveTitle })))
+// The welcome and its Google action must appear together on the card's first frame.
+const LazyMatrixFirstRun = lazy(() => import('./first-run-card').then(m => ({ default: m.MatrixFirstRun })))
 const LazyMatrixGoogleWriteProposals = lazy(() => import('./google-write-card').then(m => ({ default: m.MatrixGoogleWriteProposals })))
 const LazyMatrixMobileSetup = lazy(() => import('./mobile-setup').then(m => ({ default: m.MatrixMobileSetup })))
 const LazyMatrixModelPicker = lazy(() => import('./model-picker').then(m => ({ default: m.MatrixModelPicker })))
@@ -952,7 +953,7 @@ const MatrixEventMessageBubble = memo(
             )}
             {action?.firstRunGreetingReplyId === message.id && !message.own && (
               <Suspense fallback={null}>
-                <LazyFirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" presentation="ask" {...action.firstRunConnections} />
+                <LazyMatrixFirstRun connections={{ className: 'mt-(--ak-s2) max-w-[32.5rem]', presentation: 'ask', ...action.firstRunConnections }} />
               </Suspense>
             )}
             {savedScope && saved && (
@@ -3456,12 +3457,16 @@ const Conversation = memo(function Conversation({
     if (!room) { return undefined }
     if (firstRunHere || firstRunSkippedHere) {
       return (
-        <MatrixFirstRunCard
-          assistantName={assistantName} greeting={greetingReply?.body} greetingPending={welcomePending}
-          key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
-          resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
-          roomId={room.id} skipped={firstRunSkippedHere} snapshot={snapshot}
-        />
+        <Suspense fallback={null}>
+          <LazyMatrixFirstRun
+            card={{
+              assistantName, greeting: greetingReply?.body, greetingPending: welcomePending,
+              resendGreeting: welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined,
+              roomId: room.id, skipped: firstRunSkippedHere, snapshot
+            }}
+            key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
+          />
+        </Suspense>
       )
     }
     if (companyChannel && snapshot.historyStart && snapshot.roomId === room.id) {
@@ -3471,7 +3476,7 @@ const Conversation = memo(function Conversation({
       return <CompanyBotDmIntro accountKey={teamAccountKey} companyId={room.companyPrivateCos.companyId} />
     }
     if (defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId && firstRunConnectionsFacts) {
-      return <Suspense fallback={null}><LazyFirstRunConnections {...firstRunConnectionsFacts} /></Suspense>
+      return <Suspense fallback={null}><LazyMatrixFirstRun connections={firstRunConnectionsFacts} /></Suspense>
     }
     return undefined
   }, [
@@ -3560,7 +3565,9 @@ const Conversation = memo(function Conversation({
           {room.membership === 'join' && (
             <>
               {!channelArchived && snapshot.canSend === false && <NoticeBand tone="notice">{conversationCopy.cannotSend}</NoticeBand>}
-              {(defaultAssistantChat || firstRunHere) && <MatrixFolderAccessRecovery snapshot={snapshot} />}
+              {(defaultAssistantChat || firstRunHere) && snapshot.firstRun === 'blocked' && (
+                <Suspense fallback={null}><LazyMatrixFirstRun recovery={{ snapshot }} /></Suspense>
+              )}
               {(room.assistant || cloudAgent) && (
                 <Suspense fallback={null}>
                   <LazyMatrixGoogleWriteProposals activity={snapshot.messages.at(-1)?.id} key={room.id} onWaiting={setGoogleWriteWaiting} roomId={room.id} />
@@ -4409,6 +4416,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const roomView = snapshotForRoom(snapshot)
   const profileAgent = room?.assistant ? snapshot.agents?.find(a => a.userId === roomView.assistant?.userId) : undefined
   const appDestination = Boolean(snapshot.apps && snapshot.destination && snapshot.destination.kind !== 'room')
+  // Keep opened native guests attached to their host when a room hides them.
+  const [appsMounted, setAppsMounted] = useState(false)
+  useEffect(() => {
+    if (appDestination) { setAppsMounted(true) }
+  }, [appDestination])
   const activeAgentPrincipal = room?.agentPrincipal
 
   const driveTaskScope = useMemo<MatrixDriveTaskScope | undefined>(() =>
@@ -4955,7 +4967,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
       pinsOpen={pinsOpen} screenPrompt={conversationScreenPrompt} settled={settled} threadView={currentThreadView}
     />
   ) : matrixFirstRunPlace(snapshot) ? (
-    <MatrixFirstRunPanel fail={fail} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:panel`} name={matrixPrimaryAgentName(snapshot, shell.assistantName)} snapshot={snapshot} />
+    <Suspense fallback={null}>
+      <LazyMatrixFirstRun key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:panel`} panel={{ fail, name: matrixPrimaryAgentName(snapshot, shell.assistantName), snapshot }} />
+    </Suspense>
   ) : snapshot.agentRoster?.state === 'ready' && (matrixLaunchNoticeKind(snapshot.readiness) === 'starting' || matrixLaunchNoticeKind(snapshot.readiness) === 'blocked') ? (
     <MatrixLaunchNotice cloudOnly={cloudOnly} fail={fail} name={matrixPrimaryAgentName(snapshot, shell.assistantName)} onBackToAtum={switchDefaultToAtum} onOwnModel={openOwnModel} onPlanSignIn={openPlanSignIn} snapshot={snapshot} variant="panel" />
   ) : (
@@ -5161,7 +5175,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                   </div>
                 </AtumMainHeaderSurface>
                 {!workplaceActive && statusStack}
-                {!workplaceActive && !driveActive && snapshot.apps && appDestination && (
+                {!workplaceActive && !driveActive && snapshot.apps && (appDestination || appsMounted) && (
                   <Suspense fallback={null}>
                     <LazyMatrixApps fail={fail} obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot) || isMatrixVerificationPending(snapshot.security?.verification)} shelfChips={compact || !sidebarShowing} snapshot={snapshot} storeNavigation={storeNavigation} />
                   </Suspense>

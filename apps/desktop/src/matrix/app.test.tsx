@@ -10335,6 +10335,25 @@ describe('isolated Matrix composition', () => {
     }
   )
 
+  it('retains the lazy app host when switching from an app to a room', async () => {
+    const { emit, view } = fixture()
+    const room = { id: '!chat:test', name: 'Chat', membership: 'join' as const, encrypted: false }
+    const state: MatrixSnapshot = {
+      ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'DEVICE' },
+      rooms: [room], roomId: room.id, apps: { state: 'ready', apps: [], connections: {} }
+    }
+    const host = () => view.container.querySelector('[data-matrix-apps]')
+    emit({ ...state, destination: { kind: 'room', roomId: room.id } })
+    expect(host()).toBeNull()
+    emit({ ...state, destination: { kind: 'app', appId: 'saved-app' } })
+    await waitFor(() => expect(host()).toBeTruthy())
+    const opened = host()
+    emit({ ...state, destination: { kind: 'room', roomId: room.id } })
+    await screen.findByRole('textbox', { name: COMPOSER })
+    expect(host()).toBe(opened)
+    expect(opened?.classList.contains('hidden')).toBe(true)
+  })
+
   it('retains an app destination when the app workspace is live instead of selecting Hermes', async () => {
     const { emit, bridge } = fixture()
 

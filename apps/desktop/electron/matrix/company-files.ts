@@ -392,6 +392,10 @@ function status(value: unknown, input: MatrixCompanyFileReserveRequest | MatrixC
   }
 
   const row = parsed.data
+
+  // A reserve reply in this state must have passed ReserveResponseSchema with a grant.
+  if (input.action === 'reserve' && row.state === 'reserved') { return invalid() }
+
   const file = parseFile(row.file, input.companyId, input.channelId)
 
   if (row.state === 'ready') {

@@ -2847,11 +2847,13 @@ export class MatrixDrive {
     // timeout, and 2,000 of them would hold a device turn for hours. A file asked after the budget
     // is null (no server version), which only makes an output over it a sibling.
     const deadline = Date.now() + MANIFEST_BUDGET_MS
+    const revision = this.revision
 
     for (const relativePath of relativePaths) {
       if (!files.has(relativePath)) {
         // One at a time, beside the selected-file requests' bound of four.
-        files.set(relativePath, Date.now() < deadline ? await this.journalFacts(root, relativePath, deadline) : null)
+        files.set(relativePath, Date.now() < deadline ? await this.journalFacts(root, relativePath, deadline, revision) : null)
+        if (!this.current(revision)) { return null }
       }
     }
 
@@ -2865,7 +2867,7 @@ export class MatrixDrive {
     return typeof root === 'string' && path.isAbsolute(root) ? root : null
   }
 
-  private async journalFacts(root: string, relativePath: string, deadline: number): Promise<MetadataResult | null> {
+  private async journalFacts(root: string, relativePath: string, deadline: number, revision: number): Promise<MetadataResult | null> {
     if (
       typeof relativePath !== 'string' ||
       !relativePath ||
@@ -2896,7 +2898,7 @@ export class MatrixDrive {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
 
-    if (Date.now() >= deadline || !this.taskFilesReady() || this.metadataPending.size >= 4 || this.disconnecting || !this.binding || !this.owner) {
+    if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size >= 4 || this.disconnecting || !this.binding || !this.owner) {
       return null
     }
 

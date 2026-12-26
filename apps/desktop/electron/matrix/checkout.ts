@@ -78,7 +78,7 @@ export class FileCheckoutJournal implements CheckoutJournal {
       throw new Error('matrix_checkout_invalid')
     }
 
-    writeFileDurably(file, JSON.stringify({ version: 1, ...intent }))
+    writeFileDurably(file, JSON.stringify({ version: 1, ...intent }), { requireDirectorySync: true })
   }
 }
 

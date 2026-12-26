@@ -22,9 +22,9 @@ import {
   CHROME_KEYCHAIN_SERVICE,
   ChromeImportError,
   decryptCookieValue,
-  deriveCookieKey,
-  discoverChromeProfiles,
-  listCookieHosts,
+  deriveCookieKeyAsync,
+  discoverChromeProfilesAsync,
+  listCookieHostsAsync,
   readChromeCookies,
   readSafeStoragePassword
 } from './chrome-cookies'
@@ -47,7 +47,7 @@ afterEach(() => {
 const acceptAll = () => true
 
 describe('profile discovery', () => {
-  it('lists profiles that have a cookie database in a stable order and marks the one Chrome last used', () => {
+  it('lists profiles that have a cookie database in a stable order and marks the one Chrome last used', async () => {
     const made = fixture(
       [
         { dir: 'Profile 10', cookies: [] },
@@ -58,7 +58,7 @@ describe('profile discovery', () => {
       { lastUsed: 'Profile 2' }
     )
 
-    const profiles = discoverChromeProfiles(chromeEnv(made))
+    const profiles = await discoverChromeProfilesAsync(chromeEnv(made))
 
     expect(profiles.map(({ dir, ordinal, lastUsed }) => [dir, ordinal, lastUsed])).toEqual([
       ['Default', 1, false],
@@ -68,7 +68,7 @@ describe('profile discovery', () => {
     ])
   })
 
-  it('ignores folders that are not profiles and profiles that never browsed', () => {
+  it('ignores folders that are not profiles and profiles that never browsed', async () => {
     const made = fixture([{ dir: 'Default', cookies: [] }])
     const chrome = path.join(made.appSupportDir, 'Google', 'Chrome')
 
@@ -76,27 +76,27 @@ describe('profile discovery', () => {
       mkdirSync(path.join(chrome, name), { recursive: true })
     }
 
-    expect(discoverChromeProfiles(chromeEnv(made)).map(({ dir }) => dir)).toEqual(['Default'])
+    expect((await discoverChromeProfilesAsync(chromeEnv(made))).map(({ dir }) => dir)).toEqual(['Default'])
   })
 
-  it('finds a database in Network/ and prefers the newest of the two places', () => {
+  it('finds a database in Network/ and prefers the newest of the two places', async () => {
     const made = fixture([{ dir: 'Default', cookies: [] }], { mtimes: { Default: 1_700_000_000 } })
     const old = made.cookiesPath('Default')
     const network = path.join(path.dirname(old), 'Network', 'Cookies')
     duplicateDatabase(old, network)
 
-    expect(discoverChromeProfiles(chromeEnv(made))[0]!.cookiesPath).toBe(network)
+    expect((await discoverChromeProfilesAsync(chromeEnv(made)))[0]!.cookiesPath).toBe(network)
 
     const only = fixture([{ dir: 'Default', cookies: [], network: true }])
 
-    expect(discoverChromeProfiles(chromeEnv(only))[0]!.cookiesPath).toMatch(/Default\/Network\/Cookies$/u)
+    expect((await discoverChromeProfilesAsync(chromeEnv(only)))[0]!.cookiesPath).toMatch(/Default\/Network\/Cookies$/u)
   })
 
-  it('finds no profile when Chrome is not installed, and refuses any platform but macOS', () => {
+  it('finds no profile when Chrome is not installed, and refuses any platform but macOS', async () => {
     const empty = fixture([])
 
-    expect(discoverChromeProfiles(chromeEnv(empty))).toEqual([])
-    expect(() => discoverChromeProfiles(chromeEnv(empty, { platform: 'linux' }))).toThrow(ChromeImportError)
+    expect(await discoverChromeProfilesAsync(chromeEnv(empty))).toEqual([])
+    await expect(discoverChromeProfilesAsync(chromeEnv(empty, { platform: 'linux' }))).rejects.toThrow(ChromeImportError)
   })
 
   it('picks one profile without asking: last used, else Default, else the first', () => {
@@ -110,12 +110,12 @@ describe('profile discovery', () => {
 })
 
 describe('listing hosts never decrypts', () => {
-  it('counts live, unpartitioned cookies per host with their recency, and never asks the Keychain', () => {
+  it('counts live, unpartitioned cookies per host with their recency, and never asks the Keychain', async () => {
     const made = fixture([{ dir: 'Default', cookies: standardCookies() }])
     const security = fakeSecurity()
     const env = chromeEnv(made, { runSecurity: security })
-    const [profile] = discoverChromeProfiles(env)
-    const hosts = Object.fromEntries(listCookieHosts(profile!, env).map(row => [row.host, row]))
+    const [profile] = await discoverChromeProfilesAsync(env)
+    const hosts = Object.fromEntries((await listCookieHostsAsync(profile!, env)).map(row => [row.host, row]))
 
     expect(hosts['.github.com']).toMatchObject({ cookies: 3 })
     expect(hosts['.mixed.com']).toMatchObject({ cookies: 2 })
@@ -178,11 +178,11 @@ describe('decryption', () => {
     expect(decryptCookieValue(encryptCookieValue('', { hostKey: '.a.example' }), TEST_KEY, true, '.a.example')).toBe('')
   })
 
-  it('derives the macOS key as PBKDF2-SHA1 over the secret, salt saltysalt, 1003 rounds', () => {
+  it('derives the macOS key as PBKDF2-SHA1 over the secret, salt saltysalt, 1003 rounds', async () => {
     // Known answer from an independent implementation (the OpenSSL command line:
     // openssl kdf -keylen 16 -kdfopt digest:SHA1 -kdfopt pass:… -kdfopt salt:saltysalt -kdfopt iter:1003 PBKDF2).
-    expect(deriveCookieKey(TEST_PASSWORD).toString('hex')).toBe('c3dd1efd46340ac8995877c669665157')
-    expect(deriveCookieKey(TEST_PASSWORD).toString('hex')).toBe(TEST_KEY.toString('hex'))
+    expect((await deriveCookieKeyAsync(TEST_PASSWORD)).toString('hex')).toBe('c3dd1efd46340ac8995877c669665157')
+    expect((await deriveCookieKeyAsync(TEST_PASSWORD)).toString('hex')).toBe(TEST_KEY.toString('hex'))
   })
 
   it('refuses a value whose domain hash is for another host: Chrome binds each value to its host_key', () => {
@@ -199,9 +199,9 @@ describe('decryption', () => {
     ).toBe('legacy')
   })
 
-  it('refuses a wrong key, other encryption versions, a value without its hash, and non-UTF-8 bytes', () => {
+  it('refuses a wrong key, other encryption versions, a value without its hash, and non-UTF-8 bytes', async () => {
     const encrypted = encryptCookieValue('abc123', { hostKey: '.github.com' })
-    const wrong = deriveCookieKey('another-secret')
+    const wrong = await deriveCookieKeyAsync('another-secret')
 
     expect(() => decryptCookieValue(encrypted, wrong, true, '.github.com')).toThrow()
     expect(() =>
@@ -223,7 +223,7 @@ describe('reading cookies', () => {
   const read = async (cookies = standardCookies(), options: Parameters<typeof chromeFixture>[1] = {}) => {
     const made = fixture([{ dir: 'Default', cookies }], options)
     const env = chromeEnv(made)
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
 
     return readChromeCookies(profile!, env, acceptAll)
   }
@@ -302,7 +302,7 @@ describe('reading cookies', () => {
   it('decrypts only the hosts the caller chose', async () => {
     const made = fixture([{ dir: 'Default', cookies: standardCookies() }])
     const env = chromeEnv(made)
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
     const { cookies, dropped } = await readChromeCookies(profile!, env, host => host === '.github.com')
 
     expect(cookies.map(cookie => cookie.name).sort()).toEqual(['session_id', 'theme', 'user_token'])
@@ -315,7 +315,7 @@ describe('reading cookies', () => {
     ])
 
     const env = chromeEnv(made)
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
     const { cookies } = await readChromeCookies(profile!, env, acceptAll)
 
     expect(cookies).toHaveLength(1)
@@ -328,7 +328,7 @@ describe('reading cookies', () => {
     ])
 
     const env = chromeEnv(made)
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
 
     expect((await readChromeCookies(profile!, env, acceptAll)).cookies[0]!.value).toBe('new-value')
   })
@@ -356,7 +356,7 @@ describe('reading cookies', () => {
   it('imports nothing under a wrong Keychain secret', async () => {
     const made = fixture([{ dir: 'Default', cookies: standardCookies() }])
     const env = chromeEnv(made, { runSecurity: fakeSecurity('not-chromes-secret') })
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
     const { cookies, dropped } = await readChromeCookies(profile!, env, acceptAll)
 
     // Plaintext cookies need no key; every encrypted row fails.
@@ -376,7 +376,7 @@ describe('reading cookies', () => {
       })
     })
 
-    const [profile] = discoverChromeProfiles(denied)
+    const [profile] = await discoverChromeProfilesAsync(denied)
 
     await expect(readChromeCookies(profile!, denied, acceptAll)).rejects.toMatchObject({ code: 'keychain_denied' })
   })
@@ -384,10 +384,10 @@ describe('reading cookies', () => {
   it('reports a corrupt database as a closed error', async () => {
     const made = fixture([{ dir: 'Default', cookies: [] }])
     const env = chromeEnv(made)
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
     writeFileSync(profile!.cookiesPath, Buffer.from('this is not a sqlite database at all'.repeat(40)))
 
-    expect(() => listCookieHosts(profile!, env)).toThrow(/chrome_import_cookie_db_(corrupt|unreadable)/u)
+    await expect(listCookieHostsAsync(profile!, env)).rejects.toThrow(/chrome_import_cookie_db_(corrupt|unreadable)/u)
   })
 })
 
@@ -397,7 +397,7 @@ describe('a database in WAL mode', () => {
     const scratch = mkdtempSync(path.join(tmpdir(), 'atum-chrome-scratch-'))
     cleanups.push(() => rmSync(scratch, { recursive: true, force: true }))
     const env = chromeEnv(made, { tmpDir: () => scratch })
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
 
     // Chrome's own connection, with a change not yet checkpointed into the main file.
     const holder = new DatabaseSync(profile!.cookiesPath)
@@ -422,14 +422,14 @@ describe('a database Chrome holds locked', () => {
     const scratch = mkdtempSync(path.join(tmpdir(), 'atum-chrome-scratch-'))
     cleanups.push(() => rmSync(scratch, { recursive: true, force: true }))
     const env = chromeEnv(made, { tmpDir: () => scratch })
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
 
     // Chrome's own connection: an exclusive lock that makes every other reader see "database is locked".
     const holder = new DatabaseSync(profile!.cookiesPath)
     holder.exec('BEGIN EXCLUSIVE')
 
     try {
-      const hosts = listCookieHosts(profile!, env)
+      const hosts = await listCookieHostsAsync(profile!, env)
       const { cookies } = await readChromeCookies(profile!, env, acceptAll)
 
       expect(hosts.length).toBeGreaterThan(10)

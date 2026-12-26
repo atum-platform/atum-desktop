@@ -88,12 +88,13 @@ const AccountPreferencesSchema = strictWireObject({
     order: uniqueUuids(200)
   }).optional(),
   chat_pins: uniqueUuids(5).optional(),
-  assistants: z.record(z.string(), strictWireObject({ pet: PetBindingSchema }))
-    .refine(entries => {
-      const keys = Object.keys(entries)
+  // Check the original keys before z.record can discard __proto__.
+  assistants: z.custom<Record<string, unknown>>(value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) { return false }
+    const keys = Object.keys(value)
 
-      return keys.length <= 200 && keys.every(id => uuid.test(id))
-    })
+    return keys.length <= 200 && keys.every(id => uuid.test(id))
+  }).pipe(z.record(z.string(), strictWireObject({ pet: PetBindingSchema })))
     .optional()
 })
 

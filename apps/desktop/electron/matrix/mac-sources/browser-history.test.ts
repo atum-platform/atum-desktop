@@ -1,14 +1,15 @@
 import { readdirSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
-  discoverChromeHistoryDatabases,
+  discoverChromeHistoryDatabasesAsync,
   MacBrowserHistoryError,
-  readBrowserHistory
+  openCopiedChromeHistoryAsync,
+  readBrowserHistoryAsync
 } from './browser-history'
 import { createFixtureDatabase } from './test-fixtures'
 
@@ -29,9 +30,34 @@ afterEach(async () => {
 })
 
 describe('fixture-only browser history reads', () => {
+  it('keeps SQLite copies private and removes them on close or a refused sidecar', async () => {
+    const fixture = await browserFixture()
+    const source = path.join(fixture.chromeRoot, 'Default', 'History')
+    const open = () => openCopiedChromeHistoryAsync(source, () => fixture.directory)
+    const copies = () => readdirSync(fixture.directory).filter(name => name.startsWith('atum-chrome-history-'))
+    const opened = await open()
+
+    try {
+      expect(copies()).toHaveLength(1)
+      const folder = path.join(fixture.directory, copies()[0]!)
+      expect((await stat(folder)).mode & 0o777).toBe(0o700)
+      expect((await stat(path.join(folder, 'History'))).mode & 0o777).toBe(0o600)
+    } finally {
+      await opened.close()
+    }
+
+    expect(copies()).toEqual([])
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      await symlink(fixture.safariPath, source + suffix)
+      await expect(open()).rejects.toMatchObject({ code: 'unavailable' })
+      expect(copies()).toEqual([])
+      await rm(source + suffix)
+    }
+  })
+
   it('discovers Chrome profiles, copies locked-style databases, and strips URL secrets', async () => {
     const fixture = await browserFixture()
-    const result = readBrowserHistory(
+    const result = await readBrowserHistoryAsync(
       { browser: 'all', days: 30, limit: 100, mode: 'recent' },
       {
         safariPath: fixture.safariPath,
@@ -41,7 +67,7 @@ describe('fixture-only browser history reads', () => {
       }
     )
 
-    expect(discoverChromeHistoryDatabases(fixture.chromeRoot)).toHaveLength(1)
+    expect(await discoverChromeHistoryDatabasesAsync(fixture.chromeRoot)).toHaveLength(1)
     expect(result.history.map(entry => `${entry.browser}:${entry.domain}${entry.path}`)).toEqual([
       'chrome:work.example.test/tools',
       'safari:docs.example.test/research',
@@ -64,7 +90,7 @@ describe('fixture-only browser history reads', () => {
 
   it('orders top pages by visit count and applies the requested total cap', async () => {
     const fixture = await browserFixture()
-    const result = readBrowserHistory(
+    const result = await readBrowserHistoryAsync(
       { browser: 'all', days: 30, limit: 2, mode: 'top' },
       {
         safariPath: fixture.safariPath,
@@ -86,11 +112,11 @@ describe('fixture-only browser history reads', () => {
       tmpDir: () => fixture.directory
     }
 
-    expect(() =>
-      readBrowserHistory({ browser: 'safari', days: 30, limit: 10, mode: 'recent' }, options)
-    ).toThrowError(new MacBrowserHistoryError('permission_needed'))
+    await expect(
+      readBrowserHistoryAsync({ browser: 'safari', days: 30, limit: 10, mode: 'recent' }, options)
+    ).rejects.toThrowError(new MacBrowserHistoryError('permission_needed'))
 
-    const partial = readBrowserHistory({ browser: 'all', days: 30, limit: 10, mode: 'recent' }, options)
+    const partial = await readBrowserHistoryAsync({ browser: 'all', days: 30, limit: 10, mode: 'recent' }, options)
     expect(partial.permissionNeeded).toEqual(['full_disk'])
     expect(partial.history.every(entry => entry.browser === 'chrome')).toBe(true)
   })

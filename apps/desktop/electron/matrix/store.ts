@@ -233,7 +233,7 @@ export class FileStoreJournal implements StoreJournal {
     }
 
     const file = this.file(key)
-    writeFileDurably(file, serialized)
+    writeFileDurably(file, serialized, { requireDirectorySync: true })
   }
 }
 

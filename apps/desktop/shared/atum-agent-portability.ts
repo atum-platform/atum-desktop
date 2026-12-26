@@ -111,7 +111,7 @@ const PortableAssistantRecordWireSchema = z.object({
   id: z.string().regex(UUID),
   identity_id: z.string().regex(UUID),
   display_name: z.string().min(1).refine(name => Array.from(name).length <= 40 && printable(name)),
-  avatar: z.unknown().transform(v => (typeof v === 'string' ? v : '')).refine(v => printable(v) && Array.from(v).length <= 16),
+  avatar: z.unknown().optional().transform(v => (typeof v === 'string' ? v : '')).refine(v => printable(v) && Array.from(v).length <= 16),
   avatar_url: z.union([z.null(), z.undefined(), z.string().min(1).max(2048)]).optional(),
   is_default: z.boolean(),
   lifecycle_revision: z.int().min(1),

@@ -483,6 +483,13 @@ describe('Matrix agent-definition client', () => {
     ).resolves.toMatchObject({ definitionRevision: 5, definition: input.definition })
   })
 
+  it('keeps legacy roster entries that omit the optional avatar', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json([record({ avatar: undefined })])))
+    await expect(listMatrixAgentDefinitions(resource, grant, new AbortController().signal)).resolves.toEqual([
+      expect.objectContaining({ displayName: 'Helper', avatar: '' })
+    ])
+  })
+
   it('round-trips astral names and avatars using canonical code-point limits', async () => {
     const displayName = '🙂'.repeat(40)
     const avatar = '🤖'.repeat(16)

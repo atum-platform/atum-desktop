@@ -7,6 +7,8 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
+import { assertPlainSqliteFiles } from '../sqlite-copy'
+
 import {
   chooseChromeProfile,
   type ChromeEnv,
@@ -68,13 +70,15 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
     }
 
     let version = 'unknown'
-    let db: DatabaseSync
+    let db: DatabaseSync | undefined
 
     try {
+      await assertPlainSqliteFiles(profile.cookiesPath)
       db = new DatabaseSync(profile.cookiesPath, { readOnly: true })
       db.prepare('SELECT 1 FROM cookies LIMIT 1').get()
     } catch {
       key.fill(0)
+      db?.close()
 
       return { ok: false, lines: [...lines, 'FAIL the cookie database is in use: quit Chrome and run this again'] }
     }
@@ -136,8 +140,8 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
         }
       }
     } finally {
-      db.close()
       key.fill(0)
+      db.close()
     }
 
     lines.push(
