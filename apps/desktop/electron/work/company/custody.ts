@@ -1,5 +1,4 @@
 import { chmodSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
-import { chmod, lstat, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -18,7 +17,7 @@ import {
   CompanyWorkSuspendReasonSchema
 } from '../../../shared/company-work/protocol'
 import type { DeviceSigner } from '../../matrix/device/device-key'
-import { removeDurably, writeFileAtomicallyQueued, writeFileDurably } from '../session/files'
+import { removeDurably, writeFileDurably } from '../session/files'
 
 import {
   normalizeCompanyWorkEnvironmentKeyPem,
@@ -155,54 +154,6 @@ export function writeCompanyCustodyLock(
   }
 
   return validated
-}
-
-/** Non-blocking queued atomic write for `~/.atum/cw/custody.json` on async request paths. */
-export async function writeCompanyCustodyLockAsync(
-  lock: CompanyWorkCustodyLock,
-  homeDir: string = homedir()
-): Promise<CompanyWorkCustodyLock> {
-  const validated = CompanyWorkCustodyLockSchema.parse(lock)
-  const filePath = companyWorkCustodyLockPath(homeDir)
-  await writeFileAtomicallyQueued(filePath, `${JSON.stringify(validated, null, 2)}\n`)
-
-  try {
-    await chmod(filePath, 0o600)
-  } catch {
-    // Ignore on platforms/filesystems without POSIX chmod support.
-  }
-
-  return validated
-}
-
-/** Non-blocking read of `~/.atum/cw/custody.json` on async request paths. */
-export async function readCompanyCustodyLockAsync(
-  homeDir: string = homedir()
-): Promise<CompanyWorkCustodyReadResult> {
-  const filePath = companyWorkCustodyLockPath(homeDir)
-
-  try {
-    const stat = await lstat(filePath)
-
-    if (!stat.isFile()) {
-      return { status: 'corrupt', reason: 'not_regular_file' }
-    }
-
-    const raw = await readFile(filePath, 'utf8')
-    const parsed = CompanyWorkCustodyLockSchema.safeParse(JSON.parse(raw))
-
-    if (!parsed.success) {
-      return { status: 'corrupt', reason: 'invalid_schema' }
-    }
-
-    return { status: 'present', lock: parsed.data }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { status: 'absent' }
-    }
-
-    return { status: 'corrupt', reason: 'unreadable' }
-  }
 }
 
 /**
@@ -439,24 +390,6 @@ export function writePendingCompanyDesignate(
 
   try {
     chmodSync(filePath, 0o600)
-  } catch {
-    // Ignore on filesystems without POSIX chmod.
-  }
-
-  return validated
-}
-
-/** Non-blocking queued atomic write for pending company designation on async request paths. */
-export async function writePendingCompanyDesignateAsync(
-  record: CompanyWorkPendingDesignate,
-  homeDir: string = homedir()
-): Promise<CompanyWorkPendingDesignate> {
-  const validated = CompanyWorkPendingDesignateSchema.parse(record)
-  const filePath = companyWorkPendingDesignatePath(homeDir)
-  await writeFileAtomicallyQueued(filePath, `${JSON.stringify(validated, null, 2)}\n`)
-
-  try {
-    await chmod(filePath, 0o600)
   } catch {
     // Ignore on filesystems without POSIX chmod.
   }

@@ -994,6 +994,17 @@ describe('D1-host: Seal, Crash-safe cleanup journal & Claimant-signed receipt (R
 })
 
 describe('D1-host: Personal floor read (R4-2) & 7 -> 8 drain-then-accept recovery (§4.4)', () => {
+  it('persists designation before returning and surfaces failed checkpoints', () => {
+    const root = makeTempDir('atum-floor-')
+    const options = { stateFilePath: personalFloorStatePath(root), callPlatform: vi.fn() }
+    new PersonalFloorRecoveryController(options).observeDesignation(HOST_DEVICE_ID)
+    expect(new PersonalFloorRecoveryController(options).canOpenPersonalWork()).toBe(false)
+    const blocked = new PersonalFloorRecoveryController({
+      ...options, stateFilePath: join(options.stateFilePath, 'blocked')
+    })
+    expect(() => blocked.observeDesignation(HOST_DEVICE_ID)).toThrow()
+  })
+
   it('drains at old epoch 7 strictly BEFORE advancing to 8, requires fresh acceptance, and parses Atum-Work-Floor: 1 409 refusal', async () => {
     const accountRoot = makeTempDir('atum-floor-')
     const order: string[] = []

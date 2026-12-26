@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, renameSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { writeFileAtomicallyQueued } from '../session/files'
+import { writeFileDurably } from '../session/files'
 
 import { type Answer, type Caller, type Result, validQuestion, type WorkQuestion } from './contract'
 
@@ -33,7 +33,6 @@ export class ConnectorService {
   private readonly active = new Map<string, Promise<void>>()
   private readonly stop = new AbortController()
   private readonly maxTombstones: number
-  private persistTail: Promise<void> = Promise.resolve()
   constructor(
     private readonly file: string,
     private readonly ports: ConnectorPorts,
@@ -70,13 +69,11 @@ export class ConnectorService {
   cancel(): void {
     this.stop.abort()
   }
-  private persist(): Promise<void> {
-    const write = writeFileAtomicallyQueued(this.file, JSON.stringify([...this.receipts]))
-    this.persistTail = write.catch(() => undefined)
-
-    return write
+  private persist(): void {
+    // Collection also runs during construction. Commit or roll back before another request can mutate the map.
+    writeFileDurably(this.file, JSON.stringify([...this.receipts]))
   }
-  private collectExpired(): Promise<void> | undefined {
+  private collectExpired(): void {
     const expired = [...this.receipts].filter(
       ([id, receipt]) => receipt && Date.now() >= receipt.deadline && !this.active.has(id)
     )
@@ -93,7 +90,7 @@ export class ConnectorService {
     const excess = Math.max(0, totalTombstonesAfter - this.maxTombstones)
 
     if (!expired.length && excess === 0) {
-      return undefined
+      return
     }
 
     const snapshot = [...this.receipts]
@@ -118,9 +115,9 @@ export class ConnectorService {
       }
     }
 
-    const write = this.persist()
-
-    return write.catch(error => {
+    try {
+      this.persist()
+    } catch (error) {
       this.receipts.clear()
 
       for (const [id, receipt] of snapshot) {
@@ -128,7 +125,7 @@ export class ConnectorService {
       }
 
       throw error
-    })
+    }
   }
 
   async ask(caller: Caller, input: unknown, waitMs = 45_000): Promise<Result> {
@@ -166,16 +163,10 @@ export class ConnectorService {
       return this.ask(caller, q, waitMs)
     }
 
-    const expiredWrite = this.collectExpired()
+    this.collectExpired()
     let r = this.receipts.get(q.request_id)
 
     if (r === null) {
-      if (expiredWrite) {
-        await expiredWrite
-      } else {
-        await this.persistTail
-      }
-
       return result('timed_out')
     }
 
@@ -202,10 +193,6 @@ export class ConnectorService {
       )
 
       try {
-        if (expiredWrite) {
-          await expiredWrite
-        }
-
         if (!r) {
           const target = await this.ports.resolve(q.agent)
 
@@ -227,7 +214,7 @@ export class ConnectorService {
           this.receipts.set(q.request_id, r)
 
           try {
-            await this.persist()
+            this.persist()
           } catch (error) {
             this.receipts.delete(q.request_id)
             throw error
@@ -249,7 +236,7 @@ export class ConnectorService {
         }
 
         r.event = event
-        await this.persist()
+        this.persist()
       } catch {
         return result(current() ? 'unavailable' : 'cancelled', r)
       } finally {

@@ -1091,6 +1091,19 @@ describe('MatrixRosterConversations', () => {
     expect(view.container.querySelector('[data-matrix-roster-results]')!.textContent).toBe('1 results')
   })
 
+  it('walks to the last chat and its neighbour beyond the virtual window', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms = Array.from({ length: 100 }, (_, index) => ({
+      ...snapshot.rooms[3]!, id: `!room${index}:test`, name: `Chat ${index}`, lastActiveAt: 100 - index
+    }))
+    const { view } = setup(snapshot)
+    expect(view.container.querySelectorAll('[data-matrix-room]').length).toBeLessThan(100)
+    fireEvent.keyDown(rowButton('!room0:test'), { key: 'End' })
+    expect(document.activeElement).toBe(rowButton('!room99:test'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(rowButton('!room98:test'))
+  })
+
   it('walks the rows with the arrow keys', () => {
     setup()
     const atum = screen.getByRole('button', { name: 'Atum' })

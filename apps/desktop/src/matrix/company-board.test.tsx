@@ -953,6 +953,21 @@ describe('company board list view', () => {
     expect(window.document.querySelector('[data-board-priority]')).toBeNull()
   })
 
+  it('keeps the grid tab stop and focus across virtual Home and End jumps', async () => {
+    const tasks = Array.from({ length: 100 }, (_, index) => boardCardV11({
+      cardId: `card-${index}`, displayKey: `ATUM-${index}`, title: `Task ${String(index).padStart(2, '0')}`
+    }))
+    fixture(tasks, vi.fn(async () => unused()))
+    await screen.findByText('Task 00')
+    fireEvent.click(screen.getByRole('button', { name: 'List' }))
+    const first = screen.getByRole('row', { name: 'Task 00' })
+    expect(screen.getAllByRole('row').length).toBeLessThan(100)
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(document.activeElement).toBe(screen.getByRole('row', { name: 'Task 99' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'Home' })
+    expect(document.activeElement).toBe(first)
+  })
+
   it('moves row focus with arrow keys and opens focused tasks with Enter or Space', async () => {
     const first = boardCardV11({ title: 'First task' })
     const second = boardCardV11({ cardId: 'card-2', displayKey: 'ATUM-2', title: 'Second task' })

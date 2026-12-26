@@ -20,6 +20,7 @@ import {
 } from './drive-finder'
 import { groupDriveRows, type MatrixDriveGroupBy, moveDriveSelectionInGroups } from './drive-groups'
 import { MatrixFileGlyph } from './file-glyph'
+import { includeRows, useListOffset, virtualRowLayout } from './virtual-row-layout'
 
 /** Finder's icon labels: two short lines before the middle is cut. */
 const ICON_LABEL_LENGTH = 22
@@ -381,7 +382,9 @@ export function MatrixDriveBrowser({
         <div
           aria-describedby={sync ? badgeId : undefined}
           aria-label={row.name}
+          aria-posinset={virtualizeFlatList ? index + 1 : undefined}
           aria-selected={selected}
+          aria-setsize={virtualizeFlatList ? ordered.length : undefined}
           className={cn(
             'ak-focusable grid h-7 cursor-default items-center gap-(--ak-s3) rounded-(--ak-r-sm) px-(--ak-s2) [font:var(--ak-t-body)] select-none',
             LIST_COLUMNS,
@@ -453,33 +456,19 @@ export function MatrixDriveBrowser({
     )
   }
 
-  const getScrollElement = useCallback(() => {
-    const node = listRef.current
-
-    if (!node) {
-      return null
-    }
-
-    let parent: HTMLElement | null = node.parentElement
-
-    while (parent) {
-      if (parent.classList.contains('overflow-y-auto') || parent.classList.contains('overflow-auto')) {
-        return parent
-      }
-
-      parent = parent.parentElement
-    }
-
-    return node.parentElement
-  }, [])
-
+  const getScrollElement = useCallback(() =>
+    listRef.current?.closest<HTMLElement>('[data-matrix-drive]') ?? listRef.current?.parentElement ?? null, [])
   const virtualizeFlatList = !grouped && layout === 'list' && ordered.length > 40
+  const scrollMargin = useListOffset(listRef, getScrollElement, virtualizeFlatList)
   const listVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    scrollMargin,
+    rangeExtractor: includeRows(Math.max(0, selectedIndex)),
     enabled: virtualizeFlatList,
     count: ordered.length,
     getScrollElement,
     getItemKey: useCallback((index: number) => ordered[index]!.id, [ordered]),
-    estimateSize: () => 36,
+    estimateSize: () => 28,
     overscan: 10,
     initialRect: { width: 720, height: 500 }
   })
@@ -547,7 +536,7 @@ export function MatrixDriveBrowser({
                         top: 0,
                         left: 0,
                         width: '100%',
-                        transform: `translateY(${virtualRow.start}px)`
+                        transform: `translateY(${virtualRow.start - scrollMargin}px)`
                       }}
                     >
                       {item(ordered[virtualRow.index]!)}

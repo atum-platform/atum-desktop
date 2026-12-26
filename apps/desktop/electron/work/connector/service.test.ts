@@ -30,6 +30,14 @@ function fixture() {
 }
 
 describe('Work connector receipts and release', () => {
+  it('commits expired receipts before a second service can reopen the file', () => {
+    using f = fixture()
+    const id = randomUUID()
+    writeFileSync(f.file, JSON.stringify([[id, { deadline: 1 }]]))
+    new ConnectorService(f.file, f.ports)
+    expect(JSON.parse(readFileSync(f.file, 'utf8'))).toEqual([[id, null]])
+  })
+
   it('sends once across polls, restart and concurrent requests; rejects incompatible repeats', async () => {
     using f = fixture()
     const q = { agent: 'owned', question: 'Hello', request_id: randomUUID() }

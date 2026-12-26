@@ -38,6 +38,18 @@ describe('mirrorTaggedConsole', () => {
     )
   })
 
+  it('flushes the first line synchronously and never replays a drained batch', async () => {
+    const { logger, target, read } = setup()
+    target.warn('[Matrix] first')
+    target.error('[Matrix] second')
+    logger.flushSync()
+    const written = read()
+    expect(written).toMatch(/first\n.*second\n$/u)
+    await new Promise(resolve => setImmediate(resolve))
+    await logger.flush()
+    expect(read()).toBe(written)
+  })
+
   it('writes nothing for untagged library output', async () => {
     const { dir, logger, target } = setup()
     target.warn('room !abc:example sent an undecryptable event')

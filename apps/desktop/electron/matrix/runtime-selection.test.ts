@@ -34,7 +34,11 @@ const options = {
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.read.mockReturnValue(JSON.stringify({ commit: '1'.repeat(40), dirty: false }))
-  mocks.resolve.mockReturnValue({ command: '/moved/python', root: '/moved/source' })
+  mocks.resolve.mockImplementation(async request =>
+    await request.probeRuntime(bundledRuntimeLayout(request.resourcesPath).python)
+      ? { command: '/moved/python', root: '/moved/source' }
+      : null
+  )
   mocks.probe.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (error: Error | null) => void) => {
     cb(null)
   })
@@ -83,7 +87,7 @@ describe('candidate runtime authority', () => {
       expectedProductDirty: false
     })
     const layoutPython = bundledRuntimeLayout(options.resources).python
-    expect(request.probeRuntime(layoutPython)).toBe(true)
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
     expect(mocks.probe).toHaveBeenCalledWith(
       layoutPython,
       expect.arrayContaining(['-I', '-B']),
@@ -133,15 +137,15 @@ describe('candidate runtime authority', () => {
       throw new Error('bundle mismatch')
     })
     await expect(selectMatrixHermesRuntime(options)).rejects.toThrow('bundle mismatch')
+    expect(mocks.probe).not.toHaveBeenCalled()
     expect(mocks.development).not.toHaveBeenCalled()
   })
   it('treats a probe failure as failure, not an alternate Python candidate', async () => {
     mocks.probe.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (error: Error | null) => void) => {
       cb(new Error('timeout'))
     })
-    await selectMatrixHermesRuntime(options)
-    const layoutPython = bundledRuntimeLayout(options.resources).python
-    expect(mocks.resolve.mock.calls[0][0].probeRuntime(layoutPython)).toBe(false)
+    await expect(selectMatrixHermesRuntime(options)).rejects.toThrow('unavailable')
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
   })
   it('keeps the explicit development setup without searching PATH or other profiles', async () => {
     expect(await selectMatrixHermesRuntime({ ...options, packaged: false })).toBeUndefined()

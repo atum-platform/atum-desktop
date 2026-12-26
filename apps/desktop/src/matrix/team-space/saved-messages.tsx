@@ -12,6 +12,7 @@ import type {
   MatrixSavedMessagesSnapshot,
   MatrixSavedMessageView
 } from '../../../shared/matrix-saved-messages'
+import { virtualRowLayout } from '../virtual-row-layout'
 
 import { useSavedMessagesCopy } from './saved-messages-copy'
 
@@ -196,6 +197,7 @@ export function SavedMessagesView({
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const virtualizer = useVirtualizer({
+    ...virtualRowLayout,
     enabled: !loading && rows.length > 40,
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -281,6 +283,8 @@ export function SavedMessagesView({
             <ul className="relative" role="list" style={{ height: virtualizer.getTotalSize() }}>
               {virtualizer.getVirtualItems().map(virtualRow => (
                 <li
+                  aria-posinset={virtualRow.index + 1}
+                  aria-setsize={rows.length}
                   className="group/saved flex gap-3 border-b border-(--atum-line) px-5 py-4 hover:bg-(--atum-row-hover)"
                   data-index={virtualRow.index}
                   key={virtualRow.key}

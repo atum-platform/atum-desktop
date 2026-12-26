@@ -337,6 +337,20 @@ describe('People & roles editor', () => {
     expect(updateDescription.mock.calls[0]![0]).toEqual({ companyId: COMPANY_ID, memberRef: REFS.member, expectedRevision: 3, title: null })
   })
 
+  it('keeps the active manager option mounted after End and a manual scroll', async () => {
+    const people = [...PEOPLE, ...Array.from({ length: 100 }, (_, index) => entry(`extra-${index}`, 'member'))]
+    const { bridge } = peopleBridge({ read: async id => ({ outcome: 'ok', data: roster(id, 'owner', people) }) })
+    const { editor } = await openEditor(bridge)
+    fireEvent.click(within(editor).getByRole('button', { name: en.reportsToChangeAction }))
+    const picker = within(editor).getByRole('listbox')
+    const search = within(editor).getByRole('searchbox')
+    fireEvent.keyDown(search, { key: 'End' })
+    fireEvent.scroll(picker, { target: { scrollTop: 300 } })
+    const active = document.getElementById(search.getAttribute('aria-activedescendant')!)
+    expect(active?.getAttribute('aria-posinset')).toBe(String(people.length))
+    expect(within(picker).getAllByRole('option').length).toBeLessThan(people.length)
+  })
+
   it('picks a manager from the other members only, and removes one', async () => {
     const { bridge, updateDescription } = peopleBridge()
     const { editor } = await openEditor(bridge)

@@ -109,24 +109,8 @@ export async function selectMatrixHermesRuntime(options: {
     }
   }
 
-  // Pre-verify the bundled Python asynchronously so `resolveBundledHermesRuntime` never blocks the main thread.
-  const layoutProbeStamp = pythonProbeStamp(layout.python)
-  let verifiedFromCache = Boolean(layoutProbeStamp && readVerifiedProbeCache(profiles, layoutProbeStamp))
-  let asyncProbeResult: boolean | undefined
-
-  if (!verifiedFromCache) {
-    asyncProbeResult = await probeBundledPythonAsync(layout.python, sourceRoot)
-
-    if (layoutProbeStamp) {
-      if (asyncProbeResult) {
-        writeVerifiedProbeCache(profiles, layoutProbeStamp)
-      } else {
-        invalidateVerifiedProbeCache(profiles)
-      }
-    }
-  }
-
-  const resolved = resolveBundledHermesRuntime({
+  let verifiedFromCache = false
+  const resolved = await resolveBundledHermesRuntime({
     isPackaged: true,
     resourcesPath: options.resources,
     hermesHome: profiles,
@@ -144,20 +128,25 @@ export async function selectMatrixHermesRuntime(options: {
     // working-directory, dotenv or provider configuration fallback.
     // Repeat launches of the exact same verified signed bundle hit the stat-validated
     // probe cache and skip Python 3.14 process spawning.
-    probeRuntime: python => {
-      if (python === layout.python) {
-        return verifiedFromCache || asyncProbeResult === true
-      }
-
+    probeRuntime: async python => {
       const probeStamp = pythonProbeStamp(python)
+      verifiedFromCache = Boolean(probeStamp && readVerifiedProbeCache(profiles, probeStamp))
 
-      if (probeStamp && readVerifiedProbeCache(profiles, probeStamp)) {
-        verifiedFromCache = true
-
+      if (verifiedFromCache) {
         return true
       }
 
-      return false
+      const ok = await probeBundledPythonAsync(python, sourceRoot)
+
+      if (probeStamp) {
+        if (ok) {
+          writeVerifiedProbeCache(profiles, probeStamp)
+        } else {
+          invalidateVerifiedProbeCache(profiles)
+        }
+      }
+
+      return ok
     }
   })
 

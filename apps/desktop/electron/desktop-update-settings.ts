@@ -140,7 +140,12 @@ async function clearShipItInstallationAttempts(
       return false
     }
 
-    return /domain\/default pair .* does not exist/iu.test(`${result.stderr ?? ''}\n${result.stdout ?? ''}`)
+    const detail = `${result.stderr ?? ''}\n${result.stdout ?? ''}`.trim()
+
+    // Newer defaults distinguishes an absent domain from a missing key.
+    return /domain\/default pair .* does not exist/iu.test(detail) ||
+      detail === `Error: Domain '${applicationIdentifier}' not found.` ||
+      detail === `Error: Could not find key 'SQRLShipItInstallationAttempts' in domain '${applicationIdentifier}'.`
   }
 }
 

@@ -192,18 +192,20 @@ const UpdateEventActionSchema: z.ZodType<GoogleCalendarUpdateAction> = strictWir
 }).pipe(z.custom<GoogleCalendarUpdateAction>(value => hasValidEventDuration(value as GoogleCalendarUpdateAction)))
 
 const SendEmailActionSchema: z.ZodType<GoogleEmailAction> = z
-  .object({
-    action: z.literal('send-email'),
-    operationId: OperationIdSchema,
-    sourceId: SourceIdSchema
-  })
-  .loose()
+  // Keep the original enumerable keys through the shared closed-grammar check.
+  // A loose Zod object silently drops an own __proto__ before that check.
+  .custom<Record<string, unknown>>(value => value !== null && typeof value === 'object' &&
+    !Array.isArray(value) && Object.hasOwn(value, 'action') && Object.hasOwn(value, 'operationId') &&
+    Object.hasOwn(value, 'sourceId'))
   .transform((input, ctx): GoogleEmailAction => {
     // The shape (cc/bcc, reply, forward, attachments, limits, unknown fields) is the broker's one closed grammar.
-    const { action: _action, operationId, sourceId, ...rest } = input
-    const parsed = parseMatrixGoogleToolRequest({ ...rest, sourceId, action: 'send_email' })
+    const operation = OperationIdSchema.safeParse(input.operationId)
+    const source = SourceIdSchema.safeParse(input.sourceId)
+    const parsed = input.action === 'send-email'
+      ? parseMatrixGoogleToolRequest({ ...input, action: 'send_email' })
+      : null
 
-    if (!parsed || parsed.action !== 'send_email') {
+    if (!operation.success || !source.success || !parsed || parsed.action !== 'send_email') {
       ctx.addIssue({ code: 'custom' })
       return z.NEVER
     }
@@ -233,8 +235,8 @@ const SendEmailActionSchema: z.ZodType<GoogleEmailAction> = z
 
     return {
       action: 'send-email',
-      operationId,
-      sourceId,
+      operationId: operation.data,
+      sourceId: source.data,
       to: [...parsed.to],
       subject: parsed.subject,
       body: parsed.body,

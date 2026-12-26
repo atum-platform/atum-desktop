@@ -59,12 +59,12 @@ function manifest(overrides = {}) {
   })
 }
 
-test('bundled runtime is the packaged macOS backend when its real launch seam validates', () => {
+test('bundled runtime is the packaged macOS backend when its real launch seam validates', async () => {
   const resourcesPath = '/Applications/Atum.app/Contents/Resources'
   const layout = bundledRuntimeLayout(resourcesPath)
   const probes = []
 
-  const backend = resolveBundledHermesRuntime({
+  const backend = await resolveBundledHermesRuntime({
     isPackaged: true,
     platform: 'darwin',
     arch: 'arm64',
@@ -125,7 +125,7 @@ test('bundled runtime is the packaged macOS backend when its real launch seam va
   assert.equal(backend?.env.HERMES_DISABLE_LAZY_INSTALLS, '1')
 })
 
-test('development and excluded artifacts remain separate from the immutable packaged runtime', () => {
+test('development and excluded artifacts remain separate from the immutable packaged runtime', async () => {
   const common = {
     resourcesPath: '/resources',
     hermesHome: '/home/user/.hermes',
@@ -136,18 +136,18 @@ test('development and excluded artifacts remain separate from the immutable pack
     probeRuntime: () => true
   }
 
-  assert.equal(resolveBundledHermesRuntime({ ...common, isPackaged: false, platform: 'darwin' }), null)
-  assert.equal(resolveBundledHermesRuntime({ ...common, isPackaged: true, platform: 'linux' }), null)
+  assert.equal(await resolveBundledHermesRuntime({ ...common, isPackaged: false, platform: 'darwin' }), null)
+  assert.equal(await resolveBundledHermesRuntime({ ...common, isPackaged: true, platform: 'linux' }), null)
   assert.equal(requiresImmutableBundledRuntime({ isPackaged: false, platform: 'darwin', arch: 'arm64' }), false)
   assert.equal(requiresImmutableBundledRuntime({ isPackaged: true, platform: 'darwin', arch: 'arm64' }), true)
   assert.equal(requiresImmutableBundledRuntime({ isPackaged: true, platform: 'darwin', arch: 'x64' }), false)
 })
 
-test('packaged macOS x64 preserves its historical bundled-runtime preference without becoming fail-closed', () => {
+test('packaged macOS x64 preserves its historical bundled-runtime preference without becoming fail-closed', async () => {
   const resourcesPath = '/resources'
   const layout = bundledRuntimeLayout(resourcesPath)
 
-  const backend = resolveBundledHermesRuntime({
+  const backend = await resolveBundledHermesRuntime({
     isPackaged: true,
     platform: 'darwin',
     arch: 'x64',
@@ -167,7 +167,7 @@ test('packaged macOS x64 preserves its historical bundled-runtime preference wit
   assert.equal(backend?.env.PLAYWRIGHT_BROWSERS_PATH, undefined)
   assert.notEqual(backend?.env.PATH?.split(':')[0], layout.browserBin)
   assert.equal(
-    resolveBundledHermesRuntime({
+    await resolveBundledHermesRuntime({
       isPackaged: true,
       platform: 'darwin',
       arch: 'x64',
@@ -182,7 +182,7 @@ test('packaged macOS x64 preserves its historical bundled-runtime preference wit
   )
 })
 
-test('accepted packaged runtime rejects missing metadata and payloads instead of falling through', () => {
+test('accepted packaged runtime rejects missing metadata and payloads instead of falling through', async () => {
   const resourcesPath = '/resources'
   const layout = bundledRuntimeLayout(resourcesPath)
 
@@ -199,11 +199,11 @@ test('accepted packaged runtime rejects missing metadata and payloads instead of
     probeRuntime: () => true
   }
 
-  assert.throws(
+  await assert.rejects(
     () => resolveBundledHermesRuntime({ ...common, fileExists: () => false, readFile: () => manifest() }),
     BundledRuntimeIdentityError
   )
-  assert.throws(
+  await assert.rejects(
     () =>
       resolveBundledHermesRuntime({
         ...common,
@@ -213,11 +213,11 @@ test('accepted packaged runtime rejects missing metadata and payloads instead of
       }),
     /browser runtime payload is incomplete or not executable/
   )
-  assert.throws(
+  await assert.rejects(
     () => resolveBundledHermesRuntime({ ...common, fileExists: () => true, readFile: () => '{bad json' }),
     /manifest is missing or mismatched/
   )
-  assert.throws(
+  await assert.rejects(
     () =>
       resolveBundledHermesRuntime({
         ...common,
@@ -227,7 +227,7 @@ test('accepted packaged runtime rejects missing metadata and payloads instead of
       }),
     /launch probe failed/
   )
-  assert.throws(
+  await assert.rejects(
     () =>
       resolveBundledHermesRuntime({
         ...common,
@@ -237,7 +237,7 @@ test('accepted packaged runtime rejects missing metadata and payloads instead of
       }),
     /product build commit is missing/
   )
-  assert.throws(
+  await assert.rejects(
     () =>
       resolveBundledHermesRuntime({
         ...common,
@@ -247,7 +247,7 @@ test('accepted packaged runtime rejects missing metadata and payloads instead of
       }),
     /not attested clean/
   )
-  assert.throws(
+  await assert.rejects(
     () =>
       resolveBundledHermesRuntime({
         ...common,
@@ -314,11 +314,11 @@ test('manifest contract rejects provenance mismatch and missing identity fields'
   )
 })
 
-test('accepted packaged runtime rejects a renderer/backend commit mismatch', () => {
+test('accepted packaged runtime rejects a renderer/backend commit mismatch', async () => {
   const resourcesPath = '/resources'
   const layout = bundledRuntimeLayout(resourcesPath)
 
-  assert.throws(
+  await assert.rejects(
     () =>
       resolveBundledHermesRuntime({
         isPackaged: true,
@@ -360,7 +360,7 @@ test('runtime layout remains relocatable under the Electron resources directory'
   )
 })
 
-test('retention runs only after the packaged identity and import probe succeed', () => {
+test('retention runs only after the packaged identity and import probe succeed', async () => {
   const calls: string[] = []
 
   const options = {
@@ -378,9 +378,9 @@ test('retention runs only after the packaged identity and import probe succeed',
     cleanupRuntime: () => { calls.push('cleanup') }
   }
 
-  assert.throws(() => resolveBundledHermesRuntime({ ...options, probeRuntime: () => false }))
+  await assert.rejects(() => resolveBundledHermesRuntime({ ...options, probeRuntime: async () => false }))
   assert.deepEqual(calls, [])
-  assert.ok(resolveBundledHermesRuntime({ ...options, probeRuntime: () => { calls.push('probe');
+  assert.ok(await resolveBundledHermesRuntime({ ...options, probeRuntime: () => { calls.push('probe');
 
  return true } }))
   assert.deepEqual(calls, ['probe', 'cleanup'])

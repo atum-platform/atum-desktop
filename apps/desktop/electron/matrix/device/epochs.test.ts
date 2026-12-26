@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { EncryptedStore, type SafeStorageLike } from '../../encrypted-store'
 
@@ -93,6 +93,27 @@ describe('boot and local generation', () => {
     expect(() =>
       new DeviceEpochs({ store: new EncryptedStore(file, safeStorage), bootId: () => null }).bootId()
     ).toThrow('device_epoch_boot_unavailable')
+  })
+
+  it.skipIf(process.platform !== 'darwin')('shares a pending probe and recovers after a transient process failure', async () => {
+    const execFile = vi.fn()
+      .mockImplementationOnce(() => {throw new Error('temporary failure')})
+      .mockImplementationOnce((_file, _args, _options, done) => done(null, boot))
+
+    vi.resetModules()
+    vi.doMock('node:child_process', () => ({ execFile }))
+    try {
+      const epochs = await import('./epochs')
+      const pending = epochs.prewarmBootSessionId()
+      expect(epochs.prewarmBootSessionId()).toBe(pending)
+      expect(await pending).toBeNull()
+      expect(await epochs.prewarmBootSessionId()).toBe(boot.toUpperCase())
+      expect(epochs.readBootSessionId()).toBe(boot.toUpperCase())
+      expect(execFile).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.doUnmock('node:child_process')
+      vi.resetModules()
+    }
   })
 
   it('reads the real boot session on this Mac', async () => {

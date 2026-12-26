@@ -52,6 +52,9 @@ export function prewarmBootSessionId(): Promise<string | null> {
 
       resolve(null)
     })
+  }).catch(() => null).finally(() => {
+    // Share only the in-flight probe. A startup timeout must not disable later sessions.
+    bootSessionWarmup = undefined
   })
 
   return bootSessionWarmup

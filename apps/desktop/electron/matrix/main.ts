@@ -233,7 +233,7 @@ import {
   readCompanyWorkSystemPolicy
 } from '../work/company'
 import { type EventLoopWatchdog, startEventLoopWatchdog } from '../work/connector/loop-watchdog'
-import { writeFileAtomicallyQueued } from '../work/session/files'
+import { writeFileDurably } from '../work/session/files'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
 import { startCompanyWorkRuntime } from '../work/sidecar/process'
 import {
@@ -6572,9 +6572,11 @@ function readMatrixKeepAwakePreference(): MatrixKeepAwakePreference {
 function writeMatrixKeepAwakePreference(): void {
   const payload = JSON.stringify(keepAwakePreference, null, 2)
 
-  void writeFileAtomicallyQueued(matrixKeepAwakePath(), payload).catch(error => {
+  try {
+    writeFileDurably(matrixKeepAwakePath(), payload)
+  } catch (error) {
     console.warn(`[keep-awake] preference write failed: ${error instanceof Error ? error.message : 'unexpected'}`)
-  })
+  }
 }
 
 function registerAtumKeepAwake(): void {
@@ -12140,6 +12142,14 @@ let mainLogMirror: MainLogMirror | undefined
 async function start() {
   // Tagged main-process warnings to main.log for diagnosis (app-identity.ts pins the folder).
   mainLogMirror = mirrorTaggedConsole(app.getPath('logs'))
+  process.once('exit', mainLogMirror.flushSync)
+  process.on('uncaughtExceptionMonitor', mainLogMirror.flushSync)
+  app.on('will-quit', mainLogMirror.flushSync)
+  const hostFacts = Promise.allSettled([
+    prewarmBootSessionId(),
+    prewarmMacComputerName(),
+    prewarmDarwinUserTemporaryDirectory()
+  ])
   eventLoopWatchdog?.stop()
   eventLoopWatchdog = startEventLoopWatchdog({
     powerMonitor,
@@ -12494,12 +12504,6 @@ async function start() {
     }
   })
 
-  // Pre-warm immutable macOS host facts asynchronously in parallel with BrowserWindow creation
-  // so later calls to `readBootSessionId()`, `macComputerName()`, and `darwinUserTemporaryDirectory()` never spawn synchronously.
-  void prewarmBootSessionId()
-  void prewarmMacComputerName()
-  void prewarmDarwinUserTemporaryDirectory()
-
   try {
     runtime = await selectMatrixHermesRuntime({
       packaged: app.isPackaged,
@@ -12514,6 +12518,10 @@ async function start() {
     runtimeInvalid = true
     console.warn('[Matrix] Hermes runtime unavailable:', matrixRuntimeFailureCode(error))
   }
+
+  // Cached and development runtimes can resolve before sysctl, scutil and getconf.
+  // Device epochs, runtime names and Seatbelt profiles consume these facts synchronously.
+  await hostFacts
 
   if (runtime) {
     // A backend that ends without a clean, intentional stop is a reported failure.
@@ -20541,7 +20549,6 @@ if (stagedRecovery === 'exiting') {
     displayQuitting = true
     void displayBroker.revoke('quitting')
     securitySheet?.dispose()
-    stopRosterRefresh()
     workspaceStartup?.stop()
     rosterSnapshotCache?.flush()
     agentBootstrapCache?.flush()
@@ -20606,6 +20613,7 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
+        stopRosterRefresh()
         resetOwnerUnlockRetry()
         migrationTickTimer?.stop()
         healthScheduler?.stop()
@@ -20684,6 +20692,7 @@ if (stagedRecovery === 'exiting') {
       },
       () => app.quit(),
       success => {
+        mainLogMirror?.flushSync()
         const swap = pendingUpdateSwap
         pendingUpdateSwap = null
 

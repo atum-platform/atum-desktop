@@ -111,13 +111,12 @@ export function prewarmDarwinUserTemporaryDirectory(): Promise<string | null> {
 
       resolve(null)
     })
+  }).catch(() => null).finally(() => {
+    // Share only the in-flight probe. A startup timeout must not disable later sessions.
+    darwinUserTempDirWarmup = undefined
   })
 
   return darwinUserTempDirWarmup
-}
-
-if (process.platform === 'darwin') {
-  void prewarmDarwinUserTemporaryDirectory()
 }
 
 /**

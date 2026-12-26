@@ -13,6 +13,7 @@ import type { CompanyPersonRole } from '../../../shared/matrix-company-people-ro
 import { focusDialogField, MatrixDialogHeader } from '../dialog-header'
 import { MatrixTeammateAvatar } from '../member-avatar'
 import type { CompanyPeopleRolesStore, CompanyPeopleRolesStoreState } from '../team-space/people-roles-store'
+import { includeRows, virtualRowLayout } from '../virtual-row-layout'
 
 import { type CompanyPeopleRolesCopy, useCompanyPeopleRolesCopy } from './copy'
 import {
@@ -168,6 +169,7 @@ function PeopleRolesDirectory({
   const refresh = () => void store.load()
 
   const directoryVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
     enabled: shown.length > 40,
     count: shown.length,
     getScrollElement: () => scrollRef.current,
@@ -452,6 +454,8 @@ function PeopleRolesEditor({
   const activePickerOption = pickerOptions[highlightedPickerIndex]
   const pickerListRef = useRef<HTMLUListElement>(null)
   const pickerVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    rangeExtractor: includeRows(highlightedPickerIndex),
     enabled: picking && pickerOptions.length > 40,
     count: pickerOptions.length,
     getScrollElement: () => pickerListRef.current,
@@ -688,7 +692,9 @@ function PeopleRolesEditor({
                         }}
                       >
                         <button
+                          aria-posinset={index + 1}
                           aria-selected={selected}
+                          aria-setsize={pickerOptions.length}
                           className={cn(
                             'flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1 text-left text-sm hover:bg-(--atum-surface-2) focus-visible:ring-2 focus-visible:ring-(--atum-accent) focus-visible:outline-none',
                             active && 'bg-(--atum-surface-2)'

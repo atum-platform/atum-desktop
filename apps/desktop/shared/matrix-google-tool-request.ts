@@ -201,8 +201,8 @@ const ForwardSchema = strictWireObject({
 const composeShape = {
   sourceId: textSchema(500),
   to: AddressListSchema.optional(),
-  cc: AddressListSchema.optional(),
-  bcc: AddressListSchema.optional(),
+  cc: AddressListSchema.nullish().transform(value => value ?? undefined),
+  bcc: AddressListSchema.nullish().transform(value => value ?? undefined),
   subject: z.string().max(500).optional(),
   body: z.string().max(20_000),
   threadId: optionalTextSchema(200),
@@ -287,7 +287,7 @@ const ACTION_SCHEMAS: Record<MatrixGoogleToolAction, z.ZodType<MatrixGoogleToolR
   waiting: strictWireObject({ action: z.literal('waiting') }),
   agenda: strictWireObject({
     action: z.literal('agenda'),
-    when: AgendaWhenSchema.optional()
+    when: AgendaWhenSchema.nullish()
   }).transform(row => ({ action: 'agenda' as const, when: row.when ?? 'today_and_tomorrow' })),
   search_mail: strictWireObject({
     action: z.literal('search_mail'),

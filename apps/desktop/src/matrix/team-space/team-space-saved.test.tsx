@@ -48,6 +48,18 @@ const general = { id: CHANNEL_IDS.general, name: 'general', systemKey: 'default'
 const launch = { id: CHANNEL_IDS.ops, name: 'launch', visibility: 'private' as const }
 
 describe('Team Space Saved messages', () => {
+  it('scrolls through a long saved list even when first mounted without layout', async () => {
+    const rows = Array.from({ length: 100 }, (_, index) => ({
+      ...records[0]!, event_id: `$saved-${index}`, available: false
+    }))
+    window.atumMatrix = { command: vi.fn(async () => rows) } as unknown as MatrixUiBridge
+    render(<SavedMessagesView accountKey="a" companies={[]} onOpen={async () => {}} saved={{ records: rows, writable: true }} />)
+    const list = await screen.findByRole('list')
+    expect(within(list).getAllByRole('listitem').length).toBeLessThan(rows.length)
+    fireEvent.scroll(list.parentElement!, { target: { scrollTop: 8500 } })
+    expect(list.querySelector('[aria-posinset="100"]')).toBeTruthy()
+  })
+
   it('keeps the open channel mounted behind Saved so its draft survives the return path', async () => {
     window.atumMatrix = {
       command: vi.fn(async input => input.kind === 'savedMessagesRead' ? resolved : null)

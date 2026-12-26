@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { access, readdir } from 'node:fs/promises'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
@@ -473,59 +473,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const accountsDir = join(deps.userData, 'work-accounts')
   const rootFor = (accountKey: string) => workAccountRoot(deps.userData, accountKey)
 
-  const WORK_STAT_CACHE_TTL_MS = 2_000
-  const workPathStatCache = new Map<string, { exists: boolean; expiresAt: number }>()
-
-  const invalidateWorkPathCache = (prefix?: string) => {
-    if (!prefix) {
-      workPathStatCache.clear()
-
-      return
-    }
-
-    for (const key of workPathStatCache.keys()) {
-      if (key === prefix || key.startsWith(`${prefix}/`) || prefix.startsWith(`${key}/`)) {
-        workPathStatCache.delete(key)
-      }
-    }
-  }
-
-  const workPathExists = async (target: string): Promise<boolean> => {
-    const now = Date.now()
-    const cached = workPathStatCache.get(target)
-
-    if (cached && cached.expiresAt > now) {
-      return cached.exists
-    }
-
-    let exists = false
-
-    try {
-      await access(target)
-      exists = true
-    } catch {
-      exists = false
-    }
-
-    workPathStatCache.set(target, { exists, expiresAt: now + WORK_STAT_CACHE_TTL_MS })
-
-    return exists
-  }
-
-  const workPathExistsSyncCached = (target: string): boolean => {
-    const now = Date.now()
-    const cached = workPathStatCache.get(target)
-
-    if (cached && cached.expiresAt > now) {
-      return cached.exists
-    }
-
-    const exists = existsSync(target)
-    workPathStatCache.set(target, { exists, expiresAt: now + WORK_STAT_CACHE_TTL_MS })
-
-    return exists
-  }
-
   const withDefaultFetchTimeout = (init?: RequestInit, timeoutMs = 30_000): RequestInit => {
     const timeout = AbortSignal.timeout(timeoutMs)
 
@@ -545,19 +492,17 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  void readdir(accountsDir, { withFileTypes: true })
-    .then(entries => {
-      for (const entry of entries) {
-        if (entry.isDirectory() && /^[0-9a-f]{32}$/u.test(entry.name)) {
-          removeLegacyMcpManifest(join(accountsDir, entry.name))
-        }
+  try {
+    for (const entry of readdirSync(accountsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^[0-9a-f]{32}$/u.test(entry.name)) {
+        removeLegacyMcpManifest(join(accountsDir, entry.name))
       }
-    })
-    .catch(error => {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
-      }
-    })
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
+    }
+  }
 
   // Resolve once per signed-in generation. A late /me answer cannot bind another account's Work.
   let owner: { accountKey: string; generation: number; principal: string } | undefined
@@ -632,7 +577,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const peerRevocationsFor = (bound: { root: string }): PeerRevocations | undefined => {
     const { work } = workSessionPaths(bound)
 
-    if (!workPathExistsSyncCached(work)) {return undefined}
+    if (!existsSync(work)) {return undefined}
     let journal = peerRevocationJournals.get(work)
 
     if (!journal) {
@@ -1939,7 +1884,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const withdrawPlanFacts = async (bound: WorkAccount, deviceServiceId?: string) => {
-    if (!deviceServiceId || revokedDevices.has(deviceServiceId) || !(await workPathExists(workSessionPaths(bound).home))) {return}
+    if (!deviceServiceId || revokedDevices.has(deviceServiceId) || !existsSync(workSessionPaths(bound).home)) {return}
 
     try {
       const { reporter, target } = planFactTarget(bound, deviceServiceId)
@@ -1981,7 +1926,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     const ended = endPeerAccess(bound, 'host_withdrawn')
     const peers = stopPeers()
 
-    const clear = (await workPathExists(workSessionPaths(bound).home))
+    const clear = existsSync(workSessionPaths(bound).home)
       ? clearT3Mcp(bound, deviceServiceId, undefined, true).catch(async error => {
           // Failed remote withdrawal must not keep a local tunnel alive.
           await managedLink.release('mcp', { accountKey: bound.key })
@@ -2652,6 +2597,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
+  // Account homes, disable markers and revocations can change outside this process.
+  // Cache only the immutable application payload.
   let cachedRuntimeStaged: boolean | undefined
   const runtimeStaged = () => {
     cachedRuntimeStaged ??= existsSync(join(deps.resources, 'work-runtime', 't3')) && existsSync(deps.workPreload)
@@ -2663,27 +2610,18 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return cachedRuntimeStaged
     }
 
-    const [t3Ok, preloadOk] = await Promise.all([
-      workPathExists(join(deps.resources, 'work-runtime', 't3')),
-      workPathExists(deps.workPreload)
-    ])
-    cachedRuntimeStaged = t3Ok && preloadOk
+    try {
+      await Promise.all([access(join(deps.resources, 'work-runtime', 't3')), access(deps.workPreload)])
+      cachedRuntimeStaged = true
+    } catch {
+      cachedRuntimeStaged = false
+    }
 
     return cachedRuntimeStaged
   }
-  const retireHome = async (bound: WorkAccount) => {
-    const home = workSessionPaths(bound).home
-    invalidateWorkPathCache(bound.root)
-
-    if (await workPathExists(home)) {
-      await session.retire(bound, 'sign-out')
-      invalidateWorkPathCache(bound.root)
-
-      return
-    }
-
-    await host.stop()
-  }
+  const retireHome = (bound: WorkAccount) => existsSync(workSessionPaths(bound).home)
+    ? session.retire(bound, 'sign-out').then(() => undefined)
+    : host.stop()
   lifecycle = new MatrixWorkLifecycle({
     account,
     prepareFirstRun: current => {
@@ -2694,12 +2632,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (!candidate) {return undefined}
       if (current?.key === candidate.key && current.generation === candidate.generation) {return current}
       // A fresh Work home has no saved threads or routines that could resume before admission.
-      return workPathExistsSyncCached(workSessionPaths(candidate).work) ? undefined : candidate
+      return existsSync(workSessionPaths(candidate).work) ? undefined : candidate
     },
     startFirstRun: () => {
       const preparing = lifecycle.preparingAccount()
       if (host.enabled() && preparing) {
-        invalidateWorkPathCache(preparing.root)
         const started = session.start()
         firstRunPrepared = { key: preparing.key, generation: preparing.generation, start: started }
         void started.catch(() => {
@@ -2777,8 +2714,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     t3Mcp.stop()
     cancelFloorReads()
     const bound = lifecycle.boundAccount() ?? (scope && { key: scope.accountKey, root: rootFor(scope.accountKey) })
-    if (bound) {invalidateWorkPathCache(bound.root)}
-    if (bound && workPathExistsSyncCached(workSessionPaths(bound).work)) {
+    if (bound && existsSync(workSessionPaths(bound).work)) {
       try {
         forwardGrantsFor(bound).revokeAll()
       } catch {
@@ -3039,11 +2975,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return
       }
 
-      invalidateWorkPathCache(bound.root)
-
       await Promise.all([
         disconnectPersonalLink(bound, deviceServiceId),
-        (await workPathExists(workSessionPaths(bound).home)) && reporter.withdraw(target)
+        existsSync(workSessionPaths(bound).home) && reporter.withdraw(target)
       ])
     },
     async prepareUpdate(resources, allowTerminal = false) {
@@ -3086,7 +3020,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           const scope = deps.scope()
           if (!scope) {return 'signed_out'}
           if (scope.accountKey !== expected.accountKey) {return 'account_changed'}
-          if (workPathExistsSyncCached(workDisabledMarker(rootFor(expected.accountKey)))) {return 'work_off'}
+          if (existsSync(workDisabledMarker(rootFor(expected.accountKey)))) {return 'work_off'}
           return readShippedPin(deps.resources).version === expected.pin ? undefined : 'pin_mismatch'
         },
         resolve: resolveOwnerShared,

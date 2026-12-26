@@ -478,9 +478,21 @@ describe('company Store bridge through a fake Shell', () => {
     expect(h.journal.read('b'.repeat(64), companyId)).toEqual([])
   })
 
+  it('makes a new intent recoverable immediately on account reactivation', async () => {
+    const h = harness()
+    const engine = h.controller()
+    await engine.refresh()
+    const purchase = engine.purchase(intent).catch(() => undefined)
+    const pending = engine.snapshot().pending
+    expect(pending).toHaveLength(1)
+    engine.activate({ ...scope, generation: 2 })
+    expect(engine.snapshot().pending).toEqual(pending)
+    await purchase
+  })
+
   it('fails closed on a corrupt recovery journal before any request', async () => {
     const h = harness()
-    await h.journal.write(scope.accountKey, companyId, [])
+    h.journal.write(scope.accountKey, companyId, [])
     const dir = roots.at(-1)!
     fs.writeFileSync(path.join(dir, scope.accountKey, `${companyId}.json`), '[{"payer":"personal"}]')
     const engine = h.controller()

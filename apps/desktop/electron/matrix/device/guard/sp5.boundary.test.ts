@@ -41,6 +41,7 @@ describe.skipIf(process.platform !== 'darwin')('SP-5 real Mac boundary regressio
     })
 
   beforeAll(async () => {
+    await prewarmDarwinUserTemporaryDirectory()
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'atum-sp5-')))
     home = path.join(root, "home[1]*?'quote")
 
@@ -179,8 +180,7 @@ describe.skipIf(process.platform !== 'darwin')('SP-5 real Mac boundary regressio
     }
   })
 
-  it('allows only the login session Darwin T root for ordinary temporary work, independent of TMPDIR', async () => {
-    await prewarmDarwinUserTemporaryDirectory()
+  it('allows only the login session Darwin T root for ordinary temporary work, independent of TMPDIR', () => {
     const configuredTmpdir = process.env.TMPDIR
     process.env.TMPDIR = path.join(root, 'caller-selected-tmp')
 

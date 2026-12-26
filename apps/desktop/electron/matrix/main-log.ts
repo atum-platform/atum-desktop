@@ -1,5 +1,4 @@
 import fs from 'node:fs'
-import { appendFile, mkdir, rename, stat } from 'node:fs/promises'
 import path from 'node:path'
 
 /** Rotate once past this size; the previous file is kept as main.old.log. */
@@ -26,109 +25,61 @@ export function mirrorTaggedConsole(
 ): MainLogMirror {
   const file = path.join(directory, 'main.log')
   const rotated = path.join(directory, 'main.old.log')
-  const pending: string[] = []
-  let dirReady = false
-  let currentSize: number | undefined
-  let draining: Promise<void> | undefined
+  let pending = ''
+  let pendingBytes = 0
+  let scheduled: NodeJS.Immediate | undefined
 
-  const drain = async (): Promise<void> => {
-    while (pending.length > 0) {
-      const chunk = pending.splice(0, pending.length).join('')
-
-      try {
-        if (!dirReady) {
-          await mkdir(directory, { recursive: true, mode: 0o700 })
-          dirReady = true
-        }
-
-        if (currentSize === undefined) {
-          try {
-            currentSize = (await stat(file)).size
-          } catch {
-            currentSize = 0
-          }
-        }
-
-        if (currentSize > MAIN_LOG_LIMIT) {
-          try {
-            await rename(file, rotated)
-          } catch {
-            /* Rotation is best-effort; continue appending. */
-          }
-
-          currentSize = 0
-        }
-
-        await appendFile(file, chunk, { mode: 0o600 })
-        currentSize += Buffer.byteLength(chunk, 'utf8')
-      } catch {
-        /* Diagnostics only. */
-        currentSize = undefined
-      }
-    }
-  }
-
-  const schedule = () => {
-    draining ??= drain().finally(() => {
-      draining = undefined
-
-      if (pending.length > 0) {
-        schedule()
-      }
-    })
-  }
-
-  const write = (level: 'warn' | 'error', args: unknown[]) => {
-    if (typeof args[0] !== 'string' || !args[0].startsWith('[')) {
-      return
+  // A single owner of the batch, including on fatal exit. Never hand off lines to
+  // an asynchronous append that flushSync can neither await nor safely replay.
+  const flushSync = () => {
+    if (scheduled) {
+      clearImmediate(scheduled)
+      scheduled = undefined
     }
 
-    pending.push(`${now().toISOString()} ${level} ${args.map(describe).join(' ')}\n`)
-    schedule()
+    if (!pending) {return}
+
+    try {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+      if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAIN_LOG_LIMIT) {
+        try {
+          fs.renameSync(file, rotated)
+        } catch {
+          // Still try to record the diagnostic if only rotation failed.
+        }
+      }
+      fs.appendFileSync(file, pending, { mode: 0o600 })
+    } catch {
+      // Diagnostics only. A later batch retries directory creation and rotation.
+    } finally {
+      pending = ''
+      pendingBytes = 0
+    }
   }
 
   for (const level of ['warn', 'error'] as const) {
     const original = target[level].bind(target)
-
     target[level] = (...args: unknown[]) => {
       original(...args)
-      write(level, args)
-    }
-  }
-
-  return {
-    async flush(): Promise<void> {
-      while (draining || pending.length > 0) {
-        if (!draining && pending.length > 0) {
-          schedule()
-        }
-
-        await draining
-      }
-    },
-    flushSync(): void {
-      if (pending.length === 0) {
-        return
-      }
-
-      const chunk = pending.splice(0, pending.length).join('')
+      if (typeof args[0] !== 'string' || !args[0].startsWith('[')) {return}
 
       try {
-        fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
-        dirReady = true
+        const line = `${now().toISOString()} ${level} ${args.map(describe).join(' ')}\n`
+        pending += line
+        pendingBytes += Buffer.byteLength(line)
 
-        if (fs.existsSync(file) && fs.statSync(file).size > MAIN_LOG_LIMIT) {
-          fs.renameSync(file, rotated)
-          currentSize = 0
+        if (pendingBytes >= 64 * 1024) {
+          flushSync()
+        } else {
+          scheduled ??= setImmediate(flushSync)
         }
-
-        fs.appendFileSync(file, chunk, { mode: 0o600 })
-        currentSize = (currentSize ?? 0) + Buffer.byteLength(chunk, 'utf8')
       } catch {
-        /* Diagnostics only. */
+        // A diagnostic argument may itself be unprintable.
       }
     }
   }
+
+  return { flushSync, async flush() {flushSync()} }
 }
 
 function describe(value: unknown): string {

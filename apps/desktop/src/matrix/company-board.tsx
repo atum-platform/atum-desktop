@@ -4,6 +4,7 @@ import {
   type DragEndEvent,
   KeyboardSensor,
   PointerSensor,
+  useDndContext,
   useDraggable,
   useDroppable,
   useSensor,
@@ -12,7 +13,7 @@ import {
 import { useStore } from '@nanostores/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { atom } from 'nanostores'
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { ATUM_RIGHT_CARD, ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
@@ -97,6 +98,7 @@ import { TEAM_SPACE_DETAIL_PANE_CLASS, useTeamSpaceDetailPane } from './team-spa
 import { requestMatrixMessageLink } from './team-space/message-links'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useCompanyBoardLiveRefresh } from './use-company-board-live-refresh'
+import { includeRows, virtualRowLayout } from './virtual-row-layout'
 
 export interface CompanyBoardMember {
   memberRef: string
@@ -278,7 +280,10 @@ function BoardLane({
     [activeSort, cards]
   )
 
+  const { active } = useDndContext()
   const laneVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    rangeExtractor: includeRows(active ? sortedCards.findIndex(card => card.cardId === active.id) : -1),
     enabled: sortedCards.length > 40,
     count: sortedCards.length,
     getScrollElement: () => laneScrollRef.current,
@@ -608,7 +613,10 @@ function CompanyBoardList({
   }
 
   const listScrollRef = useRef<HTMLDivElement>(null)
+  const pendingFocus = useRef<number | null>(null)
   const listVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    rangeExtractor: includeRows(Math.min(focusedRow, sortedCards.length - 1)),
     enabled: sortedCards.length > 40,
     count: sortedCards.length,
     getScrollElement: () => listScrollRef.current,
@@ -618,15 +626,21 @@ function CompanyBoardList({
     initialRect: { width: 800, height: 600 }
   })
 
+  useLayoutEffect(() => {
+    if (pendingFocus.current === focusedRow) {
+      pendingFocus.current = null
+      rowRefs.current[focusedRow]?.focus()
+    }
+  }, [focusedRow])
+
   const focusRow = (index: number) => {
     const next = Math.max(0, Math.min(index, sortedCards.length - 1))
-    setFocusedRow(next)
-    if (sortedCards.length > 40) {
-      listVirtualizer.scrollToIndex(next)
-      requestAnimationFrame(() => rowRefs.current[next]?.focus())
-    } else {
+    if (next === focusedRow) {
       rowRefs.current[next]?.focus()
+      return
     }
+    pendingFocus.current = next
+    setFocusedRow(next)
   }
 
   const renderListRow = (card: CompanyBoardCard, index: number) => {
@@ -642,6 +656,7 @@ function CompanyBoardList({
     return (
       <div
         aria-label={card.title}
+        aria-rowindex={index + 2}
         className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-(--atum-r-control) px-3 py-2 text-start hover:bg-(--atum-row-hover) focus-visible:bg-(--atum-row-hover) sm:grid ${gridColumns}`}
         data-company-board-list-row={card.cardId}
         key={card.cardId}
@@ -716,7 +731,7 @@ function CompanyBoardList({
             </Button>
           ))}
         </div>
-        <div aria-label={copy.list} role="grid">
+        <div aria-label={copy.list} aria-rowcount={sortedCards.length + 1} role="grid">
           <div className={`hidden items-center gap-3 px-3 py-1 text-xs font-semibold text-(--atum-ink-muted) sm:grid ${gridColumns}`} role="row">
             <span role="columnheader">{copy.taskTitle}</span>
             <span role="columnheader">{copy.status}</span>
@@ -768,6 +783,7 @@ function SearchResults({
   const copy = matrixCompanyBoardCopy(locale)
   const searchScrollRef = useRef<HTMLDivElement>(null)
   const searchVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
     enabled: page.results.length > 40,
     count: page.results.length,
     getScrollElement: () => searchScrollRef.current,

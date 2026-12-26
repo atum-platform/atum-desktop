@@ -64,6 +64,7 @@ import { openMatrixTopUp } from './store/top-up'
 import { runMatrixCommand } from './text-document-actions'
 import { formatMatrixTypingLabel, formatMatrixTypingNames, RosterTypingIndicator } from './typing-indicator'
 import { type RequestAttribution, requestAttributionFor, UnverifiedAssistantPill, VerifiedAssistantPill } from './verified-assistant'
+import { includeRows, useListOffset, virtualRowLayout } from './virtual-row-layout'
 import { useWorkingCopy } from './working-copy'
 
 interface MatrixRosterConversationsProps {
@@ -640,27 +641,23 @@ export function MatrixRosterConversations({
     [snapshot.agents, t.matrixShell.assistantName]
   )
 
-  const getChatScrollElement = useCallback(() => {
-    const node = rosterRef.current
+  const chatListRef = useRef<HTMLDivElement>(null)
+  const getChatScrollElement = useCallback(() => rosterRef.current?.parentElement ?? null, [])
+  const scrollMargin = useListOffset(chatListRef, getChatScrollElement, chatEntries.length > 40)
+  const [focusedChat, setFocusedChat] = useState<number>(-1)
 
-    if (!node) {
-      return null
-    }
-
-    let parent: HTMLElement | null = node.parentElement
-
-    while (parent) {
-      if (parent.classList.contains('overflow-y-auto') || parent.classList.contains('overflow-auto')) {
-        return parent
-      }
-
-      parent = parent.parentElement
-    }
-
-    return node.parentElement
-  }, [])
-
+  // The keyboard walk also covers nonvirtual rows above the chats. Keep its
+  // endpoints and the neighbours of the focused row in DOM order.
+  const walkable = (entry: MatrixRosterChatEntry) => entry.kind === 'room' ? ready :
+    Boolean(entry.app.bot && (appBotReadableRoom(entry.room) ? ready && !openingApp : !appDisabled(entry.app)))
+  const first = chatEntries.findIndex(walkable)
+  const last = chatEntries.findLastIndex(walkable)
+  const before = chatEntries.findLastIndex((entry, index) => index < focusedChat && walkable(entry))
+  const after = chatEntries.findIndex((entry, index) => index > focusedChat && walkable(entry))
   const chatEntryVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    scrollMargin,
+    rangeExtractor: includeRows(first, last, focusedChat, before, after),
     enabled: chatEntries.length > 40,
     count: chatEntries.length,
     getScrollElement: getChatScrollElement,
@@ -830,7 +827,7 @@ export function MatrixRosterConversations({
         )}
         {projectionAll.founder && <FounderProfileSheet fail={fail} onOpenChat={onOpen} snapshot={snapshot} />}
         {chatEntries.length > 40 ? (
-          <div className="relative" style={{ height: chatEntryVirtualizer.getTotalSize() }}>
+          <div className="relative shrink-0" ref={chatListRef} style={{ height: chatEntryVirtualizer.getTotalSize() }}>
             {chatEntryVirtualizer.getVirtualItems().map(virtualRow => {
               const entry = chatEntries[virtualRow.index]!
               const rowContent = (() => {
@@ -873,13 +870,15 @@ export function MatrixRosterConversations({
                 <div
                   data-index={virtualRow.index}
                   key={virtualRow.key}
+                  onContextMenuCapture={() => setFocusedChat(virtualRow.index)}
+                  onFocusCapture={() => setFocusedChat(virtualRow.index)}
                   ref={chatEntryVirtualizer.measureElement}
                   style={{
                     position: 'absolute',
                     top: 0,
                     left: 0,
                     width: '100%',
-                    transform: `translateY(${virtualRow.start}px)`
+                    transform: `translateY(${virtualRow.start - scrollMargin}px)`
                   }}
                 >
                   {rowContent}
