@@ -300,7 +300,7 @@ class Outbox:
         txns, roots = self.snapshot() if snapshot is None else snapshot
         self._boot_txns = frozenset(txns)
         with _HOOK_LOCK:
-            registered_prefixes = {code: prefix for code, (_val, prefix) in _NOTICE_PUBLISHERS.items()}
+            publishers = dict(_NOTICE_PUBLISHERS)
         post_turn = []
         # Boot cleanup must never publish stale messages/edits. A lost original
         # receipt can be resolved by reading Matrix's transaction metadata.
@@ -312,7 +312,7 @@ class Outbox:
             code = body.get('io.atum.presentation', {}).get('code')
             if ((identity and identity.startswith('settled-provider-recovery:'))
                     or code == 'subscription_fallback'
-                    or code in registered_prefixes):
+                    or code in publishers):
                 post_turn.append((txn, room, body, code, identity))
             elif target:
                 await self.effect(port, room, body, txn, target)
@@ -326,13 +326,16 @@ class Outbox:
                 await self.effect(port, room, body, txn, identity=identity)
             elif code == 'subscription_fallback':
                 await self.effect(port, room, body, txn)
-            elif code in registered_prefixes:
-                prefix = registered_prefixes[code]
+            elif code in publishers:
+                validator, prefix = publishers[code]
+                args = body['io.atum.presentation'].get('args')
                 owner = identity[len(prefix):] if isinstance(identity, str) and identity.startswith(prefix) else None
                 authorized = False
                 if owner and authorizer is not None:
                     try:
-                        authorized = (await authorizer(room, owner)) is True
+                        # A queued notice may predate the current descriptor contract.
+                        if isinstance(args, dict) and validator(args) is True:
+                            authorized = (await authorizer(room, owner)) is True
                     except Exception:
                         logger.warning('Matrix %s recovery authorization check failed for %s', code, txn, exc_info=True)
                 if not authorized:
@@ -908,7 +911,7 @@ def adapter_class(base):
             if entry is None:
                 raise ValueError(f'Unknown presentation notice code: {code!r}')
             validator, owner_prefix = entry
-            if not validator(args):
+            if not isinstance(args, dict) or validator(args) is not True:
                 raise ValueError(f'Invalid {code} descriptor args')
             valid_reply = reply_to if isinstance(reply_to, str) and reply_to.startswith('$') else None
             await self._send_presentation_notice(

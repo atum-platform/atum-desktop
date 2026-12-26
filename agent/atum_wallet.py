@@ -81,7 +81,8 @@ def subject_to_hold(job: dict[str, Any], config: Optional[dict[str, Any]]) -> bo
     with _HOOK_LOCK:
         job_filter = _WALLET_JOB_FILTERS[-1] if _WALLET_JOB_FILTERS else None
     if job_filter is not None:
-        return bool(job_filter(job, cfg))
+        # Only an explicit exemption may release an existing wallet hold.
+        return job_filter(job, cfg) is not False
     return job.get('deliver') != 'local'
 
 
@@ -126,14 +127,14 @@ def set_funded(funded):
         return
     marker = Path(get_hermes_home()) / 'cron' / REASON
     marker.parent.mkdir(parents=True, exist_ok=True)
-    if not funded:
-        marker.touch(mode=0o600, exist_ok=True)
-    elif not marker.exists():
-        return
-    # Native updates serialize with the cron store. One damaged/terminal job
-    # cannot prevent recovery of siblings or keep the durable hold latched.
-    try:
-        with jobs._jobs_lock():
+    # Serialize the marker with the job transitions. A concurrent new hold must
+    # not lose its marker to the previous recovery's cleanup.
+    with jobs._jobs_lock():
+        if not funded:
+            marker.touch(mode=0o600, exist_ok=True)
+        elif not marker.exists():
+            return
+        try:
             config = load_config_readonly() or {}
             for job in jobs.load_jobs():
                 try:
@@ -153,9 +154,9 @@ def set_funded(funded):
                         jobs.pause_job(job['id'], reason=REASON)
                 except Exception:
                     logger.warning('Wallet job transition failed; continuing recovery')
-    finally:
-        if funded:
-            marker.unlink(missing_ok=True)
+        finally:
+            if funded:
+                marker.unlink(missing_ok=True)
 
 
 def managed_route(agent):

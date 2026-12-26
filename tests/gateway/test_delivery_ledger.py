@@ -1243,8 +1243,8 @@ class _Claimant:
     def __init__(self, epoch=None):
         self.proc = subprocess.Popen(
             [sys.executable, "-c", _CLAIMANT_SOURCE, str(dl._db_path()), epoch or "-"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-            env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+            env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
                      HERMES_HOME=str(dl._db_path().parent)))
         assert json.loads(self.proc.stdout.readline()) == "ready"
 

@@ -78,10 +78,12 @@ def _send_media_via_adapter(
                     f"media send failed for {media_path}: {err_text}",
                     errors,
                 )
-                if err_text == "delivery_refused" or "delivery_refused" in err_text:
+                if "delivery_refused" in err_text:
                     break
         except Exception as e:
             # TimeoutError etc. have an empty str(); fall back to the class name.
             _note_target_error(
                 job_ref, f"failed to send media {media_path}: {str(e) or type(e).__name__}", errors)
+            if "delivery_refused" in str(e):
+                break
     return errors

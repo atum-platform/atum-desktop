@@ -2713,6 +2713,12 @@ def mark_job_run(
                     job.pop(key, None)
                 else:
                     job[key] = value
+            if extra:
+                # Run-now never consumed the future slot or a dispatch. Retrying
+                # it as a scheduled fire would spend the real reminder early.
+                extra_fire.settle(job, now)
+                save_jobs(jobs)
+                return True
             outage = _defer_subscription(job, clock, manual_run_at)
             save_jobs(jobs)
             if outage:
@@ -2962,13 +2968,18 @@ def claim_job_for_fire(
             claim_hooks = tuple(_FIRE_CLAIM_HOOKS)
         for hook in claim_hooks:
             decision = hook(job, jobs, now, force, manual)
-            if isinstance(decision, dict):
-                if decision.get("allow") is False:
-                    return False
-                if isinstance(decision.get("claim_extra"), dict):
-                    claim_extra.update(decision["claim_extra"])
-                if isinstance(decision.get("claimed_overrides"), dict):
-                    claimed_overrides.update(decision["claimed_overrides"])
+            if decision is None:
+                continue
+            if not isinstance(decision, dict) or decision.get("allow", True) is not True:
+                return False
+            extra = decision.get("claim_extra", {})
+            overrides = decision.get("claimed_overrides", {})
+            if (not isinstance(extra, dict) or not isinstance(overrides, dict)
+                    or {"by", "at", "execution_id", "extra_slot"}.intersection(extra)
+                    or {"id", "fire_claim"}.intersection(overrides)):
+                return False
+            claim_extra.update(extra)
+            claimed_overrides.update(overrides)
         if _claim_is_live(job.get("fire_claim"), now, claim_ttl_seconds):
             return False  # someone holds a fresh claim
         from cron.occurrences import completed_occurrence, redelivered_occurrence_taken, scheduled_instant
@@ -3031,7 +3042,7 @@ def stamp_fire_claim_execution(job_id: str, *, expected_owner: str, execution_id
     """Bind the execution ID onto an active ``fire_claim`` owned by ``expected_owner``."""
     def apply(jobs, _i, job):
         claim = job.get("fire_claim")
-        if not isinstance(claim, dict) or claim.get("by") != expected_owner:
+        if not expected_owner or not execution_id or not isinstance(claim, dict) or claim.get("by") != expected_owner:
             return False
         claim["execution_id"] = str(execution_id)
         save_jobs(jobs)

@@ -148,6 +148,34 @@ def test_session_authority_stopped_claims_and_corrupt_store_halted(tmp_path):
         store.close()
 
 
+@pytest.mark.asyncio
+async def test_route_recovery_retries_transient_failure_and_waits_for_publication(monkeypatch):
+    from gateway import session_authority as sa, turn_recovery as recovery
+
+    runner = SimpleNamespace(_draining=False)
+    auth = SimpleNamespace(runner=runner, retiring=False, _drain_stopping=lambda *_: False)
+    store = object()
+    monkeypatch.setattr(sa, "authority_persistence", lambda _auth: store)
+    recover = MagicMock(side_effect=[OSError("temporarily offline"), True])
+    monkeypatch.setattr(recovery, "recover_routes", recover)
+
+    async def publish(db, gateway):
+        assert db is store
+        gateway._draining = True
+
+    monkeypatch.setattr(recovery, "publish_continuations", publish)
+    with patch.object(sa.asyncio, "sleep", AsyncMock(side_effect=[None, None])):
+        await sa.SessionAuthority._recover_routes(auth)
+    assert recover.call_count == 2
+    runner._draining = False
+    reconcile = MagicMock()
+    monkeypatch.setattr(recovery, "publication_pending", MagicMock(side_effect=[True, False, False]))
+    monkeypatch.setattr(recovery, "reconcile_publication", reconcile)
+    row = {"admission_id": "a"}
+    assert await sa.SessionAuthority._await_native_publication(auth, None, None, row)
+    reconcile.assert_called_once_with(store, row)
+
+
 # ---------------------------------------------------------------------------
 # 3. agent/atum_google_fence.py
 # ---------------------------------------------------------------------------
@@ -242,6 +270,14 @@ def test_google_fence_neutral_hooks(monkeypatch):
             fence.egress_refusal("web_search", {}, None)
     finally:
         fence.unregister_egress_refusal_hook(bad_refusal_hook)
+
+    malformed = lambda *_a: {"refused": True}
+    fence.register_egress_refusal_hook(malformed)
+    try:
+        with pytest.raises(TypeError, match="Invalid egress refusal"):
+            fence.egress_refusal("web_search", {}, None)
+    finally:
+        fence.unregister_egress_refusal_hook(malformed)
 
 
 # ---------------------------------------------------------------------------
@@ -525,6 +561,48 @@ def test_cron_jobs_neutral_apis_and_hooks(tmp_path, monkeypatch):
             jobs.unregister_deferral_incident_handler(handler)
 
 
+def test_subscription_defer_keeps_manual_slot_and_original_grace_deadline(tmp_path, monkeypatch):
+    from cron import jobs
+
+    now = datetime.now(UTC)
+    due = now + timedelta(hours=3)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(jobs, "_hermes_now", lambda: now)
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job("reminder", due.isoformat(), job_id="one-shot")
+        for decision in (False, {"allow": None}, {"claim_extra": {"by": "other"}},
+                         {"claimed_overrides": {"fire_claim": {}}}):
+            def guard(*_args):
+                return decision
+
+            jobs.register_fire_claim_hook(guard)
+            try:
+                assert jobs.claim_job_for_fire(job["id"], manual=True) is False
+                assert not jobs.get_job(job["id"]).get("fire_claim")
+            finally:
+                jobs.unregister_fire_claim_hook(guard)
+
+        def defer(manual):
+            claim = jobs.claim_job_for_fire(job["id"], manual=manual, return_job=True)
+            assert jobs.claim_dispatch(job["id"])
+            assert jobs.mark_job_run(job["id"], False, subscription_deferred=True,
+                                     expected_fire_owner=claim["fire_claim"]["by"])
+            return jobs.get_job(job["id"])
+
+        early = defer(True)
+        assert early["next_run_at"] == job["next_run_at"]
+        assert early["repeat"]["completed"] == 0
+        assert not early.get("subscription_retry")
+        now = due
+        scheduled = defer(False)
+        assert scheduled["repeat"]["completed"] == 0
+        assert scheduled.get("subscription_retry")
+        now = due + timedelta(seconds=jobs.ONESHOT_GRACE_SECONDS + 1)
+        assert jobs.claim_job_for_fire(job["id"]) is False
+        assert not jobs.get_due_jobs()
+        assert jobs.get_job(job["id"]) is None
+
+
 # ---------------------------------------------------------------------------
 # 8. cron/scheduler_bookkeeping.py
 # ---------------------------------------------------------------------------
@@ -590,7 +668,8 @@ def test_scheduler_bookkeeping_mark_kwargs_hook(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_scheduler_delivery_media_index_and_refusal_break(tmp_path):
+@pytest.mark.parametrize("raises", [False, True])
+def test_scheduler_delivery_media_index_and_refusal_break(tmp_path, raises):
     from cron.scheduler_delivery_media import _send_media_via_adapter
 
     f1 = tmp_path / "a.txt"
@@ -605,6 +684,8 @@ def test_scheduler_delivery_media_index_and_refusal_break(tmp_path):
 
         async def send_document(self, chat_id, metadata, file_path):
             seen_indices.append(metadata["media_index"])
+            if raises:
+                raise RuntimeError("delivery_refused")
             return SimpleNamespace(success=False, error="delivery_refused", raw_response=None)
 
     loop = asyncio.new_event_loop()
@@ -776,6 +857,19 @@ async def test_inbound_transcription_fixes_and_hooks(tmp_path, monkeypatch):
     assert clip_results[str(audio)] == "hello world"
     assert clip_outcomes[str(audio)] == ("ready", "hello world")
 
+    for missing_module in (False, True):
+        modules = {"speech.transcription.transcriber": None} if missing_module else {}
+        with patch.dict("sys.modules", modules), patch.object(rit, "transcribe_one_clip") as send:
+            enriched, transcripts = await runner._enrich_message_with_transcription(
+                "", [str(audio)], expected_providers={str(audio): "approved"},
+                providers={} if missing_module else {str(audio): "other"},
+                clip_results=clip_results, clip_outcomes=clip_outcomes,
+            )
+            send.assert_not_called()
+        assert not transcripts and rit._APPROVED_STT_FAILED in enriched
+        assert clip_results[str(audio)] is None
+        assert clip_outcomes[str(audio)] == ("failed", None)
+
     observed: list[tuple] = []
     observer = lambda _r, ev, paths, res, out: observed.append((ev.message_id, paths, dict(res), dict(out)))
     custom_echo: list[list[str]] = []
@@ -816,7 +910,9 @@ async def test_run_turn_neutral_fixes_and_hooks(monkeypatch):
     from hermes_cli.turn_admission import admission_turn_id
 
     # 11a. _run_agent_mark_delivered_output
-    class MinimalRunner(rt.GatewayTurnMixin):
+    from gateway.run_busy import GatewayBusySessionMixin
+
+    class MinimalRunner(rt.GatewayTurnMixin, GatewayBusySessionMixin):
         def _delivery_adapter_for(self, _s):
             return SimpleNamespace(toolsets_for_source=lambda _s: ["web"])
 
@@ -886,6 +982,30 @@ async def test_run_turn_neutral_fixes_and_hooks(monkeypatch):
     finally:
         rt.unregister_admission_turn_hook(bh)
 
+    malformed = SimpleNamespace(pre_admit=AsyncMock(return_value={"allow": False}))
+    rt.register_admission_turn_hook(malformed)
+    try:
+        with pytest.raises(ValueError, match="Invalid admission decision"):
+            await ar._handle_message_with_agent(ev, src, "k", 1)
+        assert seen_turn_ids == ["custom-tid-42"]
+    finally:
+        rt.unregister_admission_turn_hook(malformed)
+
+    prepared = SimpleNamespace(history=[], message_text="hi")
+    setup = (src, object(), "k", prepared, object(), object(), None)
+    runner._clear_session_env = MagicMock()
+    runner._hmwa_agent_error_reply = AsyncMock()
+    hook = SimpleNamespace(post_setup=AsyncMock(side_effect=RuntimeError("setup denied")), post_outcome=AsyncMock())
+    with patch("gateway.run_turn_setup_guard.run_preagent_setup", AsyncMock(return_value=(setup, None))):
+        with pytest.raises(RuntimeError, match="setup denied"):
+            await runner._handle_message_with_agent_admitted(ev, src, "k", 1, _admission_hooks=(hook,))
+    hook.post_setup.assert_awaited_once()
+    runner._clear_session_env.assert_called_once_with(setup[4])
+    runner._hmwa_agent_error_reply.assert_not_awaited()
+    with patch("gateway.run_turn_setup_guard.run_preagent_setup", AsyncMock(return_value=(None, "early"))):
+        assert await runner._handle_message_with_agent_admitted(ev, src, "k", 1, _admission_hooks=(hook,)) == "early"
+    hook.post_outcome.assert_awaited_once_with(runner, ev, src, agent_result=None, answer="early", error=None)
+
     # Unregistered -> stock UUID turn_id
     seen_turn_ids.clear()
     assert await ar._handle_message_with_agent(ev, src, "k", 1) == "admitted-reply"
@@ -918,6 +1038,25 @@ async def test_run_turn_neutral_fixes_and_hooks(monkeypatch):
         assert out is base_result
     finally:
         rt.unregister_followup_turn_guard(fguard)
+
+    staged = SimpleNamespace(message_id="$m3", text="third")
+    adapter._pending_messages["k1"] = staged
+    queue = []
+    runner._session_state = lambda _key: SimpleNamespace(conversation=SimpleNamespace(queued_events=queue))
+    for decision in (rt.FollowupDecision(action="unknown"), rt.FollowupDecision(action="defer")):
+        guard = AsyncMock(return_value=decision)
+        rt.register_followup_turn_guard(guard)
+        try:
+            followup = runner._run_agent_queued_followup(tctx, adapter, "next", pe, "first", base_result, None)
+            if decision.action == "unknown":
+                with pytest.raises(ValueError, match="Invalid follow-up guard decision"):
+                    await followup
+            else:
+                assert await followup is base_result
+                assert adapter._pending_messages["k1"] is pe
+                assert queue == [staged]
+        finally:
+            rt.unregister_followup_turn_guard(guard)
 
     def boom_fguard(*_a):
         raise RuntimeError("followup denied")
@@ -1057,6 +1196,18 @@ async def test_matrix_presentation_neutral_hooks_and_promotions(tmp_path, monkey
     try:
         with pytest.raises(ValueError, match="Invalid custom_notice descriptor args"):
             await adapter.publish_presentation_notice("!room", "custom_notice", {"kind": "bad"}, "txn-1", owner="@u:x")
+        box = adapter._presentation_box
+        for kind in ("obsolete", "valid"):
+            with pytest.raises(OSError):
+                await box.effect(
+                    AsyncMock(side_effect=OSError("offline")), "!room",
+                    {"io.atum.presentation": pres.descriptor("custom_notice", kind=kind)},
+                    f"pending-{kind}", identity="custom-owner:@u:x",
+                )
+        replay = AsyncMock(return_value="$recovered")
+        await box.recover(replay, authorize_owner_notice=adapter._scheduled_room_is_private)
+        replay.assert_awaited_once()
+        assert replay.await_args.args[2] == "pending-valid"
         await adapter.publish_presentation_notice("!room", "custom_notice", {"kind": "valid"}, "txn-2", owner="@u:x")
         assert sent_payloads[-1][1]["io.atum.presentation"] == {
             "version": 1, "code": "custom_notice", "args": {"kind": "valid"},
@@ -1102,3 +1253,30 @@ async def test_matrix_presentation_neutral_hooks_and_promotions(tmp_path, monkey
             pres._current.reset(tok)
     finally:
         pres.unregister_presentation_turn_hooks(handle)
+
+
+def test_repository_obligation_fences_epoch_and_terminal_state(tmp_path):
+    from persistence.authority.coordination import OwnerStamp, RecordedOwner
+    from persistence_assembly import open_persistence, profile_scope
+
+    previous = OwnerStamp(13, 42, "previous")
+    current = OwnerStamp(13, 42, "current")
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        coord = store.coordination
+        record = dict(obligation_id="owed", session_key="s", platform="matrix", chat_id="!room",
+                      thread_id=None, content="response", source_event_id="$source")
+        assert coord.record_delivery_obligation(**record, owner=previous) is None
+        assert coord.mark_obligation_failed(obligation_id="owed", error="transient", owner=previous)
+        snapshot = coord.record_delivery_obligation(**record, owner=current)
+        assert isinstance(snapshot, tuple) and snapshot[-1] == previous.boot_epoch
+        assert not coord.mark_obligation_attempting(obligation_id="owed", owner=current)
+        assert not coord.mark_obligation_delivered(obligation_id="owed")
+        assert not coord.list_runtime_retry_candidates("matrix", owner=current)
+        assert not coord.list_owned_failed_obligations(owner=current)
+        dead = frozenset({RecordedOwner(13, 42, "previous")})
+        claimed, = coord.sweep_recoverable_obligations(owner=current, dead_owners=dead)
+        assert claimed.source_event_id == "$source"
+        assert not coord.release_runtime_obligation_claim(obligation_id="owed", owner=previous)
+        assert coord.mark_obligation_delivered(obligation_id="owed", owner=current)
+        assert not coord.mark_obligation_failed(obligation_id="owed", owner=current)
+        assert not coord.sweep_recoverable_obligations(owner=previous, dead_owners=coord.list_obligation_owners())

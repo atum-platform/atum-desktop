@@ -1745,7 +1745,7 @@ def _standalone_fallback_allowed(t: _TargetDelivery, content: str) -> bool:
         guards = tuple(_STANDALONE_FALLBACK_GUARDS)
     for guard in guards:
         try:
-            if not guard(t, content):
+            if guard(t, content) is not True:
                 return False
         except Exception:
             logger.warning(
@@ -2154,8 +2154,7 @@ def _deliver_result(
                     )
                 delivery_errors.extend(target_errors)
             elif not _standalone_fallback_allowed(t, cleaned_delivery_content):
-                if not target_errors:
-                    target_errors.append(f"delivery_refused for {t.where}")
+                target_errors.append(f"delivery_refused for {t.where}")
                 delivery_errors.extend(target_errors)
             else:
                 reached += bool(_deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))

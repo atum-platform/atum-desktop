@@ -156,7 +156,7 @@ def _taint_latch_enabled() -> bool:
     with _HOOK_LOCK:
         policies = tuple(_TAINT_LATCH_POLICIES)
     for policy in policies:
-        if not policy():
+        if policy() is False:
             return False
     return True
 
@@ -335,15 +335,15 @@ def relay_latched() -> bool:
 
 def protected_routing_available() -> bool:
     """True only when a protected Google model route is actively enforced."""
-    if fence_active():
-        return bool(fence_route())
     try:
+        if fence_active():
+            return bool(fence_route())
         if native_protected() or relay_latched():
             return True
         with _HOOK_LOCK:
             predicates = tuple(_PROTECTED_ROUTING_PREDICATES)
         for predicate in predicates:
-            if predicate():
+            if predicate() is True:
                 return True
     except Exception:
         return False
@@ -497,7 +497,9 @@ def egress_refusal(tool_name: Any, args: Any = None, task_id: Any = None) -> Opt
         hooks = tuple(_EGRESS_REFUSAL_HOOKS)
     for hook in hooks:
         message = hook(str(tool_name or ""), args, task_id)
-        if isinstance(message, str) and message:
+        if message is not None and not isinstance(message, str):
+            raise TypeError("Invalid egress refusal decision")
+        if message:
             return message
     return None
 

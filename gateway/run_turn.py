@@ -153,7 +153,7 @@ def unregister_followup_turn_guard(
             _FOLLOWUP_TURN_GUARDS.remove(fn)
 
 
-def _call_admission_post_outcome(
+async def _call_admission_post_outcome(
     hooks: tuple[Any, ...],
     runner: Any,
     event: Any,
@@ -166,7 +166,20 @@ def _call_admission_post_outcome(
     for hook in hooks:
         post_outcome = getattr(hook, "post_outcome", None)
         if callable(post_outcome):
-            post_outcome(runner, event, source, agent_result=agent_result, answer=answer, error=error)
+            result = post_outcome(runner, event, source, agent_result=agent_result, answer=answer, error=error)
+            if inspect.isawaitable(result):
+                await result
+
+
+async def _followup_decision(guard, *args) -> FollowupDecision:
+    decision = guard(*args)
+    if inspect.isawaitable(decision):
+        decision = await decision
+    if (not isinstance(decision, FollowupDecision)
+            or decision.action not in ("continue", "return_result", "early_result", "defer")
+            or (decision.context_factory is not None and not callable(decision.context_factory))):
+        raise ValueError("Invalid follow-up guard decision")
+    return decision
 
 _tool_call_logger_lock = threading.Lock()
 
@@ -293,10 +306,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             decision = pre_admit(self, event, source, _quick_key)
             if inspect.isawaitable(decision):
                 decision = await decision
-            if decision is None:
-                continue
-            if not getattr(decision, "allow", True):
-                return getattr(decision, "early_reply", None)
+            if (not isinstance(decision, AdmissionTurnDecision) or type(decision.allow) is not bool
+                    or (decision.context_factory is not None and not callable(decision.context_factory))
+                    or (decision.before_admitted is not None and not callable(decision.before_admitted))):
+                raise ValueError("Invalid admission decision")
+            if not decision.allow:
+                return decision.early_reply
             if getattr(decision, "turn_id", None):
                 chosen_turn_id = str(decision.turn_id)
             if callable(getattr(decision, "context_factory", None)):
@@ -346,19 +361,25 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from gateway.run_turn_setup_guard import run_preagent_setup
         setup, reply = await run_preagent_setup(self, event, source, _quick_key, run_generation)
         if setup is None:
-            _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=None, answer=reply, error=None)
+            await _call_admission_post_outcome(_admission_hooks, self, event, source, answer=reply)
             return reply
         source, session_entry, session_key, prepared, _session_env_tokens, hook_ctx, channel = setup
-        for hook in _admission_hooks:
-            post_setup = getattr(hook, "post_setup", None)
-            if callable(post_setup):
-                post_setup(self, event, source, session_entry)
         if hook_ctx is None:  # a heartbeat whose owner moved during setup: nothing to run
             self._clear_session_env(_session_env_tokens)
             return None
         history, message_text = prepared.history, prepared.message_text
 
+        # Only agent failures belong in the ordinary error reply path. A guard
+        # failure must propagate after cleanup, without calling the same hook twice.
+        handling_agent = False
         try:
+            for hook in _admission_hooks:
+                post_setup = getattr(hook, "post_setup", None)
+                if callable(post_setup):
+                    setup_result = post_setup(self, event, source, session_entry)
+                    if inspect.isawaitable(setup_result):
+                        await setup_result
+            handling_agent = True
             # Capture the launch session id so post-run compression publication is identity-guarded
             # (a /new may move session_entry.session_id while the old run is still unwinding).
             _run_start_session_id = session_entry.session_id
@@ -408,7 +429,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 if source.platform == Platform.LOCAL:
                     await settle_stale_local_reply(self, agent_result, prepared.persist_user_display_kind, event.reply_expected)
                 self._hmwa_discard_stale_result(source, _quick_key, run_generation)
-                _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=agent_result, answer=None, error=None)
+                handling_agent = False
+                await _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=agent_result)
                 return None
 
             if isinstance(agent_result, dict) and agent_result.get("turn_exit_reason") == "admission_denied":
@@ -418,7 +440,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 if captured is not None:
                     captured["result"] = dict(agent_result, messages=[])
                 denied_answer = record_unexecuted_failure(agent_result["final_response"])
-                _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=agent_result, answer=denied_answer, error=None)
+                handling_agent = False
+                await _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=agent_result, answer=denied_answer)
                 return denied_answer
 
             response, _intentional_silence, agent_messages = await self._hmwa_shape_agent_response(
@@ -461,11 +484,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 event, source, session_entry, session_key, run_generation,
                 agent_result, agent_messages, response, _footer_line, _intentional_silence,
             )
-            _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=agent_result, answer=final_answer, error=None)
+            handling_agent = False
+            await _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=agent_result, answer=final_answer)
             return final_answer
 
         except Exception as e:
-            _call_admission_post_outcome(_admission_hooks, self, event, source, agent_result=None, answer=None, error=e)
+            if not handling_agent:
+                raise
+            await _call_admission_post_outcome(_admission_hooks, self, event, source, error=e)
             return await self._hmwa_agent_error_reply(e, event, source, session_entry, session_key, prepared)
         finally:
             # Restore session context variables to their pre-handler state
@@ -594,8 +620,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             toolset_guards = tuple(_PLATFORM_TOOLSETS_GUARDS)
         for guard in toolset_guards:
             guarded = guard(self, source, override)
-            if isinstance(guarded, list):
-                return [str(x) for x in guarded]
+            if guarded is not None:
+                if not isinstance(guarded, list) or not all(isinstance(item, str) for item in guarded):
+                    raise ValueError("Invalid toolset guard decision")
+                return guarded
         if isinstance(override, list):
             pts = dict(user_config.get("platform_toolsets") or {})
             pts[platform_key] = [str(x) for x in override]
@@ -1759,7 +1787,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         response: Any, result: Any, stream_task: Any,
     ) -> Any:
         """Run the queued / interrupting follow-up as the next turn (recursive ``_run_agent``)."""
-        from gateway.platforms.base import merge_pending_message_event
         from gateway.run import _preserve_queued_followup_history_offset
         source, session_id, session_key, run_generation = (turn_ctx.source, turn_ctx.session_id, turn_ctx.session_key, turn_ctx.run_generation)
         _interrupt_depth, history, _status_thread_metadata = (turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata)
@@ -1767,19 +1794,17 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             followup_guards = tuple(_FOLLOWUP_TURN_GUARDS)
         _followup_context_factories: list[Callable[[], Any]] = []
         for guard in followup_guards:
-            decision = guard(self, turn_ctx, adapter, pending_event, None, session_key)
-            if inspect.isawaitable(decision):
-                decision = await decision
-            if decision is None:
-                continue
-            action = getattr(decision, "action", "continue")
+            decision = await _followup_decision(guard, self, turn_ctx, adapter, pending_event, None, session_key)
+            action = decision.action
             if action == "return_result":
                 return result
             if action == "early_result":
                 return getattr(decision, "result", result)
             if action == "defer":
-                if pending_event is not None and adapter is not None and hasattr(adapter, "_pending_messages"):
-                    merge_pending_message_event(adapter._pending_messages, session_key, pending_event)
+                if pending_event is not None:
+                    self._requeue_event_at_front(session_key, pending_event, adapter)
+                else:
+                    self._requeue_at_depth_cap(session_key, source, pending_event, pending)
                 return result
             if callable(getattr(decision, "context_factory", None)):
                 _followup_context_factories.append(decision.context_factory)
@@ -1837,12 +1862,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     session_key or "?", exc_info=True,
                 )
             for guard in followup_guards:
-                decision = guard(self, turn_ctx, adapter, pending_event, next_source, next_session_key)
-                if inspect.isawaitable(decision):
-                    decision = await decision
-                if decision is None:
-                    continue
-                action = getattr(decision, "action", "continue")
+                decision = await _followup_decision(guard, self, turn_ctx, adapter, pending_event, next_source, next_session_key)
+                action = decision.action
                 if action == "return_result":
                     return result
                 if action == "early_result":
@@ -1851,8 +1872,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                         early = {**early, "messages": updated_history}
                     return early if early is not None else result
                 if action == "defer":
-                    if adapter is not None and hasattr(adapter, "_pending_messages"):
-                        merge_pending_message_event(adapter._pending_messages, next_session_key, pending_event)
+                    self._requeue_event_at_front(next_session_key, pending_event, adapter)
                     return result
                 if callable(getattr(decision, "context_factory", None)):
                     _followup_context_factories.append(decision.context_factory)

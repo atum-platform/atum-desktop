@@ -1147,11 +1147,16 @@ class SessionAuthority:
             self._route_recovery_task = asyncio.create_task(self._recover_routes())
 
     async def _recover_routes(self):
+        import logging
         from gateway.turn_recovery import recover_routes, publish_continuations
         while not self.runner._draining and not self.retiring:
-            store = authority_persistence(self)
-            await asyncio.to_thread(recover_routes, store)
-            await publish_continuations(store, self.runner)
+            try:
+                store = authority_persistence(self)
+                await asyncio.to_thread(recover_routes, store)
+                await publish_continuations(store, self.runner)
+            except Exception:
+                # A transient failure must not strand later continuations until restart.
+                logging.getLogger(__name__).warning('Native route recovery deferred', exc_info=True)
             await asyncio.sleep(5)
 
     async def _recover_native_row(self, row, available_source, adapter, target):
@@ -1882,6 +1887,9 @@ class SessionAuthority:
                 return 'classic_busy', first
             self._require_admission_open()
             row = await claim_ready(self, store, ref, live, prepared, batch)
+            if isinstance(row, dict) and 'reclaimed' not in row:
+                # Only the pre-claim FIFO head can tell us whether a generation existed.
+                row['reclaimed'] = bool(first is not None and first.get('generation') is not None)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.
             return (False if row is None and live.rescan else row), first
@@ -2039,8 +2047,6 @@ class SessionAuthority:
                     return None
                 continue
             if row != 'classic_busy':
-                if isinstance(row, dict) and 'reclaimed' not in row:
-                    row['reclaimed'] = bool(first is not None and first.get('generation') is not None)
                 return row, first
             if self._drain_stopping(ref, live):
                 return None
