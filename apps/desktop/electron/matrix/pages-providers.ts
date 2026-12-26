@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import {
   connectionCatalogEntry,
   type ConnectionSurface,
@@ -36,7 +38,7 @@ const OPTIONS = '/api/model/options?profile=default&explicit_only=1&read_only=1&
  * Known browser handoff shapes. Inventory is projected from the shared catalog;
  * every actual start separately checks the native surface and stored account consent.
  */
-const KNOWN_FLOWS: Record<string, { flow: 'pkce' | 'device_code'; origin: string; pathname: string }> = {
+const KNOWN_FLOWS: Record<string, { flow: 'device_code'; origin: string; pathname: string }> = {
   'openai-codex': { flow: 'device_code', origin: 'https://auth.openai.com', pathname: '/codex/device' },
   'minimax-oauth': { flow: 'device_code', origin: 'https://api.minimax.io', pathname: '/oauth/verify' },
   'xai-oauth': { flow: 'device_code', origin: 'https://accounts.x.ai', pathname: '/oauth2/device' }
@@ -48,9 +50,8 @@ const FLOWS: Record<string, (typeof KNOWN_FLOWS)[string]> = Object.assign(
 )
 
 /**
- * The key a curated provider takes (Connections' API key cards). Hermes marks these as
- * advanced settings, which the generic rule below skips; naming them here keeps a
- * subscription token (ANTHROPIC_TOKEN, CLAUDE_CODE_OAUTH_TOKEN) from ever being the one.
+ * The primary key a curated provider takes so subscription tokens (`ANTHROPIC_TOKEN`,
+ * `CLAUDE_CODE_OAUTH_TOKEN`) are never misclassified as API keys in snapshot projection.
  */
 const PRIMARY_KEYS: Record<string, string> = Object.assign(Object.create(null), {
   'openai-api': 'OPENAI_API_KEY',
@@ -60,6 +61,15 @@ const PRIMARY_KEYS: Record<string, string> = Object.assign(Object.create(null), 
   'opencode-go': 'OPENCODE_GO_API_KEY'
 })
 
+const PASS_THROUGH_ERRORS = new Set([
+  'matrix_pages_request_forbidden',
+  'matrix_pages_agent_unavailable',
+  'pages_agent_busy',
+  'matrix_provider_not_ready',
+  'matrix_provider_response_invalid',
+  'provider_terms_blocked'
+])
+
 function fail(code = 'matrix_provider_response_invalid'): never {
   throw new Error(code)
 }
@@ -68,57 +78,56 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function text(value: unknown, max = 512): value is string {
-  return (
-    typeof value === 'string' &&
-    value === value.trim() &&
-    value.length > 0 &&
-    value.length <= max &&
-    !/[\p{Cc}]/u.test(value)
-  )
-}
+const zText = (max = 512) =>
+  z.string().min(1).max(max).refine(v => v === v.trim() && !/[\p{Cc}]/u.test(v))
 
-function id(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,199}$/.test(value)
-}
+const zId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,199}$/)
+const text = (value: unknown, max = 512): value is string => zText(max).safeParse(value).success
+const id = (value: unknown): value is string => zId.safeParse(value).success
 
-function secret(value: unknown, blank = false): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length <= 16_384 &&
-    (blank || value.trim().length > 0) &&
-    !/[\p{Cc}]/u.test(value)
-  )
-}
+const RequestSchema = z.union([
+  z.strictObject({ path: z.literal(`${PREFIX}snapshot`), method: z.literal('GET').optional() }),
+  z.strictObject({
+    path: z.literal(`${PREFIX}select`),
+    method: z.literal('POST'),
+    body: z.strictObject({ provider: zId, model: zText(1024) })
+  }),
+  z.strictObject({
+    path: z.enum([`${PREFIX}oauth/start`, `${PREFIX}oauth/acknowledge`, `${PREFIX}oauth/disconnect`]),
+    method: z.literal('POST'),
+    body: z.strictObject({ provider: zId })
+  }),
+  z.strictObject({
+    path: z.enum([`${PREFIX}oauth/poll`, `${PREFIX}oauth/cancel`]),
+    method: z.literal('POST'),
+    body: z.strictObject({ session: zText(100) })
+  })
+])
 
-function exact(value: unknown, path: string, method: string, fields?: string[]): Record<string, unknown> {
-  if (
-    !record(value) ||
-    Object.keys(value).some(key => !['path', 'method', 'body'].includes(key)) ||
-    value.path !== path ||
-    (value.method ?? 'GET') !== method
-  ) {
-    return fail('matrix_pages_request_forbidden')
-  }
+const OAuthStartResponseSchema = z.object({
+  session_id: zText(128).pipe(z.string().regex(/^[A-Za-z0-9_-]+$/))
+})
 
-  if (!fields) {
-    if (value.body !== undefined) {
-      fail('matrix_pages_request_forbidden')
-    }
+const OAuthStatusSchema = z.object({
+  status: z.enum(['pending', 'approved', 'denied', 'expired', 'error', 'cancelled'])
+})
 
-    return {}
-  }
+const ExpensiveConfirmSchema = z.object({
+  ok: z.literal(false),
+  confirm_required: z.literal(true),
+  scope: z.literal('main'),
+  provider: z.string(),
+  model: z.string(),
+  confirm_message: zText(2048)
+})
 
-  if (
-    !record(value.body) ||
-    Object.keys(value.body).length !== fields.length ||
-    Object.keys(value.body).some(key => !fields.includes(key))
-  ) {
-    return fail('matrix_pages_request_forbidden')
-  }
-
-  return value.body
-}
+const SelectOkSchema = z.object({
+  ok: z.literal(true),
+  scope: z.literal('main'),
+  provider: z.string(),
+  model: zText(1024),
+  stale_aux: z.array(z.unknown()).optional()
+})
 
 /**
  * The explicit levels each of one provider's listed models advertises. Only the level list
@@ -149,8 +158,7 @@ function modelEfforts(entry: Record<string, unknown>, models: readonly string[])
       continue
     }
 
-    const levels = parsed.efforts.filter((level): level is MatrixEffort => Boolean(parseMatrixEffort(level)))
-    efforts[model] = levels
+    efforts[model] = parsed.efforts.filter((level): level is MatrixEffort => Boolean(parseMatrixEffort(level)))
   }
 
   return Object.keys(efforts).length > 0 ? efforts : undefined
@@ -183,9 +191,7 @@ export interface MatrixPagesProvidersScopeDeps {
   /** After a confirmed disconnect: forget what this adapter cannot reach (the account's
    * shared ChatGPT sign-in, hermes-runtime.ts `matrixAccountCodexScope`). */
   disconnected?(provider: string): void | Promise<void>
-  /** A plan sign-in is waiting on this backend (`true`) or no longer is (`false`): the person
-   * is approving it in the browser, and the backend holding it must not be replaced meanwhile
-   * (main's model check), or the approved sign-in is never saved. */
+  /** A plan sign-in is waiting on this backend (`true`) or no longer is (`false`). */
   signingIn?(active: boolean): void
   /** A plan sign-in was approved and Hermes reads it back as connected. */
   signedIn?(provider: string): void
@@ -196,13 +202,7 @@ export interface MatrixPagesProvidersScopeDeps {
 interface OAuthBinding {
   upstream: string
   provider: string
-  flow: 'pkce' | 'device_code'
-}
-
-interface Catalog {
-  snapshot: MatrixProviderSnapshot
-  keys: Map<string, string>
-  endpointNames: Set<string>
+  flow: 'device_code'
 }
 
 /** One native hold per browser sign-in. Closing the page releases every hold, not only the last. */
@@ -217,7 +217,10 @@ export class MatrixPagesSignInHolds {
   }
 
   end(): void {
-    if (this.active === 0) {return}
+    if (this.active === 0) {
+      return
+    }
+
     this.active -= 1
     this.changed?.(false)
   }
@@ -234,9 +237,8 @@ export class MatrixPagesSignInHolds {
 export class MatrixPagesProvidersScope {
   private stopped = false
   private sessions = new Map<string, OAuthBinding>()
-  /** Sign-ins that ended here before their backend confirmed it (a failed cancel, a backend this
-   * page can no longer reach). They hold nothing; `stop` still cancels them on the original
-   * runtime. */
+  /** Sign-ins that ended here before their backend confirmed it. They hold nothing;
+   * `stop` still cancels them on the original runtime. */
   private orphans = new Set<OAuthBinding>()
   private writing = false
   private startingPlan: string | undefined
@@ -313,27 +315,15 @@ export class MatrixPagesProvidersScope {
       acknowledgedAt: this.today()
     }
 
+    const decision = (ack: PlanAcknowledgment | undefined) =>
+      planStartDecision({ provider, surface: this.deps.surface, trustedAcknowledgment: ack, today: this.today() })
+
     // This candidate is only a preflight for showing consent, never OAuth admission.
-    if (
-      planStartDecision({
-        provider,
-        surface: this.deps.surface,
-        trustedAcknowledgment: candidate,
-        today: this.today()
-      }) !== 'allowed'
-    ) {
+    if (decision(candidate) !== 'allowed') {
       fail('provider_terms_blocked')
     }
 
-    const acknowledgment =
-      planStartDecision({
-        provider,
-        surface: this.deps.surface,
-        trustedAcknowledgment: existing,
-        today: this.today()
-      }) === 'allowed' && existing
-        ? existing
-        : candidate
+    const acknowledgment = decision(existing) === 'allowed' && existing ? existing : candidate
 
     if (
       !(await this.confirmed({
@@ -349,14 +339,7 @@ export class MatrixPagesProvidersScope {
 
     this.deps.authLifecycle?.()?.nativeConsentResult('accepted')
 
-    if (
-      planStartDecision({
-        provider,
-        surface: this.deps.surface,
-        trustedAcknowledgment: acknowledgment,
-        today: this.today()
-      }) !== 'allowed'
-    ) {
+    if (decision(acknowledgment) !== 'allowed') {
       fail('provider_terms_blocked')
     }
 
@@ -371,21 +354,14 @@ export class MatrixPagesProvidersScope {
     return { status: 'applied' }
   }
 
-  private async catalog(): Promise<Catalog> {
+  private async snapshot(): Promise<MatrixProviderSnapshot> {
     const options = await this.catalogForward('model_options', { path: OPTIONS, method: 'GET' })
-
-    const oauth = await this.catalogForward('oauth_catalog', {
-      path: `/api/providers/oauth${PROFILE}`,
-      method: 'GET'
-    })
-
+    const oauth = await this.catalogForward('oauth_catalog', { path: `/api/providers/oauth${PROFILE}`, method: 'GET' })
     const env = await this.catalogForward('environment', { path: `/api/env${PROFILE}`, method: 'GET' })
-
     const endpoints = await this.catalogForward('custom_endpoints', {
       path: `/api/providers/custom-endpoints${PROFILE}`,
       method: 'GET'
     })
-
     const info = await this.catalogForward('model_info', { path: `/api/model/info${PROFILE}`, method: 'GET' })
 
     if (
@@ -401,8 +377,7 @@ export class MatrixPagesProvidersScope {
     }
 
     const rows = new Map<string, MatrixProviderRow>()
-    const keys = new Map<string, string>()
-    const endpointNames = new Set<string>()
+    const keyedProviders = new Set<string>()
     const endpointIds = new Set<string>()
 
     for (const entry of options.providers) {
@@ -436,10 +411,7 @@ export class MatrixPagesProvidersScope {
         continue
       }
 
-      endpointNames.add(entry.name.toLocaleLowerCase())
       endpointIds.add(entry.id)
-      // Configured no-key local endpoints are usable; the model writer reads
-      // their actual stored URL/key itself, never from the renderer payload.
       const row = rows.get(entry.id)
 
       if (row) {
@@ -472,24 +444,15 @@ export class MatrixPagesProvidersScope {
       }
 
       const row = rows.get(entry.provider)
-
-      if (!row) {
-        continue
-      }
-
-      // One primary credential per provider, using Hermes catalog membership.
-      // Advanced/alias fields are not a generic environment editor.
       const preferred = PRIMARY_KEYS[entry.provider]
 
-      if (preferred ? key !== preferred : entry.advanced === true) {
+      if (!row || (preferred ? key !== preferred : entry.advanced === true) || keyedProviders.has(entry.provider)) {
         continue
       }
 
-      if (!keys.has(entry.provider)) {
-        keys.set(entry.provider, key)
-        row.keyAvailable = true
-        row.keySet = entry.is_set === true
-      }
+      keyedProviders.add(entry.provider)
+      row.keyAvailable = true
+      row.keySet = entry.is_set === true
     }
 
     for (const entry of oauth.providers) {
@@ -535,15 +498,13 @@ export class MatrixPagesProvidersScope {
           }
         }
       } catch {
-        // A broken consent record cannot break API-key/profile management.
-        // The start and acknowledgment paths still refuse it before upstream work.
+        // A broken consent record cannot break catalog reads; start/acknowledge still refuse it.
       }
 
       rows.set(entry.id, row)
     }
 
-    // One safe connection kind per row: a local endpoint, a plan, or a key. A signed-out
-    // plan stays a plan so the picker can offer the way back to Connections.
+    // One safe connection kind per row: a local endpoint, a plan, or a key.
     for (const row of rows.values()) {
       if (endpointIds.has(row.id)) {
         row.kind = 'endpoint'
@@ -556,8 +517,6 @@ export class MatrixPagesProvidersScope {
       }
     }
 
-    // Read a concrete level list from the selected model's inventory, never from its name
-    // or supports_reasoning flag. Older/unknown inventories advertise no levels.
     const providerEntry = record(info)
       ? options.providers.find(entry => record(entry) && entry.slug === info.provider)
       : undefined
@@ -589,13 +548,11 @@ export class MatrixPagesProvidersScope {
           }
         : null
 
-    // A plan-only row Atum does not offer stays out of the list, unless it is connected or
-    // in use: then it shows, so the person can see it and disconnect it.
     const providers = [...rows.values()].filter(
       row => !matrixPlanOnlyHidden(row.id) || row.current || row.oauth?.connected || current?.provider === row.id
     )
 
-    return { snapshot: { providers, current }, keys, endpointNames }
+    return { providers, current }
   }
 
   private async catalogForward(phase: MatrixSubscriptionCatalogPhase, request: MatrixPagesForwardRequest) {
@@ -620,22 +577,18 @@ export class MatrixPagesProvidersScope {
   }
 
   private async eligible(provider: string, model?: string) {
-    const catalog = await this.catalog()
-    const row = catalog.snapshot.providers.find(row => row.id === provider)
+    const snapshot = await this.snapshot()
+    const row = snapshot.providers.find(entry => entry.id === provider)
 
     if (!row || provider === 'nous' || (model !== undefined && (!row.ready || !row.models.includes(model)))) {
       fail('matrix_provider_not_ready')
     }
 
-    return { row, catalog }
+    return row
   }
 
-  private binding(value: unknown): OAuthBinding {
-    if (!text(value, 100)) {
-      fail('matrix_pages_request_forbidden')
-    }
-
-    const binding = this.sessions.get(value)
+  private binding(handle: string): OAuthBinding {
+    const binding = this.sessions.get(handle)
 
     if (!binding) {
       fail('matrix_pages_request_forbidden')
@@ -655,10 +608,7 @@ export class MatrixPagesProvidersScope {
         fail()
       }
     } catch (error) {
-      // The person ended it, so it no longer holds the backend (holdsSignIn). Its upstream
-      // session is still cancelled on the original runtime when this scope stops.
       this.orphans.add(binding)
-
       throw error
     } finally {
       this.release(handle)
@@ -669,13 +619,12 @@ export class MatrixPagesProvidersScope {
 
   private async start(provider: string): Promise<MatrixProviderOAuthSession | MatrixProviderWriteResult> {
     const acknowledgment = this.assertPlanStart(provider)
-
     const alreadyConfirmed =
       this.confirmedPlanStart !== undefined && this.confirmedPlanStart === JSON.stringify(acknowledgment)
 
     this.confirmedPlanStart = undefined
     this.startingPlan = provider
-    const { row } = await this.eligible(provider)
+    const row = await this.eligible(provider)
 
     if (!row.oauth?.supported || !FLOWS[provider] || this.sessions.size > 0) {
       fail('matrix_pages_request_forbidden')
@@ -696,12 +645,10 @@ export class MatrixPagesProvidersScope {
 
     this.assertPlanStart(provider)
 
-    if (!(await this.eligible(provider)).row.oauth?.supported) {
+    if (!(await this.eligible(provider)).oauth?.supported) {
       fail()
     }
 
-    // Capture a late-created session even after retirement, then cancel it
-    // against this same pinned backend. It can never be resumed on another page.
     this.assertPlanStart(provider)
     const lifecycle = this.deps.authLifecycle?.()
     const dispatchStarted = Date.now()
@@ -714,7 +661,7 @@ export class MatrixPagesProvidersScope {
         method: 'POST'
       })
 
-      if (!record(result) || !text(result.session_id, 128) || !/^[A-Za-z0-9_-]+$/.test(result.session_id)) {
+      if (!OAuthStartResponseSchema.safeParse(result).success) {
         fail()
       }
     } catch (error) {
@@ -726,12 +673,9 @@ export class MatrixPagesProvidersScope {
       throw error
     }
 
-    if (!record(result)) {
-      fail()
-    }
-
+    const rowResult = result as Record<string, unknown>
     const binding: OAuthBinding = {
-      upstream: String(result.session_id),
+      upstream: String(rowResult.session_id),
       provider,
       flow: FLOWS[provider].flow
     }
@@ -745,7 +689,7 @@ export class MatrixPagesProvidersScope {
       this.current()
       this.assertPlanStart(provider)
 
-      const rawUrl = binding.flow === 'pkce' ? result.auth_url : result.verification_url
+      const rawUrl = rowResult.verification_url
 
       if (!text(rawUrl, 8192)) {
         fail()
@@ -755,17 +699,14 @@ export class MatrixPagesProvidersScope {
       const expected = FLOWS[provider]
 
       if (
-        result.flow !== binding.flow ||
+        rowResult.flow !== binding.flow ||
         url.origin !== expected.origin ||
         url.pathname !== expected.pathname ||
         url.username ||
         url.password ||
-        url.hash
+        url.hash ||
+        !text(rowResult.user_code, 128)
       ) {
-        fail()
-      }
-
-      if (binding.flow === 'device_code' && !text(result.user_code, 128)) {
         fail()
       }
 
@@ -773,13 +714,13 @@ export class MatrixPagesProvidersScope {
       dispatchEnded = true
 
       const expiresIn =
-        typeof result.expires_in === 'number' && Number.isFinite(result.expires_in)
-          ? Math.min(Math.max(result.expires_in, 1), 900)
+        typeof rowResult.expires_in === 'number' && Number.isFinite(rowResult.expires_in)
+          ? Math.min(Math.max(rowResult.expires_in, 1), 900)
           : 900
 
       const pollInterval =
-        typeof result.poll_interval === 'number' && Number.isFinite(result.poll_interval)
-          ? Math.min(Math.max(result.poll_interval, 2), 30)
+        typeof rowResult.poll_interval === 'number' && Number.isFinite(rowResult.poll_interval)
+          ? Math.min(Math.max(rowResult.poll_interval, 2), 30)
           : 3
 
       this.current()
@@ -790,7 +731,6 @@ export class MatrixPagesProvidersScope {
         lifecycle?.openExternalEnd('ok', Date.now() - openStarted)
       } catch (error) {
         lifecycle?.openExternalEnd('failed', Date.now() - openStarted)
-
         throw error
       }
 
@@ -803,7 +743,7 @@ export class MatrixPagesProvidersScope {
         flow: binding.flow,
         expiresIn,
         pollInterval,
-        ...(binding.flow === 'device_code' ? { userCode: String(result.user_code) } : {})
+        userCode: String(rowResult.user_code)
       }
     } catch (error) {
       if (!dispatchEnded) {
@@ -827,64 +767,44 @@ export class MatrixPagesProvidersScope {
     }
   }
 
-  /** A sign-in request this page could not deliver because its backend is gone or replaced
-   * (`matrix_pages_agent_unavailable`): the sign-in can never finish here, so it must not keep
-   * holding the backend until the page closes. `stop` still cancels it on the original runtime. */
+  /** A sign-in request this page could not deliver because its backend is gone or replaced. */
   private abandon(value: unknown) {
     const action = record(value) && typeof value.path === 'string' ? value.path.slice(PREFIX.length) : ''
     const handle = record(value) && record(value.body) ? value.body.session : undefined
     const binding = typeof handle === 'string' ? this.sessions.get(handle) : undefined
 
-    if (binding && ['oauth/poll', 'oauth/submit', 'oauth/cancel'].includes(action)) {
+    if (binding && (action === 'oauth/poll' || action === 'oauth/cancel')) {
       this.orphans.add(binding)
       this.release(handle as string)
     }
   }
 
-  private async oauthStatus(handle: string, code?: string): Promise<MatrixProviderOAuthResult> {
+  private async pollOAuth(handle: string): Promise<MatrixProviderOAuthResult> {
     const binding = this.binding(handle)
+    const result = await this.forward({
+      path: `/api/providers/oauth/${binding.provider}/poll/${encodeURIComponent(binding.upstream)}${PROFILE}`,
+      method: 'GET'
+    })
 
-    if (code !== undefined && binding.flow !== 'pkce') {
-      fail('matrix_pages_request_forbidden')
-    }
+    const parsed = OAuthStatusSchema.safeParse(result)
 
-    const result = await this.forward(
-      code === undefined
-        ? {
-            path: `/api/providers/oauth/${binding.provider}/poll/${encodeURIComponent(binding.upstream)}${PROFILE}`,
-            method: 'GET'
-          }
-        : {
-            path: `/api/providers/oauth/${binding.provider}/submit${PROFILE}`,
-            method: 'POST',
-            body: { session_id: binding.upstream, code }
-          }
-    )
-
-    if (
-      !record(result) ||
-      !['pending', 'approved', 'denied', 'expired', 'error', 'cancelled'].includes(String(result.status))
-    ) {
+    if (!parsed.success) {
       fail()
     }
 
-    if (result.status === 'pending') {
+    if (parsed.data.status === 'pending') {
       return { status: 'pending' }
     }
 
-    // The sign-in is over: forgotten at once (a second poll is refused), while its backend stays
-    // held until Hermes has been read back, so a restart that waited for it cannot stop the
-    // backend under that read.
+    // The sign-in is over: forgotten at once, while its backend stays held until Hermes readback.
     const released = this.sessions.delete(handle)
 
     try {
-      if (result.status !== 'approved') {
-        return { status: result.status as MatrixProviderOAuthResult['status'] }
+      if (parsed.data.status !== 'approved') {
+        return { status: parsed.data.status }
       }
 
-      // Approved upstream is not yet saved: only a sign-in Hermes now reads back as connected
-      // counts, so one that was lost on the way says so instead of looking done.
-      const row = (await this.catalog()).snapshot.providers.find(each => each.id === binding.provider)
+      const row = (await this.snapshot()).providers.find(each => each.id === binding.provider)
 
       if (!row?.oauth?.connected) {
         console.warn(`[Matrix] plan sign-in not saved: matrix_plan_sign_in_unsaved provider=${binding.provider}`)
@@ -912,17 +832,7 @@ export class MatrixPagesProvidersScope {
         this.abandon(value)
       }
 
-      if (
-        [
-          'matrix_pages_request_forbidden',
-          'matrix_pages_agent_unavailable',
-          'pages_agent_busy',
-          'matrix_provider_name_exists',
-          'matrix_provider_not_ready',
-          'matrix_provider_response_invalid',
-          'provider_terms_blocked'
-        ].includes(code)
-      ) {
+      if (PASS_THROUGH_ERRORS.has(code)) {
         throw error
       }
 
@@ -933,52 +843,24 @@ export class MatrixPagesProvidersScope {
   private async dispatch(value: MatrixPagesRequest | unknown): Promise<unknown> {
     this.current()
 
-    if (!record(value) || !isMatrixProvidersRequest(value.path)) {
+    const parsed = RequestSchema.safeParse(value)
+
+    if (!parsed.success) {
       fail('matrix_pages_request_forbidden')
     }
 
-    const path = String(value.path)
+    const req = parsed.data
 
-    if (path === `${PREFIX}snapshot`) {
-      exact(value, path, 'GET')
-
-      return (await this.catalog()).snapshot
+    if (req.path === `${PREFIX}snapshot`) {
+      return this.snapshot()
     }
 
-    const action = path.slice(PREFIX.length)
-
-    const specs: Record<string, [string, string[]]> = {
-      key: ['PUT', ['provider', 'value']],
-      select: ['POST', ['provider', 'model']],
-      endpoint: ['POST', ['name', 'baseUrl', 'model', 'apiKey']],
-      'oauth/start': ['POST', ['provider']],
-      'oauth/acknowledge': ['POST', ['provider']],
-      'oauth/poll': ['POST', ['session']],
-      'oauth/submit': ['POST', ['session', 'code']],
-      'oauth/cancel': ['POST', ['session']],
-      'oauth/disconnect': ['POST', ['provider']]
+    if (req.path === `${PREFIX}oauth/poll`) {
+      return this.pollOAuth(req.body.session)
     }
 
-    const spec = specs[action]
-
-    if (!spec) {
-      fail('matrix_pages_request_forbidden')
-    }
-
-    const body = exact(value, path, spec[0], spec[1])
-
-    if (action.startsWith('oauth/') && ['oauth/poll', 'oauth/submit', 'oauth/cancel'].includes(action)) {
-      const binding = this.binding(body.session)
-
-      if (action === 'oauth/cancel') {
-        return this.cancelBinding(String(body.session), binding)
-      }
-
-      if (action === 'oauth/submit' && !secret(body.code)) {
-        fail('matrix_pages_request_forbidden')
-      }
-
-      return this.oauthStatus(String(body.session), action === 'oauth/submit' ? String(body.code) : undefined)
+    if (req.path === `${PREFIX}oauth/cancel`) {
+      return this.cancelBinding(req.body.session, this.binding(req.body.session))
     }
 
     if (this.writing) {
@@ -988,130 +870,18 @@ export class MatrixPagesProvidersScope {
     this.writing = true
 
     try {
-      if (action === 'endpoint') {
-        if (
-          !text(body.name, 100) ||
-          !/^[\p{L}\p{N}][\p{L}\p{N} ._()-]*$/u.test(body.name) ||
-          !text(body.model, 1024) ||
-          !secret(body.apiKey, true) ||
-          !text(body.baseUrl, 2048)
-        ) {
-          fail('matrix_pages_request_forbidden')
-        }
-
-        let url: URL
-
-        try {
-          url = new URL(body.baseUrl)
-        } catch {
-          return fail('matrix_pages_request_forbidden')
-        }
-
-        if (
-          !['http:', 'https:'].includes(url.protocol) ||
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash ||
-          !url.hostname
-        ) {
-          fail('matrix_pages_request_forbidden')
-        }
-
-        const name = body.name
-
-        if ((await this.catalog()).endpointNames.has(name.toLocaleLowerCase())) {
-          fail('matrix_provider_name_exists')
-        }
-
-        if (!(await this.confirmed({ kind: 'provider-endpoint', name, baseUrl: url.href, model: body.model }))) {
-          return { status: 'cancelled' }
-        }
-
-        if ((await this.catalog()).endpointNames.has(name.toLocaleLowerCase())) {
-          fail('matrix_provider_name_exists')
-        }
-
-        const endpointId = `atum-provider-${randomUUID()}`
-
-        const response = await this.forward({
-          path: `/api/providers/custom-endpoints${PROFILE}`,
-          method: 'POST',
-          body: {
-            id: endpointId,
-            name,
-            base_url: url.href.replace(/\/$/, ''),
-            model: body.model,
-            api_key: body.apiKey,
-            discover_models: false,
-            make_default: false
-          }
-        })
-
-        if (!record(response) || response.ok !== true || response.id !== endpointId) {
-          fail()
-        }
-
-        if (
-          !(await this.catalog()).snapshot.providers.some(
-            row => row.id === endpointId && row.models.includes(String(body.model))
-          )
-        ) {
-          fail()
-        }
-
-        return { status: 'applied' }
+      if (req.path === `${PREFIX}oauth/start`) {
+        return await this.start(req.body.provider)
       }
 
-      if (!id(body.provider)) {
-        fail('matrix_pages_request_forbidden')
+      if (req.path === `${PREFIX}oauth/acknowledge`) {
+        return await this.acknowledgePlan(req.body.provider)
       }
 
-      const provider = body.provider
+      if (req.path === `${PREFIX}oauth/disconnect`) {
+        const { provider } = req.body
 
-      if (action === 'oauth/start') {
-        return await this.start(provider)
-      }
-
-      if (action === 'oauth/acknowledge') {
-        return await this.acknowledgePlan(provider)
-      }
-
-      if (action === 'key') {
-        if (!secret(body.value)) {
-          fail('matrix_pages_request_forbidden')
-        }
-
-        const { catalog } = await this.eligible(provider)
-        const key = catalog.keys.get(provider)
-
-        if (!key) {
-          fail('matrix_pages_request_forbidden')
-        }
-
-        if (!(await this.confirmed({ kind: 'provider-key', provider }))) {
-          return { status: 'cancelled' }
-        }
-
-        if ((await this.eligible(provider)).catalog.keys.get(provider) !== key) {
-          fail()
-        }
-
-        const response = await this.forward({
-          path: `/api/env${PROFILE}`,
-          method: 'PUT',
-          body: { key, value: body.value }
-        })
-
-        if (!record(response) || response.ok !== true) {
-          fail()
-        }
-
-        return { status: 'applied' }
-      }
-
-      if (action === 'oauth/disconnect') {
-        if (!(await this.eligible(provider)).row.oauth?.disconnectable) {
+        if (!(await this.eligible(provider)).oauth?.disconnectable) {
           fail('matrix_pages_request_forbidden')
         }
 
@@ -1119,8 +889,8 @@ export class MatrixPagesProvidersScope {
           return { status: 'cancelled' }
         }
 
-        if (!(await this.eligible(provider)).row.oauth?.disconnectable) {
-          fail()
+        if (!(await this.eligible(provider)).oauth?.disconnectable) {
+          fail('matrix_pages_request_forbidden')
         }
 
         const response = await this.forward({ path: `/api/providers/oauth/${provider}${PROFILE}`, method: 'DELETE' })
@@ -1135,11 +905,11 @@ export class MatrixPagesProvidersScope {
         return { status: 'applied' }
       }
 
-      if (!text(body.model, 1024)) {
+      if (req.path !== `${PREFIX}select`) {
         fail('matrix_pages_request_forbidden')
       }
 
-      const model = body.model
+      const { provider, model } = req.body
       await this.eligible(provider, model)
 
       if (!(await this.confirmed({ kind: 'provider-select', provider, model }))) {
@@ -1148,47 +918,36 @@ export class MatrixPagesProvidersScope {
 
       await this.eligible(provider, model)
 
-      const request: MatrixPagesForwardRequest = {
+      const forwardReq: MatrixPagesForwardRequest = {
         path: `/api/model/set${PROFILE}`,
         method: 'POST',
         body: { scope: 'main', provider, model }
       }
 
-      let response = await this.forward(request)
+      let response = await this.forward(forwardReq)
+      const expensive = ExpensiveConfirmSchema.safeParse(response)
 
-      if (
-        record(response) &&
-        response.ok === false &&
-        response.confirm_required === true &&
-        response.scope === 'main' &&
-        response.provider === provider &&
-        response.model === model &&
-        text(response.confirm_message, 2048)
-      ) {
-        if (!(await this.confirmed({ kind: 'expensive-model', provider, model, message: response.confirm_message }))) {
+      if (expensive.success && expensive.data.provider === provider && expensive.data.model === model) {
+        if (!(await this.confirmed({ kind: 'expensive-model', provider, model, message: expensive.data.confirm_message }))) {
           return { status: 'cancelled' }
         }
 
         await this.eligible(provider, model)
         response = await this.forward({
-          ...request,
+          ...forwardReq,
           body: { scope: 'main', provider, model, confirm_expensive_model: true }
         })
       }
 
-      if (
-        !record(response) ||
-        response.ok !== true ||
-        response.scope !== 'main' ||
-        response.provider !== provider ||
-        !text(response.model, 1024)
-      ) {
+      const ok = SelectOkSchema.safeParse(response)
+
+      if (!ok.success || ok.data.provider !== provider) {
         fail()
       }
 
-      const readback = (await this.catalog()).snapshot.current
+      const readback = (await this.snapshot()).current
 
-      if (readback?.provider !== response.provider || readback.model !== response.model) {
+      if (readback?.provider !== ok.data.provider || readback.model !== ok.data.model) {
         fail()
       }
 
@@ -1196,25 +955,7 @@ export class MatrixPagesProvidersScope {
       await this.deps.selected?.(readback.provider, readback.model, readback.reasoning, readback.capability)
       this.current()
 
-      return { status: 'applied', staleAux: Array.isArray(response.stale_aux) && response.stale_aux.length > 0 }
-    } catch (error) {
-      const code = error instanceof Error ? error.message : ''
-
-      if (
-        [
-          'matrix_pages_request_forbidden',
-          'matrix_pages_agent_unavailable',
-          'pages_agent_busy',
-          'matrix_provider_name_exists',
-          'matrix_provider_not_ready',
-          'matrix_provider_response_invalid',
-          'provider_terms_blocked'
-        ].includes(code)
-      ) {
-        throw error
-      }
-
-      return fail('matrix_provider_request_failed')
+      return { status: 'applied', staleAux: Boolean(ok.data.stale_aux && ok.data.stale_aux.length > 0) }
     } finally {
       this.writing = false
       this.startingPlan = undefined

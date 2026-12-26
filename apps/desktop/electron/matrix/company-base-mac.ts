@@ -1,5 +1,7 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto'
 
+import { z } from 'zod'
+
 import { isMatrixIdentityFence, type MatrixIdentity } from '../../shared/matrix'
 import {
   COMPANY_BASE_MAC_CONTRACT_HEADER,
@@ -545,25 +547,16 @@ async function buildStatusView(
   }
 }
 
-// ------------------------------------------------------------------ Controller Operations
-
-/**
- * `GET /api/matrix/v1/companies/{companyId}/base-mac`
- * Reads metadata-only Company Base Mac status (never secrets/credentials).
- */
-export async function getCompanyBaseMacStatus(
+async function companyBaseMacFetch<T>(
   resource: string,
   grant: Pick<NativeGrant, 'accessToken'>,
   companyId: string,
-  options: CompanyBaseMacRequestOptions
-): Promise<CompanyBaseMacGetResult> {
-  const parsedInput = parseCompanyBaseMacGetInput({ companyId })
-
-  if (!parsedInput) {
-    return { ok: false, error: 'invalid' }
-  }
-
-  const url = buildCompanyBaseMacUrl(resource, parsedInput.companyId)
+  method: 'GET' | 'POST' | 'DELETE',
+  body: unknown | undefined,
+  options: CompanyBaseMacRequestOptions,
+  decode: (raw: unknown) => T | null | undefined
+): Promise<{ ok: true; data: T } | CompanyBaseMacFailure> {
+  const url = buildCompanyBaseMacUrl(resource, companyId)
 
   if (!url || options.signal.aborted) {
     return { ok: false, error: 'unavailable' }
@@ -578,12 +571,14 @@ export async function getCompanyBaseMacStatus(
 
   try {
     response = await fetcher(url, {
-      method: 'GET',
+      method,
       headers: {
         Authorization: `Bearer ${grant.accessToken}`,
         Accept: 'application/json',
-        [COMPANY_BASE_MAC_CONTRACT_HEADER]: COMPANY_BASE_MAC_CONTRACT_HEADER_VALUE
+        [COMPANY_BASE_MAC_CONTRACT_HEADER]: COMPANY_BASE_MAC_CONTRACT_HEADER_VALUE,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
       },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       redirect: 'error',
       credentials: 'omit',
       cache: 'no-store',
@@ -610,18 +605,41 @@ export async function getCompanyBaseMacStatus(
       return { ok: false, error: 'unavailable' }
     }
 
-    const decoded = decodeCompanyBaseMacStatusResponse(raw, parsedInput.companyId)
+    const decoded = decode(raw)
 
-    if (!decoded) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    const view = await buildStatusView(decoded.actorRole, decoded.status, options)
-
-    return { ok: true, view }
+    return decoded ? { ok: true, data: decoded } : { ok: false, error: 'unavailable' }
   } catch {
     return { ok: false, error: 'unavailable' }
   }
+}
+
+// ------------------------------------------------------------------ Controller Operations
+
+/**
+ * `GET /api/matrix/v1/companies/{companyId}/base-mac`
+ * Reads metadata-only Company Base Mac status (never secrets/credentials).
+ */
+export async function getCompanyBaseMacStatus(
+  resource: string,
+  grant: Pick<NativeGrant, 'accessToken'>,
+  companyId: string,
+  options: CompanyBaseMacRequestOptions
+): Promise<CompanyBaseMacGetResult> {
+  const parsedInput = parseCompanyBaseMacGetInput({ companyId })
+
+  if (!parsedInput) {
+    return { ok: false, error: 'invalid' }
+  }
+
+  const res = await companyBaseMacFetch(resource, grant, parsedInput.companyId, 'GET', undefined, options, raw =>
+    decodeCompanyBaseMacStatusResponse(raw, parsedInput.companyId)
+  )
+
+  if (!('data' in res)) {
+    return res
+  }
+
+  return { ok: true, view: await buildStatusView(res.data.actorRole, res.data.status, options) }
 }
 
 /**
@@ -641,9 +659,7 @@ export async function setCompanyBaseMac(
     return { ok: false, error: 'invalid' }
   }
 
-  const url = buildCompanyBaseMacUrl(resource, parsedInput.companyId)
-
-  if (!url || options.signal.aborted) {
+  if (!buildCompanyBaseMacUrl(resource, parsedInput.companyId) || options.signal.aborted) {
     return { ok: false, error: 'unavailable' }
   }
 
@@ -686,63 +702,20 @@ export async function setCompanyBaseMac(
     return { ok: false, error: signed.error }
   }
 
-  const fetcher = options.fetcher ?? fetch
-  let response: Response
+  const res = await companyBaseMacFetch(resource, grant, parsedInput.companyId, 'POST', signed.request, options, raw =>
+    decodeCompanyBaseMacSetResponse(raw, parsedInput.companyId)
+  )
 
-  try {
-    response = await fetcher(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        [COMPANY_BASE_MAC_CONTRACT_HEADER]: COMPANY_BASE_MAC_CONTRACT_HEADER_VALUE
-      },
-      body: JSON.stringify(signed.request),
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: options.signal
-    })
-  } catch {
-    return { ok: false, error: 'unavailable' }
+  if (!('data' in res)) {
+    return res
   }
 
-  if (response.status !== 200) {
-    return mapCompanyBaseMacErrorResponse(response)
-  }
+  const actorRole: CompanyBaseMacActorRole = options.knownActorRole === 'admin' ? 'admin' : 'owner'
 
-  if (!isJsonContentType(response.headers)) {
-    await response.body?.cancel().catch(() => {})
-
-    return { ok: false, error: 'unavailable' }
-  }
-
-  try {
-    const raw = await readDomainJson(response, MAX_RESPONSE_BYTES)
-
-    if (options.signal.aborted) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    const decoded = decodeCompanyBaseMacSetResponse(raw, parsedInput.companyId)
-
-    if (!decoded) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    const actorRole: CompanyBaseMacActorRole =
-      options.knownActorRole === 'admin' ? 'admin' : 'owner'
-
-    const view = await buildStatusView(actorRole, decoded.status, options, environment)
-
-    return {
-      ok: true,
-      view,
-      replaced: decoded.replaced
-    }
-  } catch {
-    return { ok: false, error: 'unavailable' }
+  return {
+    ok: true,
+    view: await buildStatusView(actorRole, res.data.status, options, environment),
+    replaced: res.data.replaced
   }
 }
 
@@ -762,75 +735,22 @@ export async function clearCompanyBaseMac(
     return { ok: false, error: 'invalid' }
   }
 
-  const url = buildCompanyBaseMacUrl(resource, parsedInput.companyId)
+  const body = parsedInput.expectedEpoch !== undefined ? { expectedEpoch: parsedInput.expectedEpoch } : undefined
+  const res = await companyBaseMacFetch(resource, grant, parsedInput.companyId, 'DELETE', body, options, raw =>
+    decodeCompanyBaseMacClearResponse(raw, parsedInput.companyId)
+  )
 
-  if (!url || options.signal.aborted) {
-    return { ok: false, error: 'unavailable' }
+  if (!('data' in res)) {
+    return res
   }
 
-  if (!isValidBearerToken(grant.accessToken)) {
-    return { ok: false, error: 'unauthenticated' }
-  }
+  const actorRole: CompanyBaseMacActorRole = options.knownActorRole === 'admin' ? 'admin' : 'owner'
 
-  const hasBody = parsedInput.expectedEpoch !== undefined
-  const fetcher = options.fetcher ?? fetch
-  let response: Response
-
-  try {
-    response = await fetcher(url, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        [COMPANY_BASE_MAC_CONTRACT_HEADER]: COMPANY_BASE_MAC_CONTRACT_HEADER_VALUE,
-        ...(hasBody ? { 'Content-Type': 'application/json' } : {})
-      },
-      ...(hasBody ? { body: JSON.stringify({ expectedEpoch: parsedInput.expectedEpoch }) } : {}),
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: options.signal
-    })
-  } catch {
-    return { ok: false, error: 'unavailable' }
-  }
-
-  if (response.status !== 200) {
-    return mapCompanyBaseMacErrorResponse(response)
-  }
-
-  if (!isJsonContentType(response.headers)) {
-    await response.body?.cancel().catch(() => {})
-
-    return { ok: false, error: 'unavailable' }
-  }
-
-  try {
-    const raw = await readDomainJson(response, MAX_RESPONSE_BYTES)
-
-    if (options.signal.aborted) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    const decoded = decodeCompanyBaseMacClearResponse(raw, parsedInput.companyId)
-
-    if (!decoded) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    const actorRole: CompanyBaseMacActorRole =
-      options.knownActorRole === 'admin' ? 'admin' : 'owner'
-
-    const view = await buildStatusView(actorRole, decoded.status, options)
-
-    return {
-      ok: true,
-      view,
-      alreadyCleared: decoded.alreadyCleared,
-      ...(decoded.revocation !== undefined ? { revocation: decoded.revocation } : {})
-    }
-  } catch {
-    return { ok: false, error: 'unavailable' }
+  return {
+    ok: true,
+    view: await buildStatusView(actorRole, res.data.status, options),
+    alreadyCleared: res.data.alreadyCleared,
+    ...(res.data.revocation !== undefined ? { revocation: res.data.revocation } : {})
   }
 }
 
@@ -847,219 +767,161 @@ export interface CompanyBaseMacIpcContext {
   currentIdentity(): MatrixIdentity | null | undefined
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+const zOptionalIdentity = z
+  .unknown()
+  .optional()
+  .transform((value, ctx): MatrixIdentity | undefined => {
+    if (value === undefined) {
+      return undefined
+    }
 
-function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const allow = new Set(allowed)
+    if (!isMatrixIdentityFence(value)) {
+      ctx.addIssue({ code: 'custom' })
 
-  return Object.keys(record).every(key => allow.has(key))
-}
+      return z.NEVER
+    }
 
-function parseOptionalIdentity(value: unknown): MatrixIdentity | undefined {
-  if (value === undefined) {
-    return undefined
+    return { userId: value.userId, deviceId: value.deviceId }
+  })
+
+const GetIpcSchema = z.strictObject({
+  kind: z.literal('companyBaseMacGet'),
+  companyId: z.unknown(),
+  identity: zOptionalIdentity
+})
+
+const SetIpcSchema = z.strictObject({
+  kind: z.literal('companyBaseMacSet'),
+  companyId: z.unknown(),
+  expectedEpoch: z.unknown(),
+  expirySeconds: z.unknown().optional(),
+  identity: zOptionalIdentity
+})
+
+const ClearIpcSchema = z.strictObject({
+  kind: z.literal('companyBaseMacClear'),
+  companyId: z.unknown(),
+  expectedEpoch: z.unknown().optional(),
+  identity: zOptionalIdentity
+})
+
+const isClosed = (context: CompanyBaseMacIpcContext): boolean => context.closing || context.isClosing?.() === true
+const isSignedOutError = (error: unknown): boolean => error instanceof Error && error.message === 'matrix_domain_signed_out'
+
+async function runCompanyBaseMacIpc<TPayload, TResult extends CompanyBaseMacFailure | { readonly ok: true }>(
+  rawRequest: unknown,
+  context: CompanyBaseMacIpcContext,
+  parse: (raw: unknown) => { payload: TPayload; identity: MatrixIdentity | undefined } | null,
+  run: (payload: TPayload, currentIdentity: MatrixIdentity) => Promise<TResult>
+): Promise<TResult | CompanyBaseMacFailure> {
+  requireMatrixCaller(context.event, context.ui, context.uiUrl)
+
+  if (isClosed(context)) {
+    return { ok: false, error: 'unavailable' }
   }
 
-  if (!isMatrixIdentityFence(value)) {
-    throw new Error('matrix_command_invalid')
+  if (!context.enabled) {
+    return { ok: false, error: 'capability_off' }
   }
 
-  return { userId: value.userId, deviceId: value.deviceId }
-}
+  const parsed = parse(rawRequest)
 
-function isClosed(context: CompanyBaseMacIpcContext): boolean {
-  return context.closing || context.isClosing?.() === true
-}
+  if (!parsed) {
+    return { ok: false, error: 'invalid' }
+  }
 
-function isSignedOutError(error: unknown): boolean {
-  return error instanceof Error && error.message === 'matrix_domain_signed_out'
+  const currentIdentity = context.currentIdentity()
+
+  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(parsed.identity, currentIdentity)) {
+    return { ok: false, error: 'unauthenticated' }
+  }
+
+  try {
+    const result = await run(parsed.payload, currentIdentity)
+
+    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
+      return { ok: false, error: 'unavailable' }
+    }
+
+    return result
+  } catch (error) {
+    return { ok: false, error: isSignedOutError(error) ? 'unauthenticated' : 'unavailable' }
+  }
 }
 
 /** Closed IPC handler for `kind: 'companyBaseMacGet'`. */
-export async function handleCompanyBaseMacGet(
+export function handleCompanyBaseMacGet(
   rawRequest: unknown,
   context: CompanyBaseMacIpcContext & {
     get(companyId: string, expectedIdentity?: MatrixIdentity): Promise<CompanyBaseMacGetResult>
   }
 ): Promise<CompanyBaseMacGetResult> {
-  requireMatrixCaller(context.event, context.ui, context.uiUrl)
+  return runCompanyBaseMacIpc(
+    rawRequest,
+    context,
+    raw => {
+      const outer = GetIpcSchema.safeParse(raw)
+      const inner = outer.success ? parseCompanyBaseMacGetInput({ companyId: outer.data.companyId }) : null
 
-  if (isClosed(context)) {
-    return { ok: false, error: 'unavailable' }
-  }
-
-  if (!context.enabled) {
-    return { ok: false, error: 'capability_off' }
-  }
-
-  let companyId: string
-  let identity: MatrixIdentity | undefined
-
-  try {
-    if (
-      !isPlainRecord(rawRequest) ||
-      rawRequest.kind !== 'companyBaseMacGet' ||
-      !hasOnlyKeys(rawRequest, ['kind', 'companyId', 'identity'])
-    ) {
-      return { ok: false, error: 'invalid' }
-    }
-
-    const parsed = parseCompanyBaseMacGetInput({ companyId: rawRequest.companyId })
-
-    if (!parsed) {
-      return { ok: false, error: 'invalid' }
-    }
-
-    companyId = parsed.companyId
-    identity = parseOptionalIdentity(rawRequest.identity)
-  } catch {
-    return { ok: false, error: 'invalid' }
-  }
-
-  const currentIdentity = context.currentIdentity()
-
-  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(identity, currentIdentity)) {
-    return { ok: false, error: 'unauthenticated' }
-  }
-
-  try {
-    const result = await context.get(companyId, currentIdentity)
-
-    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    return result
-  } catch (error) {
-    return { ok: false, error: isSignedOutError(error) ? 'unauthenticated' : 'unavailable' }
-  }
+      return outer.success && inner ? { payload: inner.companyId, identity: outer.data.identity } : null
+    },
+    (companyId, identity) => context.get(companyId, identity)
+  )
 }
 
 /** Closed IPC handler for `kind: 'companyBaseMacSet'`. */
-export async function handleCompanyBaseMacSet(
+export function handleCompanyBaseMacSet(
   rawRequest: unknown,
   context: CompanyBaseMacIpcContext & {
     set(input: CompanyBaseMacSetInput, expectedIdentity?: MatrixIdentity): Promise<CompanyBaseMacSetResult>
   }
 ): Promise<CompanyBaseMacSetResult> {
-  requireMatrixCaller(context.event, context.ui, context.uiUrl)
+  return runCompanyBaseMacIpc(
+    rawRequest,
+    context,
+    raw => {
+      const outer = SetIpcSchema.safeParse(raw)
 
-  if (isClosed(context)) {
-    return { ok: false, error: 'unavailable' }
-  }
+      if (!outer.success) {
+        return null
+      }
 
-  if (!context.enabled) {
-    return { ok: false, error: 'capability_off' }
-  }
+      const inner = parseCompanyBaseMacSetInput({
+        companyId: outer.data.companyId,
+        expectedEpoch: outer.data.expectedEpoch,
+        ...(outer.data.expirySeconds !== undefined ? { expirySeconds: outer.data.expirySeconds } : {})
+      })
 
-  let input: CompanyBaseMacSetInput
-  let identity: MatrixIdentity | undefined
-
-  try {
-    if (
-      !isPlainRecord(rawRequest) ||
-      rawRequest.kind !== 'companyBaseMacSet' ||
-      !hasOnlyKeys(rawRequest, ['kind', 'companyId', 'expectedEpoch', 'expirySeconds', 'identity'])
-    ) {
-      return { ok: false, error: 'invalid' }
-    }
-
-    const parsed = parseCompanyBaseMacSetInput({
-      companyId: rawRequest.companyId,
-      expectedEpoch: rawRequest.expectedEpoch,
-      ...(rawRequest.expirySeconds !== undefined ? { expirySeconds: rawRequest.expirySeconds } : {})
-    })
-
-    if (!parsed) {
-      return { ok: false, error: 'invalid' }
-    }
-
-    input = parsed
-    identity = parseOptionalIdentity(rawRequest.identity)
-  } catch {
-    return { ok: false, error: 'invalid' }
-  }
-
-  const currentIdentity = context.currentIdentity()
-
-  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(identity, currentIdentity)) {
-    return { ok: false, error: 'unauthenticated' }
-  }
-
-  try {
-    const result = await context.set(input, currentIdentity)
-
-    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    return result
-  } catch (error) {
-    return { ok: false, error: isSignedOutError(error) ? 'unauthenticated' : 'unavailable' }
-  }
+      return inner ? { payload: inner, identity: outer.data.identity } : null
+    },
+    (input, identity) => context.set(input, identity)
+  )
 }
 
 /** Closed IPC handler for `kind: 'companyBaseMacClear'`. */
-export async function handleCompanyBaseMacClear(
+export function handleCompanyBaseMacClear(
   rawRequest: unknown,
   context: CompanyBaseMacIpcContext & {
     clear(input: CompanyBaseMacClearInput, expectedIdentity?: MatrixIdentity): Promise<CompanyBaseMacClearResult>
   }
 ): Promise<CompanyBaseMacClearResult> {
-  requireMatrixCaller(context.event, context.ui, context.uiUrl)
+  return runCompanyBaseMacIpc(
+    rawRequest,
+    context,
+    raw => {
+      const outer = ClearIpcSchema.safeParse(raw)
 
-  if (isClosed(context)) {
-    return { ok: false, error: 'unavailable' }
-  }
+      if (!outer.success) {
+        return null
+      }
 
-  if (!context.enabled) {
-    return { ok: false, error: 'capability_off' }
-  }
+      const inner = parseCompanyBaseMacClearInput({
+        companyId: outer.data.companyId,
+        ...(outer.data.expectedEpoch !== undefined ? { expectedEpoch: outer.data.expectedEpoch } : {})
+      })
 
-  let input: CompanyBaseMacClearInput
-  let identity: MatrixIdentity | undefined
-
-  try {
-    if (
-      !isPlainRecord(rawRequest) ||
-      rawRequest.kind !== 'companyBaseMacClear' ||
-      !hasOnlyKeys(rawRequest, ['kind', 'companyId', 'expectedEpoch', 'identity'])
-    ) {
-      return { ok: false, error: 'invalid' }
-    }
-
-    const parsed = parseCompanyBaseMacClearInput({
-      companyId: rawRequest.companyId,
-      ...(rawRequest.expectedEpoch !== undefined ? { expectedEpoch: rawRequest.expectedEpoch } : {})
-    })
-
-    if (!parsed) {
-      return { ok: false, error: 'invalid' }
-    }
-
-    input = parsed
-    identity = parseOptionalIdentity(rawRequest.identity)
-  } catch {
-    return { ok: false, error: 'invalid' }
-  }
-
-  const currentIdentity = context.currentIdentity()
-
-  if (!context.available() || !currentIdentity || !matchesMatrixIdentity(identity, currentIdentity)) {
-    return { ok: false, error: 'unauthenticated' }
-  }
-
-  try {
-    const result = await context.clear(input, currentIdentity)
-
-    if (isClosed(context) || !matchesMatrixIdentity(currentIdentity, context.currentIdentity())) {
-      return { ok: false, error: 'unavailable' }
-    }
-
-    return result
-  } catch (error) {
-    return { ok: false, error: isSignedOutError(error) ? 'unauthenticated' : 'unavailable' }
-  }
+      return inner ? { payload: inner, identity: outer.data.identity } : null
+    },
+    (input, identity) => context.clear(input, identity)
+  )
 }

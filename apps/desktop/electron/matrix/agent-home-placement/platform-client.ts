@@ -130,12 +130,77 @@ export interface HomePlatform {
 const RESPONSE_LIMIT_BYTES = 64 * 1024
 const CALL_TIMEOUT_MS = 20_000
 
-export interface ShellHomePlatformOptions {
+export interface ShellHomeTransportOptions {
   /** `account.s1Request`: runs `send` with a live bearer and the S1 resource base URL. */
   request<T>(send: (accessToken: string, resource: string) => Promise<T>, signal: AbortSignal): Promise<T>
   /** Test seam: the stub platform's fetch. */
   fetch?: typeof fetch
   timeoutMs?: number
+}
+
+export type ShellHomePlatformOptions = ShellHomeTransportOptions
+
+export type ShellHomeJsonResponse =
+  | { ok: true; status: number; json: boolean; value: unknown; retryAfter: string | null }
+  | { ok: false; kind: 'unauthorized' | 'invalid' | 'unavailable'; status: number }
+
+/** Shared S1 JSON transport for `atum.agent-home/2.1` routes (placement, drain, checkpoints, readiness, key, archive). */
+export async function shellHomeJsonCall(
+  options: ShellHomeTransportOptions,
+  agent: string,
+  suffix: string,
+  body: unknown | undefined,
+  signal: AbortSignal,
+  timeoutMs = options.timeoutMs ?? CALL_TIMEOUT_MS
+): Promise<ShellHomeJsonResponse> {
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+  let status = 0
+
+  try {
+    const response = await options.request(async (accessToken, resource) => {
+      bounded.throwIfAborted()
+
+      return (options.fetch ?? fetch)(`${resource}/agents/${encodeURIComponent(agent)}/home${suffix}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+          [AGENT_HOME_WIRE_HEADER]: AGENT_HOME_WIRE_VERSION,
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: bounded
+      })
+    }, bounded)
+
+    status = response.status
+    const retryAfter = response.headers.get('retry-after')
+    const json = Boolean(response.headers.get('content-type')?.startsWith('application/json'))
+
+    if (!json) {
+      // A route that is not there answers with its framework's page, not JSON.
+      await response.body?.cancel().catch(() => {})
+
+      return { ok: true, status, json: false, value: undefined, retryAfter }
+    }
+
+    try {
+      const value = await readDomainJson(response, RESPONSE_LIMIT_BYTES)
+
+      return { ok: true, status, json: true, value, retryAfter }
+    } catch {
+      return { ok: false, kind: 'invalid', status }
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'matrix_s1_authentication') {
+      return { ok: false, kind: 'unauthorized', status: 401 }
+    }
+
+    return { ok: false, kind: 'unavailable', status }
+  }
 }
 
 export class ShellHomePlatform implements HomePlatform {
@@ -152,53 +217,13 @@ export class ShellHomePlatform implements HomePlatform {
       return { ok: false, kind: 'invalid', status: 0 }
     }
 
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.options.timeoutMs ?? CALL_TIMEOUT_MS)])
+    const res = await shellHomeJsonCall(this.options, agent, suffix, body, signal)
 
-    let status = 0
-    let value: unknown
-
-    try {
-      const response = await this.options.request(async (accessToken, resource) => {
-        bounded.throwIfAborted()
-
-        return (this.options.fetch ?? fetch)(`${resource}/agents/${encodeURIComponent(agent)}/home${suffix}`, {
-          method: body === undefined ? 'GET' : 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/json',
-            [AGENT_HOME_WIRE_HEADER]: AGENT_HOME_WIRE_VERSION,
-            ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
-          },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          cache: 'no-store',
-          credentials: 'omit',
-          redirect: 'error',
-          signal: bounded
-        })
-      }, bounded)
-
-      status = response.status
-
-      if (response.headers.get('content-type')?.startsWith('application/json')) {
-        try {
-          value = await readDomainJson(response, RESPONSE_LIMIT_BYTES)
-        } catch {
-          return { ok: false, kind: 'invalid', status }
-        }
-      } else {
-        // A route that is not there answers with its framework's page, not JSON.
-        await response.body?.cancel().catch(() => {})
-        value = undefined
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message === 'matrix_s1_authentication') {
-        return { ok: false, kind: 'unauthorized', status: 401 }
-      }
-
-      return { ok: false, kind: 'unavailable', status }
+    if (res.ok === false) {
+      return res
     }
 
-    return interpret(status, value, parse)
+    return interpret(res.status, res.value, parse)
   }
 
   readPlacement(agent: string, signal: AbortSignal) {
@@ -263,7 +288,7 @@ export function refusalReason(value: unknown): HomeRefusalReason | null {
 export const PUBLICATION_IN_FLIGHT = 'agent_home_publication_in_flight'
 
 /** `details.reason` of a Shell error body, when it is a string. */
-function detailReason(value: unknown): string | null {
+export function detailReason(value: unknown): string | null {
   const details = value && typeof value === 'object' ? (value as { details?: unknown }).details : undefined
   const reason = details && typeof details === 'object' ? (details as { reason?: unknown }).reason : undefined
 
