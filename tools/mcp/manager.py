@@ -235,7 +235,8 @@ def _resolve_server_lazy(name: str, config: dict) -> bool:
 
 def _note_connect_failure(name: str, exc: BaseException) -> str:
     """Record a failed connect (under ``_lock``): error text for status, cooldown stamp."""
-    message = _errors._format_connect_error(exc)
+    message = (_registration._safe_mcp_error_summary(exc) if _registration.is_redacted_mcp_server(name)
+               else _errors._format_connect_error(exc))
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
@@ -251,6 +252,8 @@ def _stderr_tail_note(name: str) -> str:
     mcp-stderr.log. The stored status message stays single-line; only the log line quotes
     the child's output."""
     from tools.mcp.transport import _tail_server_stderr
+    if _registration.is_redacted_mcp_server(name):
+        return ""
     tail = _tail_server_stderr(name)
     if not tail:
         return ""
@@ -490,7 +493,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
         return_exceptions=True)
     for name, result in zip(new_servers, results):
         if isinstance(result, BaseException):
-            command = new_servers.get(name, {}).get("command")
+            command = None if _registration.is_redacted_mcp_server(name) else new_servers.get(name, {}).get("command")
             message = _note_connect_failure(name, result)
             logger.warning("Failed to connect to MCP server '%s'%s: %s%s",
                            name, f" (command={command})" if command else "", message,

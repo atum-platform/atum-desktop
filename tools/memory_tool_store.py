@@ -7,16 +7,44 @@ import hashlib
 import logging
 import os
 import re
+import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
 logger = logging.getLogger("tools.memory_tool")
+
+_MEMORY_READ_OBSERVERS: list[Callable[[], None]] = []
+_MEMORY_READ_OBSERVERS_LOCK = threading.RLock()
+
+
+def register_memory_read_observer(observer: Callable[[], None]) -> None:
+    """Register a no-arg observer notified when frozen memory is read for the system prompt."""
+    with _MEMORY_READ_OBSERVERS_LOCK:
+        if callable(observer) and observer not in _MEMORY_READ_OBSERVERS:
+            _MEMORY_READ_OBSERVERS.append(observer)
+
+
+def unregister_memory_read_observer(observer: Callable[[], None]) -> None:
+    """Remove a previously registered memory-read observer."""
+    with _MEMORY_READ_OBSERVERS_LOCK:
+        if observer in _MEMORY_READ_OBSERVERS:
+            _MEMORY_READ_OBSERVERS.remove(observer)
+
+
+def _notify_memory_read_observers() -> None:
+    with _MEMORY_READ_OBSERVERS_LOCK:
+        observers = tuple(_MEMORY_READ_OBSERVERS)
+    for observer in observers:
+        try:
+            observer()
+        except Exception:
+            logger.debug("memory_read_observer failed", exc_info=True)
 
 # Block header prefixes rendered by _render_block; agent/conversation_compression.py
 # matches them to detect a leftover block for an emptied target — keep in lockstep.
@@ -378,7 +406,7 @@ class MemoryStore:
                    usage=self._usage(target),
                    **({"closest_entries": closest_entries} if closest_entries else {})))
 
-    def _mutate(self, target: str, mutate, *, skip_drift: bool = False) -> dict[str, Any]:
+    def _mutate(self, target: str, mutate, *, skip_drift: bool = False, read_only: bool = False) -> dict[str, Any]:
         """Lock, re-read from disk, run ``mutate(entries, limit)`` -> ``(new_entries, message)``
         or an error dict, then persist and return the success response. The reload aborts
         on an existing-but-unreadable file (even append-only ``add`` rewrites the whole
@@ -392,42 +420,66 @@ class MemoryStore:
         from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
-        path = self._path_for(target)
-        with self._file_lock(path):
-            raw, read_ok = self._read_raw_checked(path)
-            if not read_ok:
-                return _read_failed_error(path)
-            oversized = not skip_drift and self._has_oversized_entry(target, raw)
-            before = list(dict.fromkeys(self._parse_entries(raw)))
-            self._set_entries(target, before)
-            FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
-            result = mutate(self._entries_for(target), self._char_limit(target))
-            if isinstance(result, dict):
-                # Over budget beside an oversized entry: that entry is the obstacle, so report
-                # the drift (with its snapshot) rather than a budget the model cannot meet.
-                if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
-                    return _drift_error(path, self._drift_backup(target, raw))
-                return result
-            extra_fields = dict(result[2]) if len(result) > 2 else {}
-            # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
-            # back under a lowered limit, so a write that only deletes entries proceeds; one that
-            # drops an oversized entry keeps the snapshot first, as it may hold appended text.
-            if oversized:
-                if not set(result[0]) <= set(before):
-                    return _drift_error(path, self._drift_backup(target, raw))
-                limit = self._char_limit(target)
-                if any(len(e) > limit for e in before if e not in result[0]):
-                    bak = self._drift_backup(target, raw)
-                    if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
-                        return _drift_error(path, bak)
-                    extra_fields["drift_backup"] = bak
-            from hermes_constants import mkdir_under_hermes_home
+        from approval.write_policy_hooks import deadline_refusal_message, open_write_effect, write_deadline_allows
 
-            mkdir_under_hermes_home(path.parent)
-            self._write_file(path, result[0])
-            self._set_entries(target, result[0])
-            _LAST_COMMITTED_SCOPE_VERSION.set(_entries_version(result[0]))
-            return self._success_response(target, result[1], **extra_fields)
+        path = self._path_for(target)
+        effect = None
+        if not read_only:
+            effect, refusal = open_write_effect("memory")
+            if refusal is not None:
+                return _error(refusal, "memory_paused")
+
+        outcome = "refused"
+        try:
+            with self._file_lock(path):
+                if not write_deadline_allows(effect):
+                    return _error(deadline_refusal_message(), "memory_paused")
+                raw, read_ok = self._read_raw_checked(path)
+                if not read_ok:
+                    return _read_failed_error(path)
+                oversized = not skip_drift and self._has_oversized_entry(target, raw)
+                before = list(dict.fromkeys(self._parse_entries(raw)))
+                self._set_entries(target, before)
+                FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
+                result = mutate(self._entries_for(target), self._char_limit(target))
+                if isinstance(result, dict):
+                    # Over budget beside an oversized entry: that entry is the obstacle, so report
+                    # the drift (with its snapshot) rather than a budget the model cannot meet.
+                    if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
+                        return _drift_error(path, self._drift_backup(target, raw))
+                    return result
+                extra_fields = dict(result[2]) if len(result) > 2 else {}
+                # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
+                # back under a lowered limit, so a write that only deletes entries proceeds; one that
+                # drops an oversized entry keeps the snapshot first, as it may hold appended text.
+                if oversized:
+                    if not set(result[0]) <= set(before):
+                        return _drift_error(path, self._drift_backup(target, raw))
+                    limit = self._char_limit(target)
+                    if any(len(e) > limit for e in before if e not in result[0]):
+                        bak = self._drift_backup(target, raw)
+                        if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
+                            return _drift_error(path, bak)
+                        extra_fields["drift_backup"] = bak
+                if not write_deadline_allows(effect):
+                    self._set_entries(target, before)
+                    return _error(deadline_refusal_message(), "memory_paused")
+                from hermes_constants import mkdir_under_hermes_home
+
+                try:
+                    mkdir_under_hermes_home(path.parent)
+                    self._write_file(path, result[0])
+                except BaseException:
+                    self._set_entries(target, before)
+                    outcome = "failed"
+                    raise
+                self._set_entries(target, result[0])
+                _LAST_COMMITTED_SCOPE_VERSION.set(_entries_version(result[0]))
+                outcome = "committed"
+                return self._success_response(target, result[1], **extra_fields)
+        finally:
+            if effect is not None:
+                effect.close(outcome)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
@@ -525,7 +577,7 @@ class MemoryStore:
         def _resolve(entries, limit):
             idx = self._locate(entries, old_text.strip(), verb)
             return idx if isinstance(idx, dict) else {"success": True, "matched_entry": entries[idx]}
-        return self._mutate(target, _resolve, skip_drift=True)
+        return self._mutate(target, _resolve, skip_drift=True, read_only=True)
 
     def _edit(self, target: str, old_text: str, new_content: Optional[str],
               matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -684,11 +736,12 @@ class MemoryStore:
             if removed:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
-        return self._mutate(target, _apply, skip_drift=not commit)
+        return self._mutate(target, _apply, skip_drift=not commit, read_only=not commit)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch
         it, preserving the prefix cache); None if empty."""
+        _notify_memory_read_observers()
         return self._system_prompt_snapshot.get(target, "") or None
 
     def _success_response(self, target: str, message: str | None = None, **extra) -> dict[str, Any]:
@@ -749,7 +802,7 @@ class MemoryStore:
         hold ``_file_lock`` (via ``_mutate``): a bare write from an earlier snapshot
         drops concurrent entries (#119668)."""
         try:
-            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_")
+            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_", fsync_dir=True)
         except OSError as e:
             raise RuntimeError(f"Failed to write memory file {path}: {e}")
 

@@ -194,7 +194,104 @@ def _openai_http_client_kwargs(base_url: Optional[str], *, async_mode: bool = Fa
     return {"http_client": client} if client is not None else {}
 
 
+_AUX_HOOKS_LOCK = threading.RLock()
+_CLIENT_POLICY_GENERATION = 0
+_OPENAI_CLIENT_GUARDS: list[Callable[[str, str], None]] = []
+_OPENROUTER_ROUTE_POLICIES: list[Any] = []
+_CLIENT_CACHE_KEY_EXTENDERS: list[Callable[[], Any]] = []
+_AUX_CALL_INTERCEPTORS: list[Callable[[dict[str, Any]], Optional[dict[str, Any]]]] = []
+
+
+def register_openai_client_guard(guard: Callable[[str, str], None]) -> None:
+    """Register a fail-closed guard ``(provider, base_url) -> None`` run in ``_create_openai_client``."""
+    global _CLIENT_POLICY_GENERATION
+    with _AUX_HOOKS_LOCK:
+        if callable(guard) and guard not in _OPENAI_CLIENT_GUARDS:
+            _OPENAI_CLIENT_GUARDS.append(guard)
+            _CLIENT_POLICY_GENERATION += 1
+
+
+def unregister_openai_client_guard(guard: Callable[[str, str], None]) -> None:
+    global _CLIENT_POLICY_GENERATION
+    with _AUX_HOOKS_LOCK:
+        if guard in _OPENAI_CLIENT_GUARDS:
+            _OPENAI_CLIENT_GUARDS.remove(guard)
+            _CLIENT_POLICY_GENERATION += 1
+
+
+def register_openrouter_route_policy(policy: Any) -> None:
+    """Register an OpenRouter candidate policy for ``_try_openrouter`` / ``_openrouter_profile_client``.
+
+    Optional methods on *policy*:
+    - ``resolve_mirror(explicit_api_key, model) -> tuple[str | None, str | None] | None``:
+      return ``(api_key, base_url)`` to route via a configured mirror (``(None, None)`` refuses),
+      or ``None`` to use stock pool/env resolution.
+    - ``evaluate_candidate(model, base_url) -> dict[str, Any] | None``:
+      return ``{"allow": False}`` to reject, or
+      ``{"allow": True, "client_kwargs": {...}, "validate_client": callable}``.
+    - ``skip_pool_when_explicit_key`` (bool attribute): skip pool lookup when caller supplied an explicit key.
+    """
+    global _CLIENT_POLICY_GENERATION
+    with _AUX_HOOKS_LOCK:
+        if policy is not None and policy not in _OPENROUTER_ROUTE_POLICIES:
+            _OPENROUTER_ROUTE_POLICIES.append(policy)
+            _CLIENT_POLICY_GENERATION += 1
+
+
+def unregister_openrouter_route_policy(policy: Any) -> None:
+    global _CLIENT_POLICY_GENERATION
+    with _AUX_HOOKS_LOCK:
+        if policy in _OPENROUTER_ROUTE_POLICIES:
+            _OPENROUTER_ROUTE_POLICIES.remove(policy)
+            _CLIENT_POLICY_GENERATION += 1
+
+
+def register_client_cache_key_extender(extender: Callable[[], Any]) -> None:
+    """Register ``() -> hashable`` appended to ``_client_cache_key`` to isolate route switches."""
+    global _CLIENT_POLICY_GENERATION
+    with _AUX_HOOKS_LOCK:
+        if callable(extender) and extender not in _CLIENT_CACHE_KEY_EXTENDERS:
+            _CLIENT_CACHE_KEY_EXTENDERS.append(extender)
+            _CLIENT_POLICY_GENERATION += 1
+
+
+def unregister_client_cache_key_extender(extender: Callable[[], Any]) -> None:
+    global _CLIENT_POLICY_GENERATION
+    with _AUX_HOOKS_LOCK:
+        if extender in _CLIENT_CACHE_KEY_EXTENDERS:
+            _CLIENT_CACHE_KEY_EXTENDERS.remove(extender)
+            _CLIENT_POLICY_GENERATION += 1
+
+
+def register_aux_call_interceptor(
+    interceptor: Callable[[dict[str, Any]], Optional[dict[str, Any]]],
+) -> None:
+    """Register an interceptor invoked at the entry of ``_call_llm_impl`` / ``_async_call_llm_impl``.
+
+    Fail-closed: exceptions raised by *interceptor* propagate directly to the caller.
+    Supported return dict actions:
+    - ``{"response": obj, "provider": str, "base_url": str, "api_mode"?: str, "validate"?: bool, "log_message"?: str}``
+    - ``{"override": {provider, model, base_url, api_key, api_mode, retry_policy, main_runtime, extra_headers}, "verify_route"?: bool, "on_route_mismatch"?: callable}``
+    - ``{"delegate_to_sync": True}`` (when ``ctx["async_mode"]`` is True)
+    """
+    with _AUX_HOOKS_LOCK:
+        if callable(interceptor) and interceptor not in _AUX_CALL_INTERCEPTORS:
+            _AUX_CALL_INTERCEPTORS.append(interceptor)
+
+
+def unregister_aux_call_interceptor(
+    interceptor: Callable[[dict[str, Any]], Optional[dict[str, Any]]],
+) -> None:
+    with _AUX_HOOKS_LOCK:
+        if interceptor in _AUX_CALL_INTERCEPTORS:
+            _AUX_CALL_INTERCEPTORS.remove(interceptor)
+
+
 def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
+    with _AUX_HOOKS_LOCK:
+        guards = tuple(_OPENAI_CLIENT_GUARDS)
+    for guard in guards:
+        guard("", base_url)
     if _aux_probe_active():
         # Availability probe: resolved credentials/base_url are the answer.
         return _AuxProbeClientStub(api_key=api_key, base_url=base_url)
@@ -1539,7 +1636,7 @@ class _CodexCompletionsAdapter:
             codex_message_items=message_items or None,
         )
         choice = SimpleNamespace(index=0, message=message, finish_reason=finish_reason)
-        return SimpleNamespace(choices=[choice], model=model, usage=usage)
+        return SimpleNamespace(choices=[choice], model=model, usage=usage, id=getattr(final, "id", None))
 
 
 class _ChatShim:
@@ -2234,13 +2331,24 @@ def _warn_paid_lane_once(model: str) -> None:
 
 def _openrouter_profile_client(**kwargs):
     from providers import get_provider_profile
+    validate_client = kwargs.pop("_validate_client", None)
     if _aux_probe_active():
         return _AuxProbeClientStub(api_key=kwargs["api_key"], base_url=kwargs["base_url"])
     kwargs = {**_openai_http_client_kwargs(kwargs["base_url"]), **kwargs}
     kwargs.setdefault("max_retries", 0)
     profile = get_provider_profile("openrouter")
     client = profile.create_client(**kwargs) if profile is not None else None
-    return client if client is not None else _create_openai_client(**kwargs)
+    if client is None:
+        client = _create_openai_client(**kwargs)
+    if not callable(validate_client):
+        return client
+    accepted = False
+    try:
+        accepted = bool(validate_client(client))
+        return client if accepted else None
+    finally:
+        if not accepted and callable(getattr(client, "close", None)):
+            client.close()
 
 
 def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, model: str | None = None,
@@ -2255,20 +2363,54 @@ def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, 
             or_model,
         )
         return None, None
-    if not _is_free_model(or_model):
-        _warn_paid_lane_once(or_model)
+    with _AUX_HOOKS_LOCK:
+        policies = tuple(_OPENROUTER_ROUTE_POLICIES)
+
+    def _build(key, url):
+        extra_kwargs: dict[str, Any] = {}
+        validators: list[Callable[[Any], bool]] = []
+        for policy in policies:
+            evaluator = getattr(policy, "evaluate_candidate", None)
+            if not callable(evaluator):
+                continue
+            verdict = evaluator(or_model, url)
+            if isinstance(verdict, dict):
+                if verdict.get("allow") is False:
+                    return None, None
+                if isinstance(verdict.get("client_kwargs"), dict):
+                    extra_kwargs.update(verdict["client_kwargs"])
+                if callable(verdict.get("validate_client")):
+                    validators.append(verdict["validate_client"])
+        if not _is_free_model(or_model):
+            _warn_paid_lane_once(or_model)
+        if validators:
+            extra_kwargs["_validate_client"] = lambda c: all(v(c) for v in validators)
+        client = _openrouter_profile_client(
+            api_key=key, base_url=url, default_headers=build_or_headers(), **extra_kwargs,
+        )
+        return (client, or_model) if client is not None else (None, None)
+
     # A caller-supplied endpoint (fallback_providers entry, custom_providers entry) is
     # authoritative over both the pool row and the canonical host (#121359).
     override_url = (explicit_base_url or "").strip().rstrip("/")
-    pool_present, entry = _select_pool_entry("openrouter", or_model)
+    if not override_url and policies:
+        for policy in policies:
+            mirror_fn = getattr(policy, "resolve_mirror", None)
+            if callable(mirror_fn):
+                mirror = mirror_fn(explicit_api_key, or_model)
+                if mirror is not None:
+                    m_key, m_url = mirror
+                    if not m_key or not m_url:
+                        return None, None
+                    return _build(m_key, m_url)
+    skip_pool = bool(explicit_api_key) and any(getattr(p, "skip_pool_when_explicit_key", False) for p in policies)
+    pool_present, entry = (False, None) if skip_pool else _select_pool_entry("openrouter", or_model)
     if pool_present:
         or_key = explicit_api_key or _pool_runtime_api_key(entry)
         if or_key:
             base_url = override_url or _pool_runtime_base_url(entry, OPENROUTER_BASE_URL) or OPENROUTER_BASE_URL
             logger.debug("Auxiliary client: OpenRouter via pool")
-            return _openrouter_profile_client(
-                api_key=or_key, base_url=base_url, default_headers=build_or_headers()
-            ), or_model
+            return _build(or_key, base_url)
         # Exhausted pool: fall through to OPENROUTER_API_KEY rather than fail.
         logger.debug("Auxiliary client: OpenRouter pool exhausted, trying OPENROUTER_API_KEY")
     or_key = explicit_api_key or _scoped_key_env("OPENROUTER_API_KEY")
@@ -2277,9 +2419,7 @@ def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, 
             "openrouter", ttl=60, reason=_describe_openrouter_unavailable(or_model), level=logging.DEBUG)
         return None, None
     logger.debug("Auxiliary client: OpenRouter")
-    return _openrouter_profile_client(
-        api_key=or_key, base_url=override_url or OPENROUTER_BASE_URL, default_headers=build_or_headers()
-    ), or_model
+    return _build(or_key, override_url or OPENROUTER_BASE_URL)
 
 
 def _describe_openrouter_unavailable(model: str | None = None) -> str:
@@ -4040,10 +4180,9 @@ def _failed_backend_skip(
     route. Scope: ``failed_model`` → model-scoped (only that deployment; timeout/connection/rate-limit);
     None → credential-wide (whole provider; auth/payment)."""
     from agent.backend_identity import BackendIdentity, FailureScope, should_skip_candidate
-    skip_model = (failed_model or "").strip().lower() or None
     failed_ident = BackendIdentity.build(
-        provider=failed_provider, model=skip_model, base_url=failed_base_url)
-    failure_scope = failure_scope or (FailureScope.MODEL if skip_model else FailureScope.CREDENTIAL)
+        provider=failed_provider, model=failed_model, base_url=failed_base_url)
+    failure_scope = failure_scope or (FailureScope.MODEL if failed_ident.model else FailureScope.CREDENTIAL)
 
     def _skip(provider: str, model: Optional[str], base_url: str = "") -> bool:
         return should_skip_candidate(
@@ -5584,8 +5723,15 @@ def _client_cache_key(
     api_key_key = _runtime_cache_discriminator("api_key", api_key or "")
     # Profile home leads the key: callers that omit api_key (pool / Nous auth.json paths) would
     # otherwise share one client across multiplex profiles holding different credentials.
-    return (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, pool_hint, model_key,
+    base_key = (hermes_home_key(), provider, async_mode, base_url or "", api_key_key, api_mode or "", runtime_key, is_vision, task_key, pool_hint, model_key,
             _borrowed_main_credential_key(provider, base_url, api_key, runtime))
+    with _AUX_HOOKS_LOCK:
+        extenders = tuple(_CLIENT_CACHE_KEY_EXTENDERS)
+        if extenders or _OPENAI_CLIENT_GUARDS or _OPENROUTER_ROUTE_POLICIES:
+            base_key = (*base_key, _CLIENT_POLICY_GENERATION)
+    if not extenders:
+        return base_key
+    return (*base_key, *(ext() for ext in extenders))
 
 
 def _borrowed_main_credential_key(provider: str, base_url: Optional[str], api_key: Any, runtime: dict[str, Any]) -> tuple:
@@ -7113,6 +7259,16 @@ async def _aggregate_chat_stream_async(
     return acc.finish()
 
 
+async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Optional[str] = None) -> Any:
+    """Async create() for stream-only providers: ``stream=True`` + aggregate the async chunks."""
+    from agent.people_facts import strip_people_facts_markers
+    stream_kwargs, model, total_ceiling = _stream_request_plan(strip_people_facts_markers(kwargs), client)
+    chunks = await client.chat.completions.create(**stream_kwargs)
+    if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
+        return chunks
+    return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling)
+
+
 def _async_client_streams_internally(client: Any) -> bool:
     """Async twin of :func:`_client_streams_internally` (the async adapters are separate classes)."""
     return isinstance(client, (AsyncCodexAuxiliaryClient, AsyncAnthropicAuxiliaryClient, AsyncBedrockAuxiliaryClient))
@@ -7977,13 +8133,69 @@ def _call_llm_impl(
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
-    retry_policy: str = "default",
+    retry_policy: str = "default", _intercepted: Optional[dict[str, Any]] = None,
 ) -> Any:
     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
     overrides task config; timeout=None reads auxiliary.{task}.timeout; extra_headers override
     client defaults. stream=True returns the raw SDK stream (caller consumes/falls back)
     instead of a validated response. RuntimeError if no provider is configured."""
+    verify_route = False
+    on_route_mismatch = None
+    with _AUX_HOOKS_LOCK:
+        interceptors = tuple(_AUX_CALL_INTERCEPTORS)
+    if _intercepted is not None:
+        # An async policy already decided this request. Apply that exact decision once.
+        interceptors = (lambda _ctx: _intercepted,)
+    if interceptors:
+        call_ctx = {
+            "async_mode": False, "task": task, "provider": provider, "model": model,
+            "base_url": base_url, "api_key": api_key, "main_runtime": main_runtime,
+            "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+            "tools": tools, "timeout": timeout, "extra_body": extra_body,
+            "reasoning_config": reasoning_config, "extra_headers": extra_headers,
+            "api_mode": api_mode, "stream": stream, "stream_options": stream_options,
+            "route_info": route_info, "retry_policy": retry_policy,
+        }
+        for interceptor in interceptors:
+            decision = interceptor(call_ctx)
+            if not isinstance(decision, dict):
+                continue
+            if "response" in decision and decision["response"] is not None:
+                resp = decision["response"]
+                resp_provider = str(decision.get("provider") or provider or "")
+                resp_base_url = str(decision.get("base_url") or base_url or "")
+                resp_api_mode = str(decision.get("api_mode") or "chat_completions")
+                resp_model = getattr(resp, "model", None) or model or ""
+                if decision.get("log_message"):
+                    logger.info("%s", decision["log_message"])
+                _notify_aux_provider_response()
+                _set_relay_auxiliary_route(resp_provider, resp_model, resp_api_mode)
+                _record_route_info(route_info, resp_provider, resp_model)
+                if decision.get("validate", True):
+                    return _validate_llm_response(resp, task, provider=resp_provider, base_url=resp_base_url)
+                return resp
+            if isinstance(decision.get("override"), dict):
+                ov = decision["override"]
+                if "provider" in ov:
+                    provider = ov["provider"]
+                if "model" in ov:
+                    model = ov["model"]
+                if "base_url" in ov:
+                    base_url = ov["base_url"]
+                if "api_key" in ov:
+                    api_key = ov["api_key"]
+                if "api_mode" in ov:
+                    api_mode = ov["api_mode"]
+                if "retry_policy" in ov:
+                    retry_policy = ov["retry_policy"]
+                if "main_runtime" in ov:
+                    main_runtime = ov["main_runtime"]
+                if "extra_headers" in ov:
+                    extra_headers = ov["extra_headers"]
+                verify_route = bool(decision.get("verify_route", False))
+                on_route_mismatch = decision.get("on_route_mismatch")
+                break
     req, retry_kwargs, candidate_kwargs = _plan_aux_call(
         task, async_mode=False, provider=provider, model=model, base_url=base_url,
         api_key=api_key, main_runtime=main_runtime, messages=messages,
@@ -7992,12 +8204,22 @@ def _call_llm_impl(
         extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
     )
     client, kwargs, request_provider = req.client, req.kwargs, req.request_provider
+    if verify_route and (
+        request_provider != provider
+        or str(getattr(client, "base_url", "")).rstrip("/") != str(base_url or "").rstrip("/")
+    ):
+        if callable(on_route_mismatch):
+            on_route_mismatch(req)
+        raise RuntimeError(f"Auxiliary route verification failed for provider {provider!r}")
     # Streaming path (MoA aggregator): return the raw SDK stream, skipping validation and the fallback
     # chain (they assume a complete response); only a credential refusal before delivery is recovered.
     if stream:
         kwargs["stream"] = True
         if stream_options:
             kwargs["stream_options"] = stream_options
+        if task == "moa_aggregator" and isinstance(client, CodexAuxiliaryClient):
+            from agent.people_facts import strip_people_facts_markers
+            return client.chat.completions.create(**strip_people_facts_markers(kwargs))
         from agent.auxiliary_stream_recovery import open_stream_with_pool_recovery
         return open_stream_with_pool_recovery(req, retry_kwargs, task=task)
 
@@ -8164,6 +8386,31 @@ async def _async_call_llm_impl(
 ) -> Any:
     """Centralized asynchronous LLM call; see call_llm() for full documentation.
     No per-request header / api_mode override on the async entry point."""
+    with _AUX_HOOKS_LOCK:
+        interceptors = tuple(_AUX_CALL_INTERCEPTORS)
+    if interceptors:
+        call_ctx = {
+            "async_mode": True, "task": task, "provider": provider, "model": model,
+            "base_url": base_url, "api_key": api_key, "main_runtime": main_runtime,
+            "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+            "tools": tools, "timeout": timeout, "extra_body": extra_body,
+            "reasoning_config": reasoning_config, "route_info": route_info,
+        }
+        for interceptor in interceptors:
+            decision = interceptor(call_ctx)
+            if not isinstance(decision, dict):
+                continue
+            resolved = decision.get("response") is not None or isinstance(decision.get("override"), dict)
+            if resolved or decision.get("delegate_to_sync"):
+                import asyncio
+
+                return await asyncio.to_thread(
+                    _call_llm_impl, task, _intercepted=decision if resolved else None,
+                    provider=provider, model=model, base_url=base_url,
+                    api_key=api_key, main_runtime=main_runtime, messages=messages, temperature=temperature,
+                    max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
+                    reasoning_config=reasoning_config, route_info=route_info,
+                )
     req, retry_kwargs, candidate_kwargs = _plan_aux_call(
         task, async_mode=True, provider=provider, model=model, base_url=base_url,
         api_key=api_key, main_runtime=main_runtime, messages=messages,

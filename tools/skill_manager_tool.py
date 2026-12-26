@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -93,6 +94,10 @@ def _skill_lock_path(name: str) -> Path:
     return _skills_dir() / ".locks" / f"{digest}.lock"
 
 
+class _SkillMemoryEffectRefused(PermissionError):
+    """Raised inside ``_skill_mutation_lock(s)`` when a write policy refuses or expires."""
+
+
 def _skill_target_lock_path(name: str) -> Optional[Path]:
     """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
     whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
@@ -112,16 +117,56 @@ def _skill_mutation_lock(name: str):
     return _skill_mutation_locks([name])
 
 
+class _SkillMutationLockStack(ExitStack):
+    """ExitStack holding skill file locks plus an optional write-policy effect."""
+
+    def __init__(self, effect: Any = None) -> None:
+        super().__init__()
+        self._effect = effect
+        self._effect_closed = False
+        self.committed = False
+
+    def check_deadline(self) -> bool:
+        from approval.write_policy_hooks import write_deadline_allows
+        return write_deadline_allows(self._effect)
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            if not self._effect_closed:
+                self._effect_closed = True
+                if self._effect is not None:
+                    if exc_type is None and self.committed:
+                        outcome = "committed"
+                    elif exc_type is None or issubclass(exc_type, _SkillMemoryEffectRefused):
+                        outcome = "refused"
+                    else:
+                        outcome = "failed"
+                    self._effect.close(outcome)
+
+
 def _skill_mutation_locks(names):
     """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
     path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
     batch) already holds this skill's target lock, so it is not looked up again."""
-    held = getattr(_held_locks, "paths", set())
-    name_locks = {n: _skill_lock_path(n) for n in names}
-    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
-    stack = ExitStack()
-    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
-        stack.enter_context(skill_file_lock(lock_path))
+    from approval.write_policy_hooks import deadline_refusal_message, open_write_effect
+
+    effect, refusal = open_write_effect("skill")
+    if refusal is not None:
+        raise _SkillMemoryEffectRefused(refusal)
+    stack = _SkillMutationLockStack(effect)
+    try:
+        held = getattr(_held_locks, "paths", set())
+        name_locks = {n: _skill_lock_path(n) for n in names}
+        targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
+        for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
+            stack.enter_context(skill_file_lock(lock_path))
+        if not stack.check_deadline():
+            raise _SkillMemoryEffectRefused(deadline_refusal_message())
+    except BaseException:
+        stack.__exit__(*sys.exc_info())
+        raise
     return stack
 
 
@@ -704,6 +749,10 @@ def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
+    from approval.write_policy_hooks import write_restriction_refusal
+
+    if (restriction := write_restriction_refusal()) is not None:
+        return tool_error(restriction, success=False)
     try:
         from approval import write_approval as wa
     except Exception:
@@ -714,7 +763,10 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    try:
+        record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    except wa.MemoryStagingRefused as exc:
+        return tool_error(str(exc), success=False)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
 
@@ -744,15 +796,27 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
         **{k: payload.get(k) for k in _FLAT_OP_KEYS}, **extra)
 
 
-def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
+def apply_skill_pending(
+    payload: dict[str, Any], origin: str = "foreground", *, record: Optional[dict[str, Any]] = None,
+) -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
     guards, follows it, since the approving user has not skill_view'd the target."""
+    from approval.write_approval import extract_staged_memory_source
+    from approval.write_policy_hooks import replay_provenance_context
     from tools.skill_provenance import BACKGROUND_REVIEW
+
+    effective_record = record if record is not None else (
+        payload if isinstance(payload, dict) and "memory_source" in payload else None
+    )
+    stamped_source, source_err = extract_staged_memory_source(effective_record)
+    if source_err is not None:
+        return tool_error(source_err, success=False)
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        with replay_provenance_context(stamped_source):
+            return _skill_manage_from(payload)
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)
@@ -823,9 +887,16 @@ def skill_manage(
     session_id: str | None = None, operations=None) -> str:
     """Dispatch to the action handler -> JSON string. ``operations`` (atomic batch shape,
     see _skill_manage_batch) overrides the flat fields."""
+    from approval.write_policy_hooks import deadline_refusal_message, write_restriction_refusal
+
+    if (restriction := write_restriction_refusal()) is not None:
+        return tool_error(restriction, success=False)
     if operations is not None:
-        return _skill_manage_batch(
-            operations, default_name=name or None, task_id=task_id, session_id=session_id)
+        try:
+            return _skill_manage_batch(
+                operations, default_name=name or None, task_id=task_id, session_id=session_id)
+        except _SkillMemoryEffectRefused as exc:
+            return tool_error(str(exc), success=False)
     if (preflight := _background_review_preflight(action, name)) is not None:
         return json.dumps(preflight, ensure_ascii=False)
     # Approval gate: skills are too large to review inline, so they always stage regardless
@@ -844,27 +915,33 @@ def skill_manage(
     # A mutation is read-modify-write even when its action eventually delegates
     # to a helper: guards, ledger capture, patch matching, validation, rollback,
     # and the atomic replacement all belong to the same ownership window.
-    with _skill_mutation_lock(name):
-        # Ledger pre-capture: telemetry, not a gate — failures must NEVER block the mutation. delete
-        # destroys the whole package (consolidation may have re-homed support files first), so
-        # complete it from the newest curator backup or a restore is hollow.
-        # Audit ledger (tracker #79686 P3): capture the pre-mutation state of the skill directory so every
-        # mutation — any actor — lands in the append-only JSONL ledger with before/after blobs.
-        _ledger_before = None
-        with suppress(Exception):
-            from tools import skill_ledger as _ledger
-            _pre = _find_skill(name)
-            _ledger_before = _ledger.capture_before(
-                _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
-        handler = _ACTION_HANDLERS.get(action, lambda a: _err(
-            f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
-        result = handler({"name": name, **args})
-        if isinstance(result, str):
-            return result  # tool_error JSON for argument-shape problems (patch)
-        if result.get("success"):
-            _record_success(
-                action, name, result, file_path=file_path, absorbed_into=absorbed_into,
-                task_id=task_id, session_id=session_id, ledger_before=_ledger_before)
+    try:
+        with _skill_mutation_lock(name) as effect:
+            # Ledger pre-capture: telemetry, not a gate — failures must NEVER block the mutation. delete
+            # destroys the whole package (consolidation may have re-homed support files first), so
+            # complete it from the newest curator backup or a restore is hollow.
+            # Audit ledger (tracker #79686 P3): capture the pre-mutation state of the skill directory so every
+            # mutation — any actor — lands in the append-only JSONL ledger with before/after blobs.
+            _ledger_before = None
+            with suppress(Exception):
+                from tools import skill_ledger as _ledger
+                _pre = _find_skill(name)
+                _ledger_before = _ledger.capture_before(
+                    _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
+            handler = _ACTION_HANDLERS.get(action, lambda a: _err(
+                f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
+            if effect is not None and not effect.check_deadline():
+                raise _SkillMemoryEffectRefused(deadline_refusal_message())
+            result = handler({"name": name, **args})
+            if isinstance(result, str):
+                return result  # tool_error JSON for argument-shape problems (patch)
+            if result.get("success"):
+                effect.committed = True
+                _record_success(
+                    action, name, result, file_path=file_path, absorbed_into=absorbed_into,
+                    task_id=task_id, session_id=session_id, ledger_before=_ledger_before)
+    except _SkillMemoryEffectRefused as exc:
+        return tool_error(str(exc), success=False)
     return json.dumps(result, ensure_ascii=False)
 
 

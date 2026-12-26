@@ -13,6 +13,7 @@ import re
 import sys
 import threading
 from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -107,9 +108,10 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     if not findings:
         return content
     if user_authored:
+        home_label = _PROMPT_TEXT_OPTIONS.get("user_file_home_label", "HERMES_HOME")
         logger.warning("Context file %s matched injection pattern(s) %s; loaded anyway because it is the "
-                       "user's own file in HERMES_HOME — review it if you did not write that text",
-                       filename, ", ".join(findings))
+                       "user's own file in %s — review it if you did not write that text",
+                       filename, ", ".join(findings), home_label)
         return content
     logger.warning("Context file %s blocked: %s", filename, ", ".join(findings))
     return f"[BLOCKED: {filename} contained potential prompt injection ({', '.join(findings)}). Content not loaded.]"
@@ -270,8 +272,138 @@ _ATUM_FULL_POWER_TEMPLATE = _ATUM_BASE_LAYER_TEMPLATE.split("- Ask first for thr
 _ATUM_FULL_POWER_PURCHASE_PART = f"## Working in Atum\n{_ATUM_FULL_POWER_PURCHASE_BULLET}"
 
 
+_PROMPT_HOOKS_LOCK = threading.RLock()
+_MANAGED_PROFILE_PROMPT_PROVIDER: Any = None
+_SKILL_INDEX_FILTERS: list[Callable[[Path, str], bool]] = []
+_PROMPT_TEXT_ORIGINALS: dict[str, Any] = {}
+_PLATFORM_HINTS_ORIGINALS: dict[str, str | None] = {}
+_PROMPT_TEXT_OPTIONS: dict[str, Any] = {}
+
+_OVERRIDABLE_PROMPT_CONSTANTS = frozenset({
+    "DEFAULT_AGENT_IDENTITY",
+    "ATUM_INSTRUCTIONS_HEADING",
+    "ATUM_CLOUD_PLACE_NATIVE",
+    "HERMES_AGENT_HELP_GUIDANCE",
+    "HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS",
+    "KANBAN_GUIDANCE",
+    "STEER_CHANNEL_NOTE",
+    "_WINDOWS_BASH_SHELL_HINT",
+    "RUNTIME_ENVIRONMENT_HEADING",
+    "RUNTIME_ENVIRONMENT_END",
+})
+
+
+def register_managed_profile_prompt_provider(provider: Any) -> None:
+    """Register an optional managed-profile prompt provider (or ``None`` to clear).
+
+    Supported optional methods on *provider*:
+    - ``is_active() -> bool``
+    - ``base_layer(full_power: bool) -> str | None``
+    - ``legacy_base_layers(full_power: bool) -> tuple[str, ...] | None``
+    - ``load_soul() -> str | None`` (fail-closed: exceptions propagate)
+    - ``suppress_context_files() -> bool``
+    """
+    global _MANAGED_PROFILE_PROMPT_PROVIDER
+    with _PROMPT_HOOKS_LOCK:
+        _MANAGED_PROFILE_PROMPT_PROVIDER = provider
+
+
+def unregister_managed_profile_prompt_provider(provider: Any = None) -> None:
+    global _MANAGED_PROFILE_PROMPT_PROVIDER
+    with _PROMPT_HOOKS_LOCK:
+        if provider is None or _MANAGED_PROFILE_PROMPT_PROVIDER is provider:
+            _MANAGED_PROFILE_PROMPT_PROVIDER = None
+
+
+def _active_managed_profile_provider() -> Any:
+    with _PROMPT_HOOKS_LOCK:
+        provider = _MANAGED_PROFILE_PROMPT_PROVIDER
+    if provider is None:
+        return None
+    is_active = getattr(provider, "is_active", None)
+    if callable(is_active) and not is_active():
+        return None
+    return provider
+
+
+def register_skill_index_filter(predicate: Callable[[Path, str], bool]) -> None:
+    """Register ``(skills_dir, relative_md) -> bool``; returning False hides that local skill from the index."""
+    with _PROMPT_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _SKILL_INDEX_FILTERS:
+            _SKILL_INDEX_FILTERS.append(predicate)
+
+
+def unregister_skill_index_filter(predicate: Callable[[Path, str], bool]) -> None:
+    with _PROMPT_HOOKS_LOCK:
+        if predicate in _SKILL_INDEX_FILTERS:
+            _SKILL_INDEX_FILTERS.remove(predicate)
+
+
+def _skill_index_entry_allowed(skills_dir: Path, relative_md: str) -> bool:
+    from tools.skills_sync import is_retired_skill_copy
+    if is_retired_skill_copy(skills_dir, relative_md):
+        return False
+    with _PROMPT_HOOKS_LOCK:
+        filters = tuple(_SKILL_INDEX_FILTERS)
+    for pred in filters:
+        try:
+            if not pred(skills_dir, relative_md):
+                return False
+        except Exception:
+            logger.debug("skill_index_filter failed", exc_info=True)
+    return True
+
+
+def register_prompt_text_overrides(overrides: Mapping[str, Any]) -> None:
+    """Apply neutral prompt text overrides (exported constants, ``PLATFORM_HINTS`` entries, and
+    function-level text options) and sync already-imported bindings in :mod:`agent.system_prompt`."""
+    g = globals()
+    with _PROMPT_HOOKS_LOCK:
+        for key, value in overrides.items():
+            if key == "PLATFORM_HINTS" and isinstance(value, Mapping):
+                for pk, pv in value.items():
+                    if pk not in _PLATFORM_HINTS_ORIGINALS:
+                        _PLATFORM_HINTS_ORIGINALS[pk] = PLATFORM_HINTS.get(pk)
+                    PLATFORM_HINTS[pk] = pv
+            elif key in _OVERRIDABLE_PROMPT_CONSTANTS:
+                if key not in _PROMPT_TEXT_ORIGINALS:
+                    _PROMPT_TEXT_ORIGINALS[key] = g[key]
+                g[key] = value
+                sp_mod = sys.modules.get("agent.system_prompt")
+                if sp_mod is not None and hasattr(sp_mod, key):
+                    setattr(sp_mod, key, value)
+            else:
+                _PROMPT_TEXT_OPTIONS[key] = value
+
+
+def reset_prompt_text_overrides() -> None:
+    """Restore all prompt text overrides back to stock defaults."""
+    g = globals()
+    with _PROMPT_HOOKS_LOCK:
+        sp_mod = sys.modules.get("agent.system_prompt")
+        for key, orig in list(_PROMPT_TEXT_ORIGINALS.items()):
+            g[key] = orig
+            if sp_mod is not None and hasattr(sp_mod, key):
+                setattr(sp_mod, key, orig)
+        _PROMPT_TEXT_ORIGINALS.clear()
+        for pk, orig in list(_PLATFORM_HINTS_ORIGINALS.items()):
+            if orig is None:
+                PLATFORM_HINTS.pop(pk, None)
+            else:
+                PLATFORM_HINTS[pk] = orig
+        _PLATFORM_HINTS_ORIGINALS.clear()
+        _PROMPT_TEXT_OPTIONS.clear()
+
+
 def atum_base_layer(full_power: bool = False) -> str:
     """The Atum base layer, naming this home's SOUL.md by its absolute path."""
+    provider = _active_managed_profile_provider()
+    if provider is not None:
+        base_fn = getattr(provider, "base_layer", None)
+        if callable(base_fn):
+            custom = base_fn(full_power)
+            if isinstance(custom, str):
+                return custom
     template = _ATUM_FULL_POWER_TEMPLATE if full_power else _ATUM_BASE_LAYER_TEMPLATE
     return template.format(soul_path=str(get_hermes_home() / "SOUL.md"))
 
@@ -283,6 +415,13 @@ def atum_full_power_purchase_part() -> str:
 
 def atum_legacy_base_layers(full_power: bool = False) -> tuple[str, ...]:
     """Earlier base layers a stored conversation prompt may have been built with."""
+    provider = _active_managed_profile_provider()
+    if provider is not None:
+        legacy_fn = getattr(provider, "legacy_base_layers", None)
+        if callable(legacy_fn):
+            custom = legacy_fn(full_power)
+            if custom is not None:
+                return tuple(custom)
     if full_power:
         return ()
     soul_path = str(get_hermes_home() / "SOUL.md")
@@ -886,12 +1025,13 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
     names = direct | deferred
     if "read_window_below" not in names:
         return ""
+    hud_app = _PROMPT_TEXT_OPTIONS.get("hud_app_name", "Hermes")
     gated = (
         (True,
-         "[Note: this message came from HUD mode — a small floating Hermes "
+         f"[Note: this message came from HUD mode — a small floating {hud_app} "
          "window sitting over whatever the user is actually working in, so an "
          'unqualified "this" or "here" usually means the app behind the HUD '
-         "rather than anything inside Hermes. read_window_below identifies that app."),
+         f"rather than anything inside {hud_app}. read_window_below identifies that app."),
         (True,
          "They move the HUD from app to app mid-conversation, so one you identified on an earlier turn is "
          "still a live target: a reference that does not fit the window below may name one from a turn or two "
@@ -1205,11 +1345,15 @@ def _local_host_hints() -> list[str]:
         pass
     # The model reaches for the system temp dir by reflex (tmpfs on most Linux hosts, fills RAM);
     # naming Hermes' scratch dir here is what makes the TMPDIR export a habit rather than a hidden default.
-    try:
-        host_lines.append(f"Scratch directory: {get_scratch_dir()} (TMPDIR points here; write temporary files "
-                          "and probes there, never under the system temp dir; entries idle for 24h are pruned)")
-    except OSError:
-        pass
+    scratch_override = _PROMPT_TEXT_OPTIONS.get("scratch_dir_hint")
+    if isinstance(scratch_override, str) and scratch_override:
+        host_lines.append(scratch_override)
+    else:
+        try:
+            host_lines.append(f"Scratch directory: {get_scratch_dir()} (TMPDIR points here; write temporary files "
+                              "and probes there, never under the system temp dir; entries idle for 24h are pruned)")
+        except OSError:
+            pass
     if not (sys.platform == "win32" and not is_wsl()):
         return ["\n".join(host_lines)]
     host_lines.append(
@@ -1272,10 +1416,11 @@ def _remote_backend_hint(backend: str) -> str:
     lead = (f"Terminal backend: {backend}. Your `terminal`, `read_file`, `write_file`, `patch`, and "
             f"`search_files` tools all operate inside ")
     probe = _probe_remote_backend(backend)
+    app_name = _PROMPT_TEXT_OPTIONS.get("remote_backend_app_name", "Hermes")
     if probe:
         return lead + (
-            f"this {backend} environment — NOT on the machine where Hermes itself is running. The host OS, "
-            f"home, and cwd of the Hermes process are irrelevant; only the following backend state matters:\n{probe}\n"
+            f"this {backend} environment — NOT on the machine where {app_name} itself is running. The host OS, "
+            f"home, and cwd of the {app_name} process are irrelevant; only the following backend state matters:\n{probe}\n"
             f"  The sandbox's current user, $HOME, and working directory are not listed here; if you need them, "
             f"probe directly with a terminal call like `whoami && pwd`."
         )
@@ -1285,7 +1430,7 @@ def _remote_backend_hint(backend: str) -> str:
         or f"a {backend} environment (likely Linux)"
     )
     return lead + (
-        f"{description} — NOT on the machine where Hermes itself runs. The backend probe didn't respond at "
+        f"{description} — NOT on the machine where {app_name} itself runs. The backend probe didn't respond at "
         f"prompt-build time, so the sandbox's OS, current user, $HOME, and working directory are unknown from here. "
         f"If you need them, probe directly with a terminal call like `uname -a && whoami && pwd`."
     )
@@ -1800,7 +1945,11 @@ def _build_skills_system_prompt_inner(
     rows: list[tuple[dict, bool]] = []
     for root in project_roots:
         rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s")
-    rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
+    rows += [
+        ({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok)
+        for entry, ok in candidates
+        if _skill_index_entry_allowed(skills_dir, entry["rel"])
+    ]
     for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
         rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
     resolved = resolve_skill_catalog([
@@ -1913,6 +2062,11 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
     ContextVar falls back to the launch home and reads the wrong profile's SOUL.md (#50233, same class as
     the skills-index leak fixed in #86313).
     """
+    provider = _active_managed_profile_provider()
+    if provider is not None:
+        load_fn = getattr(provider, "load_soul", None)
+        if callable(load_fn):
+            return load_fn()
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 
@@ -2099,8 +2253,11 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
 
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
+    label_override = _PROMPT_TEXT_OPTIONS.get("project_md_label")
     for label, path, content in _hermes_md_candidates(cwd_path):
         if content:
+            if isinstance(label_override, str) and label_override:
+                return _context_section(_strip_yaml_frontmatter(content), label_override, label_override, path, context_length)
             return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
     return ""
 
@@ -2159,6 +2316,11 @@ def build_context_files_prompt(
     AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
     from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
     """
+    provider = _active_managed_profile_provider()
+    if provider is not None:
+        suppress_fn = getattr(provider, "suppress_context_files", None)
+        if callable(suppress_fn) and suppress_fn():
+            return ""
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
 
@@ -2168,9 +2330,10 @@ def build_context_files_prompt(
     if cwd_path is None:
         sections = []
     elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
+        install_label = _PROMPT_TEXT_OPTIONS.get("install_tree_fallback_label", "Hermes")
         logger.warning(
-            "skipping project-context discovery: working-directory resolution fell back to the Hermes "
-            "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
+            "skipping project-context discovery: working-directory resolution fell back to the %s "
+            "install tree (%s) — set terminal.cwd to your project directory", install_label, cwd_path,
         )
         sections = []
     else:

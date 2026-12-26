@@ -39,10 +39,14 @@ from agent.turn_failure_copy import (
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
-from agent.turn_interrupt_exit import end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression
+from agent.turn_interrupt_exit import (
+    abort_turn_on_interrupt, end_turn_on_compression_interrupt, interruptible_backoff_sleep,
+    is_interrupt_requested, restart_after_compression,
+)
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
-    _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
+    _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403,
+    _recover_stale_codex_reasoning, classify_codex_soft_failure,
 )
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
@@ -1187,6 +1191,7 @@ def nonretryable_client_error_result(
     })
     if _keep_partial:
         result["partial"] = True
+        result["assistant_partial"] = delivered.strip()
     _stamp_limit_reset(result, agent, api_error, classified)
     if _welcome_hint and (_kind := _welcome_surface_kind(classified)):
         # The card form: the desktop renders the sign-in as a button, so no "To sign in" tail.
@@ -1217,6 +1222,7 @@ def max_retries_exhausted_result(
         _print_billing_or_entitlement_guidance,
     )
     from agent.system_prompt import atum_instructions_enabled
+    from agent.turn_recovery_autorecover import is_provider_recovery
 
     from gateway.warning_notifications import TerminalFailureText  # the chat filter drops its copy
     agent._flush_status_buffer()
@@ -1341,6 +1347,9 @@ def max_retries_exhausted_result(
     if _keep_partial:
         result["final_response"] = _final_response
         result["partial"] = True
+        result["assistant_partial"] = delivered.strip()
+    if is_provider_recovery(classified.reason):
+        result["provider_recovery_status"] = "failed"
     # A used-up free allowance is several limits at once: the soonest reset is no promise.
     if _free_tier_kind != "rate_limited":
         _stamp_limit_reset(result, agent, api_error, classified)
@@ -1915,7 +1924,10 @@ def route_classified_error(
             False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
-            agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
+            from agent.turn_recovery_autorecover import recovery_diagnostic
+            agent._buffer_diagnostic_status(recovery_diagnostic(
+                _eager_fallback_status(classified, _is_upstream, _is_transport_failure), classified.reason,
+            ))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 return _fallback_break()

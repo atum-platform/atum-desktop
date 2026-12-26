@@ -613,6 +613,9 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
     context = getattr(classified, "error_context", None) or {}
     if not context.get("usage_window"):
         return "", None, None
+    from agent.conversation_loop_hooks import resolve_custom_usage_window
+    if (custom_window := resolve_custom_usage_window(agent, context)) is not None:
+        return custom_window
     try:
         from agent.credits_tracker import _window_hard_stop, window_stop_resets_at_ms
         state = getattr(agent, "_credits_state", None)
@@ -759,22 +762,22 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
         (store.sessions if store is not None else agent._session_db).update_system_prompt(
             agent.session_id, agent._cached_system_prompt)
         if persist_tools:
+            from agent.conversation_loop_hooks import update_persisted_presentation_version
             from agent.tool_snapshot import persist_agent_tool_names
+            update_persisted_presentation_version(agent)
             persist_agent_tool_names(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
 
 
-def _restore_pinned_tools(agent, session_row) -> list:
+def _restore_pinned_tools(agent, session_row, pin=None) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
+    from agent.conversation_loop_hooks import decode_saved_tool_pin
     from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
     built_for_this_surface = agent_tool_names(agent)
-    saved_tools = session_row.get("tool_names") if session_row else None
-    try:
-        pin = json.loads(saved_tools) if saved_tools else None
-    except ValueError:
-        pin = None  # a pin hash whose row an older build's cleanup swept resolves to itself
+    if pin is None:
+        pin = decode_saved_tool_pin(session_row)
     try:
         if pin:
             restore_agent_tool_prefix(agent, pin)
@@ -824,6 +827,12 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     Mutates ``agent._cached_system_prompt`` and persists a freshly-built prompt on first
     build. Row states ``missing``/``null``/``empty``/``present`` are logged and DB
     failures log at WARNING so silent prefix-cache misses show in ``agent.log``."""
+    from agent.conversation_loop_hooks import (
+        check_presentation_staleness,
+        decode_saved_tool_pin,
+        enforce_managed_profile_flags,
+    )
+    enforce_managed_profile_flags(agent)
     # Managed owner turns also enter here on a warm gateway cache hit. Compare
     # the live identity before touching the DB, tools, or any other prompt tier.
     previous = agent._cached_system_prompt
@@ -859,6 +868,10 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     stale = _stored_prompt_stale_reason(agent, stored_prompt) if stored_prompt else (
         "instructions" if previous is not None else None
     )
+    pin = decode_saved_tool_pin(session_row)
+    presentation_stale, pin = check_presentation_staleness(agent, stored_prompt, pin)
+    if presentation_stale:
+        stale = "presentation"
     if (stored_prompt and stale is None
             and _bot_prompt_belongs_here(agent, stored_prompt)):
         # NULL/empty rows never reach this probe: they already rebuild below.
@@ -915,7 +928,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # ADDS what the new surface brought (a tui -> desktop switch pays a break no freeze can
         # avoid), and what it carries FORWARD is named in the note instead, so a tool that can
         # only answer ``tool_error("desktop only")`` here does not read as a live capability.
-        built_for_this_surface = _restore_pinned_tools(agent, session_row)
+        built_for_this_surface = _restore_pinned_tools(agent, session_row, pin)
         if announced_switch:
             note_inert_pinned_tools(agent, built_for_this_surface)
         # Prompt-section callbacks are new-session-only; recover their frozen bytes
@@ -952,6 +965,9 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
             "instructions; rebuilding once at this turn boundary.",
             agent.session_id,
         )
+    elif stale == "presentation":
+        stored_state = "stale_presentation"
+        logger.info("Updating the saved presentation for session %s at the turn boundary.", agent.session_id)
     elif stale == "place":
         stored_state = "stale_place"
         logger.info(
@@ -974,7 +990,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     # EXISTING session's prompt (cwd drift, model switch) still keeps its pinned tools[]: this
     # surface's own build (the -q footprint, its tool_search catalog) would otherwise be
     # persisted over the pin below. Pinned first, so the prompt describes the tools sent.
-    built_for_this_surface = _restore_pinned_tools(agent, session_row)
+    built_for_this_surface = _restore_pinned_tools(agent, session_row, pin)
     # Read before the build: a refresh request landing mid-build still fires next turn.
     refresh_epoch = requested_epoch(agent)
     agent._cached_system_prompt = agent._build_system_prompt(system_message)
@@ -1070,7 +1086,14 @@ def _stored_prompt_matches_instructions(agent, prompt: str) -> bool:
     is rebuilt once at this boundary in either direction. With the gate on, no
     legacy O6 wording is accepted for managed homes.
     """
+    from agent.conversation_loop_hooks import (
+        check_custom_stored_prompt_identity,
+        compatible_identity_prefixes,
+    )
     from agent.system_prompt import atum_instructions_enabled, atum_place_part, identity_prefix
+
+    if (custom_match := check_custom_stored_prompt_identity(agent, prompt)) is not None:
+        return custom_match
 
     managed = atum_instructions_enabled(agent)
     place = ""
@@ -1099,8 +1122,9 @@ def _stored_prompt_matches_instructions(agent, prompt: str) -> bool:
         return True
     if not expected:
         return True
+    compatible = compatible_identity_prefixes(agent, expected, managed)
     if managed:
-        if prompt.startswith(expected):
+        if any(prompt.startswith(prefix) for prefix in compatible):
             return True
         # Compatible wording changes preserve caches. Full-power activation excludes
         # every O6-bearing predecessor and rebuilds once at this restore boundary.
@@ -1109,18 +1133,21 @@ def _stored_prompt_matches_instructions(agent, prompt: str) -> bool:
         full_power = getattr(agent, "_atum_full_power", False) is True
         layer = atum_base_layer(full_power=True) if full_power else atum_base_layer()
         return any(
-            prompt.startswith(expected.replace(layer, legacy, 1))
+            prompt.startswith(prefix.replace(layer, legacy, 1))
+            for prefix in compatible
             for legacy in atum_legacy_base_layers(full_power=full_power)
         )
 
     # Keep place changes under the separate stale-place reason. For an
     # unmanaged local Atum agent only the leading SOUL identity is mutable.
     separator = f"\n\n{place.strip()}"
-    expected = expected.removesuffix(separator)
     # Match only the structural place boundary immediately after the complete
     # identity. A copy of the place text in a later context tier cannot cause
     # cache thrash, while shortening SOUL.md cannot prefix-match the old one.
-    return prompt.startswith(f"{expected}\n\n{ATUM_PLACE_HEADING}\n")
+    return any(
+        prompt.startswith(f"{prefix.removesuffix(separator)}\n\n{ATUM_PLACE_HEADING}\n")
+        for prefix in compatible
+    )
 
 
 def _stored_prompt_matches_place(agent, prompt: str) -> bool:
@@ -1133,11 +1160,14 @@ def _stored_prompt_matches_place(agent, prompt: str) -> bool:
     Any other Hermes, and an Atum agent without file, terminal or device tools, has no such
     section and this check does not apply.
     """
+    from agent.conversation_loop_hooks import extra_legacy_place_parts
     from agent.system_prompt import atum_legacy_place_parts, atum_place_part
 
     try:
         place = atum_place_part(agent)
         legacy = atum_legacy_place_parts(agent) if place else ()
+        if place:
+            legacy += extra_legacy_place_parts(agent, place)
     except Exception as exc:
         logger.warning(
             "Could not render the place section for session %s: %s. "
@@ -1858,6 +1888,14 @@ def _run_conversation_turn(
     # Per-turn setup: a recovery resumes the exact saved boundary without
     # re-running hooks/compression; ordinary turns build a fresh context.
     _resume_request = getattr(agent, "_request_resume", None)
+    from agent.conversation_loop_hooks import run_pre_turn_context_hooks
+    run_pre_turn_context_hooks(
+        agent,
+        system_message,
+        conversation_history,
+        _resume_request,
+        lambda: _restore_or_build_system_prompt(agent, system_message, conversation_history),
+    )
     try:
         if _resume_request:
             from agent.turn_checkpoint import restore_turn
@@ -1968,7 +2006,18 @@ def _run_conversation_turn(
                 checkpoint.finish(completed=False)
                 agent._request_checkpoint = None
 
-        early_result = _run_api_retry_loop(agent, s)
+        try:
+            early_result = _run_api_retry_loop(agent, s)
+        except BaseException as terminal:
+            from agent.conversation_loop_hooks import is_native_turn_settled, native_turn_settled_outcome
+
+            if is_native_turn_settled(terminal):
+                from tools.context import clear_current_thread_interrupt
+
+                clear_current_thread_interrupt()
+                if native_turn_settled_outcome(terminal) == "failed":
+                    _close_durable_failed_turn(agent, {"messages": s.messages}, effects_unknown=True)
+            raise
         s._checkpoint_snapshot = None
         if early_result is not None:
             return early_result
@@ -2006,7 +2055,7 @@ def _run_conversation_turn(
     return result
 
 
-def run_conversation(
+def _run_conversation_impl(
     agent,
     user_message: Any,
     system_message: str | None = None,
@@ -2024,13 +2073,7 @@ def run_conversation(
     persist_api_content: bool = True,
     *, hold_silence_reply: bool = False,
 ) -> dict[str, Any]:
-    """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
-
-    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
-    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite including post-turn micro-compaction.
-    """
+    from agent.conversation_loop_hooks import enter_turn_context_scopes
     from agent.people_facts import begin_people_facts_turn, end_people_facts_turn
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
@@ -2051,7 +2094,7 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
+    with enter_turn_context_scopes(agent), native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
         try:
             result = _run_conversation_turn(
                 agent,
@@ -2090,6 +2133,56 @@ def run_conversation(
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)
     return result
+
+
+def run_conversation(
+    agent,
+    user_message: Any,
+    system_message: str | None = None,
+    conversation_history: list[dict[str, Any]] | None = None,
+    task_id: str | None = None,
+    stream_callback: Optional[callable] = None,
+    persist_user_message: Optional[Any] = None,
+    persist_user_timestamp: Optional[float] = None,
+    persist_user_display_kind: Optional[str] = None,
+    persist_user_display_metadata: Optional[dict[str, Any]] = None,
+    persist_user_platform_id: Optional[str] = None,
+    turn_author: Optional[dict[str, Any]] = None,
+    title_user_message: Optional[str] = None,
+    prelude: Optional[Prelude] = None,
+    persist_api_content: bool = True,
+    *, hold_silence_reply: bool = False,
+) -> dict[str, Any]:
+    """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
+
+    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
+    tool-limit, preflight timeout, codex runtime — passes through here, so the
+    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
+    addresses, after every history rewrite including post-turn micro-compaction.
+    """
+    from agent.conversation_loop_hooks import wrap_conversation_runner
+    from hermes_cli.bootstrap_hooks import run_bootstrap_hooks
+
+    run_bootstrap_hooks(strict=True)
+    runner = wrap_conversation_runner(_run_conversation_impl)
+    return runner(
+        agent,
+        user_message,
+        system_message=system_message,
+        conversation_history=conversation_history,
+        task_id=task_id,
+        stream_callback=stream_callback,
+        persist_user_message=persist_user_message,
+        persist_user_timestamp=persist_user_timestamp,
+        persist_user_display_kind=persist_user_display_kind,
+        persist_user_display_metadata=persist_user_display_metadata,
+        persist_user_platform_id=persist_user_platform_id,
+        turn_author=turn_author,
+        title_user_message=title_user_message,
+        prelude=prelude,
+        persist_api_content=persist_api_content,
+        hold_silence_reply=hold_silence_reply,
+    )
 
 
 _FAILED_TURN_ERROR_MAX_CHARS = 2000
@@ -2136,7 +2229,7 @@ def _redact_display_metadata(metadata: dict) -> dict:
     return {k: _redact(v) for k, v in metadata.items()}
 
 
-def _close_durable_failed_turn(agent, result: Any) -> None:
+def _close_durable_failed_turn(agent, result: Any, *, effects_unknown: bool = False) -> None:
     """Append a Hermes-authored assistant boundary when a failed turn left its durable tail open
     (``OPEN_TURN_TAIL_ROLES``: the accepted ``user`` row, or a ``tool`` row when a call ran before
     the failure), in place on ``result["messages"]`` and in SessionDB.
@@ -2184,7 +2277,9 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
-        boundary = failed_turn_boundary(turn_messages, atum=atum_instructions_enabled(agent))
+        boundary = failed_turn_boundary(
+            turn_messages, atum=atum_instructions_enabled(agent), effects_unknown=effects_unknown,
+        )
         if failure := _failed_turn_display_metadata(agent, result):
             boundary["display_metadata"] = failure
         append_message(messages, boundary)
