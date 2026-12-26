@@ -4,14 +4,16 @@ import {
   type DragEndEvent,
   KeyboardSensor,
   PointerSensor,
+  useDndContext,
   useDraggable,
   useDroppable,
   useSensor,
   useSensors
 } from '@dnd-kit/core'
 import { useStore } from '@nanostores/react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { atom } from 'nanostores'
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { ATUM_RIGHT_CARD, ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
@@ -96,6 +98,7 @@ import { TEAM_SPACE_DETAIL_PANE_CLASS, useTeamSpaceDetailPane } from './team-spa
 import { requestMatrixMessageLink } from './team-space/message-links'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useCompanyBoardLiveRefresh } from './use-company-board-live-refresh'
+import { includeRows, virtualRowLayout } from './virtual-row-layout'
 
 export interface CompanyBoardMember {
   memberRef: string
@@ -270,11 +273,26 @@ function BoardLane({
   const [sort, setSort] = useState<CompanyBoardLaneSort>(null)
   const title = statusCopy(column, copy)
   const activeSort = sort === 'priority' && !supportsV11 ? null : sort
+  const laneScrollRef = useRef<HTMLDivElement>(null)
 
   const sortedCards = useMemo(
     () => (activeSort ? cards.toSorted((left, right) => compareListCards(left, right, activeSort, 'ascending')) : cards),
     [activeSort, cards]
   )
+
+  const { active } = useDndContext()
+  const laneVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    rangeExtractor: includeRows(active ? sortedCards.findIndex(card => card.cardId === active.id) : -1),
+    enabled: sortedCards.length > 40,
+    count: sortedCards.length,
+    getScrollElement: () => laneScrollRef.current,
+    getItemKey: useCallback((index: number) => sortedCards[index]!.cardId, [sortedCards]),
+    estimateSize: () => 96,
+    gap: 8,
+    overscan: 6,
+    initialRect: { width: 272, height: 600 }
+  })
 
   return (
     <section
@@ -336,8 +354,33 @@ function BoardLane({
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
-      <div className="grid min-h-0 flex-1 content-start gap-2 overflow-y-auto px-2 pt-0.5 pb-2" data-board-lane-cards>
-        {sortedCards.map(renderCard)}
+      <div className="grid min-h-0 flex-1 content-start gap-2 overflow-y-auto px-2 pt-0.5 pb-2" data-board-lane-cards ref={laneScrollRef}>
+        {sortedCards.length > 40 ? (
+          <div className="relative" style={{ height: laneVirtualizer.getTotalSize() }}>
+            {laneVirtualizer.getVirtualItems().map(virtualCard => {
+              const card = sortedCards[virtualCard.index]!
+
+              return (
+                <div
+                  data-index={virtualCard.index}
+                  key={virtualCard.key}
+                  ref={laneVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualCard.start}px)`
+                  }}
+                >
+                  {renderCard(card)}
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          sortedCards.map(renderCard)
+        )}
         {sortedCards.length === 0 && (
           // An empty lane still reads as a place: a slot a card can be dropped into.
           <div aria-hidden className="company-board-lane-slot h-16 rounded-(--ak-r-md)" data-board-lane-empty />
@@ -569,14 +612,109 @@ function CompanyBoardList({
     }
   }
 
+  const listScrollRef = useRef<HTMLDivElement>(null)
+  const pendingFocus = useRef<number | null>(null)
+  const listVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    rangeExtractor: includeRows(Math.min(focusedRow, sortedCards.length - 1)),
+    enabled: sortedCards.length > 40,
+    count: sortedCards.length,
+    getScrollElement: () => listScrollRef.current,
+    getItemKey: useCallback((index: number) => sortedCards[index]!.cardId, [sortedCards]),
+    estimateSize: () => 44,
+    overscan: 8,
+    initialRect: { width: 800, height: 600 }
+  })
+
+  useLayoutEffect(() => {
+    if (pendingFocus.current === focusedRow) {
+      pendingFocus.current = null
+      rowRefs.current[focusedRow]?.focus()
+    }
+  }, [focusedRow])
+
   const focusRow = (index: number) => {
     const next = Math.max(0, Math.min(index, sortedCards.length - 1))
+    if (next === focusedRow) {
+      rowRefs.current[next]?.focus()
+      return
+    }
+    pendingFocus.current = next
     setFocusedRow(next)
-    rowRefs.current[next]?.focus()
+  }
+
+  const renderListRow = (card: CompanyBoardCard, index: number) => {
+    const due = dueText(card, locale)
+    const extension = isCompanyBoardCardV11(card) ? card : undefined
+
+    const ownerNames = card.owners
+      .map(owner => membersByRef.get(owner)?.displayName)
+      .filter((name): name is string => Boolean(name))
+
+    const checklistDone = extension?.checklist.filter(item => item.done).length ?? 0
+
+    return (
+      <div
+        aria-label={card.title}
+        aria-rowindex={index + 2}
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-(--atum-r-control) px-3 py-2 text-start hover:bg-(--atum-row-hover) focus-visible:bg-(--atum-row-hover) sm:grid ${gridColumns}`}
+        data-company-board-list-row={card.cardId}
+        key={card.cardId}
+        onClick={() => onOpen(card.cardId)}
+        onFocus={() => setFocusedRow(index)}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            focusRow(index + 1)
+          } else if (event.key === 'ArrowUp') {
+            event.preventDefault()
+            focusRow(index - 1)
+          } else if (event.key === 'Home') {
+            event.preventDefault()
+            focusRow(0)
+          } else if (event.key === 'End') {
+            event.preventDefault()
+            focusRow(sortedCards.length - 1)
+          } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onOpen(card.cardId)
+          }
+        }}
+        ref={element => {
+          rowRefs.current[index] = element
+        }}
+        role="row"
+        tabIndex={focusedRow === index ? 0 : -1}
+      >
+        <span className="min-w-0 flex-1 basis-2/3 truncate text-sm font-medium text-(--atum-ink) sm:basis-auto" role="gridcell">
+          {card.title}
+        </span>
+        <span className="shrink-0 text-xs text-(--atum-ink-muted)" role="gridcell">
+          {statusCopy(card.status, copy)}
+        </span>
+        <span className="min-w-0 basis-full truncate text-xs text-(--atum-ink-muted) sm:basis-auto" role="gridcell">
+          {ownerNames.length > 0 ? ownerNames.join(', ') : copy.unassigned}
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-xs text-(--atum-ink-muted)" role="gridcell">
+          {due && <Calendar aria-hidden />}
+          {due ?? copy.noDue}
+        </span>
+        {extension && (
+          <span className="shrink-0" role="gridcell">
+            <PriorityBadge copy={copy} priority={extension.priority} />
+          </span>
+        )}
+        {extension && (
+          <span className="shrink-0 text-xs text-(--atum-ink-muted)" data-board-checklist-progress role="gridcell">
+            {copy.progress} {checklistDone}/{extension.checklist.length}
+          </span>
+        )}
+      </div>
+    )
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3" data-company-board-list>
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3" data-company-board-list ref={listScrollRef}>
       <div className="mx-auto grid w-full max-w-6xl gap-2">
         <div aria-label={copy.sort} className="flex items-center gap-1 px-2" role="group">
           <span className="me-1 text-xs text-(--atum-ink-muted)">{copy.sort}</span>
@@ -593,7 +731,7 @@ function CompanyBoardList({
             </Button>
           ))}
         </div>
-        <div aria-label={copy.list} role="grid">
+        <div aria-label={copy.list} aria-rowcount={sortedCards.length + 1} role="grid">
           <div className={`hidden items-center gap-3 px-3 py-1 text-xs font-semibold text-(--atum-ink-muted) sm:grid ${gridColumns}`} role="row">
             <span role="columnheader">{copy.taskTitle}</span>
             <span role="columnheader">{copy.status}</span>
@@ -602,76 +740,31 @@ function CompanyBoardList({
             {supportsV11 && <span role="columnheader">{copy.priority}</span>}
             {supportsV11 && <span role="columnheader">{copy.checklist}</span>}
           </div>
-          <div className="grid divide-y divide-(--atum-panel-line)" role="rowgroup">
-            {sortedCards.map((card, index) => {
-              const due = dueText(card, locale)
-              const extension = isCompanyBoardCardV11(card) ? card : undefined
-
-              const ownerNames = card.owners
-                .map(owner => membersByRef.get(owner)?.displayName)
-                .filter((name): name is string => Boolean(name))
-
-              const checklistDone = extension?.checklist.filter(item => item.done).length ?? 0
-
-              return (
+          {sortedCards.length > 40 ? (
+            <div className="relative" role="rowgroup" style={{ height: listVirtualizer.getTotalSize() }}>
+              {listVirtualizer.getVirtualItems().map(virtualRow => (
                 <div
-                  aria-label={card.title}
-                  className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-(--atum-r-control) px-3 py-2 text-start hover:bg-(--atum-row-hover) focus-visible:bg-(--atum-row-hover) sm:grid ${gridColumns}`}
-                  data-company-board-list-row={card.cardId}
-                  key={card.cardId}
-                  onClick={() => onOpen(card.cardId)}
-                  onFocus={() => setFocusedRow(index)}
-                  onKeyDown={event => {
-                    if (event.key === 'ArrowDown') {
-                      event.preventDefault()
-                      focusRow(index + 1)
-                    } else if (event.key === 'ArrowUp') {
-                      event.preventDefault()
-                      focusRow(index - 1)
-                    } else if (event.key === 'Home') {
-                      event.preventDefault()
-                      focusRow(0)
-                    } else if (event.key === 'End') {
-                      event.preventDefault()
-                      focusRow(sortedCards.length - 1)
-                    } else if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      onOpen(card.cardId)
-                    }
+                  className="border-b border-(--atum-panel-line)"
+                  data-index={virtualRow.index}
+                  key={virtualRow.key}
+                  ref={listVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`
                   }}
-                  ref={element => {
-                    rowRefs.current[index] = element
-                  }}
-                  role="row"
-                  tabIndex={focusedRow === index ? 0 : -1}
                 >
-                  <span className="min-w-0 flex-1 basis-2/3 truncate text-sm font-medium text-(--atum-ink) sm:basis-auto" role="gridcell">
-                    {card.title}
-                  </span>
-                  <span className="shrink-0 text-xs text-(--atum-ink-muted)" role="gridcell">
-                    {statusCopy(card.status, copy)}
-                  </span>
-                  <span className="min-w-0 basis-full truncate text-xs text-(--atum-ink-muted) sm:basis-auto" role="gridcell">
-                    {ownerNames.length > 0 ? ownerNames.join(', ') : copy.unassigned}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1 text-xs text-(--atum-ink-muted)" role="gridcell">
-                    {due && <Calendar aria-hidden />}
-                    {due ?? copy.noDue}
-                  </span>
-                  {extension && (
-                    <span className="shrink-0" role="gridcell">
-                      <PriorityBadge copy={copy} priority={extension.priority} />
-                    </span>
-                  )}
-                  {extension && (
-                    <span className="shrink-0 text-xs text-(--atum-ink-muted)" data-board-checklist-progress role="gridcell">
-                      {copy.progress} {checklistDone}/{extension.checklist.length}
-                    </span>
-                  )}
+                  {renderListRow(sortedCards[virtualRow.index]!, virtualRow.index)}
                 </div>
-              )
-            })}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid divide-y divide-(--atum-panel-line)" role="rowgroup">
+              {sortedCards.map(renderListRow)}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -688,33 +781,68 @@ function SearchResults({
   page: CompanyBoardSearchPage
 }) {
   const copy = matrixCompanyBoardCopy(locale)
+  const searchScrollRef = useRef<HTMLDivElement>(null)
+  const searchVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    enabled: page.results.length > 40,
+    count: page.results.length,
+    getScrollElement: () => searchScrollRef.current,
+    getItemKey: useCallback((index: number) => page.results[index]!.cardId, [page.results]),
+    estimateSize: () => 60,
+    overscan: 8,
+    initialRect: { width: 720, height: 600 }
+  })
+
+  const renderSearchResult = (result: CompanyBoardSearchPage['results'][number]) => (
+    <button
+      className="flex w-full min-w-0 items-center gap-3 px-3 py-3 text-start hover:bg-(--atum-row-hover) focus-visible:bg-(--atum-row-hover)"
+      data-company-board-search-result={result.cardId}
+      key={result.cardId}
+      onClick={() => onOpen(result.cardId)}
+      type="button"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-(--atum-ink)">{result.title}</span>
+        {result.description && (
+          <span className="mt-0.5 block truncate text-xs text-(--atum-ink-muted)">{result.description}</span>
+        )}
+      </span>
+      {result.priority !== 'normal' && <PriorityBadge copy={copy} priority={result.priority} />}
+      {result.checklistProgress.total > 0 && (
+        <span className="shrink-0 text-xs text-(--atum-ink-muted)">
+          {result.checklistProgress.done}/{result.checklistProgress.total}
+        </span>
+      )}
+    </button>
+  )
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4" data-company-board-search-results>
-      <div className="mx-auto grid w-full max-w-3xl divide-y divide-(--atum-panel-line)">
-        {page.results.map(result => (
-          <button
-            className="flex min-w-0 items-center gap-3 px-3 py-3 text-start hover:bg-(--atum-row-hover) focus-visible:bg-(--atum-row-hover)"
-            data-company-board-search-result={result.cardId}
-            key={result.cardId}
-            onClick={() => onOpen(result.cardId)}
-            type="button"
-          >
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium text-(--atum-ink)">{result.title}</span>
-              {result.description && (
-                <span className="mt-0.5 block truncate text-xs text-(--atum-ink-muted)">{result.description}</span>
-              )}
-            </span>
-            {result.priority !== 'normal' && <PriorityBadge copy={copy} priority={result.priority} />}
-            {result.checklistProgress.total > 0 && (
-              <span className="shrink-0 text-xs text-(--atum-ink-muted)">
-                {result.checklistProgress.done}/{result.checklistProgress.total}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4" data-company-board-search-results ref={searchScrollRef}>
+      {page.results.length > 40 ? (
+        <div className="relative mx-auto w-full max-w-3xl" style={{ height: searchVirtualizer.getTotalSize() }}>
+          {searchVirtualizer.getVirtualItems().map(virtualRow => (
+            <div
+              className="border-b border-(--atum-panel-line)"
+              data-index={virtualRow.index}
+              key={virtualRow.key}
+              ref={searchVirtualizer.measureElement}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${virtualRow.start}px)`
+              }}
+            >
+              {renderSearchResult(page.results[virtualRow.index]!)}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="mx-auto grid w-full max-w-3xl divide-y divide-(--atum-panel-line)">
+          {page.results.map(renderSearchResult)}
+        </div>
+      )}
     </div>
   )
 }
@@ -2014,7 +2142,7 @@ export function CompanyBoard({
   const menuFiltersActive = Boolean((listOwnerMemberRef && !mineOn) || preferences.due !== 'all')
   const visibleCards = cards
   const lanesVisible = Boolean(page && !searchPage && boardView === 'board')
-  const projectNames = new Map(projects.map(project => [project.id, project.displayName]))
+  const projectNames = useMemo(() => new Map(projects.map(project => [project.id, project.displayName])), [projects])
 
   // New tasks land in To do (the platform's create), so that lane carries the composer.
   const laneComposer = creating ? (

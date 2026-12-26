@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { z } from 'zod'
@@ -394,14 +394,15 @@ export class PersonalFloorRecoveryController {
       throw new Error('work_floor_changed')
     }
 
-    this.state = {
+    const accepted: PersistedPersonalFloor = {
       ...s,
       routeEpoch: targetEpoch,
       acceptance: 'current',
       cutoffPending: false,
       updatedAtMs: acceptedAtMs
     }
-    this.persist(this.state)
+    this.persist(accepted)
+    this.state = accepted
 
     return { routeEpoch: targetEpoch, acceptedAtMs }
   }
@@ -422,7 +423,6 @@ export class PersonalFloorRecoveryController {
   }
 
   private persist(next: PersistedPersonalFloor): void {
-    mkdirSync(dirname(this.options.stateFilePath), { recursive: true, mode: 0o700 })
     writeFileDurably(this.options.stateFilePath, `${JSON.stringify(next, null, 2)}\n`)
   }
 }
@@ -624,7 +624,6 @@ export class PersonalRouteJournal {
   }
 
   private persist(): void {
-    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 })
     writeFileDurably(this.filePath, `${JSON.stringify(this.state, null, 2)}\n`)
   }
 }

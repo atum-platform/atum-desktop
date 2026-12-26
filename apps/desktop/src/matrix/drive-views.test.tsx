@@ -259,6 +259,20 @@ it('draws an empty folder as an empty column, not the empty-folder page', async 
   expect(screen.queryByText('This folder is empty')).toBeNull()
 })
 
+it('keeps keyboard focus on the selected file across a virtual list jump', async () => {
+  setMatrixDriveLayout('list')
+  const { bridge } = treeBridge({
+    '': Array.from({ length: 100 }, (_, index) => ({ name: `file-${String(index).padStart(2, '0')}`, kind: 'file' }))
+  })
+  renderDrive(bridge)
+  const first = await screen.findByRole('option', { name: 'file-00' })
+  expect(screen.getAllByRole('option').length).toBeLessThan(100)
+  fireEvent.keyDown(first, { key: 'End' })
+  expect(document.activeElement).toBe(await screen.findByRole('option', { name: 'file-99' }))
+  fireEvent.keyDown(document.activeElement!, { key: 'Home' })
+  expect(document.activeElement).toBe(first)
+})
+
 it('groups icons and lists by kind under Finder’s titles and turns grouping off for columns', async () => {
   setMatrixDriveLayout('list')
   setMatrixDriveGroupBy('kind')

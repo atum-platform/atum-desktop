@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
@@ -14,6 +13,7 @@ import {
   type MatrixFolderMacState,
   type MatrixStandardFolder
 } from '../../shared/matrix-folder-access'
+import { writeFileDurably } from '../work/session/files'
 
 /**
  * The owner's folder choices for this account, and the one place that asks macOS for them.
@@ -469,11 +469,8 @@ export class MatrixFolderAccess {
       return
     }
 
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const temporary = `${file}.${randomUUID()}.tmp`
     const projection: FolderAccessPolicyFile = unavailable ? { ...this.policy(record), unavailable: true } : this.policy(record)
-    writeFileSync(temporary, `${JSON.stringify(projection)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-    renameSync(temporary, file)
+    writeFileDurably(file, `${JSON.stringify(projection)}\n`)
   }
 
   private load(scope: FolderAccessScope): Loaded {

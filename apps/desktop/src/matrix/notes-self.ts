@@ -1,4 +1,5 @@
 import { EventType, type MatrixClient, Preset, type Room } from 'matrix-js-sdk'
+import { atom } from 'nanostores'
 
 import {
   MATRIX_NOTES_SELF_COMPANY_ID,
@@ -182,7 +183,7 @@ function matrixNotesSelfScope(
   let reconciling: Promise<MatrixNotesSelfSnapshot> | undefined
   const tagged = new Set<string>()
   const redirected = new Set<string>()
-  const waiters = new Set<() => void>()
+  const $revision = atom(0)
 
   const live = () => !stopped && active() && client.getUserId() === ownerId
 
@@ -230,9 +231,7 @@ function matrixNotesSelfScope(
   }
 
   const wake = () => {
-    for (const waiter of [...waiters]) {
-      waiter()
-    }
+    $revision.set($revision.get() + 1)
   }
 
   let publishedView: string | undefined
@@ -318,6 +317,28 @@ function matrixNotesSelfScope(
 
   const waitForDiscovery = (roomId: string) => new Promise<string>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined
+    let unsubscribe: (() => void) | undefined
+    let done = false
+
+    const finish = (error?: Error, value?: string) => {
+      if (done) {
+        return
+      }
+
+      done = true
+      unsubscribe?.()
+      unsubscribe = undefined
+
+      if (timer) {
+        clearTimeout(timer)
+      }
+
+      if (error) {
+        reject(error)
+      } else {
+        resolve(value ?? roomId)
+      }
+    }
 
     const settle = () => {
       if (stopped) {
@@ -335,21 +356,7 @@ function matrixNotesSelfScope(
       }
     }
 
-    const finish = (error?: Error, value?: string) => {
-      waiters.delete(settle)
-
-      if (timer) {
-        clearTimeout(timer)
-      }
-
-      if (error) {
-        reject(error)
-      } else {
-        resolve(value ?? roomId)
-      }
-    }
-
-    waiters.add(settle)
+    unsubscribe = $revision.listen(settle)
     timer = setTimeout(() => finish(new Error('matrix_notes_self_uncertain')), createWaitMs)
     settle()
   })
@@ -455,7 +462,6 @@ function matrixNotesSelfScope(
       pendingRoomId = undefined
       uncertainAt = undefined
       wake()
-      waiters.clear()
     }
   }
 }

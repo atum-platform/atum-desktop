@@ -19,6 +19,7 @@ import type {
 } from '../../shared/matrix-company-store'
 import { storeEntitlement, storeUuid } from '../../shared/matrix-store-contract'
 import { DESKTOP_VERSION_HEADER, desktopVersionHeaderValue } from '../desktop-version-header'
+import { writeFileDurably } from '../work/session/files'
 
 import { readDomainJson } from './domain'
 import { definiteStoreRefusal, MatrixStoreResponseError } from './store'
@@ -79,10 +80,8 @@ export class FileCompanyStoreJournal implements CompanyStoreJournal {
   write(accountKey: string, companyId: string, pending: MatrixCompanyStorePending[]) {
     const file = this.file(accountKey, companyId)
     const data = JSON.stringify(pendingRows(pending))
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const temporary = `${file}.tmp`
-    fs.writeFileSync(temporary, data, { mode: 0o600 })
-    fs.renameSync(temporary, file)
+    // Activation reads synchronously and another intent may settle on the next microtask.
+    writeFileDurably(file, data)
   }
 }
 

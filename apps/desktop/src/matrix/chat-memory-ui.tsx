@@ -54,8 +54,43 @@ export function useChatMemoryRoomSync(roomId: string, enabled: boolean, store: C
   useEffect(() => { if (active) { void store.refreshRoom(roomId) } }, [accountKey, active, roomId, store])
   useEffect(() => {
     if (!polling) { return }
-    const timer = window.setInterval(() => void store.refreshRoom(roomId), CHAT_MEMORY_SETTLE_POLL_MS)
-    return () => window.clearInterval(timer)
+
+    let inFlight = false
+    let disposed = false
+
+    const poll = () => {
+      if (disposed || inFlight || (typeof document !== 'undefined' && document.hidden)) {
+        return
+      }
+
+      inFlight = true
+      void Promise.resolve(store.refreshRoom(roomId))
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false
+        })
+    }
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        poll()
+      }
+    }
+
+    const timer = window.setInterval(poll, CHAT_MEMORY_SETTLE_POLL_MS)
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+    }
   }, [polling, roomId, store, room?.generation, room?.state, room?.enforcement, room?.knowledgeBase])
   return view
 }

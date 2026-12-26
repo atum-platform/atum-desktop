@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
@@ -472,6 +473,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const accountsDir = join(deps.userData, 'work-accounts')
   const rootFor = (accountKey: string) => workAccountRoot(deps.userData, accountKey)
 
+  const withDefaultFetchTimeout = (init?: RequestInit, timeoutMs = 30_000): RequestInit => {
+    const timeout = AbortSignal.timeout(timeoutMs)
+
+    return {
+      ...init,
+      signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
+    }
+  }
+
   const removeLegacyMcpManifest = (root: string) => {
     try {
       const file = join(workSessionPaths({ root }).userdata, 'managed-mcp-servers.json')
@@ -722,7 +732,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const managedLink = new WorkManagedLinkOwner(
-    (input, init) => globalThis.fetch(input, init),
+    (input, init) => globalThis.fetch(input, withDefaultFetchTimeout(init)),
     Date.now,
     async accountKey => {
       // Company Work managed links are scoped to `company:<homeId>` and torn down with the company child.
@@ -780,7 +790,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   )
   const t3Mcp = new WorkT3McpPublication(
-    (input, init) => globalThis.fetch(input, init),
+    (input, init) => globalThis.fetch(input, withDefaultFetchTimeout(init)),
     Date.now,
     managedLink
   )
@@ -1787,7 +1797,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
             // keeps its own timeout so the trailing clear waits for settlement.
             signal.throwIfAborted()
 
-            return globalThis.fetch(input, init)
+            return globalThis.fetch(input, withDefaultFetchTimeout(init))
           }
         })(operation, body)
       }
@@ -2587,7 +2597,28 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  const runtimeStaged = () => existsSync(join(deps.resources, 'work-runtime', 't3')) && existsSync(deps.workPreload)
+  // Account homes, disable markers and revocations can change outside this process.
+  // Cache only the immutable application payload.
+  let cachedRuntimeStaged: boolean | undefined
+  const runtimeStaged = () => {
+    cachedRuntimeStaged ??= existsSync(join(deps.resources, 'work-runtime', 't3')) && existsSync(deps.workPreload)
+
+    return cachedRuntimeStaged
+  }
+  const runtimeStagedAsync = async () => {
+    if (cachedRuntimeStaged !== undefined) {
+      return cachedRuntimeStaged
+    }
+
+    try {
+      await Promise.all([access(join(deps.resources, 'work-runtime', 't3')), access(deps.workPreload)])
+      cachedRuntimeStaged = true
+    } catch {
+      cachedRuntimeStaged = false
+    }
+
+    return cachedRuntimeStaged
+  }
   const retireHome = (bound: WorkAccount) => existsSync(workSessionPaths(bound).home)
     ? session.retire(bound, 'sign-out').then(() => undefined)
     : host.stop()
@@ -2624,7 +2655,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     // A build without the staged runtime or the owner-view preload cannot run Work: draw nothing rather than an entry
     // that fails on click. Proxy availability belongs to runtime startup, not discovery.
     prepare: async () => {
-      if (!runtimeStaged()) {
+      if (!(await runtimeStagedAsync())) {
         throw new Error('work_not_in_this_build')
       }
       if (host.enabled() && session.held()) {

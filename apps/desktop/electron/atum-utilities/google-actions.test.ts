@@ -19,6 +19,12 @@ function failure(code: string) {
 }
 
 describe('parseUtilityWrite', () => {
+  it('rejects an own __proto__ and preserves legacy null recipient lists', () => {
+    const mail = { action: 'send-email', operationId, sourceId: 'mail', to: ['support@example.com'], subject: 'Hi', body: '' }
+    expect(parseUtilityWrite({ ...mail, cc: null, bcc: null })).toEqual(mail)
+    expect(() => parseUtilityWrite({ ...mail, ['__proto__']: {} })).toThrow(failure('invalid_input'))
+  })
+
   it('normalizes offset calendar instants and preserves only the closed grammar', () => {
     expect(parseUtilityWrite({
       action: 'create-event', operationId, sourceId: 'calendar-source', title: 'Planning',

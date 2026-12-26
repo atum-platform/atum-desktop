@@ -13,7 +13,7 @@ import {
 } from '../../shared/matrix-chat-memory'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
+import { readJsonSafely } from './domain-http'
 
 export type MatrixChatMemoryAction =
   | { op: 'list' }
@@ -31,26 +31,6 @@ const MAX_ERROR_BYTES = 32_768
 
 function chatMemoryBaseUrl(resource: string): string {
   return `${resource.replace(/\/+$/u, '')}/chat-memory`
-}
-
-function isJsonContentType(response: Response): boolean {
-  const contentType = response.headers.get('content-type')
-
-  return typeof contentType === 'string' && /^application\/json(?:\s*;|$)/iu.test(contentType)
-}
-
-async function readJsonSafely(response: Response, maxBytes: number): Promise<unknown | undefined> {
-  if (!isJsonContentType(response)) {
-    await response.body?.cancel()
-
-    return undefined
-  }
-
-  try {
-    return await readDomainJson(response, maxBytes)
-  } catch {
-    return undefined
-  }
 }
 
 async function sendChatMemoryFetch(

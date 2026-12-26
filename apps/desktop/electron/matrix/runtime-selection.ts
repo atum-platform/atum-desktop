@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -36,14 +36,39 @@ export function matrixRuntimeFailureCode(error: unknown) {
     : 'matrix_runtime_configuration_invalid'
 }
 
+function probeBundledPythonAsync(python: string, sourceRoot: string): Promise<boolean> {
+  return new Promise<boolean>(resolve => {
+    execFile(
+      python,
+      [
+        '-I',
+        '-B',
+        '-c',
+        // The expected version comes from the bundle's own constant: a hard-coded 3.11 here refused
+        // every packaged 0.20.38 runtime after the Python 3.14 upgrade (no local agent could start).
+        "import sys; assert '%d.%d' % sys.version_info[:2] == sys.argv[2]; sys.path.insert(0, sys.argv[1]); import hermes_cli.config, yaml",
+        sourceRoot,
+        BUNDLED_PYTHON_VERSION
+      ],
+      {
+        env: { PYTHON_DOTENV_DISABLED: '1' },
+        timeout: 5_000
+      },
+      error => {
+        resolve(!error)
+      }
+    )
+  })
+}
+
 /** Packaging, not PATH or a renderer, owns the executable in a distributed app. */
-export function selectMatrixHermesRuntime(options: {
+export async function selectMatrixHermesRuntime(options: {
   packaged: boolean
   resources: string
   assets: string
   userData: string
   developmentFile?: string
-}): MatrixHermesRuntimeConfig | undefined {
+}): Promise<MatrixHermesRuntimeConfig | undefined> {
   if (!options.packaged) {
     return options.developmentFile ? readMatrixHermesRuntime(options.developmentFile) : undefined
   }
@@ -57,7 +82,7 @@ export function selectMatrixHermesRuntime(options: {
   const sourceRoot = path.join(options.resources, 'runtime', 'hermes-agent')
   const cacheEligible =
     stamp?.dirty === false && typeof stamp?.commit === 'string' && /^[0-9a-f]{40}$/iu.test(stamp.commit)
-  let verifiedFromCache = false
+  const layout = bundledRuntimeLayout(options.resources)
 
   const pythonProbeStamp = (python: string): VerifiedProbeStamp | null => {
     if (!cacheEligible) {
@@ -84,7 +109,8 @@ export function selectMatrixHermesRuntime(options: {
     }
   }
 
-  const resolved = resolveBundledHermesRuntime({
+  let verifiedFromCache = false
+  const resolved = await resolveBundledHermesRuntime({
     isPackaged: true,
     resourcesPath: options.resources,
     hermesHome: profiles,
@@ -101,36 +127,16 @@ export function selectMatrixHermesRuntime(options: {
     // Isolated import probe: only this bundle is added, with no user-site,
     // working-directory, dotenv or provider configuration fallback.
     // Repeat launches of the exact same verified signed bundle hit the stat-validated
-    // probe cache and skip synchronous Python 3.14 process spawning.
-    probeRuntime: python => {
+    // probe cache and skip Python 3.14 process spawning.
+    probeRuntime: async python => {
       const probeStamp = pythonProbeStamp(python)
+      verifiedFromCache = Boolean(probeStamp && readVerifiedProbeCache(profiles, probeStamp))
 
-      if (probeStamp && readVerifiedProbeCache(profiles, probeStamp)) {
-        verifiedFromCache = true
-
+      if (verifiedFromCache) {
         return true
       }
 
-      verifiedFromCache = false
-      const ok =
-        spawnSync(
-          python,
-          [
-            '-I',
-            '-B',
-            '-c',
-            // The expected version comes from the bundle's own constant: a hard-coded 3.11 here refused
-            // every packaged 0.20.38 runtime after the Python 3.14 upgrade (no local agent could start).
-            "import sys; assert '%d.%d' % sys.version_info[:2] == sys.argv[2]; sys.path.insert(0, sys.argv[1]); import hermes_cli.config, yaml",
-            sourceRoot,
-            BUNDLED_PYTHON_VERSION
-          ],
-          {
-            env: { PYTHON_DOTENV_DISABLED: '1' },
-            timeout: 5_000,
-            stdio: 'ignore'
-          }
-        ).status === 0
+      const ok = await probeBundledPythonAsync(python, sourceRoot)
 
       if (probeStamp) {
         if (ok) {
@@ -147,10 +153,6 @@ export function selectMatrixHermesRuntime(options: {
   if (!resolved) {
     throw new Error('matrix_packaged_runtime_unavailable')
   }
-
-  // The identity check above requires the browser payload in a packaged build; Hermes gets
-  // it the way the old app's backend does, plus the shared subscription credentials.
-  const layout = bundledRuntimeLayout(options.resources)
 
   // The pin applies however Atum was launched: an assistant's Hermes never inherits the
   // shell's shared-folder settings (hermes-runtime.ts WITHHELD_ENV), so the resolver must not

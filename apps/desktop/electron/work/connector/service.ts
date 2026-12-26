@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readFileSync, renameSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+
+import { writeFileDurably } from '../session/files'
 
 import { type Answer, type Caller, type Result, validQuestion, type WorkQuestion } from './contract'
 
@@ -69,9 +70,8 @@ export class ConnectorService {
     this.stop.abort()
   }
   private persist(): void {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    writeFileSync(`${this.file}.tmp`, JSON.stringify([...this.receipts]), { mode: 0o600 })
-    renameSync(`${this.file}.tmp`, this.file)
+    // Collection also runs during construction. Commit or roll back before another request can mutate the map.
+    writeFileDurably(this.file, JSON.stringify([...this.receipts]))
   }
   private collectExpired(): void {
     const expired = [...this.receipts].filter(

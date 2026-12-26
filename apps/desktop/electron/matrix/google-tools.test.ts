@@ -139,6 +139,7 @@ async function composedBroker({
 
 describe('the assistant request grammar', () => {
   it('accepts each action with its own arguments and refuses anything else', () => {
+    expect(parseMatrixGoogleToolRequest({ action: 'agenda', when: null })).toEqual({ action: 'agenda', when: 'today_and_tomorrow' })
     expect(parseMatrixGoogleToolRequest({ action: 'agenda' })).toEqual({ action: 'agenda', when: 'today_and_tomorrow' })
     expect(parseMatrixGoogleToolRequest({ action: 'agenda', when: 'next_7d' })).toEqual({ action: 'agenda', when: 'next_7d' })
     expect(parseMatrixGoogleToolRequest({ action: 'agenda', when: 'past_30d' })).toEqual({ action: 'agenda', when: 'past_30d' })

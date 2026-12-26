@@ -59,8 +59,14 @@ export function MatrixCloudDeviceSettings() {
 
   useEffect(() => {
     let live = true
+    let inFlight = false
 
     const read = async () => {
+      if (!live || inFlight) {
+        return
+      }
+
+      inFlight = true
       const request = ++reads.current
       const current = () => live && request === reads.current
 
@@ -82,18 +88,42 @@ export function MatrixCloudDeviceSettings() {
           setFailed(true)
         }
       } finally {
+        inFlight = false
+
         if (current()) {
           setLoading(false)
         }
       }
     }
 
-    void read()
-    const timer = setInterval(() => void read(), 5_000)
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return
+      }
+
+      void read().catch(() => {})
+    }
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void read().catch(() => {})
+      }
+    }
+
+    void read().catch(() => {})
+    const timer = setInterval(poll, 5_000)
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
 
     return () => {
       live = false
       clearInterval(timer)
+
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
     }
   }, [])
 

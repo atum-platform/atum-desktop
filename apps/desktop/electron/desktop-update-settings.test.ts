@@ -431,6 +431,22 @@ describe('desktop update settings migration', () => {
     expect(fs.readdirSync(test.directory).filter(entry => entry.includes('.stock-migration-'))).toEqual([])
   })
 
+  it.each([
+    ["Error: Domain 'com.atum.test.ShipIt' not found.", true],
+    ["Error: Could not find key 'SQRLShipItInstallationAttempts' in domain 'com.atum.test.ShipIt'.", true],
+    ["Error: Domain 'com.atum.other.ShipIt' not found.", false],
+    ["Error: Could not find key 'AnotherKey' in domain 'com.atum.test.ShipIt'.", false]
+  ] as const)('recognizes only the exact missing ShipIt setting in %s', async (stderr, missing) => {
+    const test = harness()
+    await expect(retireLegacyShipItState({
+      applicationIdentifier: 'com.atum.test',
+      cacheDirectory: path.join(test.directory, 'com.atum.test.ShipIt'),
+      command: async () => {throw Object.assign(new Error('defaults'), { stderr })},
+      isShipItActive: async () => false,
+      complete: async () => undefined
+    })).resolves.toBe(missing)
+  })
+
   it('leaves the migration incomplete when defaults readback is uncertain', async () => {
     const test = harness()
     fs.writeFileSync(test.file, JSON.stringify({ channel: 'beta', failureDays: [1], lastVersion: '1.0.0' }))

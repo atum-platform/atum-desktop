@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 
@@ -84,6 +84,40 @@ export function isDarwinUserTemporaryDirectory(value: string): boolean {
 
 /** Process-lifetime cache of the login session's raw Darwin T directory (constant per macOS login session). */
 let cachedDarwinUserTempDir: string | null | undefined
+let darwinUserTempDirWarmup: Promise<string | null> | undefined
+
+/** Asynchronously pre-warms `DARWIN_USER_TEMP_DIR` via `getconf` once per process so Seatbelt profile generation never blocks. */
+export function prewarmDarwinUserTemporaryDirectory(): Promise<string | null> {
+  if (cachedDarwinUserTempDir !== undefined) {
+    return Promise.resolve(cachedDarwinUserTempDir)
+  }
+
+  if (process.platform !== 'darwin') {
+    cachedDarwinUserTempDir = null
+
+    return Promise.resolve(null)
+  }
+
+  darwinUserTempDirWarmup ??= new Promise<string | null>(resolve => {
+    execFile('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', timeout: 1000 }, (error, stdout) => {
+      if (!error && typeof stdout === 'string') {
+        const queried = stdout.trim()
+
+        cachedDarwinUserTempDir = isDarwinUserTemporaryDirectory(queried) ? queried : null
+        resolve(cachedDarwinUserTempDir)
+
+        return
+      }
+
+      resolve(null)
+    })
+  }).catch(() => null).finally(() => {
+    // Share only the in-flight probe. A startup timeout must not disable later sessions.
+    darwinUserTempDirWarmup = undefined
+  })
+
+  return darwinUserTempDirWarmup
+}
 
 /**
  * Only getconf identifies this login's write root. A caller-controlled TMPDIR
@@ -95,17 +129,9 @@ function darwinUserTemporaryDirectory(resolve: (path: string) => string): string
   }
 
   if (cachedDarwinUserTempDir === undefined) {
-    try {
-      const queried = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 1000
-      }).trim()
+    void prewarmDarwinUserTemporaryDirectory()
 
-      cachedDarwinUserTempDir = isDarwinUserTemporaryDirectory(queried) ? queried : null
-    } catch {
-      return null
-    }
+    return null
   }
 
   if (!cachedDarwinUserTempDir) {

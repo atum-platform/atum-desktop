@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import semver from 'semver'
+import { z } from 'zod'
 
 import type { AtumUpdateChannel, AtumUpdateNotes } from '../shared/atum-update-flow'
 
@@ -139,7 +140,12 @@ async function clearShipItInstallationAttempts(
       return false
     }
 
-    return /domain\/default pair .* does not exist/iu.test(`${result.stderr ?? ''}\n${result.stdout ?? ''}`)
+    const detail = `${result.stderr ?? ''}\n${result.stdout ?? ''}`.trim()
+
+    // Newer defaults distinguishes an absent domain from a missing key.
+    return /domain\/default pair .* does not exist/iu.test(detail) ||
+      detail === `Error: Domain '${applicationIdentifier}' not found.` ||
+      detail === `Error: Could not find key 'SQRLShipItInstallationAttempts' in domain '${applicationIdentifier}'.`
   }
 }
 
@@ -464,31 +470,50 @@ export async function retireLegacyShipItState(options: {
   }
 }
 
+const VersionSchema = z.string().max(64).regex(VERSION)
+const ChannelSchema: z.ZodType<AtumUpdateChannel> = z.enum(['latest', 'beta'])
+const PlainRecordSchema = z.record(z.string(), z.unknown())
+const LegacyMarkerSchema = z.object({ previous: VersionSchema, expected: VersionSchema })
+const UpdateNotesSchema = z.object({
+  v: z.literal(1),
+  version: z.string(),
+  locale: z.string(),
+  items: z.array(z.string())
+})
+
 function version(value: unknown): string | null {
-  return typeof value === 'string' && value.length <= 64 && VERSION.test(value) ? value : null
+  const parsed = VersionSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : null
 }
 
 function channel(value: unknown): AtumUpdateChannel {
-  return value === 'beta' ? 'beta' : 'latest'
+  const parsed = ChannelSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : 'latest'
+}
+
+function parseRecord(value: unknown): Record<string, unknown> {
+  const parsed = PlainRecordSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : {}
 }
 
 async function readRecord(file: string, maximumBytes = 8192): Promise<Record<string, unknown>> {
   try {
     if ((await stat(file)).size > maximumBytes) {return {}}
-    const value = JSON.parse(await readFile(file, 'utf8')) as unknown
 
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+    return parseRecord(JSON.parse(await readFile(file, 'utf8')))
   } catch {
     return {}
   }
 }
 
 function legacyApplied(record: Record<string, unknown>, currentVersion: string) {
-  const previous = version(record.previous)
-  const expected = version(record.expected)
+  const parsed = LegacyMarkerSchema.safeParse(record)
 
-  return previous && expected === currentVersion && previous !== currentVersion
-    ? { from_version: previous, to_version: currentVersion }
+  return parsed.success && parsed.data.expected === currentVersion && parsed.data.previous !== currentVersion
+    ? { from_version: parsed.data.previous, to_version: currentVersion }
     : null
 }
 
@@ -498,9 +523,7 @@ export function mergeDesktopUpdateConfig(file: string, patch: Record<string, unk
   let record: Record<string, unknown> = {}
 
   try {
-    const value = JSON.parse(readFileSync(file, 'utf8')) as unknown
-
-    if (value && typeof value === 'object' && !Array.isArray(value)) {record = value as Record<string, unknown>}
+    record = parseRecord(JSON.parse(readFileSync(file, 'utf8')))
   } catch {
     // A missing or malformed legacy file is replaced by the caller's valid root settings.
   }
@@ -531,18 +554,13 @@ export function createDesktopUpdateSettings(options: {
   const read = async () => {
     await writes
     const record = await readRecord(options.file)
-    const updates = record.updates && typeof record.updates === 'object' && !Array.isArray(record.updates)
-      ? record.updates as Record<string, unknown>
-      : {}
 
-    return { record, updates }
+    return { record, updates: parseRecord(record.updates) }
   }
   const write = (change: (record: Record<string, unknown>, updates: Record<string, unknown>) => void) => {
     const pending = writes.then(async () => {
       const record = await readRecord(options.file)
-      const updates = record.updates && typeof record.updates === 'object' && !Array.isArray(record.updates)
-        ? { ...(record.updates as Record<string, unknown>) }
-        : {}
+      const updates = { ...parseRecord(record.updates) }
       change(record, updates)
       delete record.channel
       delete record.failureDays
@@ -608,7 +626,7 @@ export function createDesktopUpdateSettings(options: {
       return channel(updates.channel ?? record.channel)
     },
     setChannel(next) {
-      if (next !== 'latest' && next !== 'beta') {return Promise.reject(new Error('Invalid update channel'))}
+      if (!ChannelSchema.safeParse(next).success) {return Promise.reject(new Error('Invalid update channel'))}
 
       return write((_record, updates) => {
         updates.channel = next
@@ -643,10 +661,10 @@ export function trustedUpdateNotes(feed: string, fetchImpl: typeof fetch = fetch
         chunks.push(chunk)
       }
 
-      const value = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Partial<AtumUpdateNotes>
+      const parsed = UpdateNotesSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')))
 
-      return value.v === 1 && value.version === nextVersion && value.locale === locale && Array.isArray(value.items)
-        ? value.items
+      return parsed.success && parsed.data.version === nextVersion && parsed.data.locale === locale
+        ? (parsed.data.items as AtumUpdateNotes['items'])
         : null
     }
   }

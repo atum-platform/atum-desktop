@@ -126,7 +126,7 @@ interface BundledRuntimeDeps {
   readFile?: (candidate: string) => string
   executableFile?: (candidate: string) => boolean
   cleanupRuntime?: typeof cleanupVerifiedBundledRuntime
-  probeRuntime?: (python: string, options: { env: NodeJS.ProcessEnv }) => boolean
+  probeRuntime?: (python: string, options: { env: NodeJS.ProcessEnv }) => boolean | Promise<boolean>
 }
 
 interface ResolveBundledRuntimeOptions extends BundledRuntimeDeps {
@@ -258,7 +258,7 @@ function readBundledRuntimeManifest(
  * is the runtime authority, so missing or mismatched identity throws instead
  * of silently selecting mutable managed, PATH, or system-Python fallbacks.
  */
-function resolveBundledHermesRuntime(options: ResolveBundledRuntimeOptions) {
+async function resolveBundledHermesRuntime(options: ResolveBundledRuntimeOptions) {
   const {
     isPackaged,
     platform = process.platform,
@@ -375,7 +375,7 @@ function resolveBundledHermesRuntime(options: ResolveBundledRuntimeOptions) {
     HERMES_LAZY_INSTALL_TARGET: lazyInstallTarget
   }
 
-  if (!probeRuntime?.(layout.python, { env })) {
+  if (!(await probeRuntime?.(layout.python, { env }))) {
     return reject('runtime launch probe failed')
   }
 

@@ -1,4 +1,5 @@
-import { type KeyboardEvent, type MouseEvent, type ReactElement, useEffect, useId, useRef } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { type KeyboardEvent, type MouseEvent, type ReactElement, useCallback, useEffect, useId, useRef } from 'react'
 
 import { ConsumerFileGlyph } from '@/app/atum/consumer-file-icon'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -19,6 +20,7 @@ import {
 } from './drive-finder'
 import { groupDriveRows, type MatrixDriveGroupBy, moveDriveSelectionInGroups } from './drive-groups'
 import { MatrixFileGlyph } from './file-glyph'
+import { includeRows, useListOffset, virtualRowLayout } from './virtual-row-layout'
 
 /** Finder's icon labels: two short lines before the middle is cut. */
 const ICON_LABEL_LENGTH = 22
@@ -380,7 +382,9 @@ export function MatrixDriveBrowser({
         <div
           aria-describedby={sync ? badgeId : undefined}
           aria-label={row.name}
+          aria-posinset={virtualizeFlatList ? index + 1 : undefined}
           aria-selected={selected}
+          aria-setsize={virtualizeFlatList ? ordered.length : undefined}
           className={cn(
             'ak-focusable grid h-7 cursor-default items-center gap-(--ak-s3) rounded-(--ak-r-sm) px-(--ak-s2) [font:var(--ak-t-body)] select-none',
             LIST_COLUMNS,
@@ -452,6 +456,23 @@ export function MatrixDriveBrowser({
     )
   }
 
+  const getScrollElement = useCallback(() =>
+    listRef.current?.closest<HTMLElement>('[data-matrix-drive]') ?? listRef.current?.parentElement ?? null, [])
+  const virtualizeFlatList = !grouped && layout === 'list' && ordered.length > 40
+  const scrollMargin = useListOffset(listRef, getScrollElement, virtualizeFlatList)
+  const listVirtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    scrollMargin,
+    rangeExtractor: includeRows(Math.max(0, selectedIndex)),
+    enabled: virtualizeFlatList,
+    count: ordered.length,
+    getScrollElement,
+    getItemKey: useCallback((index: number) => ordered[index]!.id, [ordered]),
+    estimateSize: () => 28,
+    overscan: 10,
+    initialRect: { width: 720, height: 500 }
+  })
+
   const run = (items: readonly MatrixDriveRow[]) => (
     <div
       className={
@@ -502,7 +523,28 @@ export function MatrixDriveBrowser({
                 {run(group.rows)}
               </div>
             ))
-          : run(ordered)}
+          : virtualizeFlatList
+            ? (
+                <div className="relative" onClick={clearOnBackground} style={{ height: listVirtualizer.getTotalSize() }}>
+                  {listVirtualizer.getVirtualItems().map(virtualRow => (
+                    <div
+                      data-index={virtualRow.index}
+                      key={virtualRow.key}
+                      ref={listVirtualizer.measureElement}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${virtualRow.start - scrollMargin}px)`
+                      }}
+                    >
+                      {item(ordered[virtualRow.index]!)}
+                    </div>
+                  ))}
+                </div>
+              )
+            : run(ordered)}
       </div>
     </div>
   )

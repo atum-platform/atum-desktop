@@ -1,4 +1,5 @@
 import type { Room } from 'matrix-js-sdk'
+import { atom } from 'nanostores'
 
 /**
  * Lazy-loaded room members for the person's own SDK (M-C2, Astra R1 amendment #3).
@@ -63,7 +64,8 @@ export function matrixLazyMemberLoader(input: {
   const inflight = new Set<string>()
   const retryAt = new Map<string, number>()
   const foreground = new Map<string, Promise<boolean>>()
-  const settled = new Set<() => void>()
+  const $settled = atom(0)
+  const notifySettled = () => $settled.set($settled.get() + 1)
   const now = input.now ?? Date.now
   let running = 0
 
@@ -87,7 +89,7 @@ export function matrixLazyMemberLoader(input: {
       void load(room).finally(() => {
         running--
         inflight.delete(room.roomId)
-        settled.forEach(notify => notify())
+        notifySettled()
 
         if (input.active()) {
           input.changed()
@@ -155,7 +157,7 @@ export function matrixLazyMemberLoader(input: {
         )
         .then(loaded => {
           foreground.delete(room.roomId)
-          settled.forEach(notify => notify())
+          notifySettled()
 
           // A failure changed nothing in the room: no republish, so no projection loop.
           if (loaded && input.active()) {
@@ -174,6 +176,21 @@ export function matrixLazyMemberLoader(input: {
       rooms.forEach(request)
 
       return new Promise<void>(resolve => {
+        let done = false
+        let unsubscribe: (() => void) | undefined
+
+        const finish = () => {
+          if (done) {
+            return
+          }
+
+          done = true
+          clearTimeout(timer)
+          unsubscribe?.()
+          unsubscribe = undefined
+          resolve()
+        }
+
         const check = () => {
           if (rooms.every(room => !queued.has(room.roomId) && !inflight.has(room.roomId) && !foreground.has(room.roomId))) {
             finish()
@@ -181,14 +198,7 @@ export function matrixLazyMemberLoader(input: {
         }
 
         const timer = setTimeout(() => finish(), deadlineMs)
-
-        const finish = () => {
-          clearTimeout(timer)
-          settled.delete(check)
-          resolve()
-        }
-
-        settled.add(check)
+        unsubscribe = $settled.listen(check)
         check()
       })
     }

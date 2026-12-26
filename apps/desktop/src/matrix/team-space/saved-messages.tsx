@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -11,6 +12,7 @@ import type {
   MatrixSavedMessagesSnapshot,
   MatrixSavedMessageView
 } from '../../../shared/matrix-saved-messages'
+import { virtualRowLayout } from '../virtual-row-layout'
 
 import { useSavedMessagesCopy } from './saved-messages-copy'
 
@@ -193,6 +195,70 @@ export function SavedMessagesView({
     }
   }
 
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const virtualizer = useVirtualizer({
+    ...virtualRowLayout,
+    enabled: !loading && rows.length > 40,
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: useCallback((index: number) => keyOf(rows[index]!), [rows]),
+    estimateSize: () => 92,
+    overscan: 6,
+    initialRect: { width: 640, height: 600 }
+  })
+
+  const renderSavedRow = (message: MatrixSavedMessageView) => {
+    const key = keyOf(message)
+    const companyName = message.available ? companiesById.get(message.companyId) : undefined
+    const available = message.available && Boolean(companyName) && (!admitted || admitted(message, readAt))
+
+    return (
+      <>
+        <div className="min-w-0 flex-1">
+          {available && message.available ? (
+            <button
+              aria-label={`${copy.open}: ${message.body}`}
+              className="grid w-full min-w-0 gap-1 text-start focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+              disabled={Boolean(opening)}
+              onClick={() => {
+                setOpening(key)
+                setFailed(false)
+                void onOpen(message).catch(() => setFailed(true)).finally(() => setOpening(undefined))
+              }}
+              type="button"
+            >
+              <span className="flex min-w-0 items-center gap-1 text-xs text-(--atum-ink-muted)">
+                <span className="truncate">{companyName}</span>
+                <span aria-hidden>·</span>
+                {message.roomKind === 'channel' && <Hash aria-hidden className="size-3" />}
+                <span className="truncate">{message.roomName}</span>
+              </span>
+              <span className="line-clamp-2 whitespace-pre-wrap break-words text-sm text-(--atum-ink)">{message.body}</span>
+              <span className="text-xs text-(--atum-ink-faint)">
+                {message.own ? copy.you : message.senderName} · {date.format(message.sentAt)}
+              </span>
+            </button>
+          ) : (
+            <div className="grid gap-1">
+              <span className="text-sm font-medium text-(--atum-ink-muted)">{copy.unavailable}</span>
+              <span className="text-xs text-(--atum-ink-faint)">{copy.unavailableBody}</span>
+            </div>
+          )}
+        </div>
+        <Button
+          aria-label={copy.remove}
+          disabled={removing.has(key) || !saved.writable}
+          onClick={() => void remove(message)}
+          size="icon-sm"
+          type="button"
+          variant="ghost"
+        >
+          <Trash2 aria-hidden />
+        </Button>
+      </>
+    )
+  }
+
   return (
     <section aria-labelledby="saved-messages-title" className="flex min-h-0 flex-1 flex-col" data-matrix-saved-messages>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-(--atum-line) px-5">
@@ -201,7 +267,7 @@ export function SavedMessagesView({
           {copy.title}
         </h2>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto" ref={scrollRef}>
         {loading && <Loader className="m-6 size-5" label={copy.loading} size="sm" />}
         {failed && (
           <div className="grid justify-items-start gap-2 p-6" role="alert">
@@ -213,59 +279,37 @@ export function SavedMessagesView({
           <EmptyState className="m-auto p-8" description={copy.emptyBody} title={copy.emptyTitle} />
         )}
         {!loading && rows.length > 0 && (
-          <ul className="divide-y divide-(--atum-line)" role="list">
-            {rows.map(message => {
-              const key = keyOf(message)
-              const companyName = message.available ? companiesById.get(message.companyId) : undefined
-              const available = message.available && Boolean(companyName) && (!admitted || admitted(message, readAt))
-
-              return (
-                <li className="group/saved flex gap-3 px-5 py-4 hover:bg-(--atum-row-hover)" key={key}>
-                  <div className="min-w-0 flex-1">
-                    {available && message.available ? (
-                      <button
-                        aria-label={`${copy.open}: ${message.body}`}
-                        className="grid w-full min-w-0 gap-1 text-start focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
-                        disabled={Boolean(opening)}
-                        onClick={() => {
-                          setOpening(key)
-                          setFailed(false)
-                          void onOpen(message).catch(() => setFailed(true)).finally(() => setOpening(undefined))
-                        }}
-                        type="button"
-                      >
-                        <span className="flex min-w-0 items-center gap-1 text-xs text-(--atum-ink-muted)">
-                          <span className="truncate">{companyName}</span>
-                          <span aria-hidden>·</span>
-                          {message.roomKind === 'channel' && <Hash aria-hidden className="size-3" />}
-                          <span className="truncate">{message.roomName}</span>
-                        </span>
-                        <span className="line-clamp-2 whitespace-pre-wrap break-words text-sm text-(--atum-ink)">{message.body}</span>
-                        <span className="text-xs text-(--atum-ink-faint)">
-                          {message.own ? copy.you : message.senderName} · {date.format(message.sentAt)}
-                        </span>
-                      </button>
-                    ) : (
-                      <div className="grid gap-1">
-                        <span className="text-sm font-medium text-(--atum-ink-muted)">{copy.unavailable}</span>
-                        <span className="text-xs text-(--atum-ink-faint)">{copy.unavailableBody}</span>
-                      </div>
-                    )}
-                  </div>
-                  <Button
-                    aria-label={copy.remove}
-                    disabled={removing.has(key) || !saved.writable}
-                    onClick={() => void remove(message)}
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Trash2 aria-hidden />
-                  </Button>
+          rows.length > 40 ? (
+            <ul className="relative" role="list" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualizer.getVirtualItems().map(virtualRow => (
+                <li
+                  aria-posinset={virtualRow.index + 1}
+                  aria-setsize={rows.length}
+                  className="group/saved flex gap-3 border-b border-(--atum-line) px-5 py-4 hover:bg-(--atum-row-hover)"
+                  data-index={virtualRow.index}
+                  key={virtualRow.key}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start}px)`
+                  }}
+                >
+                  {renderSavedRow(rows[virtualRow.index]!)}
                 </li>
-              )
-            })}
-          </ul>
+              ))}
+            </ul>
+          ) : (
+            <ul className="divide-y divide-(--atum-line)" role="list">
+              {rows.map(message => (
+                <li className="group/saved flex gap-3 px-5 py-4 hover:bg-(--atum-row-hover)" key={keyOf(message)}>
+                  {renderSavedRow(message)}
+                </li>
+              ))}
+            </ul>
+          )
         )}
       </div>
     </section>

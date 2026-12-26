@@ -9,7 +9,7 @@
  * - **Local generation:** this process's sleep and stop counter. Sleep invalidates the connection
  *   epoch: a connection, and every grant on it, made under an older generation is dead.
  */
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 
 /** The subset of `EncryptedStore` the device service keeps its records in. */
 export interface DeviceStateStore {
@@ -52,6 +52,9 @@ export function prewarmBootSessionId(): Promise<string | null> {
 
       resolve(null)
     })
+  }).catch(() => null).finally(() => {
+    // Share only the in-flight probe. A startup timeout must not disable later sessions.
+    bootSessionWarmup = undefined
   })
 
   return bootSessionWarmup
@@ -59,23 +62,20 @@ export function prewarmBootSessionId(): Promise<string | null> {
 
 /** `kern.bootsessionuuid`: changes on every boot. Null where it cannot be read. */
 export function readBootSessionId(read?: () => string): string | null {
-  if (!read && cachedBootSessionId !== undefined) {
-    return cachedBootSessionId
-  }
-
-  const reader =
-    read ??
-    (() => execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8', timeout: 5_000 }))
-
-  try {
-    const value = reader().trim()
-    const normalized = BOOT_ID.test(value) ? value.toUpperCase() : null
-
-    if (!read && normalized) {
-      cachedBootSessionId = normalized
+  if (!read) {
+    if (cachedBootSessionId !== undefined) {
+      return cachedBootSessionId
     }
 
-    return normalized
+    void prewarmBootSessionId()
+
+    return null
+  }
+
+  try {
+    const value = read().trim()
+
+    return BOOT_ID.test(value) ? value.toUpperCase() : null
   } catch {
     return null
   }

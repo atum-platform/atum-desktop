@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { resolveProtectedPaths } from '../protected-paths'
 
-import { generateSeatbeltProfile, isDarwinUserTemporaryDirectory } from './profile'
+import { generateSeatbeltProfile, isDarwinUserTemporaryDirectory, prewarmDarwinUserTemporaryDirectory } from './profile'
 
 const strict = process.env.ATUM_SEATBELT_PROOF === '1'
 
@@ -41,6 +41,7 @@ describe.skipIf(process.platform !== 'darwin')('SP-5 real Mac boundary regressio
     })
 
   beforeAll(async () => {
+    await prewarmDarwinUserTemporaryDirectory()
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'atum-sp5-')))
     home = path.join(root, "home[1]*?'quote")
 

@@ -1,6 +1,9 @@
+import { z } from 'zod'
+
 import { buildMimeMessage, messageUpload, resolveCompose } from '../../shared/gmail-compose'
 import { type GmailApi, GmailMailError } from '../../shared/gmail-mail'
 import { type MatrixGoogleComposeFields, parseMatrixGoogleToolRequest } from '../../shared/matrix-google-tool-request'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import { UtilityFailure } from './google'
 
@@ -71,13 +74,7 @@ export interface GoogleWriteReceipt {
 
 function invalid(): never { throw new UtilityFailure('invalid_input') }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function hasOnly(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).every(key => keys.includes(key))
-}
+const PlainRecordSchema = z.record(z.string(), z.unknown())
 
 function hasUnpairedSurrogate(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
@@ -103,18 +100,21 @@ function validText(value: unknown, maximum: number, singleLine = false): value i
   })
 }
 
-function requiredText(value: unknown, maximum: number, singleLine = false): string {
-  if (!validText(value, maximum, singleLine) || value.length === 0) { invalid() }
+const boundedText = (maximum: number, singleLine = false) =>
+  z.string().refine(value => validText(value, maximum, singleLine))
 
-  return value
-}
+const requiredBoundedText = (maximum: number, singleLine = false) =>
+  z.string().min(1).refine(value => validText(value, maximum, singleLine))
 
 /** Parses an RFC 3339 instant without accepting JavaScript's permissive date forms. */
-function normalizedInstant(value: unknown): string {
-  if (typeof value !== 'string') { invalid() }
+const InstantSchema: z.ZodType<string> = z.string().transform((value, ctx) => {
   const matched = OFFSET_DATE_TIME.exec(value)
 
-  if (!matched) { invalid() }
+  if (!matched) {
+    ctx.addIssue({ code: 'custom' })
+    return z.NEVER
+  }
+
   const [, yearText, monthText, dayText, hourText, minuteText, secondText, millisecondsText = '', offset] = matched
   const year = Number(yearText)
   const month = Number(monthText)
@@ -124,50 +124,138 @@ function normalizedInstant(value: unknown): string {
   const second = Number(secondText)
   const milliseconds = Number(millisecondsText.padEnd(3, '0'))
 
-  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 || milliseconds > 999) { invalid() }
+  const utcDate = new Date(Date.UTC(year, month - 1, day))
 
-  // Validate the calendar date before applying the UTC offset; Date.parse()
-  // otherwise silently turns dates such as February 31 into March.
-  if (Date.UTC(year, month - 1, day, hour, minute, second, milliseconds) !== Date.UTC(year, month - 1, day, hour, minute, second, milliseconds)
-    || new Date(Date.UTC(year, month - 1, day)).getUTCFullYear() !== year
-    || new Date(Date.UTC(year, month - 1, day)).getUTCMonth() !== month - 1
-    || new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day) { invalid() }
+  if (
+    month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59 || milliseconds > 999 ||
+    utcDate.getUTCFullYear() !== year || utcDate.getUTCMonth() !== month - 1 || utcDate.getUTCDate() !== day
+  ) {
+    ctx.addIssue({ code: 'custom' })
+    return z.NEVER
+  }
 
   if (offset !== 'Z') {
-    const [offsetHour, offsetMinute] = offset.slice(1).split(':').map(Number)
+    const [offsetHour, offsetMinute] = offset!.slice(1).split(':').map(Number)
 
-    if (offsetHour > 23 || offsetMinute > 59) { invalid() }
+    if (offsetHour! > 23 || offsetMinute! > 59) {
+      ctx.addIssue({ code: 'custom' })
+      return z.NEVER
+    }
   }
 
   const result = new Date(value)
 
-  if (!Number.isFinite(result.getTime())) { invalid() }
+  if (!Number.isFinite(result.getTime())) {
+    ctx.addIssue({ code: 'custom' })
+    return z.NEVER
+  }
 
   return result.toISOString()
+})
+
+function normalizedInstant(value: unknown): string {
+  const parsed = InstantSchema.safeParse(value)
+
+  if (!parsed.success) { invalid() }
+
+  return parsed.data
 }
 
-function parseCalendarFields(input: Record<string, unknown>): GoogleCalendarFields {
-  const start = normalizedInstant(input.start)
-  const end = normalizedInstant(input.end)
+const OperationIdSchema: z.ZodType<string> = requiredBoundedText(36, true).regex(UUID).transform(value => value.toLowerCase())
+const SourceIdSchema = requiredBoundedText(500, true)
 
-  if (new Date(end).getTime() <= new Date(start).getTime() || new Date(end).getTime() - new Date(start).getTime() > MAX_EVENT_DURATION_MS) { invalid() }
-
-  const fields: GoogleCalendarFields = {
-    title: requiredText(input.title, 500), start, end
-  }
-
-  if (input.location !== undefined) {
-    if (!validText(input.location, 1000)) { invalid() }
-    fields.location = input.location
-  }
-
-  if (input.description !== undefined) {
-    if (!validText(input.description, 20_000)) { invalid() }
-    fields.description = input.description
-  }
-
-  return fields
+const calendarBaseShape = {
+  operationId: OperationIdSchema,
+  sourceId: SourceIdSchema,
+  title: requiredBoundedText(500),
+  start: InstantSchema,
+  end: InstantSchema,
+  location: boundedText(1000).optional(),
+  description: boundedText(20_000).optional()
 }
+
+const hasValidEventDuration = ({ start, end }: { start: string; end: string }) => {
+  const duration = new Date(end).getTime() - new Date(start).getTime()
+
+  return duration > 0 && duration <= MAX_EVENT_DURATION_MS
+}
+
+const CreateEventActionSchema: z.ZodType<GoogleCalendarCreateAction> = strictWireObject({
+  action: z.literal('create-event'),
+  ...calendarBaseShape
+}).pipe(z.custom<GoogleCalendarCreateAction>(value => hasValidEventDuration(value as GoogleCalendarCreateAction)))
+
+const UpdateEventActionSchema: z.ZodType<GoogleCalendarUpdateAction> = strictWireObject({
+  action: z.literal('update-event'),
+  id: requiredBoundedText(1024, true),
+  ...calendarBaseShape
+}).pipe(z.custom<GoogleCalendarUpdateAction>(value => hasValidEventDuration(value as GoogleCalendarUpdateAction)))
+
+const SendEmailActionSchema: z.ZodType<GoogleEmailAction> = z
+  // Keep the original enumerable keys through the shared closed-grammar check.
+  // A loose Zod object silently drops an own __proto__ before that check.
+  .custom<Record<string, unknown>>(value => value !== null && typeof value === 'object' &&
+    !Array.isArray(value) && Object.hasOwn(value, 'action') && Object.hasOwn(value, 'operationId') &&
+    Object.hasOwn(value, 'sourceId'))
+  .transform((input, ctx): GoogleEmailAction => {
+    // The shape (cc/bcc, reply, forward, attachments, limits, unknown fields) is the broker's one closed grammar.
+    const operation = OperationIdSchema.safeParse(input.operationId)
+    const source = SourceIdSchema.safeParse(input.sourceId)
+    const parsed = input.action === 'send-email'
+      ? parseMatrixGoogleToolRequest({ ...input, action: 'send_email' })
+      : null
+
+    if (!operation.success || !source.success || !parsed || parsed.action !== 'send_email') {
+      ctx.addIssue({ code: 'custom' })
+      return z.NEVER
+    }
+
+    const derived = Boolean(parsed.reply || parsed.forward)
+    const recipients = [...parsed.to, ...(parsed.cc ?? []), ...(parsed.bcc ?? [])]
+    const hasReplyPair = (parsed.threadId === undefined) === (parsed.inReplyTo === undefined)
+    const validReplyHeaders =
+      parsed.threadId === undefined ||
+      (THREAD_ID.test(parsed.threadId) &&
+        typeof parsed.inReplyTo === 'string' &&
+        MESSAGE_ID.test(parsed.inReplyTo) &&
+        validText(parsed.inReplyTo, 1000, true))
+
+    const validSubject = (derived && parsed.subject === '') || (parsed.subject.length > 0 && validText(parsed.subject, 500, true))
+
+    if (
+      !recipients.every(email => email.length <= 254 && EMAIL.test(email)) ||
+      (!derived && !hasReplyPair) ||
+      !validReplyHeaders ||
+      !validSubject ||
+      !validText(parsed.body, 20_000)
+    ) {
+      ctx.addIssue({ code: 'custom' })
+      return z.NEVER
+    }
+
+    return {
+      action: 'send-email',
+      operationId: operation.data,
+      sourceId: source.data,
+      to: [...parsed.to],
+      subject: parsed.subject,
+      body: parsed.body,
+      ...(parsed.cc ? { cc: [...parsed.cc] } : {}),
+      ...(parsed.bcc ? { bcc: [...parsed.bcc] } : {}),
+      ...(parsed.reply ? { reply: parsed.reply } : {}),
+      ...(parsed.forward ? { forward: parsed.forward } : {}),
+      ...(parsed.attachments ? { attachments: parsed.attachments } : {}),
+      ...(parsed.threadId !== undefined && parsed.inReplyTo !== undefined
+        ? { threadId: parsed.threadId, inReplyTo: parsed.inReplyTo }
+        : {})
+    }
+  })
+
+const UtilityWriteSchema: z.ZodType<GoogleUtilityWrite> = z.union([
+  SendEmailActionSchema,
+  CreateEventActionSchema,
+  UpdateEventActionSchema
+])
 
 /**
  * The broker receives only this closed, attachment-free action grammar.  An
@@ -175,57 +263,11 @@ function parseCalendarFields(input: Record<string, unknown>): GoogleCalendarFiel
  * ignored by a caller that thought it had asked for them.
  */
 export function parseUtilityWrite(input: unknown): GoogleUtilityWrite {
-  if (!isRecord(input) || typeof input.action !== 'string') { invalid() }
-  const operationId = requiredText(input.operationId, 36, true)
-  const sourceId = requiredText(input.sourceId, 500, true)
+  const parsed = UtilityWriteSchema.safeParse(input)
 
-  if (!UUID.test(operationId)) { invalid() }
+  if (!parsed.success) { invalid() }
 
-  if (input.action === 'send-email') {
-    // The shape (cc/bcc, reply, forward, attachments, limits, unknown fields) is the broker's one closed grammar.
-    const { action: _action, operationId: _operationId, ...rest } = input
-    const parsed = parseMatrixGoogleToolRequest({ ...rest, action: 'send_email' })
-
-    if (!parsed || parsed.action !== 'send_email') { invalid() }
-    const derived = Boolean(parsed.reply || parsed.forward)
-
-    if (![...parsed.to, ...(parsed.cc ?? []), ...(parsed.bcc ?? [])].every(email => email.length <= 254 && EMAIL.test(email))) { invalid() }
-
-    // A hand-written reply names both its thread and the message it answers, or neither.
-    if (!derived && (parsed.threadId === undefined) !== (parsed.inReplyTo === undefined)) { invalid() }
-
-    if (parsed.threadId !== undefined && (!THREAD_ID.test(parsed.threadId)
-      || typeof parsed.inReplyTo !== 'string' || !MESSAGE_ID.test(parsed.inReplyTo) || !validText(parsed.inReplyTo, 1000, true))) { invalid() }
-
-    return {
-      action: 'send-email', operationId: operationId.toLowerCase(), sourceId,
-      to: [...parsed.to], subject: derived && parsed.subject === '' ? '' : requiredText(parsed.subject, 500, true),
-      body: validText(parsed.body, 20_000) ? parsed.body : invalid(),
-      ...(parsed.cc ? { cc: [...parsed.cc] } : {}),
-      ...(parsed.bcc ? { bcc: [...parsed.bcc] } : {}),
-      ...(parsed.reply ? { reply: parsed.reply } : {}),
-      ...(parsed.forward ? { forward: parsed.forward } : {}),
-      ...(parsed.attachments ? { attachments: parsed.attachments } : {}),
-      ...(parsed.threadId !== undefined && parsed.inReplyTo !== undefined ? { threadId: parsed.threadId, inReplyTo: parsed.inReplyTo } : {})
-    }
-  }
-
-  if (input.action === 'create-event') {
-    if (!hasOnly(input, ['action', 'operationId', 'sourceId', 'title', 'start', 'end', 'location', 'description'])) { invalid() }
-
-    return { action: 'create-event', operationId: operationId.toLowerCase(), sourceId, ...parseCalendarFields(input) }
-  }
-
-  if (input.action === 'update-event') {
-    // Source event identifiers are provider-owned. Apple uses identifiers that
-    // are not valid Google IDs, so this shared grammar only requires a bounded
-    // single-line string; Google validates its own path segment at dispatch.
-    if (!hasOnly(input, ['action', 'operationId', 'sourceId', 'id', 'title', 'start', 'end', 'location', 'description']) || !validText(input.id, 1024, true) || input.id.length === 0) { invalid() }
-
-    return { action: 'update-event', operationId: operationId.toLowerCase(), sourceId, id: input.id, ...parseCalendarFields(input) }
-  }
-
-  invalid()
+  return parsed.data
 }
 
 /** What the owner approved, ready to leave: the message built by the shared composer. */
@@ -281,11 +323,11 @@ async function smallJson(response: Response): Promise<Record<string, unknown>> {
       chunks.push(value)
     }
 
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    const parsed = PlainRecordSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')))
 
-    if (!isRecord(parsed)) { throw new UtilityFailure('outcome_unknown') }
+    if (!parsed.success) { throw new UtilityFailure('outcome_unknown') }
 
-    return parsed
+    return parsed.data
   } catch (error) {
     if (error instanceof UtilityFailure) { throw error }
     throw new UtilityFailure('outcome_unknown')
@@ -373,14 +415,17 @@ export async function inspectGoogleEvent(fetchImpl: typeof fetch, token: string,
   const revision = snapshotIdentifier(event.etag, 1024)
   const eventId = snapshotIdentifier(event.id, 1024)
 
+  const startObj = PlainRecordSchema.safeParse(event.start)
+  const endObj = PlainRecordSchema.safeParse(event.end)
+
   if (!revision || !eventId || event.status === 'cancelled' || (Array.isArray(event.recurrence) && event.recurrence.length > 0)
     || event.attendeesOmitted === true || (Array.isArray(event.attendees) && event.attendees.length > 0)
-    || !isRecord(event.start) || !isRecord(event.end) || event.start.date !== undefined || event.end.date !== undefined) { throw new UtilityFailure('unsupported') }
+    || !startObj.success || !endObj.success || startObj.data.date !== undefined || endObj.data.date !== undefined) { throw new UtilityFailure('unsupported') }
 
   // A single recurring occurrence has recurringEventId but no recurrence rules
   // of its own. It remains safe when it satisfies the same timed/private fence.
-  const start = normalizedInstant(event.start.dateTime)
-  const end = normalizedInstant(event.end.dateTime)
+  const start = normalizedInstant(startObj.data.dateTime)
+  const end = normalizedInstant(endObj.data.dateTime)
 
   return {
     id: eventId, title: snapshotText(event.summary, 500) ?? '', start, end,

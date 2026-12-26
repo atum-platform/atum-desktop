@@ -23,7 +23,7 @@ import {
 } from '../../shared/matrix-contacts'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
+import { parseRetryAfter, readJsonSafely } from './domain-http'
 
 export type MatrixContactsAction =
   | { op: 'list' }
@@ -43,44 +43,9 @@ export type MatrixContactsResult =
 const MAX_LIST_BYTES = 4 * 1024 * 1024
 const MAX_ITEM_BYTES = 32_768
 const MAX_ERROR_BYTES = 32_768
-const RETRY_AFTER_MAX_SECONDS = 86_400
 
 function contactsBaseUrl(resource: string): string {
   return `${resource.replace(/\/+$/u, '')}/contacts`
-}
-
-function isJsonContentType(response: Response): boolean {
-  const contentType = response.headers.get('content-type')
-
-  return typeof contentType === 'string' && /^application\/json(?:\s*;|$)/iu.test(contentType)
-}
-
-function parseRetryAfter(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/u.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= RETRY_AFTER_MAX_SECONDS
-    ? seconds
-    : undefined
-}
-
-async function readJsonSafely(response: Response, maxBytes: number): Promise<unknown | undefined> {
-  if (!isJsonContentType(response)) {
-    await response.body?.cancel()
-
-    return undefined
-  }
-
-  try {
-    return await readDomainJson(response, maxBytes)
-  } catch {
-    return undefined
-  }
 }
 
 async function mapCommonErrorStatus(response: Response): Promise<PersonalContactCommonErrorResult> {

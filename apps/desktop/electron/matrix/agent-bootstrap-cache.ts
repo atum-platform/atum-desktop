@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import {
   ATUM_ASSISTANT_MARK_COLORS,
   ATUM_ASSISTANT_MARK_SHAPES,
@@ -42,23 +44,12 @@ export interface MatrixAgentBootstrapSnapshot {
   modelBootstrap?: AgentModelBootstrap
 }
 
-interface SavedRecord {
-  scope: string
-  roster?: MatrixAgentDefinitionRecord[]
-  avatars?: Record<string, MatrixCachedAvatarEntry>
-  modelBootstrap?: AgentModelBootstrap
-}
-
 function serializeScope(scope: MatrixAgentCacheScope | null | undefined): string | undefined {
   if (!scope?.homeserver || !scope.accountKey || !scope.userId) {
     return undefined
   }
 
   return JSON.stringify([scope.homeserver, scope.accountKey, scope.userId])
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /**
@@ -103,198 +94,140 @@ export function decodeCachedMatrixAvatar(
   }
 }
 
-function parseCachedHire(value: unknown): MatrixAgentHire | undefined {
-  if (!isPlainObject(value)) {
-    return undefined
-  }
+const CachedHireSchema = z
+  .object({
+    state: z.enum(['active', 'paused']),
+    price_protons: z.int(),
+    period_end: z.string().optional().catch(undefined),
+    renewal_error: z.union([z.literal('insufficient_protons'), z.null()]).optional().catch(undefined)
+  })
+  .transform((hire): MatrixAgentHire => ({
+    state: hire.state,
+    price_protons: hire.price_protons,
+    ...(hire.period_end !== undefined ? { period_end: hire.period_end } : {}),
+    ...(hire.renewal_error !== undefined ? { renewal_error: hire.renewal_error } : {})
+  }))
 
-  if ((value.state !== 'active' && value.state !== 'paused') || !Number.isSafeInteger(value.price_protons)) {
-    return undefined
-  }
+const CachedMarkSchema: z.ZodType<AtumAssistantMark> = z.object({
+  shape: z.enum(ATUM_ASSISTANT_MARK_SHAPES),
+  color: z.enum(ATUM_ASSISTANT_MARK_COLORS)
+})
 
-  return {
-    state: value.state,
-    price_protons: value.price_protons as number,
-    ...(typeof value.period_end === 'string' ? { period_end: value.period_end } : {}),
-    ...(value.renewal_error === 'insufficient_protons' || value.renewal_error === null
-      ? { renewal_error: value.renewal_error as 'insufficient_protons' | null }
-      : {})
-  }
-}
+const nonNegativeRevision = z.int().min(0)
+const uuidSchema = z.string().regex(UUID)
 
-function isNonNegativeRevision(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function parseCachedMark(value: unknown): AtumAssistantMark | undefined | null {
-  if (value === undefined) {
-    return undefined
-  }
-
-  if (
-    !isPlainObject(value) ||
-    typeof value.shape !== 'string' ||
-    typeof value.color !== 'string' ||
-    !(ATUM_ASSISTANT_MARK_SHAPES as readonly string[]).includes(value.shape) ||
-    !(ATUM_ASSISTANT_MARK_COLORS as readonly string[]).includes(value.color)
-  ) {
-    return null
-  }
-
-  return {
-    shape: value.shape as AtumAssistantMark['shape'],
-    color: value.color as AtumAssistantMark['color']
-  }
-}
-
-function parseCachedRosterRecord(value: unknown): MatrixAgentDefinitionRecord | undefined {
-  if (!isPlainObject(value)) {
-    return undefined
-  }
-
-  if (
-    typeof value.id !== 'string' ||
-    !UUID.test(value.id) ||
-    typeof value.identityId !== 'string' ||
-    !UUID.test(value.identityId) ||
-    typeof value.principal !== 'string' ||
-    !UUID.test(value.principal) ||
-    typeof value.displayName !== 'string' ||
-    !value.displayName.length ||
-    Array.from(value.displayName).length > 40 ||
-    typeof value.avatar !== 'string' ||
-    Array.from(value.avatar).length > 16 ||
-    typeof value.isDefault !== 'boolean' ||
-    (value.status !== 'active' && value.status !== 'retired') ||
-    !isNonNegativeRevision(value.lifecycleRevision) ||
-    !isNonNegativeRevision(value.identityRevision) ||
-    !isNonNegativeRevision(value.definitionRevision)
-  ) {
-    return undefined
-  }
-
-  const avatarUrl =
-    value.avatarUrl === null || value.avatarUrl === undefined
-      ? null
-      : typeof value.avatarUrl === 'string' && value.avatarUrl.length <= 2048
-        ? value.avatarUrl
-        : undefined
-
-  if (avatarUrl === undefined) {
-    return undefined
-  }
-
-  const title =
-    value.title === undefined
-      ? undefined
-      : typeof value.title === 'string' && value.title.length > 0 && value.title.length <= 80
-        ? value.title
-        : null
-
-  if (title === null) {
-    return undefined
-  }
-
-  const mark = parseCachedMark(value.mark)
-
-  if (mark === null) {
-    return undefined
-  }
-
-  if (
-    value.matrixUser !== undefined &&
-    (typeof value.matrixUser !== 'string' || !MATRIX_USER.test(value.matrixUser) || value.matrixUser.length > 1024)
-  ) {
-    return undefined
-  }
-
-  const managedSignupRoomId =
-    typeof value.managedSignupRoomId === 'string' && ROOM_ID.test(value.managedSignupRoomId)
-      ? value.managedSignupRoomId
-      : value.managedSignupRoomId === null
-        ? null
-        : undefined
-
-  const hire = parseCachedHire(value.hire)
-
-  return {
+const CachedRosterRecordSchema = z
+  .object({
+    id: uuidSchema,
+    identityId: uuidSchema,
+    principal: uuidSchema,
+    displayName: z.string().refine(s => s.length > 0 && Array.from(s).length <= 40),
+    avatar: z.string().refine(s => Array.from(s).length <= 16),
+    avatarUrl: z.string().max(2048).nullable().optional().transform(v => v ?? null),
+    isDefault: z.boolean(),
+    status: z.enum(['active', 'retired']),
+    lifecycleRevision: nonNegativeRevision,
+    identityRevision: nonNegativeRevision,
+    definitionRevision: nonNegativeRevision,
+    title: z.string().min(1).max(80).optional(),
+    mark: CachedMarkSchema.optional(),
+    matrixUser: z.string().max(1024).regex(MATRIX_USER).optional(),
+    answering: z.enum(['cloud', 'local']).optional().catch(undefined),
+    runtime: z.literal('hermes').optional().catch(undefined),
+    cloudSignupPending: z.boolean().optional().catch(undefined),
+    managedSignupRoomId: z.union([z.string().regex(ROOM_ID), z.null()]).optional().catch(undefined),
+    hire: CachedHireSchema.optional().catch(undefined)
+  })
+  .transform((value): MatrixAgentDefinitionRecord => ({
     id: value.id,
     identityId: value.identityId,
     principal: value.principal,
     displayName: value.displayName,
     avatar: value.avatar,
-    avatarUrl,
+    avatarUrl: value.avatarUrl,
     isDefault: value.isDefault,
     lifecycleRevision: value.lifecycleRevision,
     status: value.status,
     identityRevision: value.identityRevision,
     definitionRevision: value.definitionRevision,
-    ...(title !== undefined ? { title } : {}),
-    ...(mark !== undefined ? { mark } : {}),
-    ...(typeof value.matrixUser === 'string' ? { matrixUser: value.matrixUser } : {}),
-    ...(value.answering === 'cloud' || value.answering === 'local' ? { answering: value.answering } : {}),
-    ...(value.runtime === 'hermes' ? { runtime: 'hermes' as const } : {}),
-    ...(value.isDefault && typeof value.cloudSignupPending === 'boolean'
+    ...(value.title !== undefined ? { title: value.title } : {}),
+    ...(value.mark !== undefined ? { mark: value.mark } : {}),
+    ...(value.matrixUser !== undefined ? { matrixUser: value.matrixUser } : {}),
+    ...(value.answering !== undefined ? { answering: value.answering } : {}),
+    ...(value.runtime !== undefined ? { runtime: value.runtime } : {}),
+    ...(value.isDefault && value.cloudSignupPending !== undefined
       ? { cloudSignupPending: value.cloudSignupPending }
       : {}),
-    ...(value.isDefault && managedSignupRoomId !== undefined ? { managedSignupRoomId } : {}),
-    ...(hire ? { hire } : {})
-  }
-}
+    ...(value.isDefault && value.managedSignupRoomId !== undefined
+      ? { managedSignupRoomId: value.managedSignupRoomId }
+      : {}),
+    ...(value.hire !== undefined ? { hire: value.hire } : {})
+  }))
 
-function parseCachedRoster(value: unknown): MatrixAgentDefinitionRecord[] | undefined {
-  if (!Array.isArray(value) || value.length > MAX_CACHED_AGENTS) {
-    return undefined
-  }
+const CachedRosterSchema = z
+  .array(CachedRosterRecordSchema)
+  .max(MAX_CACHED_AGENTS)
+  .refine(rows => {
+    const seenIds = new Set<string>()
+    const seenPrincipals = new Set<string>()
 
-  const parsed: MatrixAgentDefinitionRecord[] = []
-  const seenIds = new Set<string>()
-  const seenPrincipals = new Set<string>()
+    for (const row of rows) {
+      if (seenIds.has(row.id) || seenPrincipals.has(row.principal)) {
+        return false
+      }
 
-  for (const row of value) {
-    const entry = parseCachedRosterRecord(row)
-
-    if (!entry || seenIds.has(entry.id) || seenPrincipals.has(entry.principal)) {
-      return undefined
+      seenIds.add(row.id)
+      seenPrincipals.add(row.principal)
     }
 
-    seenIds.add(entry.id)
-    seenPrincipals.add(entry.principal)
-    parsed.push(entry)
-  }
+    const defaults = rows.filter(row => row.status === 'active' && row.isDefault)
 
-  const defaults = parsed.filter(row => row.status === 'active' && row.isDefault)
+    return !rows.length || (defaults.length === 1 && Boolean(defaults[0]?.matrixUser))
+  })
 
-  return !parsed.length || (defaults.length === 1 && defaults[0]?.matrixUser) ? parsed : undefined
+const CachedAvatarEntrySchema = z.object({
+  source: z.string().min(1).max(2048),
+  dataUrl: z.string().refine(value => Boolean(decodeCachedMatrixAvatar(value)))
+})
+
+const SavedRecordSchema = z.object({
+  scope: z.string().min(1),
+  roster: z.unknown().optional(),
+  avatars: z.record(z.string(), z.unknown()).optional(),
+  modelBootstrap: z.unknown().optional()
+})
+
+function parseCachedRoster(value: unknown): MatrixAgentDefinitionRecord[] | undefined {
+  const parsed = CachedRosterSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 function parseCachedAvatars(value: unknown): Record<string, MatrixCachedAvatarEntry> {
-  if (!isPlainObject(value)) {
+  const record = z.record(z.string(), z.unknown()).safeParse(value)
+
+  if (!record.success) {
     return {}
   }
 
   const result: Record<string, MatrixCachedAvatarEntry> = {}
   let count = 0
 
-  for (const [assistantId, entry] of Object.entries(value)) {
+  for (const [assistantId, entry] of Object.entries(record.data)) {
     if (count >= MAX_CACHED_AVATARS) {
       break
     }
 
-    if (
-      !UUID.test(assistantId) ||
-      !isPlainObject(entry) ||
-      typeof entry.source !== 'string' ||
-      !entry.source.length ||
-      entry.source.length > 2048 ||
-      typeof entry.dataUrl !== 'string' ||
-      !decodeCachedMatrixAvatar(entry.dataUrl)
-    ) {
+    if (!UUID.test(assistantId)) {
       continue
     }
 
-    result[assistantId] = { source: entry.source, dataUrl: entry.dataUrl }
-    count += 1
+    const parsed = CachedAvatarEntrySchema.safeParse(entry)
+
+    if (parsed.success) {
+      result[assistantId] = parsed.data
+      count += 1
+    }
   }
 
   return result
@@ -369,19 +302,19 @@ export class MatrixAgentBootstrapCache {
         return
       }
 
-      const parsed = JSON.parse(raw) as Partial<SavedRecord> | null
+      const parsed = SavedRecordSchema.safeParse(JSON.parse(raw))
 
-      if (!parsed || typeof parsed.scope !== 'string' || !parsed.scope) {
+      if (!parsed.success) {
         return
       }
 
-      const roster = parsed.roster === undefined ? undefined : parseCachedRoster(parsed.roster)
-      const avatars = parseCachedAvatars(parsed.avatars)
-      const modelBootstrap = parseCachedModelBootstrap(parsed.modelBootstrap)
+      const roster = parsed.data.roster === undefined ? undefined : parseCachedRoster(parsed.data.roster)
+      const avatars = parseCachedAvatars(parsed.data.avatars)
+      const modelBootstrap = parseCachedModelBootstrap(parsed.data.modelBootstrap)
 
       if (roster !== undefined || modelBootstrap !== undefined || Object.keys(avatars).length > 0) {
         this.saved = {
-          scope: parsed.scope,
+          scope: parsed.data.scope,
           ...(roster !== undefined ? { roster } : {}),
           avatars,
           ...(modelBootstrap !== undefined ? { modelBootstrap } : {})
