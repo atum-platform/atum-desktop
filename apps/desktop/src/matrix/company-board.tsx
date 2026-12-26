@@ -365,7 +365,7 @@ const cardChip =
 function BoardCard({
   card,
   locale,
-  members,
+  membersByRef,
   onArchive,
   archiveDisabled,
   onOpen,
@@ -374,7 +374,7 @@ function BoardCard({
   archiveDisabled: boolean
   card: CompanyBoardCard
   locale: string
-  members: CompanyBoardMember[]
+  membersByRef: ReadonlyMap<string, CompanyBoardMember>
   onArchive(): void
   onOpen(): void
   projectName?: string
@@ -397,8 +397,8 @@ function BoardCard({
     : undefined
 
   const owners = card.owners
-    .map(owner => members.find(member => member.memberRef === owner))
-    .filter(Boolean) as CompanyBoardMember[]
+    .map(owner => membersByRef.get(owner))
+    .filter((member): member is CompanyBoardMember => Boolean(member))
 
   // A compact card: its title, who owns it and when it is due. Priority shows only when it is not normal;
   // project, description and discussion live in the task's details, and the project in a tooltip.
@@ -1696,6 +1696,19 @@ export function CompanyBoard({
   }, [freshness])
 
   const cards = useMemo(() => page?.cards ?? [], [page?.cards])
+
+  const membersByRef = useMemo(() => {
+    const index = new Map<string, CompanyBoardMember>()
+
+    for (const member of members) {
+      if (!index.has(member.memberRef)) {
+        index.set(member.memberRef, member)
+      }
+    }
+
+    return index
+  }, [members])
+
   const supportsV11 = page?.contractVersion === '1.1'
   const selectedCard = cards.find(card => card.cardId === preferences.selectedCardId)
 
@@ -2254,7 +2267,7 @@ export function CompanyBoard({
                       card={card}
                       key={card.cardId}
                       locale={locale}
-                      members={members}
+                      membersByRef={membersByRef}
                       onArchive={() => void archiveCard(card)}
                       onOpen={() => patchCompanySpacePreferences(scope, { selectedCardId: card.cardId })}
                       projectName={

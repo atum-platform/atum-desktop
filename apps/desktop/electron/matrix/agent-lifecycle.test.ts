@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -118,6 +118,7 @@ describe('hiring an open listing', () => {
   it('resumes an unfinished hire of the same listing under its request, carrying a confirmation', async () => {
     const ids = ['request-1', 'request-2']
     const shared = vault()
+
     const first = lifecycle(
       {
         randomId: () => ids.shift()!,
@@ -145,6 +146,7 @@ describe('hiring an open listing', () => {
   it('drops a refused hire so the confirmed one starts clean', async () => {
     const shared = vault()
     const refusal = new Error('hire')
+
     const { lifecycle: agents } = lifecycle(
       {
         refusal: error => (error === refusal ? { hire: 60_000 } : undefined),
@@ -163,11 +165,13 @@ describe('hiring an open listing', () => {
 describe('creating another agent', () => {
   it('blocks background runtime starts until the new profile home is installed and resumes a failed install', async () => {
     const profileImport = { prepared: '/private/prepared', sha256: 'a'.repeat(64) }
+
     const first = lifecycle({
       importProfile: async () => {
         throw new Error('disk full')
       }
     })
+
     await expect(first.lifecycle.create('Alfred', '', profileImport)).rejects.toThrow('disk full')
     expect(first.deps.setUp).not.toHaveBeenCalled()
     expect(first.deps.connect).not.toHaveBeenCalled()
@@ -176,6 +180,7 @@ describe('creating another agent', () => {
     expect(first.lifecycle.blocksRuntime('unrelated')).toBe(false)
 
     let installed!: () => void
+
     const next = lifecycle(
       {
         importProfile: () =>
@@ -185,6 +190,7 @@ describe('creating another agent', () => {
       },
       first.vault
     )
+
     next.lifecycle.resume()
     await vi.waitFor(() => expect(installed).toBeTypeOf('function'))
     expect(next.lifecycle.busy).toBe(true)
@@ -210,16 +216,20 @@ describe('creating another agent', () => {
 
   it('reselecting an interrupted preparation resumes the same platform request', async () => {
     const profileImport = { prepared: '/private/prepared', sha256: 'a'.repeat(64) }
+
     const first = lifecycle({
       importProfile: async () => {
         throw new Error('disk full')
       }
     })
+
     await expect(first.lifecycle.create('Alfred', '', profileImport)).rejects.toThrow('disk full')
+
     const next = lifecycle(
       { importProfile: vi.fn(async () => {}), randomId: () => 'must-not-create-twin' },
       first.vault
     )
+
     // The UI documents that retrying a preparation retains its original agent/name.
     await expect(next.lifecycle.create('New typed name', '', profileImport)).resolves.toEqual({
       principal: AGENT.principal,
@@ -273,6 +283,7 @@ describe('creating another agent', () => {
 
   it('never installs a local profile for an agent the platform placed', async () => {
     const importProfile = vi.fn(async () => {})
+
     const { lifecycle: agents, deps } = lifecycle({
       createOnPlatform: async () => ({ ...AGENT, cloudPlacement: 'placed' }),
       importProfile
@@ -311,6 +322,7 @@ describe('creating another agent', () => {
       createOnPlatform: async () => ({ ...AGENT, cloudPlacement: 'capacity' }),
       setUp: async () => false
     })
+
     await expect(first.lifecycle.create('Cedar', '')).rejects.toThrow('matrix_agent_unavailable')
     expect(saved(first.vault)[0]?.step).toBe('enroll')
 
@@ -328,6 +340,7 @@ describe('creating another agent', () => {
       createOnPlatform: async () => ({ ...AGENT, cloudPlacement: 'capacity' }),
       importProfile: async () => { throw new Error('interrupted') }
     })
+
     const profile = { prepared: '/private/prepared', sha256: 'a'.repeat(64) }
     await expect(first.lifecycle.create('Cedar', '', profile)).rejects.toThrow('interrupted')
 
@@ -343,6 +356,7 @@ describe('creating another agent', () => {
       createOnPlatform: async () => ({ ...AGENT, cloudPlacement: 'pending_trust' }),
       define: async () => Promise.reject(new Error('offline'))
     })
+
     await expect(first.lifecycle.create('Alfred', '')).rejects.toThrow('offline')
     expect(saved(first.vault)).toEqual([
       expect.objectContaining({ step: 'define', cloudPlacement: 'pending_trust', principal: AGENT.principal })
@@ -555,6 +569,36 @@ describe("seeding an agent's persona", () => {
     await seedMatrixAgentSoul(target, async () => '  You are Alfred.  ')
     expect(readFileSync(join(target, 'SOUL.md'), 'utf8')).toBe('You are Alfred.\n')
     expect(statSync(join(target, 'SOUL.md')).mode & 0o777).toBe(0o600)
+  })
+
+  it('publishes one complete seed under contention and never writes through a marker link', async () => {
+    const target = home()
+    mkdirSync(target)
+    const other = join(target, 'other')
+    writeFileSync(other, 'untouched')
+    symlinkSync(other, join(target, '.SOUL.md.applied'))
+    await Promise.all(['first', 'second'].map(text => seedMatrixAgentSoul(target, async () => text)))
+
+    expect(readFileSync(other, 'utf8')).toBe('untouched')
+    expect(matrixAgentSoulText(target)).toMatch(/^(first|second)$/)
+    expect(readdirSync(target).sort()).toEqual(['.SOUL.md.applied', 'SOUL.md', 'other'])
+    expect(reconcileMatrixAgentSoul(target, 'third')).toBe('applied')
+  })
+
+  it('retains a local edit made while fetching the definition and cleans up staging', async () => {
+    const target = home()
+    mkdirSync(target)
+    const file = join(target, 'SOUL.md')
+    writeFileSync(file, 'default')
+
+    await seedMatrixAgentSoul(target, async () => {
+      writeFileSync(file, 'edited')
+
+      return 'candidate'
+    }, { soul: 'fallback', replaces: () => true })
+
+    expect(readFileSync(file, 'utf8')).toBe('edited')
+    expect(readdirSync(target)).toEqual(['SOUL.md'])
   })
 
   it('never replaces a SOUL.md that is already there, and does not read the definition then', async () => {

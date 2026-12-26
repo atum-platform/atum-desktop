@@ -19,6 +19,9 @@
  *   highest `origin_server_ts`, breaking ties by `event_id` descending in
  *   Unicode code point / UTF-8 byte order.
  */
+import { z } from 'zod'
+
+import { strictWireObject } from './strict-wire-object'
 
 export const MATRIX_VOICE_TRANSCRIPT_CONTRACT_ID = 'atum.voice-transcript' as const
 export const MATRIX_VOICE_TRANSCRIPT_VERSION = 1 as const
@@ -103,8 +106,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function own(record: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(record, key) ? record[key] : undefined
+/** Shallow own-property snapshot so inherited prototype properties are never read. */
+function ownObject(value: unknown): Record<string, unknown> | null {
+  return isRecord(value) ? { __proto__: null, ...value } : null
 }
 
 /** Counts Unicode code points (scalar values), NOT UTF-16 code units. */
@@ -186,25 +190,68 @@ function hasForbiddenFieldDeep(input: unknown): boolean {
   return false
 }
 
-function isValidEventId(value: unknown): value is string {
-  return typeof value === 'string' && MATRIX_EVENT_ID_RE.test(value)
-}
+const zEventId = z.string().regex(MATRIX_EVENT_ID_RE)
+const zRoomId = z.string().regex(MATRIX_ROOM_ID_RE)
+const zUserId = z.string().min(3).max(1024).regex(MATRIX_USER_ID_RE)
+const zOriginServerTs = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 
-function isValidRoomId(value: unknown): value is string {
-  return typeof value === 'string' && MATRIX_ROOM_ID_RE.test(value)
-}
+const zBoundedPlainText = (maxCodePoints: number) =>
+  z.string().refine(v => v.trim().length >= 1 && countUnicodeCodePoints(v) <= maxCodePoints)
 
-function isValidUserId(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 3 && value.length <= 1024 && MATRIX_USER_ID_RE.test(value)
-}
+const PayloadSchema = z.union([
+  strictWireObject({
+    v: z.literal(MATRIX_VOICE_TRANSCRIPT_VERSION),
+    status: z.literal('ready'),
+    text: zBoundedPlainText(MATRIX_VOICE_TRANSCRIPT_MAX_TEXT_CODEPOINTS)
+  }),
+  strictWireObject({
+    v: z.literal(MATRIX_VOICE_TRANSCRIPT_VERSION),
+    status: z.enum(['empty', 'failed'])
+  })
+])
 
-function isValidOriginServerTs(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
+const ReferenceRelationSchema = strictWireObject({
+  rel_type: z.literal(MATRIX_VOICE_TRANSCRIPT_REL_TYPE),
+  event_id: zEventId
+})
 
-function isValidBoundedPlainText(value: unknown, maxCodePoints: number): value is string {
-  return typeof value === 'string' && value.trim().length >= 1 && countUnicodeCodePoints(value) <= maxCodePoints
-}
+const ContentSchema = z.object({
+  msgtype: z.literal(MATRIX_VOICE_TRANSCRIPT_MSGTYPE),
+  body: zBoundedPlainText(MATRIX_VOICE_TRANSCRIPT_MAX_BODY_CODEPOINTS),
+  'm.relates_to': z.unknown().transform((v, ctx) => {
+    const own = ownObject(v)
+    const parsed = own ? ReferenceRelationSchema.safeParse(own) : null
+
+    if (!parsed?.success) {
+      ctx.addIssue({ code: 'custom', message: 'invalid_relation' })
+
+      return z.NEVER
+    }
+
+    return parsed.data
+  }),
+  [MATRIX_VOICE_TRANSCRIPT_KEY]: z.unknown().transform((v, ctx) => {
+    const own = ownObject(v)
+    const parsed = own ? PayloadSchema.safeParse(own) : null
+
+    if (!parsed?.success) {
+      ctx.addIssue({ code: 'custom', message: 'invalid_payload' })
+
+      return z.NEVER
+    }
+
+    return parsed.data
+  })
+})
+
+const EventSchema = z.object({
+  type: z.literal(MATRIX_VOICE_TRANSCRIPT_EVENT_TYPE),
+  event_id: zEventId,
+  origin_server_ts: zOriginServerTs,
+  room_id: zRoomId.optional(),
+  sender: zUserId.optional(),
+  content: z.unknown()
+})
 
 /**
  * Fail-closed suppression predicate.
@@ -219,150 +266,61 @@ export function isVoiceTranscriptNoticeContent(content: unknown): boolean {
 
 /** Strictly parses `content["io.atum.voice_transcript"]` against `atum.voice-transcript/1`. */
 export function parseVoiceTranscriptPayload(value: unknown): MatrixVoiceTranscriptPayload | null {
-  if (!isRecord(value) || hasForbiddenFieldDeep(value)) {
+  const own = ownObject(value)
+
+  if (!own || hasForbiddenFieldDeep(value)) {
     return null
   }
 
-  const version = own(value, 'v')
-  const status = own(value, 'status')
+  const parsed = PayloadSchema.safeParse(own)
 
-  if (version !== MATRIX_VOICE_TRANSCRIPT_VERSION) {
-    return null
-  }
-
-  const keys = Object.keys(value)
-
-  if (status === 'ready') {
-    if (keys.length !== 3) {
-      return null
-    }
-
-    const text = own(value, 'text')
-
-    if (!isValidBoundedPlainText(text, MATRIX_VOICE_TRANSCRIPT_MAX_TEXT_CODEPOINTS)) {
-      return null
-    }
-
-    return { v: 1, status: 'ready', text }
-  }
-
-  if (status === 'empty' || status === 'failed') {
-    if (keys.length !== 2) {
-      return null
-    }
-
-    return { v: 1, status }
-  }
-
-  return null
-}
-
-function parseReferenceRelation(value: unknown): MatrixVoiceTranscriptRelation | null {
-  if (!isRecord(value)) {
-    return null
-  }
-
-  const keys = Object.keys(value)
-
-  if (keys.length !== 2) {
-    return null
-  }
-
-  const relType = own(value, 'rel_type')
-  const eventId = own(value, 'event_id')
-
-  if (relType !== MATRIX_VOICE_TRANSCRIPT_REL_TYPE || !isValidEventId(eventId)) {
-    return null
-  }
-
-  return { rel_type: 'm.reference', event_id: eventId }
+  return parsed.success ? parsed.data : null
 }
 
 /** Strictly parses a decrypted Matrix `m.room.message` content object against `atum.voice-transcript/1`. */
 export function parseVoiceTranscriptContent(content: unknown): ParsedMatrixVoiceTranscriptContent | null {
-  if (!isVoiceTranscriptNoticeContent(content) || !isRecord(content) || hasForbiddenFieldDeep(content)) {
+  if (!isVoiceTranscriptNoticeContent(content) || hasForbiddenFieldDeep(content)) {
     return null
   }
 
-  if (own(content, 'msgtype') !== MATRIX_VOICE_TRANSCRIPT_MSGTYPE) {
-    return null
-  }
+  const parsed = ContentSchema.safeParse(ownObject(content))
 
-  const body = own(content, 'body')
-
-  if (!isValidBoundedPlainText(body, MATRIX_VOICE_TRANSCRIPT_MAX_BODY_CODEPOINTS)) {
-    return null
-  }
-
-  const relation = parseReferenceRelation(own(content, 'm.relates_to'))
-
-  if (!relation) {
-    return null
-  }
-
-  const payload = parseVoiceTranscriptPayload(own(content, MATRIX_VOICE_TRANSCRIPT_KEY))
-
-  if (!payload) {
+  if (!parsed.success) {
     return null
   }
 
   return {
-    targetEventId: relation.event_id,
-    body,
-    payload
+    targetEventId: parsed.data['m.relates_to'].event_id,
+    body: parsed.data.body,
+    payload: parsed.data[MATRIX_VOICE_TRANSCRIPT_KEY]
   }
 }
 
 /** Strictly parses a Matrix event envelope against `atum.voice-transcript/1`. */
 export function parseVoiceTranscriptEvent(event: unknown): ParsedMatrixVoiceTranscriptEvent | null {
-  if (!isRecord(event) || hasForbiddenFieldDeep(event)) {
+  const own = ownObject(event)
+
+  if (!own || hasForbiddenFieldDeep(event)) {
     return null
   }
 
-  if (own(event, 'type') !== MATRIX_VOICE_TRANSCRIPT_EVENT_TYPE) {
+  const parsed = EventSchema.safeParse(own)
+
+  if (!parsed.success) {
     return null
   }
 
-  const eventId = own(event, 'event_id')
-  const originServerTs = own(event, 'origin_server_ts')
-
-  if (!isValidEventId(eventId) || !isValidOriginServerTs(originServerTs)) {
-    return null
-  }
-
-  const rawRoomId = own(event, 'room_id')
-  let roomId: string | undefined
-
-  if (rawRoomId !== undefined) {
-    if (!isValidRoomId(rawRoomId)) {
-      return null
-    }
-
-    roomId = rawRoomId
-  }
-
-  const rawSender = own(event, 'sender')
-  let sender: string | undefined
-
-  if (rawSender !== undefined) {
-    if (!isValidUserId(rawSender)) {
-      return null
-    }
-
-    sender = rawSender
-  }
-
-  const parsedContent = parseVoiceTranscriptContent(own(event, 'content'))
+  const parsedContent = parseVoiceTranscriptContent(parsed.data.content)
 
   if (!parsedContent) {
     return null
   }
 
   return {
-    eventId,
-    originServerTs,
-    ...(roomId !== undefined ? { roomId } : {}),
-    ...(sender !== undefined ? { sender } : {}),
+    eventId: parsed.data.event_id,
+    originServerTs: parsed.data.origin_server_ts,
+    ...(parsed.data.room_id !== undefined ? { roomId: parsed.data.room_id } : {}),
+    ...(parsed.data.sender !== undefined ? { sender: parsed.data.sender } : {}),
     ...parsedContent
   }
 }

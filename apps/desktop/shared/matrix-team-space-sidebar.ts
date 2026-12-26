@@ -9,6 +9,7 @@
  *
  * The record is keyed by Matrix room id, which every client (desktop and phone) already knows.
  */
+import { z } from 'zod'
 
 export const MATRIX_TEAM_SPACE_SIDEBAR_ACCOUNT_DATA_PREFIX = 'com.atum.team_space.sidebar.'
 export const TEAM_SPACE_SIDEBAR_VERSION = 1
@@ -56,100 +57,87 @@ export interface TeamSpaceSidebarSnapshot {
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
 const CATEGORY_ID = /^[A-Za-z0-9_-]{1,64}$/u
 const COMPANY_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/u
-const SORTINGS: readonly TeamSpaceCategorySorting[] = ['alpha', 'recent', 'manual']
-const KINDS: readonly TeamSpaceCategoryKind[] = ['favorites', 'channels', 'direct_messages', 'custom']
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 /** A category name as stored: one line, trimmed, bounded, no control characters. */
 export function teamSpaceCategoryName(value: string): string {
   return [...value.replace(/\p{Cc}/gu, ' ').replace(/\s+/gu, ' ').trim()].slice(0, TEAM_SPACE_CATEGORY_NAME_MAX).join('')
 }
 
-function parseCategory(value: unknown): TeamSpaceCategory | null {
-  if (!record(value)) {return null}
+const zRoomId = z.string().regex(ROOM_ID)
+const zCategoryId = z.string().regex(CATEGORY_ID)
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zSorting = z.enum(['alpha', 'recent', 'manual'])
+const zDmLimit = z.union([z.literal(0), z.literal(10), z.literal(15), z.literal(20), z.literal(40)])
 
-  const { collapsed, id, kind, muted, name, room_ids: rooms, sorting } = value
+const zUniqueRoomIds = z
+  .array(zRoomId)
+  .max(TEAM_SPACE_CATEGORY_ROOMS_MAX)
+  .refine(rooms => new Set(rooms).size === rooms.length)
 
-  if (
-    typeof id !== 'string' || !CATEGORY_ID.test(id) ||
-    typeof kind !== 'string' || !KINDS.includes(kind as TeamSpaceCategoryKind) ||
-    typeof sorting !== 'string' || !SORTINGS.includes(sorting as TeamSpaceCategorySorting) ||
-    typeof muted !== 'boolean' || typeof collapsed !== 'boolean' ||
-    !Array.isArray(rooms) || rooms.length > TEAM_SPACE_CATEGORY_ROOMS_MAX ||
-    rooms.some(room => typeof room !== 'string' || !ROOM_ID.test(room)) ||
-    new Set(rooms).size !== rooms.length
-  ) {
-    return null
-  }
+const CategorySchema = z
+  .object({
+    id: zCategoryId,
+    kind: z.enum(['favorites', 'channels', 'direct_messages', 'custom']),
+    name: z.string().optional(),
+    sorting: zSorting,
+    muted: z.boolean(),
+    collapsed: z.boolean(),
+    room_ids: zUniqueRoomIds
+  })
+  .refine(cat => {
+    if (cat.kind === 'custom') {
+      return typeof cat.name === 'string' && cat.name.length > 0 && teamSpaceCategoryName(cat.name) === cat.name
+    }
 
-  if (kind === 'custom') {
-    if (typeof name !== 'string' || !name || teamSpaceCategoryName(name) !== name) {return null}
-  } else if (name !== undefined) {
-    return null
-  }
+    if (cat.name !== undefined) {
+      return false
+    }
 
-  // Direct Messages sorts alphabetically or by activity only, and it is never muted (Mattermost).
-  if (kind === 'direct_messages' && (sorting === 'manual' || muted)) {return null}
+    // Direct Messages sorts alphabetically or by activity only, and it is never muted (Mattermost).
+    return cat.kind !== 'direct_messages' || (cat.sorting !== 'manual' && !cat.muted)
+  })
+  .transform((cat): TeamSpaceCategory => ({
+    id: cat.id,
+    kind: cat.kind,
+    ...(cat.kind === 'custom' ? { name: cat.name! } : {}),
+    sorting: cat.sorting,
+    muted: cat.muted,
+    collapsed: cat.collapsed,
+    room_ids: [...cat.room_ids]
+  }))
 
-  return {
-    id,
-    kind: kind as TeamSpaceCategoryKind,
-    ...(kind === 'custom' ? { name: name as string } : {}),
-    sorting: sorting as TeamSpaceCategorySorting,
-    muted,
-    collapsed,
-    room_ids: [...(rooms as string[])]
-  }
-}
+const SidebarRecordSchema = z
+  .object({
+    version: z.literal(TEAM_SPACE_SIDEBAR_VERSION),
+    revision: zSafeNonNegInt,
+    company_id: z.string().regex(COMPANY_ID),
+    updated_at: zSafeNonNegInt,
+    categories: z.array(CategorySchema).max(TEAM_SPACE_CATEGORIES_MAX + 3),
+    dm_limit: zDmLimit
+  })
+  .refine(row => {
+    const list = row.categories
+    const kinds = list.map(category => category.kind)
+
+    if (
+      new Set(list.map(category => category.id)).size !== list.length ||
+      (['favorites', 'channels', 'direct_messages'] as const).some(kind => kinds.filter(v => v === kind).length !== 1) ||
+      kinds.filter(kind => kind === 'custom').length > TEAM_SPACE_CATEGORIES_MAX
+    ) {
+      return false
+    }
+
+    // A room is filed in one custom category at most.
+    const filed = list.filter(category => category.kind === 'custom').flatMap(category => category.room_ids)
+
+    return new Set(filed).size === filed.length
+  })
 
 /** Strict reader: a malformed record is refused whole, never half-trusted. */
 export function parseTeamSpaceSidebarRecord(value: unknown): TeamSpaceSidebarRecord | null {
-  if (!record(value)) {return null}
+  const parsed = SidebarRecordSchema.safeParse(value)
 
-  const { categories, company_id: companyId, dm_limit: dmLimit, revision, updated_at: updatedAt, version } = value
-
-  if (
-    version !== TEAM_SPACE_SIDEBAR_VERSION ||
-    !Number.isSafeInteger(revision) || (revision as number) < 0 ||
-    typeof companyId !== 'string' || !COMPANY_ID.test(companyId) ||
-    !Number.isSafeInteger(updatedAt) || (updatedAt as number) < 0 ||
-    !TEAM_SPACE_DM_LIMITS.includes(dmLimit as TeamSpaceDmLimit) ||
-    !Array.isArray(categories) || categories.length > TEAM_SPACE_CATEGORIES_MAX + 3
-  ) {
-    return null
-  }
-
-  const parsed = categories.map(parseCategory)
-
-  if (parsed.some(category => category === null)) {return null}
-
-  const list = parsed as TeamSpaceCategory[]
-  const kinds = list.map(category => category.kind)
-
-  if (
-    new Set(list.map(category => category.id)).size !== list.length ||
-    (['favorites', 'channels', 'direct_messages'] as const).some(kind => kinds.filter(value => value === kind).length !== 1) ||
-    kinds.filter(kind => kind === 'custom').length > TEAM_SPACE_CATEGORIES_MAX
-  ) {
-    return null
-  }
-
-  // A room is filed in one custom category at most.
-  const filed = list.filter(category => category.kind === 'custom').flatMap(category => category.room_ids)
-
-  if (new Set(filed).size !== filed.length) {return null}
-
-  return {
-    version: TEAM_SPACE_SIDEBAR_VERSION,
-    revision: revision as number,
-    company_id: companyId,
-    updated_at: updatedAt as number,
-    categories: list,
-    dm_limit: dmLimit as TeamSpaceDmLimit
-  }
+  return parsed.success ? (parsed.data as TeamSpaceSidebarRecord) : null
 }
 
 /** Mattermost's default sidebar: Favorites, Channels (A–Z), Direct Messages (most recent first). */
@@ -258,7 +246,6 @@ export function applyTeamSpaceSidebarChange(
       if (!target || target.collapsed === change.collapsed) {return value}
 
       return touch(value, mapCategory(value, target.id, category => ({ ...category, collapsed: change.collapsed })), at)
-
     case 'reorder': {
       const index = value.categories.findIndex(category => category.id === change.categoryId)
       const swap = index + change.direction
@@ -266,6 +253,7 @@ export function applyTeamSpaceSidebarChange(
       if (index < 0 || swap < 0 || swap >= value.categories.length) {return value}
 
       const categories = [...value.categories]
+
       ;[categories[index], categories[swap]] = [categories[swap]!, categories[index]!]
 
       return touch(value, categories, at)
@@ -283,9 +271,11 @@ export function applyTeamSpaceSidebarChange(
       // A drop in front of a row works from the order on screen (unplaced rows included).
       // Rooms filed but not on screen now (a hidden conversation) keep their place at the end.
       const shown = change.ordered && change.before ? change.ordered.filter(room => !moving.has(room) && ROOM_ID.test(room)) : undefined
+
       const base = shown
         ? [...shown, ...destination.room_ids.filter(room => !shown.includes(room))]
         : destination.room_ids
+
       const position = change.before ? base.indexOf(change.before) : -1
       const order = position < 0 ? [...base, ...rooms] : [...base.slice(0, position), ...rooms, ...base.slice(position)]
 
@@ -357,21 +347,23 @@ export function teamSpaceSidebarLayout<T extends TeamSpaceSidebarEntry>(
   options: { locale: string; activeRoomId?: string | null }
 ): TeamSpaceSidebarSectionLayout<T>[] {
   const filedIn = new Map<string, string>()
+  let favoritesId = ''
+  let channelsId = ''
+  let directMessagesId = ''
 
   for (const category of value.categories) {
-    if (category.kind !== 'custom') {continue}
-
-    for (const room of category.room_ids) {filedIn.set(room, category.id)}
+    if (category.kind === 'favorites') {favoritesId = category.id}
+    else if (category.kind === 'channels') {channelsId = category.id}
+    else if (category.kind === 'direct_messages') {directMessagesId = category.id}
+    else {
+      for (const room of category.room_ids) {filedIn.set(room, category.id)}
+    }
   }
 
   const home = (entry: T): string => {
-    if (entry.favourite) {return value.categories.find(category => category.kind === 'favorites')!.id}
+    if (entry.favourite) {return favoritesId}
 
-    const filed = filedIn.get(entry.roomId)
-
-    if (filed) {return filed}
-
-    return value.categories.find(category => category.kind === (entry.kind === 'channel' ? 'channels' : 'direct_messages'))!.id
+    return filedIn.get(entry.roomId) ?? (entry.kind === 'channel' ? channelsId : directMessagesId)
   }
 
   const byCategory = new Map<string, T[]>(value.categories.map(category => [category.id, []]))
@@ -381,9 +373,11 @@ export function teamSpaceSidebarLayout<T extends TeamSpaceSidebarEntry>(
   return value.categories.map(category => {
     const ordered = order(byCategory.get(category.id)!, category, options.locale)
     const keep = (entry: T) => entry.unread || entry.roomId === options.activeRoomId
+
     const limited = category.kind === 'direct_messages' && value.dm_limit > 0
       ? ordered.filter((entry, index) => index < value.dm_limit || keep(entry))
       : ordered
+
     const visible = category.collapsed ? limited.filter(keep) : limited
 
     return { category, entries: ordered, visible, overLimit: ordered.length - limited.length }
@@ -411,8 +405,16 @@ export function teamSpaceMoveMute(
 
   if (!destination) {return result}
 
+  const roomToCategory = new Map<string, TeamSpaceCategory>()
+
+  for (const section of layout) {
+    for (const entry of section.entries) {
+      if (!roomToCategory.has(entry.roomId)) {roomToCategory.set(entry.roomId, section.category)}
+    }
+  }
+
   for (const room of roomIds) {
-    const source = layout.find(section => section.entries.some(entry => entry.roomId === room))?.category
+    const source = roomToCategory.get(room)
 
     if (!source || source.id === destination.id) {continue}
 
@@ -423,58 +425,44 @@ export function teamSpaceMoveMute(
   return result
 }
 
-const DM_LIMITS: readonly number[] = TEAM_SPACE_DM_LIMITS
+const zChangeName = z.string().max(400).refine(name => Boolean(teamSpaceCategoryName(name)))
 
-function roomList(value: unknown, max = TEAM_SPACE_CATEGORY_ROOMS_MAX): string[] | null {
-  return Array.isArray(value) && value.length <= max && value.every(room => typeof room === 'string' && ROOM_ID.test(room)) &&
-    new Set(value).size === value.length ? [...value as string[]] : null
-}
+const SidebarChangeSchema = z.discriminatedUnion('kind', [
+  z
+    .object({ kind: z.literal('create'), id: zCategoryId, name: zChangeName, roomIds: zUniqueRoomIds.optional() })
+    .transform((row): TeamSpaceSidebarChange => ({
+      kind: 'create',
+      id: row.id,
+      name: row.name,
+      ...(row.roomIds?.length ? { roomIds: [...row.roomIds] } : {})
+    })),
+  z.object({ kind: z.literal('rename'), categoryId: zCategoryId, name: zChangeName }),
+  z.object({ kind: z.literal('delete'), categoryId: zCategoryId }),
+  z.object({ kind: z.literal('sort'), categoryId: zCategoryId, sorting: zSorting }),
+  z.object({ kind: z.literal('mute'), categoryId: zCategoryId, muted: z.boolean() }),
+  z.object({ kind: z.literal('collapse'), categoryId: zCategoryId, collapsed: z.boolean() }),
+  z.object({ kind: z.literal('reorder'), categoryId: zCategoryId, direction: z.union([z.literal(-1), z.literal(1)]) }),
+  z
+    .object({
+      kind: z.literal('move'),
+      categoryId: zCategoryId,
+      roomIds: zUniqueRoomIds.refine(rooms => rooms.length > 0),
+      before: zRoomId.optional(),
+      ordered: zUniqueRoomIds.optional()
+    })
+    .transform((row): TeamSpaceSidebarChange => ({
+      kind: 'move',
+      roomIds: [...row.roomIds],
+      categoryId: row.categoryId,
+      ...(row.before !== undefined ? { before: row.before } : {}),
+      ...(row.ordered !== undefined ? { ordered: [...row.ordered] } : {})
+    })),
+  z.object({ kind: z.literal('dmLimit'), limit: zDmLimit })
+])
 
 /** The strict reader the IPC boundary uses: one change, its fields bounded; anything else is refused. */
 export function parseTeamSpaceSidebarChange(value: unknown): TeamSpaceSidebarChange | null {
-  if (!record(value) || typeof value.kind !== 'string') {return null}
+  const parsed = SidebarChangeSchema.safeParse(value)
 
-  const category = typeof value.categoryId === 'string' && CATEGORY_ID.test(value.categoryId) ? value.categoryId : null
-  const name = typeof value.name === 'string' && value.name.length <= 400 ? value.name : null
-
-  switch (value.kind) {
-    case 'create': {
-      const rooms = value.roomIds === undefined ? [] : roomList(value.roomIds)
-
-      return typeof value.id === 'string' && CATEGORY_ID.test(value.id) && name !== null && teamSpaceCategoryName(name) && rooms
-        ? { kind: 'create', id: value.id, name, ...(rooms.length ? { roomIds: rooms } : {}) }
-        : null
-    }
-
-    case 'rename':
-      return category && name !== null && teamSpaceCategoryName(name) ? { kind: 'rename', categoryId: category, name } : null
-    case 'delete':
-      return category ? { kind: 'delete', categoryId: category } : null
-    case 'sort':
-      return category && SORTINGS.includes(value.sorting as TeamSpaceCategorySorting)
-        ? { kind: 'sort', categoryId: category, sorting: value.sorting as TeamSpaceCategorySorting }
-        : null
-    case 'mute':
-      return category && typeof value.muted === 'boolean' ? { kind: 'mute', categoryId: category, muted: value.muted } : null
-    case 'collapse':
-      return category && typeof value.collapsed === 'boolean' ? { kind: 'collapse', categoryId: category, collapsed: value.collapsed } : null
-    case 'reorder':
-      return category && (value.direction === 1 || value.direction === -1)
-        ? { kind: 'reorder', categoryId: category, direction: value.direction }
-        : null
-    case 'move': {
-      const rooms = roomList(value.roomIds)
-      const ordered = value.ordered === undefined ? undefined : roomList(value.ordered)
-      const before = value.before === undefined ? undefined : typeof value.before === 'string' && ROOM_ID.test(value.before) ? value.before : null
-
-      return category && rooms?.length && ordered !== null && before !== null
-        ? { kind: 'move', roomIds: rooms, categoryId: category, ...(before ? { before } : {}), ...(ordered ? { ordered } : {}) }
-        : null
-    }
-
-    case 'dmLimit':
-      return DM_LIMITS.includes(value.limit as number) ? { kind: 'dmLimit', limit: value.limit as TeamSpaceDmLimit } : null
-    default:
-      return null
-  }
+  return parsed.success ? (parsed.data as TeamSpaceSidebarChange) : null
 }

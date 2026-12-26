@@ -13,6 +13,7 @@
  * - `ledger`: the check-ins' own bookkeeping, written only by the Mac that holds the
  *   assistant's answering lease while it claims a check or posts a nudge.
  */
+import { z } from 'zod'
 
 /** Account data types (the owner's, synced to every device). */
 export const MATRIX_CHECK_IN_EVENTS = {
@@ -199,23 +200,29 @@ export function matrixCheckInCost(): { perDay: number; atMost: number; perRunMax
 // Parsing: anything unreadable falls back to defaults, never to a broader setting.
 // ---------------------------------------------------------------------------
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+const NUDGE_KEY_RE = /^[a-z0-9-]{1,64}$/
 
-const time = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zCount = zSafeNonNegInt.catch(0)
+const zOptionalTime = zSafeNonNegInt.optional().catch(undefined)
+const zKind = z.enum(MATRIX_CHECK_IN_KINDS)
+const zSource = z.enum(MATRIX_CHECK_IN_SOURCES)
+const zAction = z.enum(MATRIX_CHECK_IN_ACTIONS)
+const zBriefTime = z.enum(MATRIX_CHECK_IN_BRIEF_TIMES)
+const zOffBy = z.enum(['settings', 'asked', 'paused'])
 
-const count = (value: unknown): number => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0)
-
-const text = (value: unknown, limit: number): string =>
+const cleanText = (value: unknown, limit: number): string =>
   typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : ''
 
 export function isMatrixCheckInBriefTime(value: unknown): value is MatrixCheckInBriefTime {
-  return MATRIX_CHECK_IN_BRIEF_TIMES.some(item => item === value)
+  return zBriefTime.safeParse(value).success
 }
 
 export function parseMatrixCheckInKind(value: unknown): MatrixCheckInKind | undefined {
-  return MATRIX_CHECK_IN_KINDS.find(kind => kind === value)
+  const parsed = zKind.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 export function defaultMatrixCheckInSettings(): MatrixCheckInSettings {
@@ -226,162 +233,185 @@ export function emptyMatrixCheckInLedger(): MatrixCheckInLedger {
   return { day: '', runs: 0, nudges: 0, lastRunAt: 0, lastNudgeAt: 0, ignored: 0, sent: [], resurfaced: [] }
 }
 
+const SettingsSchema = z
+  .object({
+    version: z.literal(1),
+    enabled: z.unknown().optional(),
+    brief: z.unknown().optional(),
+    introducedAt: zOptionalTime,
+    offAt: zOptionalTime,
+    offBy: zOffBy.optional().catch(undefined)
+  })
+  .transform((row): MatrixCheckInSettings => ({
+    enabled: row.enabled !== false,
+    brief: row.brief === null ? null : isMatrixCheckInBriefTime(row.brief) ? row.brief : MATRIX_CHECK_IN_DEFAULT_BRIEF,
+    ...(row.introducedAt !== undefined ? { introducedAt: row.introducedAt } : {}),
+    ...(row.offAt !== undefined ? { offAt: row.offAt } : {}),
+    ...(row.offBy ? { offBy: row.offBy } : {})
+  }))
+
 /** The settings record, or the defaults when there is none (version 1 only). */
 export function parseMatrixCheckInSettings(raw: unknown): MatrixCheckInSettings | null {
   if (raw === undefined || raw === null) {
     return defaultMatrixCheckInSettings()
   }
 
-  const row = record(raw)
+  const parsed = SettingsSchema.safeParse(raw)
 
-  if (!row || row.version !== 1) {
-    return null
-  }
-
-  const offBy = row.offBy === 'settings' || row.offBy === 'asked' || row.offBy === 'paused' ? row.offBy : undefined
-
-  return {
-    enabled: row.enabled !== false,
-    brief: row.brief === null ? null : isMatrixCheckInBriefTime(row.brief) ? row.brief : MATRIX_CHECK_IN_DEFAULT_BRIEF,
-    ...(time(row.introducedAt) !== undefined ? { introducedAt: time(row.introducedAt) } : {}),
-    ...(time(row.offAt) !== undefined ? { offAt: time(row.offAt) } : {}),
-    ...(offBy ? { offBy } : {})
-  }
+  return parsed.success ? parsed.data : null
 }
+
+const NudgeSchema = z
+  .object({
+    kind: zKind,
+    source: zSource,
+    action: zAction,
+    text: z.string().transform(s => cleanText(s, 280)).refine(s => s.length > 0),
+    key: z.string().transform(s => cleanText(s, 64)).refine(s => NUDGE_KEY_RE.test(s)),
+    ref: z.unknown().optional()
+  })
+  .transform((row): MatrixCheckInNudge => {
+    const ref = cleanText(row.ref, 80).replace(/[\\/]/g, '')
+
+    return { kind: row.kind, key: row.key, text: row.text, source: row.source, action: row.action, ...(ref ? { ref } : {}) }
+  })
 
 /** A nudge as a check-in post or a snooze carries it; anything else is no nudge. */
 export function parseMatrixCheckInNudge(raw: unknown): MatrixCheckInNudge | undefined {
-  const row = record(raw)
-  const kind = parseMatrixCheckInKind(row?.kind)
-  const source = MATRIX_CHECK_IN_SOURCES.find(item => item === row?.source)
-  const action = MATRIX_CHECK_IN_ACTIONS.find(item => item === row?.action)
-  const line = text(row?.text, 280)
-  const key = text(row?.key, 64)
+  const parsed = NudgeSchema.safeParse(raw)
 
-  if (!row || !kind || !source || !action || !line || !/^[a-z0-9-]{1,64}$/.test(key)) {
-    return undefined
-  }
-
-  const ref = text(row.ref, 80).replace(/[\\/]/g, '')
-
-  return { kind, key, text: line, source, action, ...(ref ? { ref } : {}) }
+  return parsed.success ? parsed.data : undefined
 }
+
+const SnoozeEntrySchema = z
+  .object({ nudge: NudgeSchema, until: zSafeNonNegInt })
+  .transform((row): MatrixCheckInSnooze => ({ key: row.nudge.key, until: row.until, nudge: row.nudge }))
+
+const FeedbackSchema = z
+  .object({
+    version: z.literal(1),
+    muted: z.array(z.unknown()).catch([]),
+    snoozed: z.array(z.unknown()).catch([]),
+    ackAt: zCount
+  })
+  .transform((row): MatrixCheckInFeedback => ({
+    muted: [...new Set(row.muted.map(parseMatrixCheckInKind).filter((kind): kind is MatrixCheckInKind => Boolean(kind)))],
+    snoozed: row.snoozed
+      .flatMap(item => {
+        const parsed = SnoozeEntrySchema.safeParse(item)
+
+        return parsed.success ? [parsed.data] : []
+      })
+      .slice(-MATRIX_CHECK_IN_LIMITS.snoozedKept),
+    ackAt: row.ackAt
+  }))
 
 export function parseMatrixCheckInFeedback(raw: unknown): MatrixCheckInFeedback | null {
   if (raw === undefined || raw === null) {
     return { muted: [], snoozed: [], ackAt: 0 }
   }
 
-  const row = record(raw)
+  const parsed = FeedbackSchema.safeParse(raw)
 
-  if (!row || row.version !== 1) {
-    return null
-  }
-
-  const muted = Array.isArray(row.muted)
-    ? [...new Set(row.muted.map(parseMatrixCheckInKind).filter((kind): kind is MatrixCheckInKind => Boolean(kind)))]
-    : []
-
-  const snoozed = Array.isArray(row.snoozed)
-    ? row.snoozed.flatMap(item => {
-        const entry = record(item)
-        const nudge = parseMatrixCheckInNudge(entry?.nudge)
-        const until = time(entry?.until)
-
-        return nudge && until !== undefined ? [{ key: nudge.key, until, nudge }] : []
-      })
-    : []
-
-  return { muted, snoozed: snoozed.slice(-MATRIX_CHECK_IN_LIMITS.snoozedKept), ackAt: count(row.ackAt) }
+  return parsed.success ? parsed.data : null
 }
+
+const SentEntrySchema = z
+  .object({
+    key: z.string().transform(s => cleanText(s, 64)).refine(s => s.length > 0),
+    text: z.unknown().optional(),
+    at: zSafeNonNegInt,
+    run: z.unknown().optional()
+  })
+  .transform((row): MatrixCheckInSent => ({
+    key: row.key,
+    text: cleanText(row.text, 280),
+    at: row.at,
+    ...(typeof row.run === 'string' ? { run: row.run.slice(0, 64) } : {})
+  }))
+
+const LedgerSchema = z
+  .object({
+    version: z.literal(1),
+    day: z.string().regex(DAY_RE).catch(''),
+    runs: zCount,
+    nudges: zCount,
+    briefed: z.string().regex(DAY_RE).optional().catch(undefined),
+    lastRunAt: zCount,
+    lastNudgeAt: zCount,
+    ignored: zCount,
+    sent: z.array(z.unknown()).catch([]),
+    resurfaced: z.array(z.unknown()).catch([])
+  })
+  .transform((row): MatrixCheckInLedger => ({
+    day: row.day,
+    runs: row.runs,
+    nudges: row.nudges,
+    ...(row.briefed ? { briefed: row.briefed } : {}),
+    lastRunAt: row.lastRunAt,
+    lastNudgeAt: row.lastNudgeAt,
+    ignored: row.ignored,
+    sent: row.sent
+      .flatMap(item => {
+        const parsed = SentEntrySchema.safeParse(item)
+
+        return parsed.success ? [parsed.data] : []
+      })
+      .slice(-MATRIX_CHECK_IN_LIMITS.sentKept),
+    resurfaced: row.resurfaced
+      .filter((key): key is string => typeof key === 'string')
+      .map(key => key.slice(0, 96))
+      .slice(-MATRIX_CHECK_IN_LIMITS.resurfacedKept)
+  }))
 
 export function parseMatrixCheckInLedger(raw: unknown): MatrixCheckInLedger | null {
   if (raw === undefined || raw === null) {
     return emptyMatrixCheckInLedger()
   }
 
-  const row = record(raw)
+  const parsed = LedgerSchema.safeParse(raw)
 
-  if (!row || row.version !== 1) {
-    return null
-  }
-
-  const sent = Array.isArray(row.sent)
-    ? row.sent.flatMap(item => {
-        const entry = record(item)
-        const key = text(entry?.key, 64)
-        const at = time(entry?.at)
-
-        return key && at !== undefined
-          ? [{ key, text: text(entry?.text, 280), at, ...(typeof entry?.run === 'string' ? { run: entry.run.slice(0, 64) } : {}) }]
-          : []
-      })
-    : []
-
-  const resurfaced = Array.isArray(row.resurfaced)
-    ? row.resurfaced.filter((key): key is string => typeof key === 'string').map(key => key.slice(0, 96))
-    : []
-
-  return {
-    day: typeof row.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.day) ? row.day : '',
-    runs: count(row.runs),
-    nudges: count(row.nudges),
-    ...(typeof row.briefed === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.briefed) ? { briefed: row.briefed } : {}),
-    lastRunAt: count(row.lastRunAt),
-    lastNudgeAt: count(row.lastNudgeAt),
-    ignored: count(row.ignored),
-    sent: sent.slice(-MATRIX_CHECK_IN_LIMITS.sentKept),
-    resurfaced: resurfaced.slice(-MATRIX_CHECK_IN_LIMITS.resurfacedKept)
-  }
+  return parsed.success ? parsed.data : null
 }
+
+const ChangeSchema = z.discriminatedUnion('field', [
+  z
+    .object({ field: z.literal('enabled'), value: z.boolean(), by: z.unknown().optional() })
+    .transform((row): MatrixCheckInChange => ({
+      field: 'enabled',
+      value: row.value,
+      by: row.by === 'asked' || row.by === 'paused' ? row.by : 'settings'
+    })),
+  z.object({ field: z.literal('brief'), value: zBriefTime.nullable() }),
+  z.object({ field: z.literal('introduced') })
+])
 
 /** Validates an owner change at the IPC boundary. */
 export function matrixCheckInChange(value: unknown): MatrixCheckInChange {
-  const row = record(value)
+  const parsed = ChangeSchema.safeParse(value)
 
-  if (row?.field === 'enabled' && typeof row.value === 'boolean') {
-    const by = row.by === 'asked' || row.by === 'paused' ? row.by : 'settings'
-
-    return { field: 'enabled', value: row.value, by }
+  if (!parsed.success) {
+    throw new Error('matrix_check_in_invalid')
   }
 
-  if (row?.field === 'brief' && (row.value === null || isMatrixCheckInBriefTime(row.value))) {
-    return { field: 'brief', value: row.value as MatrixCheckInBriefTime | null }
-  }
-
-  if (row?.field === 'introduced') {
-    return { field: 'introduced' }
-  }
-
-  throw new Error('matrix_check_in_invalid')
+  return parsed.data as MatrixCheckInChange
 }
+
+const FeedbackChangeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('less'), nudge: zKind }),
+  z.object({ kind: z.literal('snooze'), nudge: NudgeSchema, until: zSafeNonNegInt }),
+  z.object({ kind: z.literal('ack') })
+])
 
 /** Validates an owner's answer to a nudge at the IPC boundary. */
 export function matrixCheckInFeedbackChange(value: unknown): MatrixCheckInFeedbackChange {
-  const row = record(value)
+  const parsed = FeedbackChangeSchema.safeParse(value)
 
-  if (row?.kind === 'less') {
-    const nudge = parseMatrixCheckInKind(row.nudge)
-
-    if (nudge) {
-      return { kind: 'less', nudge }
-    }
+  if (!parsed.success) {
+    throw new Error('matrix_check_in_invalid')
   }
 
-  if (row?.kind === 'snooze') {
-    const nudge = parseMatrixCheckInNudge(row.nudge)
-    const until = time(row.until)
-
-    if (nudge && until !== undefined) {
-      return { kind: 'snooze', nudge, until }
-    }
-  }
-
-  if (row?.kind === 'ack') {
-    return { kind: 'ack' }
-  }
-
-  throw new Error('matrix_check_in_invalid')
+  return parsed.data as MatrixCheckInFeedbackChange
 }
 
 /** Applies a change to the settings record (the SDK host writes the result). */
@@ -545,6 +575,34 @@ export interface MatrixCheckInEnvelope {
   resurfaced?: boolean
 }
 
+const EnvelopeSchema = z
+  .object({
+    v: z.literal(1),
+    check_in: z
+      .object({
+        slot: z.enum(['check', 'brief']),
+        claimed_at: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+        resurfaced: z.unknown().optional()
+      })
+      .loose()
+  })
+  .transform((row, ctx): MatrixCheckInEnvelope => {
+    const nudge = parseMatrixCheckInNudge(row.check_in)
+
+    if (!nudge || (row.check_in.slot === 'brief') !== (nudge.kind === 'brief')) {
+      ctx.addIssue({ code: 'custom', message: 'invalid_check_in_envelope' })
+
+      return z.NEVER
+    }
+
+    return {
+      nudge,
+      slot: row.check_in.slot,
+      claimedAt: row.check_in.claimed_at,
+      ...(row.check_in.resurfaced === true ? { resurfaced: true } : {})
+    }
+  })
+
 export function parseMatrixCheckInEnvelope(text: string): MatrixCheckInEnvelope | undefined {
   let value: unknown
 
@@ -554,17 +612,9 @@ export function parseMatrixCheckInEnvelope(text: string): MatrixCheckInEnvelope 
     return undefined
   }
 
-  const row = record(value)
-  const checkIn = record(row?.check_in)
-  const nudge = parseMatrixCheckInNudge(checkIn)
-  const claimedAt = time(checkIn?.claimed_at)
-  const slot = checkIn?.slot === 'brief' ? 'brief' : checkIn?.slot === 'check' ? 'check' : undefined
+  const parsed = EnvelopeSchema.safeParse(value)
 
-  if (row?.v !== 1 || !nudge || !claimedAt || !slot || (slot === 'brief') !== (nudge.kind === 'brief')) {
-    return undefined
-  }
-
-  return { nudge, slot, claimedAt, ...(checkIn?.resurfaced === true ? { resurfaced: true } : {}) }
+  return parsed.success ? parsed.data : undefined
 }
 
 export function matrixCheckInEnvelope(envelope: MatrixCheckInEnvelope): string {

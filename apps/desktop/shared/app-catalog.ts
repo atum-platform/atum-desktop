@@ -4,6 +4,8 @@
  * mode selects only the direct-room send path; rendering an app does not grant
  * the renderer permission to launch or connect it.
  */
+import { z } from 'zod'
+
 import { appPublicUrlHost, isAppPublicUrl } from './app-public-url'
 import { APP_UUID } from './app-shortcuts'
 import { decodeLookPack, type LookPackPublished } from './look-pack'
@@ -208,337 +210,249 @@ const SLUG = /^[a-z][a-z0-9_-]{0,63}$/u
 const LOCALE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u
 const ACCENT = /^#[0-9a-fA-F]{6}$/u
 const SHA256 = /^[0-9a-f]{64}$/u
+const MATRIX_ID = /^@app-[a-z][a-z0-9_-]*:atumplatform\.com$/u
+const DEVICE_ID = /^[A-Za-z0-9._=-]{1,255}$/u
+const BASE64 = /^[A-Za-z0-9+/]{43}$/u
+const INTAKE_PROFILE = /^atum\.[a-z][a-z0-9-]*\/[1-9][0-9]*$/u
 
 function invalid(): never {
   throw new Error('app_catalog_invalid')
 }
 
-function object(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
-}
+const zSafePositiveInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
 
-function text(value: unknown, max: number): string {
-  if (typeof value !== 'string' || value.length > max) {
-    invalid()
-  }
+const zHttpsAssetUrl = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine(url => {
+    try {
+      const parsed = new URL(url)
 
-  return value
-}
+      return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.hash
+    } catch {
+      return false
+    }
+  })
 
-function localizedCopy(value: unknown): AppLocalizedCopy {
-  const copy = object(value)
-  const entries = copy && Object.entries(copy)
+const IconSchema = z.object({
+  url: zHttpsAssetUrl,
+  sha256: z.string().regex(SHA256)
+})
 
-  if (!entries || entries.length > 16) {
-    invalid()
-  }
+// z.record skips __proto__ before applying its locale key validator.
+const LocalizedCopySchema = z
+  .custom<Record<string, unknown>>(
+    value => value !== null && typeof value === 'object' && !Object.hasOwn(value, '__proto__')
+  )
+  .pipe(
+    z.record(
+      z.string().regex(LOCALE),
+      z
+        .string()
+        .transform(s => s.trim())
+        .refine(s => s.length >= 1 && s.length <= 1000)
+    )
+  )
+  .refine(copy => Object.keys(copy).length <= 16)
 
-  const result: AppLocalizedCopy = {}
+const LinkSchema = z
+  .object({
+    mode: z.enum(['none', 'external_account']),
+    state: z.enum(['never_linked', 'linked', 'unlinked'])
+  })
+  .refine(entry => entry.mode !== 'none' || entry.state === 'never_linked')
 
-  for (const [locale, phrase] of entries) {
-    const normalized = typeof phrase === 'string' ? phrase.trim() : ''
+const BotDeviceSchema = z.object({
+  device_id: z.string().regex(DEVICE_ID),
+  ed25519: z.string().regex(BASE64),
+  curve25519: z.string().regex(BASE64)
+})
 
-    if (!LOCALE.test(locale) || !normalized || normalized.length > 1000) {
-      invalid()
+const BotSchema = z
+  .object({
+    v: z.literal(1),
+    user_id: z.string().min(1).max(1024).regex(MATRIX_ID),
+    handle: z
+      .string()
+      .max(64)
+      .regex(/^[a-z][a-z0-9_]*_bot$/u),
+    display_name: z
+      .string()
+      .max(120)
+      .refine(s => s.trim().length > 0),
+    avatar: IconSchema,
+    device_generation: zSafePositiveInt,
+    device: BotDeviceSchema.nullable().default(null),
+    state: z.enum(['starting', 'active', 'paused', 'unavailable']),
+    groups: z.boolean(),
+    consent: z.enum(['accepted', 'required']),
+    disclosure_version: zSafePositiveInt,
+    open_route_id: z.string().min(1).max(64).regex(SLUG),
+    open_shared_memory: z.boolean(),
+    purchase_route_id: z.string().min(1).max(64).regex(SLUG),
+    transport_mode: z.unknown().optional(),
+    guest_enabled: z.boolean().optional(),
+    direct_profile: z.enum(['atum.turn-memory/1', 'atum.turn-memory/2']).optional()
+  })
+  .refine(b => b.device !== null || b.state !== 'active')
+  .transform((b, ctx): AppBotDescriptor => {
+    const guestEnabled = b.guest_enabled ?? false
+    const directProfile = b.direct_profile ?? 'atum.turn-memory/1'
+
+    if (guestEnabled !== (directProfile === 'atum.turn-memory/2')) {
+      ctx.addIssue({ code: 'custom', message: 'bot_guest_profile_mismatch' })
+
+      return z.NEVER
     }
 
-    result[locale] = normalized
-  }
-
-  return result
-}
-
-function nullableLocalizedCopy(value: unknown): AppLocalizedCopy | null {
-  return value === null ? null : localizedCopy(value)
-}
-
-/** Closed optional presentation enum. Absent is legacy/available, never inferred. */
-function rosterState(value: unknown): AppRosterState | undefined {
-  if (value === undefined) {
-    return undefined
-  }
-
-  if (value === 'available' || value === 'coming_soon') {
-    return value
-  }
-
-  invalid()
-}
-
-function icon(value: unknown): AppDescriptor['icon'] {
-  if (value === null) {
-    return null
-  }
-
-  const candidate = object(value)
-  const url = candidate && text(candidate.url, 2048)
-  const sha256 = candidate && text(candidate.sha256, 64)
-
-  if (!url || !sha256 || !SHA256.test(sha256)) {
-    invalid()
-  }
-
-  try {
-    const parsed = new URL(url)
-
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) {
-      invalid()
+    return {
+      v: 1,
+      user_id: b.user_id,
+      handle: b.handle,
+      display_name: b.display_name,
+      avatar: b.avatar,
+      device_generation: b.device_generation,
+      device: b.device,
+      state: b.state,
+      groups: b.groups,
+      consent: b.consent,
+      disclosure_version: b.disclosure_version,
+      open_route_id: b.open_route_id,
+      open_shared_memory: b.open_shared_memory,
+      purchase_route_id: b.purchase_route_id,
+      transport_mode: b.transport_mode === 'bot_api' ? 'bot_api' : 'legacy_turn',
+      guest_enabled: guestEnabled,
+      direct_profile: directProfile
     }
-  } catch {
-    invalid()
-  }
+  })
 
-  return { url, sha256 }
-}
+const zUuidLower = z.string().max(64).transform(s => s.toLowerCase()).refine(s => APP_UUID.test(s))
 
-function link(value: unknown): AppDescriptor['link'] {
-  const candidate = object(value)
-  const mode = candidate?.mode
-  const state = candidate?.state
+const AppDescriptorSchema = z
+  .object({
+    app: z.string().max(64).regex(SLUG),
+    app_id: zUuidLower,
+    app_version_id: zUuidLower,
+    intake_profile: z.string().max(64).regex(INTAKE_PROFILE).optional(),
+    name: LocalizedCopySchema,
+    subtitle: LocalizedCopySchema.nullable(),
+    description: LocalizedCopySchema.nullable(),
+    icon: IconSchema.nullable(),
+    accent: z.string().regex(ACCENT).nullable(),
+    affiliation: z.string().max(64).refine(s => s.trim().length > 0).nullable(),
+    verified: z.boolean(),
+    verification: z.unknown().optional(),
+    availability: z.enum(['available', 'unavailable']),
+    roster_default: z.boolean(),
+    roster_order: z.number().int().min(0).max(2_147_483_647),
+    roster_state: z.enum(['available', 'coming_soon']).optional(),
+    supported_modes: z
+      .array(z.enum(['direct', 'private_group', 'shared_group']))
+      .max(3)
+      .refine(modes => new Set(modes).size === modes.length),
+    matrix_room_context: z.unknown().optional(),
+    has_surface: z.boolean(),
+    has_history: z.boolean().optional(),
+    link: LinkSchema,
+    bot: BotSchema.nullable().optional(),
+    look: z.unknown().optional(),
+    developer_name: z.unknown().optional(),
+    website_url: z.unknown().optional(),
+    privacy_url: z.unknown().optional(),
+    terms_url: z.unknown().optional(),
+    support_url: z.unknown().optional()
+  })
+  .transform((row, ctx): AppDescriptor => {
+    const parsedBot = row.bot ?? null
 
-  if (
-    (mode !== 'none' && mode !== 'external_account') ||
-    (state !== 'never_linked' && state !== 'linked' && state !== 'unlinked')
-  ) {
-    invalid()
-  }
+    // An official bot's Matrix identity is derived from its app slug. A catalog
+    // cannot attach a different @app-* identity to an app it does not own.
+    if (parsedBot && parsedBot.user_id !== `@app-${row.app}:atumplatform.com`) {
+      ctx.addIssue({ code: 'custom', message: 'bot_user_id_mismatch' })
 
-  if (mode === 'none' && state !== 'never_linked') {
-    invalid()
-  }
+      return z.NEVER
+    }
 
-  return { mode, state }
-}
+    // A presentation-only row is inert. Refuse a descriptor that tries to carry a bot, a
+    // surface, room context, history or a link: none may become launch authority by mistake.
+    if (
+      row.roster_state === 'coming_soon' &&
+      (row.availability !== 'unavailable' ||
+        parsedBot !== null ||
+        row.has_surface !== false ||
+        row.has_history === true ||
+        row.intake_profile !== undefined ||
+        row.supported_modes.length > 0 ||
+        (row.matrix_room_context !== undefined && row.matrix_room_context !== null) ||
+        row.link.mode !== 'none')
+    ) {
+      ctx.addIssue({ code: 'custom', message: 'coming_soon_must_be_inert' })
 
-const MATRIX_ID = /^@app-[a-z][a-z0-9_-]*:atumplatform\.com$/u
-const DEVICE_ID = /^[A-Za-z0-9._=-]{1,255}$/u
-const BASE64 = /^[A-Za-z0-9+/]{43}$/u
+      return z.NEVER
+    }
 
-function bot(value: unknown): AppBotDescriptor | null {
-  if (value === null || value === undefined) {
-    return null
-  }
-
-  const candidate = object(value)
-  const device = candidate && candidate.device === null ? null : object(candidate?.device)
-  const userId = candidate ? text(candidate.user_id, 1024) : ''
-  const handle = candidate ? text(candidate.handle, 64) : ''
-  const displayName = candidate ? text(candidate.display_name, 120) : ''
-  const generation = typeof candidate?.device_generation === 'number' ? candidate.device_generation : Number.NaN
-  const disclosureVersion = typeof candidate?.disclosure_version === 'number' ? candidate.disclosure_version : Number.NaN
-  const state = candidate?.state
-  const consent = candidate?.consent
-  const openRouteId = candidate ? text(candidate.open_route_id, 64) : ''
-  const purchaseRouteId = candidate ? text(candidate.purchase_route_id, 64) : ''
-  const transportMode: AppBotTransportMode = candidate?.transport_mode === 'bot_api' ? 'bot_api' : 'legacy_turn'
-  const guestEnabled = candidate?.guest_enabled === undefined ? false : candidate.guest_enabled
-  const directProfile = candidate?.direct_profile === undefined ? 'atum.turn-memory/1' : candidate.direct_profile
-
-  if (
-    !candidate ||
-    candidate.v !== 1 ||
-    !userId ||
-    !MATRIX_ID.test(userId) ||
-    !/^[a-z][a-z0-9_]*_bot$/u.test(handle) ||
-    !displayName.trim() ||
-    !Number.isSafeInteger(generation) ||
-    generation < 1 ||
-    !Number.isSafeInteger(disclosureVersion) ||
-    disclosureVersion < 1 ||
-    (state !== 'starting' && state !== 'active' && state !== 'paused' && state !== 'unavailable') ||
-    (consent !== 'accepted' && consent !== 'required') ||
-    typeof candidate.groups !== 'boolean' ||
-    typeof candidate.open_shared_memory !== 'boolean' ||
-    !openRouteId ||
-    !SLUG.test(openRouteId) ||
-    !purchaseRouteId ||
-    !SLUG.test(purchaseRouteId) ||
-    typeof guestEnabled !== 'boolean' ||
-    (directProfile !== 'atum.turn-memory/1' && directProfile !== 'atum.turn-memory/2') ||
-    guestEnabled !== (directProfile === 'atum.turn-memory/2')
-  ) {
-    invalid()
-  }
-
-  const avatar = icon(candidate.avatar)
-
-  if (!avatar) {
-    invalid()
-  }
-
-  if (device && (!DEVICE_ID.test(String(device.device_id ?? '')) || !BASE64.test(String(device.ed25519 ?? '')) || !BASE64.test(String(device.curve25519 ?? '')))) {
-    invalid()
-  }
-
-  if (!device && state === 'active') {
-    invalid()
-  }
-
-  return {
-    v: 1,
-    user_id: userId,
-    handle,
-    display_name: displayName,
-    avatar,
-    device_generation: generation,
-    device: device
-      ? { device_id: device.device_id as string, ed25519: device.ed25519 as string, curve25519: device.curve25519 as string }
-      : null,
-    state,
-    groups: candidate.groups,
-    consent,
-    disclosure_version: disclosureVersion,
-    open_route_id: openRouteId,
-    open_shared_memory: candidate.open_shared_memory,
-    purchase_route_id: purchaseRouteId,
-    transport_mode: transportMode,
-    guest_enabled: guestEnabled,
-    direct_profile: directProfile
-  }
-}
+    return {
+      app: row.app,
+      app_id: row.app_id,
+      app_version_id: row.app_version_id,
+      ...(row.intake_profile !== undefined ? { intake_profile: row.intake_profile } : {}),
+      name: row.name,
+      subtitle: row.subtitle,
+      description: row.description,
+      icon: row.icon,
+      accent: row.accent,
+      affiliation: row.affiliation,
+      verified: row.verified,
+      verification: parseVerificationTier(row.verification),
+      availability: row.availability,
+      roster_default: row.roster_default,
+      roster_order: row.roster_order,
+      ...(row.roster_state ? { roster_state: row.roster_state } : {}),
+      supported_modes: [...row.supported_modes],
+      matrix_room_context: row.matrix_room_context === 'addressed_only' ? 'addressed_only' : null,
+      has_surface: row.has_surface,
+      has_history: row.has_history === true,
+      link: row.link,
+      bot: parsedBot,
+      ...(row.look === undefined ? {} : { look: decodeLookPack(row.look) }),
+      ...parseAppAbout(row)
+    }
+  })
 
 /** Decode one descriptor for the native workspace companion without assuming a catalog transport. */
 export function parseAppDescriptor(value: unknown): AppDescriptor {
-  const candidate = object(value)
+  const parsed = AppDescriptorSchema.safeParse(value)
 
-  if (!candidate) {
+  if (!parsed.success) {
     invalid()
   }
 
-  const app = text(candidate.app, 64)
-  const appId = text(candidate.app_id, 64).toLowerCase()
-  const appVersionId = text(candidate.app_version_id, 64).toLowerCase()
-  const accent = candidate.accent
-  const affiliation = candidate.affiliation
-  const modes = candidate.supported_modes
-
-  if (!SLUG.test(app) || !APP_UUID.test(appId) || !APP_UUID.test(appVersionId)) {
-    invalid()
-  }
-
-  const parsedBot = bot(candidate.bot)
-
-  // An official bot's Matrix identity is derived from its app slug. A catalog
-  // cannot attach a different @app-* identity to an app it does not own.
-  if (parsedBot && parsedBot.user_id !== `@app-${app}:atumplatform.com`) {
-    invalid()
-  }
-
-  if (accent !== null && (typeof accent !== 'string' || !ACCENT.test(accent))) {
-    invalid()
-  }
-
-  if (affiliation !== null && (typeof affiliation !== 'string' || !affiliation.trim() || affiliation.length > 64)) {
-    invalid()
-  }
-
-  if (
-    typeof candidate.verified !== 'boolean' ||
-    (candidate.availability !== 'available' && candidate.availability !== 'unavailable')
-  ) {
-    invalid()
-  }
-
-  if (
-    typeof candidate.roster_default !== 'boolean' ||
-    typeof candidate.roster_order !== 'number' ||
-    !Number.isInteger(candidate.roster_order) ||
-    candidate.roster_order < 0 ||
-    candidate.roster_order > 2_147_483_647
-  ) {
-    invalid()
-  }
-
-  const parsedLink = link(candidate.link)
-  const intakeProfile = candidate.intake_profile
-  const parsedRosterState = rosterState(candidate.roster_state)
-  const parsedLook = candidate.look === undefined ? undefined : decodeLookPack(candidate.look)
-
-  // A presentation-only row is inert. Refuse a descriptor that tries to carry a bot, a
-  // surface, room context, history or a link: none may become launch authority by mistake.
-  if (
-    parsedRosterState === 'coming_soon' &&
-    (candidate.availability !== 'unavailable' ||
-      parsedBot !== null ||
-      candidate.has_surface !== false ||
-      candidate.has_history === true ||
-      intakeProfile !== undefined ||
-      !Array.isArray(modes) ||
-      modes.length > 0 ||
-      (candidate.matrix_room_context !== undefined && candidate.matrix_room_context !== null) ||
-      parsedLink.mode !== 'none')
-  ) {
-    invalid()
-  }
-
-  if (
-    typeof candidate.has_surface !== 'boolean' ||
-    (intakeProfile !== undefined && (typeof intakeProfile !== 'string' || !/^atum\.[a-z][a-z0-9-]*\/[1-9][0-9]*$/u.test(intakeProfile) || intakeProfile.length > 64)) ||
-    (candidate.has_history !== undefined && typeof candidate.has_history !== 'boolean') ||
-    !Array.isArray(modes) ||
-    modes.length > 3
-  ) {
-    invalid()
-  }
-
-  if (
-    !modes.every(mode => mode === 'direct' || mode === 'private_group' || mode === 'shared_group') ||
-    new Set(modes).size !== modes.length
-  ) {
-    invalid()
-  }
-
-  return {
-    app,
-    app_id: appId,
-    app_version_id: appVersionId,
-    ...(typeof intakeProfile === 'string' ? { intake_profile: intakeProfile } : {}),
-    name: localizedCopy(candidate.name),
-    subtitle: nullableLocalizedCopy(candidate.subtitle),
-    description: nullableLocalizedCopy(candidate.description),
-    icon: icon(candidate.icon),
-    accent: accent as string | null,
-    affiliation: affiliation as string | null,
-    verified: candidate.verified,
-    verification: parseVerificationTier(candidate.verification),
-    availability: candidate.availability,
-    roster_default: candidate.roster_default,
-    roster_order: candidate.roster_order,
-    ...(parsedRosterState ? { roster_state: parsedRosterState } : {}),
-    supported_modes: [...modes],
-    matrix_room_context: candidate.matrix_room_context === 'addressed_only' ? 'addressed_only' : null,
-    has_surface: candidate.has_surface,
-    has_history: candidate.has_history === true,
-    link: parsedLink,
-    bot: parsedBot,
-    ...(candidate.look === undefined ? {} : { look: parsedLook }),
-    ...parseAppAbout(candidate)
-  }
+  return parsed.data
 }
 
-function parsedV2Bot(value: unknown): AppBotDescriptor | null {
-  try {
-    return bot(value)
-  } catch {
-    return null
-  }
-}
+const V2ActionSurfaceSchema = z.object({
+  kind: z.literal('launch_route'),
+  route_id: z.string().regex(SLUG),
+  required_capabilities: z.array(z.unknown()).refine(caps => caps.includes('app.surface.route'))
+})
 
-function v2ActionHasSurface(value: unknown): boolean {
-  const action = object(value)
-  const capabilities = action?.required_capabilities
-
-  return Boolean(
-    action &&
-      action.kind === 'launch_route' &&
-      typeof action.route_id === 'string' &&
-      SLUG.test(action.route_id) &&
-      Array.isArray(capabilities) &&
-      capabilities.includes('app.surface.route')
-  )
-}
+const V2DescriptorEnvelopeSchema = z
+  .object({
+    chat: z
+      .object({
+        direct: z.boolean(),
+        direct_profile: z.enum(['atum.turn-memory/1', 'atum.turn-memory/2']).nullable(),
+        guest_capable: z.boolean(),
+        linking: z.enum(['none', 'optional', 'required']),
+        addressed_groups: z.boolean()
+      })
+      .refine(c => c.direct === (c.direct_profile !== null) && c.guest_capable === (c.direct_profile === 'atum.turn-memory/2')),
+    actions: z.array(z.unknown()).max(64),
+    link: LinkSchema
+  })
+  .loose()
+  .refine(row => (row.chat.linking === 'none') === (row.link.mode === 'none'))
 
 /**
  * Catalog v2 is richer than this established desktop projection. Decode its
@@ -547,35 +461,16 @@ function v2ActionHasSurface(value: unknown): boolean {
  * become authority. The look is decoded independently and may fail alone.
  */
 function parseAppDescriptorV2(value: unknown): AppDescriptor {
-  const candidate = object(value)
-  const chat = candidate && object(candidate.chat)
-  const actions = candidate?.actions
+  const envelope = V2DescriptorEnvelopeSchema.safeParse(value)
 
-  if (
-    !candidate ||
-    !chat ||
-    typeof chat.direct !== 'boolean' ||
-    (chat.direct_profile !== null &&
-      chat.direct_profile !== 'atum.turn-memory/1' &&
-      chat.direct_profile !== 'atum.turn-memory/2') ||
-    chat.direct !== (chat.direct_profile !== null) ||
-    typeof chat.guest_capable !== 'boolean' ||
-    chat.guest_capable !== (chat.direct_profile === 'atum.turn-memory/2') ||
-    (chat.linking !== 'none' && chat.linking !== 'optional' && chat.linking !== 'required') ||
-    typeof chat.addressed_groups !== 'boolean' ||
-    !Array.isArray(actions) ||
-    actions.length > 64
-  ) {
+  if (!envelope.success) {
     invalid()
   }
 
-  const parsedLink = link(candidate.link)
-
-  if ((chat.linking === 'none') !== (parsedLink.mode === 'none')) {
-    invalid()
-  }
-
-  let parsedBot = parsedV2Bot(candidate.bot)
+  const candidate = envelope.data
+  const { chat, actions, link } = candidate
+  const botResult = BotSchema.safeParse(candidate.bot)
+  let parsedBot = botResult.success ? botResult.data : null
 
   if (
     parsedBot &&
@@ -589,6 +484,7 @@ function parseAppDescriptorV2(value: unknown): AppDescriptor {
 
   const verification = parseVerificationTier(candidate.verification)
   const parsedLook = decodeLookPack(candidate.look)
+
   const modes: AppSupportedMode[] = [
     ...(chat.direct ? (['direct'] as const) : []),
     ...(chat.addressed_groups ? (['private_group', 'shared_group'] as const) : [])
@@ -613,10 +509,10 @@ function parseAppDescriptorV2(value: unknown): AppDescriptor {
     ...(candidate.roster_state === undefined ? {} : { roster_state: candidate.roster_state }),
     supported_modes: modes,
     matrix_room_context: chat.addressed_groups ? 'addressed_only' : null,
-    has_surface: actions.some(v2ActionHasSurface),
+    has_surface: actions.some(action => V2ActionSurfaceSchema.safeParse(action).success),
     // V2 folds linked-history behavior into a required external-account chat.
     has_history: chat.linking === 'required',
-    link: parsedLink,
+    link,
     bot: parsedBot,
     ...(candidate.look === undefined ? {} : { look: parsedLook }),
     developer_name: candidate.developer_name,
@@ -631,23 +527,34 @@ function parseAppDescriptorV2(value: unknown): AppDescriptor {
     : descriptor
 }
 
+const CatalogProfileSchema = z.object({
+  profile: z.enum([APP_CATALOG_PROFILE, APP_CATALOG_V2_PROFILE])
+})
+
+const CatalogEnvelopeSchema = z.object({
+  profile: z.enum([APP_CATALOG_PROFILE, APP_CATALOG_V2_PROFILE]),
+  apps: z.array(z.unknown()).max(100),
+  omissions_authoritative: z.unknown().optional()
+})
+
 /**
  * Parses only the catalog profile this client recognizes. Extra optional
  * presentation fields are ignored inside v1; a profile change is not guessed
  * at, because that could turn future authority data into present UI meaning.
  */
 export function parseAppCatalog(value: unknown): AppCatalog {
-  const candidate = object(value)
-
-  if (candidate?.profile !== APP_CATALOG_PROFILE && candidate?.profile !== APP_CATALOG_V2_PROFILE) {
+  if (!CatalogProfileSchema.safeParse(value).success) {
     throw new Error('app_catalog_profile_unsupported')
   }
 
-  if (!Array.isArray(candidate.apps) || candidate.apps.length > 100) {
+  const parsed = CatalogEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     invalid()
   }
 
-  const apps = candidate.apps.map(candidate.profile === APP_CATALOG_V2_PROFILE ? parseAppDescriptorV2 : parseAppDescriptor)
+  const { profile, apps: rawApps, omissions_authoritative } = parsed.data
+  const apps = rawApps.map(profile === APP_CATALOG_V2_PROFILE ? parseAppDescriptorV2 : parseAppDescriptor)
   const ids = new Set<string>()
   const slugs = new Set<string>()
 
@@ -661,11 +568,9 @@ export function parseAppCatalog(value: unknown): AppCatalog {
   }
 
   return {
-    profile: candidate.profile,
+    profile,
     apps,
-    ...(candidate.profile === APP_CATALOG_V2_PROFILE
-      ? { omissionsAuthoritative: candidate.omissions_authoritative === true }
-      : {})
+    ...(profile === APP_CATALOG_V2_PROFILE ? { omissionsAuthoritative: omissions_authoritative === true } : {})
   }
 }
 

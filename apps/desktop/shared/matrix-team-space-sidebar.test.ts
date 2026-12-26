@@ -30,6 +30,13 @@ const titles = (value: TeamSpaceSidebarRecord, entries: TeamSpaceSidebarEntry[],
   ])
 
 describe('Team Space sidebar categories', () => {
+  it('uses the first visible section for duplicate room IDs when moving a muted room', () => {
+    const value = applyTeamSpaceSidebarChange(defaultTeamSpaceSidebar(COMPANY), { kind: 'mute', categoryId: 'favorites', muted: true }, 1)
+    const layout = teamSpaceSidebarLayout(value, [{ ...design, favourite: true }, design], { locale: 'en' })
+
+    expect(teamSpaceMoveMute(value, layout, [design.roomId], 'channels').get(design.roomId)).toBe(false)
+  })
+
   it('starts as Mattermost does: Favorites, Channels A–Z with #general first, Direct Messages newest first', () => {
     const value = defaultTeamSpaceSidebar(COMPANY)
 
@@ -115,8 +122,10 @@ describe('Team Space sidebar categories', () => {
     let value = defaultTeamSpaceSidebar(COMPANY)
     value = applyTeamSpaceSidebarChange(value, { kind: 'collapse', categoryId: 'channels', collapsed: true }, 1)
     value = applyTeamSpaceSidebarChange(value, { kind: 'dmLimit', limit: 10 }, 2)
+
     const people = Array.from({ length: 12 }, (_, index) =>
       entry(`!p${index}:test`, `P${index}`, { kind: 'conversation', lastActiveAt: 100 - index, unread: index === 11 }))
+
     const layout = teamSpaceSidebarLayout(value, [general, { ...design, unread: true }, launch, ...people],
       { locale: 'en', activeRoomId: '!launch:test' })
 

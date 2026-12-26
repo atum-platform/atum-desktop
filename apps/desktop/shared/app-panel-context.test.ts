@@ -24,6 +24,15 @@ const REPORT = '3f2b6c1e-7a54-4d0e-9a51-0c2f6d1b8e77'
 const content = () => fixture('matrix.event.json')[APP_PANEL_CONTEXT_CONTENT_KEY]
 
 describe('panel context wire', () => {
+  it('refuses inherited fields, symbols and non-enumerable unknown fields', () => {
+    const hello = { profile: 'atum.panel/1', type: 'hello' }
+
+    expect(isAppPanelGuestHello(Object.assign(Object.create(null), hello))).toBe(true)
+    expect(isAppPanelGuestHello(Object.create(Object.assign(Object.create(null), hello)))).toBe(false)
+    expect(isAppPanelGuestHello({ ...hello, [Symbol('extra')]: true })).toBe(false)
+    expect(isAppPanelGuestHello(Object.defineProperty({ ...hello }, 'extra', { value: 1 }))).toBe(false)
+  })
+
   it('reads the pinned public examples unchanged', () => {
     const guest = fixture('guest.context.json')
 
@@ -76,6 +85,7 @@ describe('panel context wire', () => {
         path => ({ ...fixture('guest.context.json'), context: { path, entity: matrix(path).entity } }),
         size
       )
+
       expect(bytes(guest)).toBe(size)
       expect(parseAppPanelGuestContext(guest) !== null).toBe(accepted)
     }

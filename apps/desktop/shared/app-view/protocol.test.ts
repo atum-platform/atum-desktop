@@ -63,6 +63,22 @@ test('the shared manifest and launch parsers are transport-neutral and fail clos
   )
 })
 
+test('accepts a missing launch only for session-free routes and keeps refusal codes and statuses', () => {
+  const legacy = { ...manifest, launch: undefined }
+  const response = { web_origin: origin, manifest: { ...legacy, routes: [] } }
+
+  expect(parseAppManifestResponse(response).manifest.launch).toBeNull()
+  assert.throws(() => parseAppManifestResponse({ ...response, manifest: legacy }), {
+    name: 'AppSurfaceError', code: 'app_manifest_invalid', status: 200
+  })
+  assert.throws(() => parseAppLaunchIssue({}, { webOrigin: origin, launchPath: '/' }), {
+    name: 'AppSurfaceError', code: 'app_launch_invalid', status: 200
+  })
+  assert.throws(() => parseBotPanelStatus({}), {
+    name: 'AppSurfaceError', code: 'app_panel_status_invalid', status: 0
+  })
+})
+
 test('v2 and embed declarations use the frozen shapes for any app', () => {
   const value = parseAppManifestResponse({ web_origin: origin, manifest: { ...manifest,
     app: { ...manifest.app, slug: 'unknown-orchid' },

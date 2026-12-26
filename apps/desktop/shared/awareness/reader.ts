@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
+import { strictWireObject } from '../strict-wire-object'
+
 import { normalizeAwarenessRevision, sourceKey, validSource } from './normalize'
 import type {
   AwarenessBatch,
@@ -88,14 +92,7 @@ export class AwarenessReader {
   }
 
   static async open(options: AwarenessReaderOptions): Promise<AwarenessReader> {
-    if (
-      !ref(options.binding) ||
-      !['managed', 'local'].includes(options.destination) ||
-      (options.requestTimeoutMs !== undefined &&
-        (!Number.isSafeInteger(options.requestTimeoutMs) ||
-          options.requestTimeoutMs < 1 ||
-          options.requestTimeoutMs > 60_000))
-    ) {
+    if (!OpenOptionsSchema.safeParse(options).success) {
       throw new Error('awareness_binding_invalid')
     }
 
@@ -256,11 +253,13 @@ export class AwarenessReader {
   /** Sticky earliest fence. Set the in-memory guard before awaiting durability,
    * including during an in-flight transport.prepare/token refresh. */
   observeFence(value: { v: 1; since: number }): Promise<boolean> {
-    if (!exact(value, ['v', 'since']) || value.v !== 1 || !time(value.since)) {
+    const parsed = FenceNoticeSchema.safeParse(value)
+
+    if (!parsed.success) {
       throw new Error('awareness_fence_invalid')
     }
 
-    this.fenceSince = Math.min(this.fenceSince ?? value.since, value.since)
+    this.fenceSince = Math.min(this.fenceSince ?? parsed.data.since, parsed.data.since)
     this.generation++
 
     return this.serial(async () => {
@@ -277,7 +276,7 @@ export class AwarenessReader {
    * and its suppression IDs are durable locally. Failure retains the outbox. */
   withdraw(scope: AwarenessWithdrawalScope, reason: 'forget' | 'delete' | 'account_deleted'): Promise<boolean> {
     if (
-      !validScope(scope) ||
+      !WithdrawalScopeSchema.safeParse(scope).success ||
       !['forget', 'delete', 'account_deleted'].includes(reason) ||
       (reason === 'account_deleted' && scope.kind !== 'account')
     ) {
@@ -460,7 +459,7 @@ export class AwarenessReader {
       }
 
       if (!checkpoint) {
-        row.complete=false
+        row.complete = false
         await this.save()
       } else if (!gap && !row.pending && generation === this.generation && !this.accessIssue(row)) {
         row.processedThrough = Math.max(row.processedThrough ?? 0, copy.through)
@@ -484,10 +483,11 @@ export class AwarenessReader {
     }
 
     return this.serial(async () => {
-      const row = this.source(copy), key = sourceKey(copy)
+      const row = this.source(copy)
+      const key = sourceKey(copy)
       row.complete = false
 
-      if (!await this.flushControls()) {
+      if (!(await this.flushControls())) {
         this.status.set(key, { state: 'offline', reasons: ['service_unavailable'] })
         await this.save()
 
@@ -617,21 +617,16 @@ export class AwarenessReader {
         await this.request(signal => this.options.transport.prepare(signal))
         this.assertLive()
 
-        const value = (await this.request(signal =>
-          this.options.transport.fence({ v: 1, since: this.state.fence!.since }, signal)
-        )) as { active: true; since: number }
+        const ack = FenceAckSchema.safeParse(
+          await this.request(signal => this.options.transport.fence({ v: 1, since: this.state.fence!.since }, signal))
+        )
 
-        if (
-          !exact(value, ['active', 'since']) ||
-          value.active !== true ||
-          !time(value.since) ||
-          value.since > this.state.fence.since
-        ) {
+        if (!ack.success || ack.data.since > this.state.fence.since) {
           throw new Error('awareness_fence_ack_invalid')
         }
 
-        this.state.fence.since = value.since
-        this.fenceSince = Math.min(this.fenceSince!, value.since)
+        this.state.fence.since = ack.data.since
+        this.fenceSince = Math.min(this.fenceSince!, ack.data.since)
         this.state.fence.acknowledged = true
         await this.save()
       }
@@ -835,28 +830,29 @@ function revisionFingerprint(envelope: AwarenessEnvelope): string {
     .digest('hex')
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+const REF_RE = /^[!-~]{1,1024}$/u
+const SHA256_RE = /^[0-9a-f]{64}$/u
+
+const zTime = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zPositiveInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zRef = z.string().regex(REF_RE)
+const zUuid = z.string().regex(UUID_RE)
+const zValidSource = z.custom<AwarenessSource>(validSource)
+const zObjectKind = z.enum(['message', 'edit', 'redaction', 'file_version', 'memory_revision'])
+
+const zRefusal = z.enum([
+  'google_derived',
+  'fence_active',
+  'excluded',
+  'withdrawn',
+  'stale_policy_epoch',
+  'invalid',
+  'unsupported'
+])
 
 function time(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0
-}
-
-function ref(value: unknown): value is string {
-  return typeof value === 'string' && /^[!-~]{1,1024}$/u.test(value)
-}
-
-function uuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID.test(value)
-}
-
-function exact(value: unknown, required: string[], optional: string[] = []): boolean {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    required.every(key => Object.hasOwn(value, key)) &&
-    Object.keys(value).every(key => required.includes(key) || optional.includes(key))
-  )
 }
 
 function copySource(source: AwarenessSource): AwarenessSource {
@@ -875,187 +871,191 @@ function nextEpoch(epoch: number): number {
   return epoch + 1
 }
 
-function validScope(scope: AwarenessWithdrawalScope): boolean {
-  return (
-    !!scope &&
-    ((scope.kind === 'account' && exact(scope, ['kind'])) ||
-      (scope.kind === 'fact' && exact(scope, ['kind', 'evidenceId']) && uuid(scope.evidenceId)) ||
-      (scope.kind === 'source' && exact(scope, ['kind', 'source']) && validSource(scope.source)) ||
-      (scope.kind === 'object' &&
-        exact(scope, ['kind', 'source', 'objectId']) &&
-        validSource(scope.source) &&
-        ref(scope.objectId)))
-  )
-}
+const OpenOptionsSchema = z.object({
+  binding: zRef,
+  destination: z.enum(['managed', 'local']),
+  requestTimeoutMs: z.number().int().min(1).max(60_000).optional()
+})
+
+const FenceNoticeSchema = strictWireObject({ v: z.literal(1), since: zTime })
+const FenceAckSchema = strictWireObject({ active: z.literal(true), since: zTime })
+
+const WithdrawalScopeSchema = z.union([
+  strictWireObject({ kind: z.literal('account') }),
+  strictWireObject({ kind: z.literal('fact'), evidenceId: zUuid }),
+  strictWireObject({ kind: z.literal('source'), source: zValidSource }),
+  strictWireObject({ kind: z.literal('object'), source: zValidSource, objectId: zRef })
+])
+
+const ReceiptObjectSchema = strictWireObject({
+  kind: zObjectKind,
+  id: zRef,
+  revision: zPositiveInt
+})
+
+const ReceiptSchema = z.union([
+  strictWireObject({
+    operationId: zUuid,
+    source: zValidSource,
+    object: ReceiptObjectSchema,
+    state: z.enum(['accepted', 'duplicate', 'superseded']),
+    acceptedRevision: zTime
+  }),
+  strictWireObject({
+    operationId: zUuid,
+    source: zValidSource,
+    object: ReceiptObjectSchema,
+    state: z.literal('refused'),
+    reason: zRefusal
+  })
+])
 
 function readReceipt(value: unknown, envelope: AwarenessEnvelope): AwarenessReceipt {
-  const receipt = value as AwarenessReceipt
-  const acknowledged = ['accepted', 'duplicate', 'superseded'].includes(receipt?.state)
+  const parsed = ReceiptSchema.safeParse(value)
 
   if (
-    !exact(value, ['operationId', 'source', 'object', 'state', acknowledged ? 'acceptedRevision' : 'reason']) ||
-    receipt.operationId !== envelope.operationId ||
-    !validSource(receipt.source) ||
-    sourceKey(receipt.source) !== sourceKey(envelope.source) ||
-    !exact(receipt.object, ['kind', 'id', 'revision']) ||
-    receipt.object.kind !== envelope.object.kind ||
-    receipt.object.id !== envelope.object.id ||
-    receipt.object.revision !== envelope.object.revision ||
-    (acknowledged
-      ? !time((receipt as { acceptedRevision: number }).acceptedRevision) ||
-        (receipt as { acceptedRevision: number }).acceptedRevision < envelope.object.revision
-      : receipt.state !== 'refused' ||
-        ![
-          'google_derived',
-          'fence_active',
-          'excluded',
-          'withdrawn',
-          'stale_policy_epoch',
-          'invalid',
-          'unsupported'
-        ].includes((receipt as { reason: string }).reason))
+    !parsed.success ||
+    parsed.data.operationId !== envelope.operationId ||
+    sourceKey(parsed.data.source) !== sourceKey(envelope.source) ||
+    parsed.data.object.kind !== envelope.object.kind ||
+    parsed.data.object.id !== envelope.object.id ||
+    parsed.data.object.revision !== envelope.object.revision ||
+    (parsed.data.state !== 'refused' && parsed.data.acceptedRevision < envelope.object.revision)
   ) {
     throw new Error('awareness_receipt_invalid')
   }
 
-  return structuredClone(receipt)
+  return structuredClone(parsed.data)
 }
 
-function readWithdrawalReceipt(value: unknown, request: AwarenessWithdrawal): AwarenessWithdrawalReceipt {
-  const receipt = value as AwarenessWithdrawalReceipt
+const WithdrawalReceiptSchema = strictWireObject({
+  withdrawalId: zUuid,
+  state: z.literal('recorded'),
+  recordedAt: zTime,
+  purgeBy: zTime,
+  suppressionIds: z
+    .array(zUuid)
+    .min(1)
+    .max(1000)
+    .refine(ids => new Set(ids).size === ids.length)
+}).refine(r => r.purgeBy >= r.recordedAt && r.purgeBy - r.recordedAt <= 86_400_000)
 
-  if (
-    !exact(value, ['withdrawalId', 'state', 'recordedAt', 'purgeBy', 'suppressionIds']) ||
-    receipt.withdrawalId !== request.withdrawalId ||
-    receipt.state !== 'recorded' ||
-    !time(receipt.recordedAt) ||
-    !time(receipt.purgeBy) ||
-    receipt.purgeBy < receipt.recordedAt ||
-    receipt.purgeBy - receipt.recordedAt > 86_400_000 ||
-    !Array.isArray(receipt.suppressionIds) ||
-    !receipt.suppressionIds.length ||
-    receipt.suppressionIds.length > 1000 ||
-    !receipt.suppressionIds.every(uuid) ||
-    new Set(receipt.suppressionIds).size !== receipt.suppressionIds.length
-  ) {
+function readWithdrawalReceipt(value: unknown, request: AwarenessWithdrawal): AwarenessWithdrawalReceipt {
+  const parsed = WithdrawalReceiptSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.withdrawalId !== request.withdrawalId) {
     throw new Error('awareness_withdrawal_receipt_invalid')
   }
 
-  return structuredClone(receipt)
+  return structuredClone(parsed.data)
 }
 
-function readState(value: unknown, options: AwarenessReaderOptions): ReaderState {
-  const state = value as ReaderState
+const PendingObjectSchema = strictWireObject({
+  kind: zObjectKind,
+  id: zRef,
+  revision: zPositiveInt,
+  replaces: zRef.optional()
+})
 
-  const invalid = () => {
+const PendingRevisionSchema = strictWireObject({
+  operationId: zUuid,
+  fingerprint: z.string().regex(SHA256_RE),
+  observedTime: zTime,
+  object: PendingObjectSchema
+})
+
+const SourceStateSchema = z
+  .custom<Record<string, unknown>>(v => Boolean(v) && typeof v === 'object' && !Array.isArray(v))
+  .refine(row => !Object.hasOwn(row, 'pending') || row.pending !== undefined)
+  .pipe(
+    strictWireObject({
+      source: zValidSource,
+      epoch: zPositiveInt,
+      inclusion: z.enum(['included', 'excluded', 'left']),
+      temporary: z.boolean(),
+      complete: z.boolean(),
+      processedThrough: zTime.optional(),
+      pending: PendingRevisionSchema.optional(),
+      receipt: z.unknown().optional()
+    })
+  )
+
+const WithdrawalRequestSchema = z
+  .union([
+    strictWireObject({
+      operationId: zUuid,
+      withdrawalId: zUuid,
+      scope: WithdrawalScopeSchema,
+      reason: z.enum(['forget', 'delete', 'account_deleted']),
+      requestedAt: zTime
+    }),
+    strictWireObject({
+      operationId: zUuid,
+      withdrawalId: zUuid,
+      scope: strictWireObject({ kind: z.literal('source'), source: zValidSource }),
+      reason: z.enum(['exclude', 'left_room', 'revoked']),
+      requestedAt: zTime,
+      policyEpoch: zPositiveInt
+    })
+  ])
+  .refine(req => req.reason !== 'account_deleted' || req.scope.kind === 'account')
+
+const WithdrawalStateSchema = strictWireObject({
+  request: WithdrawalRequestSchema,
+  receipt: z.unknown().optional()
+})
+
+const ReaderStateSchema = z
+  .custom<Record<string, unknown>>(v => Boolean(v) && typeof v === 'object' && !Array.isArray(v))
+  .refine(state => !Object.hasOwn(state, 'fence') || state.fence !== undefined)
+  .pipe(
+    strictWireObject({
+      v: z.literal(1),
+      binding: z.string(),
+      destination: z.enum(['managed', 'local']),
+      sources: z
+        .array(SourceStateSchema)
+        .refine(list => new Set(list.map(row => sourceKey(row.source))).size === list.length),
+      withdrawals: z.array(WithdrawalStateSchema),
+      fence: strictWireObject({ since: zTime, acknowledged: z.boolean() }).optional()
+    })
+  )
+
+function readState(value: unknown, options: AwarenessReaderOptions): ReaderState {
+  const parsed = ReaderStateSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.binding !== options.binding || parsed.data.destination !== options.destination) {
     throw new Error('awareness_store_invalid')
   }
 
-  if (
-    !exact(value, ['v', 'binding', 'destination', 'sources', 'withdrawals'], ['fence']) ||
-    state.v !== 1 ||
-    state.binding !== options.binding ||
-    state.destination !== options.destination ||
-    !Array.isArray(state.sources) ||
-    !Array.isArray(state.withdrawals)
-  ) {
-    invalid()
-  }
-
-  if (
-    Object.hasOwn(state, 'fence') &&
-    (!exact(state.fence, ['since', 'acknowledged']) ||
-      !time(state.fence?.since) ||
-      typeof state.fence?.acknowledged !== 'boolean')
-  ) {
-    invalid()
-  }
-
-  for (const row of state.sources) {
-    if (
-      !exact(
-        row,
-        ['source', 'epoch', 'inclusion', 'temporary', 'complete'],
-        ['processedThrough', 'pending', 'receipt']
-      ) ||
-      !validSource(row.source) ||
-      !time(row.epoch) ||
-      row.epoch < 1 ||
-      !['included', 'excluded', 'left'].includes(row.inclusion) ||
-      typeof row.temporary !== 'boolean' ||
-      typeof row.complete !== 'boolean' ||
-      (row.processedThrough !== undefined && !time(row.processedThrough)) ||
-      (Object.hasOwn(row, 'pending') &&
-        (!exact(row.pending, ['operationId', 'fingerprint', 'observedTime', 'object']) ||
-          !uuid(row.pending?.operationId) ||
-          !/^[0-9a-f]{64}$/u.test(row.pending.fingerprint) ||
-          !time(row.pending.observedTime) ||
-          !exact(row.pending.object, ['kind', 'id', 'revision'], ['replaces']) ||
-          !ref(row.pending.object.id) ||
-          !time(row.pending.object.revision) ||
-          row.pending.object.revision < 1 ||
-          !['message', 'edit', 'redaction', 'file_version', 'memory_revision'].includes(row.pending.object.kind) ||
-          (row.pending.object.replaces !== undefined && !ref(row.pending.object.replaces))))
-    ) {
-      invalid()
-    }
-
+  for (const row of parsed.data.sources) {
     // Last receipts are diagnostic metadata only; never reconstruct coverage from them.
     if (row.receipt) {
-      if (
-        !uuid(row.receipt.operationId) ||
-        !validSource(row.receipt.source) ||
-        sourceKey(row.receipt.source) !== sourceKey(row.source) ||
-        !row.receipt.object ||
-        !['message', 'edit', 'redaction', 'file_version', 'memory_revision'].includes(row.receipt.object.kind) ||
-        !ref(row.receipt.object.id) ||
-        !time(row.receipt.object.revision) ||
-        row.receipt.object.revision < 1
-      ) {
-        invalid()
+      const head = z
+        .object({
+          operationId: zUuid,
+          source: zValidSource,
+          object: z.object({ kind: zObjectKind, id: zRef, revision: zPositiveInt })
+        })
+        .safeParse(row.receipt)
+
+      if (!head.success || sourceKey(head.data.source) !== sourceKey(row.source)) {
+        throw new Error('awareness_store_invalid')
       }
 
       readReceipt(row.receipt, {
-        operationId: row.receipt.operationId,
+        operationId: head.data.operationId,
         source: row.source,
-        object: row.receipt.object
+        object: head.data.object
       } as AwarenessEnvelope)
     }
   }
 
-  if (new Set(state.sources.map(row => sourceKey(row.source))).size !== state.sources.length) {
-    invalid()
-  }
-
-  for (const row of state.withdrawals) {
-    const request = row?.request
-    const epochReason = ['exclude', 'left_room', 'revoked'].includes(request?.reason)
-
-    if (
-      !exact(row, ['request'], ['receipt']) ||
-      !exact(
-        request,
-        ['operationId', 'withdrawalId', 'scope', 'reason', 'requestedAt'],
-        epochReason ? ['policyEpoch'] : []
-      ) ||
-      !uuid(request.operationId) ||
-      !uuid(request.withdrawalId) ||
-      !validScope(request.scope) ||
-      !time(request.requestedAt) ||
-      !['forget', 'delete', 'account_deleted', 'exclude', 'left_room', 'revoked'].includes(request.reason) ||
-      (epochReason &&
-        (!time((request as { policyEpoch: number }).policyEpoch) ||
-          (request as { policyEpoch: number }).policyEpoch < 1 ||
-          request.scope.kind !== 'source')) ||
-      (request.reason === 'account_deleted' && request.scope.kind !== 'account')
-    ) {
-      invalid()
-    }
-
+  for (const row of parsed.data.withdrawals) {
     if (row.receipt) {
-      readWithdrawalReceipt(row.receipt, request)
+      readWithdrawalReceipt(row.receipt, row.request)
     }
   }
 
-  return structuredClone(state)
+  return structuredClone(value as ReaderState)
 }

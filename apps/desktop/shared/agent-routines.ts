@@ -8,6 +8,9 @@
  * assistant id the owner route takes. The renderer never sees the owner token or an assistant
  * id. Every schedule hour/minute is a wall clock in the routine's own `timezone`.
  */
+import { z } from 'zod'
+
+import { strictWireObject } from './strict-wire-object'
 
 export const AGENT_ROUTINES_PROFILE = 'atum.agent-routines/1' as const
 export const AGENT_ROUTINE_RUNS_PROFILE = 'atum.agent-routine-runs/1' as const
@@ -16,10 +19,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const INSTANT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}(?::[0-9]{2})?)$/u
 const SKIP_REASON = /^[a-z][a-z0-9_]*$/u
 const PUBLISHED_EVENT = /^\$[!-~]+$/u
+const ROUTINE_ID = /^[A-Za-z0-9_-]{1,128}$/u
+const SEED_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u
 const MAX_ROUTINES = 64
 const MAX_RUNS = 20
-
-type JsonObject = Record<string, unknown>
 
 export type MatrixAgentRoutineLegacyState = 'unknown' | 'clear' | 'present'
 
@@ -154,50 +157,34 @@ export interface MatrixRoutinesBridge {
   ownerZone?(): Promise<string | undefined>
 }
 
-function object(value: unknown): JsonObject | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : null
-}
-
-function exact(row: JsonObject, keys: readonly string[]): boolean {
-  return Object.keys(row).sort().join(',') === [...keys].sort().join(',')
-}
-
-function uuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID.test(value)
-}
+const utf8Encoder = new TextEncoder()
+const zUuid = z.string().regex(UUID)
+const zRoutineId = z.string().regex(ROUTINE_ID)
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zSafePositiveInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zHour = z.number().int().min(0).max(23)
+const zMinute = z.number().int().min(0).max(59)
 
 export function matrixRoutineId(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(value)
-}
-
-function safeInteger(value: unknown, minimum = 0): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= minimum
+  return zRoutineId.safeParse(value).success
 }
 
 function control(value: string, forbidden: (code: number) => boolean): boolean {
   return Array.from(value).some(char => forbidden(char.codePointAt(0)!))
 }
 
-function text(value: unknown, maximum: number): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    Array.from(value).length <= maximum &&
-    value === value.trim() &&
-    !control(value, code => code <= 0x1f || code === 0x7f)
-  )
-}
+const zTitle = z.string().refine(
+  v => v.length > 0 && Array.from(v).length <= 120 && v === v.trim() && !control(v, c => c <= 0x1f || c === 0x7f)
+)
 
-function instruction(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    Array.from(value).length <= 20_000 &&
-    value === value.trim() &&
-    new TextEncoder().encode(value).byteLength <= 65_536 &&
-    !control(value, code => code === 0 || code === 0x0b || code === 0x0c || code === 0x7f)
-  )
-}
+const zInstruction = z.string().refine(
+  v =>
+    v.length > 0 &&
+    Array.from(v).length <= 20_000 &&
+    v === v.trim() &&
+    utf8Encoder.encode(v).byteLength <= 65_536 &&
+    !control(v, c => c === 0 || c === 0x0b || c === 0x0c || c === 0x7f)
+)
 
 export function matrixRoutineTimeZone(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 64) {
@@ -213,138 +200,119 @@ export function matrixRoutineTimeZone(value: unknown): value is string {
   }
 }
 
-function clock(value: unknown, maximum: number): value is number {
-  return safeInteger(value) && (value as number) <= maximum
-}
+const zTimeZone = z.string().refine(matrixRoutineTimeZone)
+
+const WriteScheduleSchema = z.union([
+  strictWireObject({
+    kind: z.literal('once'),
+    runAt: z
+      .string()
+      .max(40)
+      .regex(INSTANT)
+      .refine(s => Number.isFinite(Date.parse(s)))
+  }),
+  strictWireObject({ kind: z.literal('daily'), hour: zHour, minute: zMinute }),
+  strictWireObject({
+    kind: z.literal('weekly'),
+    hour: zHour,
+    minute: zMinute,
+    weekdays: z
+      .array(z.number().int().min(1).max(7))
+      .min(1)
+      .max(7)
+      .refine(days => new Set(days).size === days.length)
+  }).transform(row => ({ ...row, weekdays: [...row.weekdays].sort((a, b) => a - b) })),
+  strictWireObject({ kind: z.literal('monthly'), day: z.number().int().min(1).max(28), hour: zHour, minute: zMinute })
+])
+
+const IntervalScheduleSchema = strictWireObject({
+  kind: z.literal('interval'),
+  everyHours: z.number().int().min(1).max(8_760)
+})
+
+const KNOWN_SCHEDULE_KINDS = new Set(['once', 'daily', 'weekly', 'monthly', 'interval'])
+
+const ScheduleKindEnvelopeSchema = z.object({ kind: z.string().min(1).max(64) }).loose()
+
+const ScheduleSchema = z.unknown().transform((value, ctx): MatrixAgentRoutineSchedule => {
+  const head = ScheduleKindEnvelopeSchema.safeParse(value)
+
+  if (!head.success) {
+    ctx.addIssue({ code: 'custom', message: 'invalid_schedule' })
+
+    return z.NEVER
+  }
+
+  if (!KNOWN_SCHEDULE_KINDS.has(head.data.kind)) {
+    // v1.1 requires an older consumer to keep and show an unknown kind read-only.
+    return { kind: 'unsupported', kindName: head.data.kind }
+  }
+
+  const parsed =
+    head.data.kind === 'interval' ? IntervalScheduleSchema.safeParse(value) : WriteScheduleSchema.safeParse(value)
+
+  if (!parsed.success) {
+    ctx.addIssue({ code: 'custom', message: 'invalid_schedule' })
+
+    return z.NEVER
+  }
+
+  return parsed.data
+})
 
 /** A schedule from the platform. Unknown kinds are kept (`unsupported`) for a read-only row. */
 export function parseMatrixAgentRoutineSchedule(value: unknown): MatrixAgentRoutineSchedule | null {
-  const row = object(value)
+  const parsed = ScheduleSchema.safeParse(value)
 
-  if (!row || typeof row.kind !== 'string' || row.kind.length === 0 || row.kind.length > 64) {
-    return null
-  }
-
-  switch (row.kind) {
-    case 'once':
-      return exact(row, ['kind', 'runAt']) &&
-        typeof row.runAt === 'string' &&
-        row.runAt.length <= 40 &&
-        INSTANT.test(row.runAt) &&
-        Number.isFinite(Date.parse(row.runAt))
-        ? { kind: 'once', runAt: row.runAt }
-        : null
-
-    case 'daily':
-      return exact(row, ['kind', 'hour', 'minute']) && clock(row.hour, 23) && clock(row.minute, 59)
-        ? { kind: 'daily', hour: row.hour, minute: row.minute }
-        : null
-    case 'weekly': {
-      if (!exact(row, ['kind', 'hour', 'minute', 'weekdays']) || !clock(row.hour, 23) || !clock(row.minute, 59)) {
-        return null
-      }
-
-      const days = row.weekdays
-
-      if (
-        !Array.isArray(days) ||
-        days.length < 1 ||
-        days.length > 7 ||
-        !days.every(day => safeInteger(day) && day >= 1 && day <= 7) ||
-        new Set(days).size !== days.length
-      ) {
-        return null
-      }
-
-      return { kind: 'weekly', hour: row.hour, minute: row.minute, weekdays: [...days].sort((a, b) => a - b) }
-    }
-
-    case 'monthly':
-      return exact(row, ['kind', 'day', 'hour', 'minute']) &&
-        safeInteger(row.day) &&
-        row.day >= 1 &&
-        row.day <= 28 &&
-        clock(row.hour, 23) &&
-        clock(row.minute, 59)
-        ? { kind: 'monthly', day: row.day, hour: row.hour, minute: row.minute }
-        : null
-
-    case 'interval':
-      return exact(row, ['kind', 'everyHours']) && safeInteger(row.everyHours) && row.everyHours >= 1 && row.everyHours <= 8_760
-        ? { kind: 'interval', everyHours: row.everyHours }
-        : null
-
-    default:
-      // v1.1 requires an older consumer to keep and show an unknown kind read-only.
-      return { kind: 'unsupported', kindName: row.kind }
-  }
+  return parsed.success ? parsed.data : null
 }
 
 /** A schedule the window wants to write: the four kinds this build owns. */
 export function parseMatrixAgentRoutineWriteSchedule(value: unknown): MatrixAgentRoutineWriteSchedule | null {
-  const schedule = parseMatrixAgentRoutineSchedule(value)
+  const parsed = WriteScheduleSchema.safeParse(value)
 
-  if (!schedule || schedule.kind === 'interval' || schedule.kind === 'unsupported') {
-    return null
-  }
-
-  return schedule
+  return parsed.success ? parsed.data : null
 }
 
-export function parseMatrixAgentRoutineRun(value: unknown): MatrixAgentRoutineRun | null {
-  const row = object(value)
-  const required = ['occurrenceId', 'scheduledAt', 'state']
-  const optional = ['outcome', 'skipReason', 'publishedEvent', 'deliveryDisposition']
-
-  if (
-    !row ||
-    !required.every(key => Object.hasOwn(row, key)) ||
-    Object.keys(row).some(key => !required.includes(key) && !optional.includes(key)) ||
-    !uuid(row.occurrenceId) ||
-    !safeInteger(row.scheduledAt)
-  ) {
-    return null
-  }
-
-  const state = row.state
-  const outcome = row.outcome === undefined ? undefined : row.outcome
-  const skipReason = row.skipReason === undefined ? undefined : row.skipReason
-  const publishedEvent = row.publishedEvent === undefined ? undefined : row.publishedEvent
-  const deliveryDisposition = row.deliveryDisposition === undefined ? undefined : row.deliveryDisposition
-
-  if (
-    !['claimed', 'dispatched', 'skipped', 'completed'].includes(state as string) ||
-    (outcome !== undefined && !['answered', 'stopped', 'failed', 'uncertain'].includes(outcome as string)) ||
-    (skipReason !== undefined &&
-      (typeof skipReason !== 'string' || Array.from(skipReason).length > 64 || !SKIP_REASON.test(skipReason))) ||
-    (publishedEvent !== undefined &&
-      (typeof publishedEvent !== 'string' ||
-        Array.from(publishedEvent).length > 1_024 ||
-        !PUBLISHED_EVENT.test(publishedEvent))) ||
-    (state === 'completed') !== (outcome !== undefined) ||
-    (state === 'skipped') !== (skipReason !== undefined) ||
-    (publishedEvent !== undefined && state !== 'completed') ||
-    (deliveryDisposition !== undefined &&
-      (!['delivered', 'silent'].includes(deliveryDisposition as string) || state !== 'completed'))
-  ) {
-    return null
-  }
-
-  return {
+const RoutineRunSchema = strictWireObject({
+  occurrenceId: zUuid,
+  scheduledAt: zSafeNonNegInt,
+  state: z.enum(['claimed', 'dispatched', 'skipped', 'completed']),
+  outcome: z.enum(['answered', 'stopped', 'failed', 'uncertain']).optional(),
+  skipReason: z
+    .string()
+    .regex(SKIP_REASON)
+    .refine(s => Array.from(s).length <= 64)
+    .optional(),
+  publishedEvent: z
+    .string()
+    .regex(PUBLISHED_EVENT)
+    .refine(s => Array.from(s).length <= 1_024)
+    .optional(),
+  deliveryDisposition: z.enum(['delivered', 'silent']).optional()
+})
+  .refine(
+    row =>
+      (row.state === 'completed') === (row.outcome !== undefined) &&
+      (row.state === 'skipped') === (row.skipReason !== undefined) &&
+      (row.publishedEvent === undefined || row.state === 'completed') &&
+      (row.deliveryDisposition === undefined || row.state === 'completed')
+  )
+  .transform((row): MatrixAgentRoutineRun => ({
     occurrenceId: row.occurrenceId,
     scheduledAt: row.scheduledAt,
-    state: state as MatrixAgentRoutineRunState,
-    ...(outcome === undefined ? {} : { outcome: outcome as MatrixAgentRoutineRunOutcome }),
-    ...(skipReason === undefined ? {} : { skipReason: skipReason as string }),
-    ...(publishedEvent === undefined ? {} : { publishedEvent: publishedEvent as string }),
-    ...(deliveryDisposition === undefined
-      ? {}
-      : { deliveryDisposition: deliveryDisposition as MatrixAgentRoutineRunDeliveryDisposition })
-  }
-}
+    state: row.state,
+    ...(row.outcome !== undefined ? { outcome: row.outcome } : {}),
+    ...(row.skipReason !== undefined ? { skipReason: row.skipReason } : {}),
+    ...(row.publishedEvent !== undefined ? { publishedEvent: row.publishedEvent } : {}),
+    ...(row.deliveryDisposition !== undefined ? { deliveryDisposition: row.deliveryDisposition } : {})
+  }))
 
-const ROUTINE_KEYS = ['id', 'title', 'instruction', 'schedule', 'timezone', 'enabled', 'notifications', 'revision', 'nextRunAt', 'lastRun'] as const
-const SEED_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u
+export function parseMatrixAgentRoutineRun(value: unknown): MatrixAgentRoutineRun | null {
+  const parsed = RoutineRunSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : null
+}
 
 /**
  * The seeded jobs that make up the built-in follow-up sweep: the sweep itself, its cheap triage
@@ -356,216 +324,145 @@ export function matrixRoutineIsBuiltInFollowup(routine: Pick<MatrixAgentRoutine,
 
   return (
     key !== undefined &&
-    (key === 'followup-sweep' || key === 'sweep-triage' || key.startsWith('sweep-triage-') || key.startsWith('warmup-hour-'))
+    (key === 'followup-sweep' ||
+      key === 'sweep-triage' ||
+      key.startsWith('sweep-triage-') ||
+      key.startsWith('warmup-hour-'))
   )
 }
 
+const RoutineBaseFields = {
+  title: zTitle,
+  instruction: zInstruction,
+  schedule: ScheduleSchema,
+  timezone: zTimeZone,
+  enabled: z.boolean(),
+  notifications: z.boolean(),
+  revision: zSafePositiveInt,
+  nextRunAt: zSafeNonNegInt.nullable(),
+  lastRun: RoutineRunSchema.nullable()
+} as const
+
+const CloudRoutineSchema = strictWireObject({ id: zUuid, ...RoutineBaseFields })
+
+const NativeRoutineSchema = strictWireObject({
+  id: zRoutineId,
+  seedKey: z.string().regex(SEED_KEY).exactOptional(),
+  ...RoutineBaseFields
+}).transform(({ seedKey, ...rest }): MatrixAgentRoutine => ({
+  native: true,
+  ...(seedKey !== undefined ? { seedKey } : {}),
+  ...(rest as MatrixAgentRoutine)
+}))
+
 export function parseMatrixAgentRoutine(value: unknown, native = false): MatrixAgentRoutine | null {
-  const row = object(value)
-  const seeded = native && row !== null && 'seedKey' in row
+  const parsed = (native ? NativeRoutineSchema : CloudRoutineSchema).safeParse(value)
 
-  if (
-    !row ||
-    !exact(row, seeded ? [...ROUTINE_KEYS, 'seedKey'] : ROUTINE_KEYS) ||
-    (seeded && !(typeof row.seedKey === 'string' && SEED_KEY.test(row.seedKey))) ||
-    !(native ? matrixRoutineId(row.id) : uuid(row.id)) ||
-    !text(row.title, 120) ||
-    !instruction(row.instruction) ||
-    !matrixRoutineTimeZone(row.timezone) ||
-    typeof row.enabled !== 'boolean' ||
-    typeof row.notifications !== 'boolean' ||
-    !safeInteger(row.revision, 1) ||
-    !(row.nextRunAt === null || safeInteger(row.nextRunAt)) ||
-    !(row.lastRun === null || parseMatrixAgentRoutineRun(row.lastRun))
-  ) {
-    return null
-  }
-
-  const schedule = parseMatrixAgentRoutineSchedule(row.schedule)
-
-  if (!schedule) {
-    return null
-  }
-
-  return {
-    ...(native ? { native: true } : {}),
-    ...(seeded ? { seedKey: row.seedKey as string } : {}),
-    id: row.id as string,
-    title: row.title,
-    instruction: row.instruction,
-    schedule,
-    timezone: row.timezone,
-    enabled: row.enabled,
-    notifications: row.notifications,
-    revision: row.revision,
-    nextRunAt: row.nextRunAt as number | null,
-    lastRun: row.lastRun === null ? null : parseMatrixAgentRoutineRun(row.lastRun)
-  }
+  return parsed.success ? (parsed.data as MatrixAgentRoutine) : null
 }
+
+const RoutinesSnapshotSchema = strictWireObject({
+  profile: z.literal(AGENT_ROUTINES_PROFILE),
+  assistantId: zUuid,
+  assistantPrincipal: zUuid,
+  serverTime: zSafeNonNegInt,
+  legacyState: z.enum(['unknown', 'clear', 'present']),
+  routines: z
+    .array(CloudRoutineSchema)
+    .max(MAX_ROUTINES)
+    .refine(list => new Set(list.map(r => r.id)).size === list.length)
+}).transform(({ profile: _profile, ...rest }): MatrixAgentRoutinesSnapshot => rest as MatrixAgentRoutinesSnapshot)
 
 /** The one routines read. `assistantId`/`assistantPrincipal` are checked by native against
  * the agent the principal names, so a mismatched envelope is never shown under another agent. */
 export function parseMatrixAgentRoutinesSnapshot(value: unknown): MatrixAgentRoutinesSnapshot | null {
-  const row = object(value)
+  const parsed = RoutinesSnapshotSchema.safeParse(value)
 
-  if (!row || !exact(row, ['profile', 'assistantId', 'assistantPrincipal', 'serverTime', 'legacyState', 'routines'])) {
-    return null
-  }
-
-  if (
-    row.profile !== AGENT_ROUTINES_PROFILE ||
-    !uuid(row.assistantId) ||
-    !uuid(row.assistantPrincipal) ||
-    !safeInteger(row.serverTime) ||
-    !['unknown', 'clear', 'present'].includes(row.legacyState as string) ||
-    !Array.isArray(row.routines) ||
-    row.routines.length > MAX_ROUTINES
-  ) {
-    return null
-  }
-
-  const routines = row.routines.map(routine => parseMatrixAgentRoutine(routine))
-
-  if (routines.some(routine => routine === null) || new Set(routines.map(routine => routine!.id)).size !== routines.length) {
-    return null
-  }
-
-  return {
-    assistantId: row.assistantId,
-    assistantPrincipal: row.assistantPrincipal,
-    serverTime: row.serverTime,
-    legacyState: row.legacyState as MatrixAgentRoutineLegacyState,
-    routines: routines as MatrixAgentRoutine[]
-  }
+  return parsed.success ? parsed.data : null
 }
+
+const RoutineRunsSnapshotSchema = strictWireObject({
+  profile: z.literal(AGENT_ROUTINE_RUNS_PROFILE),
+  routineId: z.string(),
+  runs: z
+    .array(RoutineRunSchema)
+    .max(MAX_RUNS)
+    .refine(list => new Set(list.map(r => r.occurrenceId)).size === list.length)
+})
 
 export function parseMatrixAgentRoutineRunsSnapshot(
   value: unknown,
   routineId: string
 ): MatrixAgentRoutineRunsSnapshot | null {
-  const row = object(value)
+  const parsed = RoutineRunsSnapshotSchema.safeParse(value)
 
-  if (
-    !row ||
-    !exact(row, ['profile', 'routineId', 'runs']) ||
-    row.profile !== AGENT_ROUTINE_RUNS_PROFILE ||
-    row.routineId !== routineId ||
-    !Array.isArray(row.runs) ||
-    row.runs.length > MAX_RUNS
-  ) {
-    return null
-  }
-
-  const runs = row.runs.map(parseMatrixAgentRoutineRun)
-
-  if (runs.some(run => run === null) || new Set(runs.map(run => run!.occurrenceId)).size !== runs.length) {
-    return null
-  }
-
-  return { routineId, runs: runs as MatrixAgentRoutineRun[] }
+  return parsed.success && parsed.data.routineId === routineId ? { routineId, runs: parsed.data.runs } : null
 }
+
+const RoutineMutationResponseSchema = z.union([
+  strictWireObject({ profile: z.literal(AGENT_ROUTINES_PROFILE), routine: CloudRoutineSchema }).transform(
+    r => r.routine
+  ),
+  strictWireObject({
+    profile: z.literal(AGENT_ROUTINES_PROFILE),
+    outcome: z.literal('deleted'),
+    routineId: zUuid,
+    revision: zSafePositiveInt
+  }).transform(r => ({ id: r.routineId, revision: r.revision }))
+])
 
 /** create/update answer the routine; delete answers its id and the revision it had. */
 export function parseMatrixAgentRoutineMutation(value: unknown): MatrixAgentRoutine | { id: string; revision: number } | null {
-  const row = object(value)
+  const parsed = RoutineMutationResponseSchema.safeParse(value)
 
-  if (!row || row.profile !== AGENT_ROUTINES_PROFILE) {
-    return null
-  }
-
-  if (exact(row, ['profile', 'routine'])) {
-    return parseMatrixAgentRoutine(row.routine)
-  }
-
-  if (
-    exact(row, ['profile', 'outcome', 'routineId', 'revision']) &&
-    row.outcome === 'deleted' &&
-    uuid(row.routineId) &&
-    safeInteger(row.revision, 1)
-  ) {
-    return { id: row.routineId, revision: row.revision }
-  }
-
-  return null
+  return parsed.success ? parsed.data : null
 }
+
+const RoutineCreateInputSchema = strictWireObject({
+  principal: zUuid,
+  title: zTitle,
+  instruction: zInstruction,
+  schedule: WriteScheduleSchema,
+  timezone: zTimeZone,
+  enabled: z.boolean(),
+  notifications: z.boolean()
+})
 
 /** A create from the trusted renderer boundary (main adds `requestId`). */
 export function matrixRoutineCreateInput(value: unknown): MatrixAgentRoutineCreate | null {
-  const row = object(value)
-  const schedule = row ? parseMatrixAgentRoutineWriteSchedule(row.schedule) : null
+  const parsed = RoutineCreateInputSchema.safeParse(value)
 
-  if (
-    !row ||
-    !exact(row, ['principal', 'title', 'instruction', 'schedule', 'timezone', 'enabled', 'notifications']) ||
-    !uuid(row.principal) ||
-    !text(row.title, 120) ||
-    !instruction(row.instruction) ||
-    !matrixRoutineTimeZone(row.timezone) ||
-    typeof row.enabled !== 'boolean' ||
-    typeof row.notifications !== 'boolean' ||
-    !schedule
-  ) {
-    return null
-  }
-
-  return {
-    principal: row.principal,
-    title: row.title,
-    instruction: row.instruction,
-    schedule,
-    timezone: row.timezone,
-    enabled: row.enabled,
-    notifications: row.notifications
-  }
+  return parsed.success ? (parsed.data as MatrixAgentRoutineCreate) : null
 }
+
+const RoutineUpdateInputSchema = strictWireObject({
+  principal: zUuid,
+  routineId: zRoutineId,
+  expectedRevision: zSafePositiveInt,
+  title: zTitle,
+  instruction: zInstruction,
+  schedule: WriteScheduleSchema.nullable(),
+  timezone: zTimeZone,
+  enabled: z.boolean(),
+  notifications: z.boolean()
+})
 
 export function matrixRoutineUpdateInput(value: unknown): MatrixAgentRoutineUpdate | null {
-  const row = object(value)
-  const schedule = row ? parseMatrixAgentRoutineWriteSchedule(row.schedule) : null
+  const parsed = RoutineUpdateInputSchema.safeParse(value)
 
-  if (
-    !row ||
-    !exact(row, ['principal', 'routineId', 'expectedRevision', 'title', 'instruction', 'schedule', 'timezone', 'enabled', 'notifications']) ||
-    !uuid(row.principal) ||
-    !matrixRoutineId(row.routineId) ||
-    !safeInteger(row.expectedRevision, 1) ||
-    !text(row.title, 120) ||
-    !instruction(row.instruction) ||
-    !matrixRoutineTimeZone(row.timezone) ||
-    typeof row.enabled !== 'boolean' ||
-    typeof row.notifications !== 'boolean' ||
-    (row.schedule !== null && !schedule)
-  ) {
-    return null
-  }
-
-  return {
-    principal: row.principal,
-    routineId: row.routineId,
-    expectedRevision: row.expectedRevision,
-    title: row.title,
-    instruction: row.instruction,
-    schedule,
-    timezone: row.timezone,
-    enabled: row.enabled,
-    notifications: row.notifications
-  }
+  return parsed.success ? (parsed.data as MatrixAgentRoutineUpdate) : null
 }
 
+const RoutineActionInputSchema = strictWireObject({
+  principal: zUuid,
+  routineId: zRoutineId,
+  expectedRevision: zSafePositiveInt
+})
+
 export function matrixRoutineActionInput(value: unknown): MatrixAgentRoutineAction | null {
-  const row = object(value)
+  const parsed = RoutineActionInputSchema.safeParse(value)
 
-  if (
-    !row ||
-    !exact(row, ['principal', 'routineId', 'expectedRevision']) ||
-    !uuid(row.principal) ||
-    !matrixRoutineId(row.routineId) ||
-    !safeInteger(row.expectedRevision, 1)
-  ) {
-    return null
-  }
-
-  return { principal: row.principal, routineId: row.routineId, expectedRevision: row.expectedRevision }
+  return parsed.success ? parsed.data : null
 }
 
 /** The title the platform stores when the person does not name a routine: its first words. */

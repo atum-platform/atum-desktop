@@ -97,14 +97,14 @@ type Held = {
 }
 
 const HELD_CAP = 32
-const at = (userId: string, deviceId: string) => `${userId}|${deviceId}`
+const at = (userId: string, deviceId: string) => JSON.stringify([userId, deviceId])
 type Handler = (event: MatrixEvent) => void
 
 export function createCallKeyAdapter(raw: CallRawClient, options: CallKeyAdapterOptions) {
   const now = options.now ?? Date.now
   const handlers = new Set<Handler>()
   const ledger = new Map<string, LedgerEntry>()
-  /** Inbound health, per membership instance: `user|device|created_ts`. */
+  /** Inbound health, per membership instance: the user/device pair and its creation time. */
   const received = new Set<string>()
   const echoed = new Set<string>()
   const refusals: Partial<Record<CallKeyRefusal, number>> = {}
@@ -142,21 +142,30 @@ export function createCallKeyAdapter(raw: CallRawClient, options: CallKeyAdapter
   /** Send steps 2–5. First sends, ledger retries and key echoes all take this one path. */
   async function deliver(type: string, content: ToDevicePayload, entries: readonly LedgerEntry[]) {
     const ready = (await ensureCallPeersReady(raw, entries)).filter(entry => entry.verdict === 'ready')
+    const readyKeys = new Set(ready.map(r => at(r.userId, r.deviceId)))
 
     const targets = [
-      ...(await authorized(
-        entries.filter(entry => ready.some(r => r.deviceId === entry.deviceId && r.userId === entry.userId))
-      ))
+      ...(await authorized(entries.filter(entry => readyKeys.has(at(entry.userId, entry.deviceId)))))
     ]
 
     if (!disposed && targets.length > 0) {
+      const targetsByKey = new Map<string, LedgerEntry>()
+
+      for (const entry of targets) {
+        const key = at(entry.userId, entry.deviceId)
+
+        if (!targetsByKey.has(key)) {
+          targetsByKey.set(key, entry)
+        }
+      }
+
       const batch = await raw.getCrypto()!.encryptToDeviceMessages(type, targets, content)
 
       // Each recipient gets its own boundary: its final F-2 verdict, then synchronously disposal, the
       // same live membership instance and the newest payload, and its own `queueToDevice` call in the
       // same tick. A verdict is never reused across another recipient's await.
       for (const message of batch.batch) {
-        const entry = targets.find(e => e.userId === message.userId && e.deviceId === message.deviceId)
+        const entry = targetsByKey.get(at(message.userId, message.deviceId))
         const allowed = entry && (await authorized([entry])).has(entry)
 
         if (allowed && !disposed && current(entry) && ledger.get(at(entry.userId, entry.deviceId)) === entry) {

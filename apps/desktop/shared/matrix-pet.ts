@@ -1,12 +1,12 @@
+import { z } from 'zod'
+
 import type { AtumPersonalPet } from './atum-account-pets'
 import { type AtumPetBinding, parsePetBinding } from './atum-account-preferences'
 import type { MatrixPetDiagnostic } from './matrix-pet-diagnostic'
 import type { MatrixStoreOffer } from './matrix-store'
 import type { PetInfo } from './pet'
-import type {
-  AtumPetChatLocale,
-  AtumPetChatRef
-} from './pet-chat/atum-pet-chat'
+import type { AtumPetChatLocale, AtumPetChatRef } from './pet-chat/atum-pet-chat'
+import { strictWireObject } from './strict-wire-object'
 
 export const MATRIX_BUNDLED_PETS = ['gigi', 'cookie', 'bailey', 'mochi'] as const
 /** The size a pet gets when none was saved: the platform seeds new accounts' Gigi at
@@ -162,6 +162,7 @@ export function matrixPetHatchQuoteMatches(catalog: MatrixPetCatalog, quote: Mat
   }
 
   const offer = catalog.hatch.offer
+
   return (
     catalog.hatch.creditEntitlementId === null &&
     offer !== null &&
@@ -171,25 +172,48 @@ export function matrixPetHatchQuoteMatches(catalog: MatrixPetCatalog, quote: Mat
   )
 }
 
-export function parseMatrixPetSnapshot(value: unknown, owner: string, agent: string): MatrixPetSnapshot {
-  const row = value as MatrixPetSnapshot
+const UUID_V18 = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+const UUID_ANY = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
+const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/u
+const SHA256_RE = /^[a-f0-9]{64}$/u
 
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    Array.isArray(row) ||
-    row.owner !== owner ||
-    row.agent !== agent ||
-    !Number.isSafeInteger(row.revision) ||
-    row.revision < 0 ||
-    ![null, 'default', 'explicit'].includes(row.provenance) ||
-    (row.pet === null) !== (row.provenance === null) ||
-    ![null, 'owned', 'visiting', 'available'].includes(row.access) ||
-    !(row.visitEndsAt === null || validTime(row.visitEndsAt)) ||
-    !validTime(row.serverTime)
-  ) {
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zSafePositiveInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zUuid = z.string().regex(UUID_V18)
+const zOfferUuid = z.string().regex(UUID_ANY)
+const zSlug = z.string().regex(SLUG_RE)
+
+/** Strict enough for a server clock while retaining normal ISO-8601 offsets. */
+const zValidTime = z
+  .string()
+  .max(40)
+  .regex(/^\d{4}-\d{2}-\d{2}T/u)
+  .refine(s => Number.isFinite(Date.parse(s)))
+
+const zAccess = z.enum(['owned', 'visiting', 'available'])
+const zBundledSlug = z.enum(MATRIX_BUNDLED_PETS)
+
+const PetSnapshotSchema = z
+  .object({
+    owner: z.string(),
+    agent: z.string(),
+    revision: zSafeNonNegInt,
+    pet: z.unknown(),
+    provenance: z.enum(['default', 'explicit']).nullable(),
+    access: zAccess.nullable(),
+    visitEndsAt: zValidTime.nullable(),
+    serverTime: zValidTime
+  })
+  .refine(row => (row.pet === null) === (row.provenance === null))
+
+export function parseMatrixPetSnapshot(value: unknown, owner: string, agent: string): MatrixPetSnapshot {
+  const parsed = PetSnapshotSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.owner !== owner || parsed.data.agent !== agent) {
     throw new Error('matrix_pet_invalid')
   }
+
+  const row = parsed.data
 
   return {
     owner,
@@ -203,26 +227,92 @@ export function parseMatrixPetSnapshot(value: unknown, owner: string, agent: str
   }
 }
 
-/** Strict enough for a server clock while retaining normal ISO-8601 offsets. */
-function validTime(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length <= 40 &&
-    /^\d{4}-\d{2}-\d{2}T/u.test(value) &&
-    Number.isFinite(Date.parse(value))
-  )
-}
+const StoreOfferSchema = strictWireObject({
+  id: zOfferUuid,
+  version: zSafePositiveInt,
+  priceMicroProtons: zSafeNonNegInt,
+  renewalPriceMicroProtons: zSafeNonNegInt.optional(),
+  scope: z.enum(['account', 'agent']),
+  billingInterval: z.enum(['one_time', 'month']),
+  delivery: z.enum(['cloud', 'bundled'])
+})
+  .refine(o => (o.billingInterval === 'month') === (o.renewalPriceMicroProtons !== undefined))
+  .transform((o): MatrixStoreOffer => ({
+    id: o.id,
+    version: o.version,
+    priceMicroProtons: o.priceMicroProtons,
+    scope: o.scope,
+    billingInterval: o.billingInterval,
+    delivery: o.delivery,
+    ...(o.billingInterval === 'month' ? { renewalPriceMicroProtons: o.renewalPriceMicroProtons! } : {})
+  }))
 
-function validSlug(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,79}$/u.test(value)
-}
+const PetReferenceSchema = z.union([
+  strictWireObject({ kind: z.literal('bundled'), slug: zBundledSlug }),
+  strictWireObject({ kind: z.literal('personal'), pet_id: zUuid })
+])
 
-function validUuid(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
-  )
-}
+const CatalogItemSchema = z
+  .object({
+    ref: PetReferenceSchema,
+    slug: zSlug,
+    name: z.string().max(100).refine(s => s.trim().length > 0),
+    access: zAccess,
+    offer: StoreOfferSchema.nullable(),
+    visitEndsAt: zValidTime.optional()
+  })
+  .refine(item => (item.access === 'visiting') === (item.visitEndsAt !== undefined))
+  .transform((item): MatrixPetCatalogItem => ({
+    ref: item.ref,
+    slug: item.slug,
+    name: item.name,
+    access: item.access,
+    offer: item.offer,
+    ...(item.visitEndsAt !== undefined ? { visitEndsAt: item.visitEndsAt } : {})
+  }))
+
+const PersonalPetSchema = z
+  .object({
+    pet_id: zUuid,
+    revision: zSafePositiveInt,
+    display_name: z.string().max(100).refine(s => s.trim().length > 0),
+    description: z.string().max(2000),
+    content_sha256: z.string().regex(SHA256_RE),
+    byte_size: z.number().int().min(1).max(4_300_000),
+    updated_at: zValidTime,
+    deleted_at: zValidTime.nullable()
+  })
+  .loose()
+  .transform(pet => structuredClone(pet) as unknown as AtumPersonalPet)
+
+const VisitSchema = z
+  .object({
+    state: z.enum(['visiting', 'expired', 'owned', 'none']),
+    startedAt: zValidTime.nullable(),
+    endsAt: zValidTime.nullable()
+  })
+  .refine(visit => (visit.state === 'visiting') === Boolean(visit.startedAt && visit.endsAt))
+
+const HatchSchema = z.object({
+  offer: StoreOfferSchema.nullable(),
+  creditEntitlementId: zUuid.nullable(),
+  roundsLeft: z.number().int().min(0).max(3)
+})
+
+const PetCatalogFieldsSchema = z.object({
+  owner: z.string(),
+  serverTime: zValidTime,
+  items: z
+    .array(CatalogItemSchema)
+    .max(64)
+    .refine(items => new Set(items.map(item => JSON.stringify(item.ref))).size === items.length),
+  personal: z
+    .array(PersonalPetSchema)
+    .max(500)
+    .refine(pets => new Set(pets.map(pet => pet.pet_id)).size === pets.length),
+  visit: VisitSchema,
+  hatch: HatchSchema
+})
 
 export function parseMatrixPetCatalog(value: unknown, owner: string, agent: string): MatrixPetCatalog {
   const row = value as Record<string, unknown>
@@ -242,188 +332,13 @@ export function parseMatrixPetCatalogFields(
   value: unknown,
   owner: string
 ): Omit<MatrixPetCatalog, 'agent'> {
-  const row = value as Record<string, unknown>
+  const parsed = PetCatalogFieldsSchema.safeParse(value)
 
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    Array.isArray(row) ||
-    row.owner !== owner ||
-    !validTime(row.serverTime) ||
-    !Array.isArray(row.items) ||
-    row.items.length > 64 ||
-    !Array.isArray(row.personal) ||
-    row.personal.length > 500 ||
-    !row.visit ||
-    typeof row.visit !== 'object' ||
-    Array.isArray(row.visit) ||
-    !row.hatch ||
-    typeof row.hatch !== 'object' ||
-    Array.isArray(row.hatch)
-  ) {
+  if (!parsed.success || parsed.data.owner !== owner) {
     throw new Error('matrix_pet_invalid')
   }
 
-  const items = row.items.map(entry => {
-    const item = entry as Record<string, unknown>
-    const ref = item?.ref as Record<string, unknown>
-
-    if (
-      !item ||
-      typeof item !== 'object' ||
-      Array.isArray(item) ||
-      !ref ||
-      typeof ref !== 'object' ||
-      Array.isArray(ref) ||
-      !validSlug(item.slug) ||
-      typeof item.name !== 'string' ||
-      !item.name.trim() ||
-      item.name.length > 100 ||
-      !['owned', 'visiting', 'available'].includes(item.access as string) ||
-      !(item.visitEndsAt === undefined || validTime(item.visitEndsAt))
-    ) {
-      throw new Error('matrix_pet_invalid')
-    }
-
-    let parsedRef: MatrixPetReference
-    if (
-      ref.kind === 'bundled' &&
-      Object.keys(ref).length === 2 &&
-      MATRIX_BUNDLED_PETS.includes(ref.slug as (typeof MATRIX_BUNDLED_PETS)[number])
-    ) {
-      parsedRef = { kind: 'bundled', slug: ref.slug as (typeof MATRIX_BUNDLED_PETS)[number] }
-    } else if (ref.kind === 'personal' && Object.keys(ref).length === 2 && validUuid(ref.pet_id)) {
-      parsedRef = { kind: 'personal', pet_id: ref.pet_id }
-    } else {
-      throw new Error('matrix_pet_invalid')
-    }
-
-    if ((item.access === 'visiting') !== Boolean(item.visitEndsAt)) {
-      throw new Error('matrix_pet_invalid')
-    }
-
-    return {
-      ref: parsedRef,
-      slug: item.slug,
-      name: item.name,
-      access: item.access as MatrixPetAccess,
-      offer: item.offer === null ? null : parseOffer(item.offer),
-      ...(typeof item.visitEndsAt === 'string' ? { visitEndsAt: item.visitEndsAt } : {})
-    }
-  })
-  const personal = row.personal.map(value => {
-    const pet = value as AtumPersonalPet
-    if (
-      !validUuid(pet?.pet_id) ||
-      !Number.isSafeInteger(pet.revision) ||
-      pet.revision < 1 ||
-      typeof pet.display_name !== 'string' ||
-      !pet.display_name.trim() ||
-      pet.display_name.length > 100 ||
-      typeof pet.description !== 'string' ||
-      pet.description.length > 2000 ||
-      !/^[a-f0-9]{64}$/u.test(String(pet.content_sha256)) ||
-      !Number.isSafeInteger(pet.byte_size) ||
-      pet.byte_size < 1 ||
-      pet.byte_size > 4_300_000 ||
-      !validTime(pet.updated_at) ||
-      !(pet.deleted_at === null || validTime(pet.deleted_at))
-    ) {
-      throw new Error('matrix_pet_invalid')
-    }
-
-    return structuredClone(pet)
-  })
-  const visit = row.visit as Record<string, unknown>
-  if (
-    !['visiting', 'expired', 'owned', 'none'].includes(visit.state as string) ||
-    !(visit.startedAt === null || validTime(visit.startedAt)) ||
-    !(visit.endsAt === null || validTime(visit.endsAt)) ||
-    (visit.state === 'visiting') !== Boolean(visit.startedAt && visit.endsAt)
-  ) {
-    throw new Error('matrix_pet_invalid')
-  }
-
-  if (
-    new Set(items.map(item => JSON.stringify(item.ref))).size !== items.length ||
-    new Set(personal.map(pet => pet.pet_id)).size !== personal.length
-  ) {
-    throw new Error('matrix_pet_invalid')
-  }
-
-  const hatch = row.hatch as Record<string, unknown>
-  if (
-    !(hatch.offer === null || typeof hatch.offer === 'object') ||
-    !(hatch.creditEntitlementId === null || validUuid(hatch.creditEntitlementId)) ||
-    !Number.isSafeInteger(hatch.roundsLeft) ||
-    Number(hatch.roundsLeft) < 0 ||
-    Number(hatch.roundsLeft) > 3
-  ) {
-    throw new Error('matrix_pet_invalid')
-  }
-  return {
-    owner,
-    serverTime: row.serverTime,
-    items,
-    personal,
-    visit: {
-      state: visit.state as MatrixPetVisit['state'],
-      startedAt: visit.startedAt as string | null,
-      endsAt: visit.endsAt as string | null
-    },
-    hatch: {
-      offer: hatch.offer === null ? null : parseOffer(hatch.offer),
-      creditEntitlementId: hatch.creditEntitlementId as string | null,
-      roundsLeft: Number(hatch.roundsLeft)
-    }
-  }
-}
-
-function parseOffer(value: unknown): MatrixStoreOffer {
-  const offer = value as Record<string, unknown>
-  const count = (entry: unknown): entry is number =>
-    typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0
-  const uuid = (entry: unknown): entry is string =>
-    typeof entry === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(entry)
-
-  if (
-    !offer ||
-    typeof offer !== 'object' ||
-    Array.isArray(offer) ||
-    Object.keys(offer).some(
-      key =>
-        ![
-          'id',
-          'version',
-          'priceMicroProtons',
-          'renewalPriceMicroProtons',
-          'scope',
-          'billingInterval',
-          'delivery'
-        ].includes(key)
-    ) ||
-    !uuid(offer.id) ||
-    !count(offer.version) ||
-    offer.version === 0 ||
-    !count(offer.priceMicroProtons) ||
-    !['account', 'agent'].includes(offer.scope as string) ||
-    !['one_time', 'month'].includes(offer.billingInterval as string) ||
-    !['cloud', 'bundled'].includes(offer.delivery as string) ||
-    (offer.billingInterval === 'month' && !count(offer.renewalPriceMicroProtons)) ||
-    (offer.billingInterval === 'one_time' && offer.renewalPriceMicroProtons !== undefined)
-  ) {
-    throw new Error('matrix_pet_invalid')
-  }
-
-  return {
-    id: offer.id,
-    version: offer.version,
-    priceMicroProtons: offer.priceMicroProtons,
-    scope: offer.scope as MatrixStoreOffer['scope'],
-    billingInterval: offer.billingInterval as MatrixStoreOffer['billingInterval'],
-    delivery: offer.delivery as MatrixStoreOffer['delivery'],
-    ...(offer.billingInterval === 'month' ? { renewalPriceMicroProtons: offer.renewalPriceMicroProtons as number } : {})
-  }
+  return parsed.data as Omit<MatrixPetCatalog, 'agent'>
 }
 
 /** Unsupported sources retain their identity; never resolve one by its slug. */
