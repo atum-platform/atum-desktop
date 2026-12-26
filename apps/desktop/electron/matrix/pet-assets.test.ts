@@ -200,7 +200,7 @@ describe('private personal pet cache', () => {
 
   it('applies the same additive validation to a verified installed size-3 pet', async () => {
     const target = cache()
-    const entry = target.materialize(accountKey, bundle, petId)
+    const entry = await target.materializeAsync(accountKey, bundle, petId)
     const value = { ...sprite, slug: entry.slug, size: 3, sizeClass: { naturalHeightPt: 100 }, locomotion: 'hop' }
     returns(value)
     await expect(readCachedMatrixPersonalPetById(runtime, target, accountKey, petId, 1)).resolves.toEqual(value)
@@ -210,42 +210,50 @@ describe('private personal pet cache', () => {
     )
   })
 
-  it('binds cached content to the same account and pet id through a verified receipt', () => {
+  it('binds cached content to the same account and pet id through a verified receipt', async () => {
     const target = cache()
-    target.materialize(accountKey, bundle, petId)
+    await target.materializeAsync(accountKey, bundle, petId)
 
-    expect(target.cached(accountKey, sha256)).toMatchObject({ slug: `pet-${sha256.slice(0, 24)}` })
-    expect(target.cachedByPetId(accountKey, petId)).toMatchObject({ sha256 })
-    expect(target.cachedByPetId(accountKey, '00000000-0000-4000-8000-c4c55763870b')).toBeNull()
-    expect(target.cachedByPetId('c'.repeat(64), petId)).toBeNull()
+    expect(await target.cachedAsync(accountKey, sha256)).toMatchObject({ slug: `pet-${sha256.slice(0, 24)}` })
+    expect(await target.cachedByPetIdAsync(accountKey, petId)).toMatchObject({ sha256 })
+    expect(await target.cachedByPetIdAsync(accountKey, '00000000-0000-4000-8000-c4c55763870b')).toBeNull()
+    expect(await target.cachedByPetIdAsync('c'.repeat(64), petId)).toBeNull()
   })
 
-  it('rejects a bundle whose claimed content digest does not match its raw files', () => {
+  it('rejects a bundle whose claimed content digest does not match its raw files', async () => {
     const target = cache()
-    expect(() => target.materialize(accountKey, { ...bundle, sha256: 'c'.repeat(64) }, petId)).toThrow(
+    await expect(target.materializeAsync(accountKey, { ...bundle, sha256: 'c'.repeat(64) }, petId)).rejects.toThrow(
       'matrix_pet_asset_unavailable'
     )
-    expect(target.cached(accountKey, 'c'.repeat(64))).toBeNull()
+    expect(await target.cachedAsync(accountKey, 'c'.repeat(64))).toBeNull()
   })
 
   it('detects tampering, rebuilds only from a fresh bundle, and then permits the verified offline reader', async () => {
     const target = cache()
-    const entry = target.materialize(accountKey, bundle, petId)
+    const entry = await target.materializeAsync(accountKey, bundle, petId)
     writeFileSync(path.join(entry.root, entry.slug, 'pet.json'), 'tampered')
-    expect(target.cached(accountKey, sha256)).toBeNull()
-    expect(target.cachedByPetId(accountKey, petId)).toBeNull()
+    expect(await target.cachedAsync(accountKey, sha256)).toBeNull()
+    expect(await target.cachedByPetIdAsync(accountKey, petId)).toBeNull()
 
-    target.materialize(accountKey, bundle, petId)
+    await target.materializeAsync(accountKey, bundle, petId)
     returns({ ...sprite, slug: `pet-${sha256.slice(0, 24)}` })
     await expect(readCachedMatrixPersonalPetById(runtime, target, accountKey, petId, 1)).resolves.toMatchObject({
       slug: `pet-${sha256.slice(0, 24)}`
     })
   })
 
-  it('withdraws a receipt binding after fresh authority removes the personal pet', () => {
+  it('honors a library withdrawal while another agent is still installing the same pet', async () => {
     const target = cache()
-    target.materialize(accountKey, bundle, petId)
-    target.invalidatePet(accountKey, petId)
-    expect(target.cachedByPetId(accountKey, petId)).toBeNull()
+    const installing = target.materializeAsync(accountKey, bundle, petId)
+    const withdrawing = target.invalidatePetAsync(accountKey, petId)
+    await Promise.all([installing, withdrawing])
+    expect(await target.cachedByPetIdAsync(accountKey, petId)).toBeNull()
+  })
+
+  it('withdraws a receipt binding after fresh authority removes the personal pet', async () => {
+    const target = cache()
+    await target.materializeAsync(accountKey, bundle, petId)
+    await target.invalidatePetAsync(accountKey, petId)
+    expect(await target.cachedByPetIdAsync(accountKey, petId)).toBeNull()
   })
 })

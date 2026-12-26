@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useCallback, useEffect, useMemo } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
@@ -12,7 +11,8 @@ import {
   type MatrixVerifiedAgentAttribution
 } from '../../shared/matrix-agent-attribution'
 
-import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
+import { createAccountFencedStore } from './account-fenced-store'
+import { $matrixHandleDirectoryEnabled, matrixHandleAccount } from './person-handles'
 
 /**
  * MSG-SLICE-4 / MSG-SLICE-5: account-generation-fenced in-memory verified assistant
@@ -70,25 +70,7 @@ interface AttributionRuntime {
   subscriptions: Set<AttributionSubscription>
 }
 
-let generationCounter = 0
 let nowProvider: () => number = () => Date.now()
-let bridgeOverride: MatrixAgentAttributionBridge | undefined
-
-function defaultBridge(): MatrixAgentAttributionBridge | undefined {
-  if (bridgeOverride) {
-    return bridgeOverride
-  }
-
-  try {
-    return typeof window === 'undefined' ? undefined : window.atumMatrix?.agentAttribution
-  } catch {
-    return undefined
-  }
-}
-
-function emptyStoreState(owner: string, deviceId: string, generation: number): MatrixAgentAttributionStoreState {
-  return { owner, deviceId, generation, entries: {} }
-}
 
 function createRuntime(
   owner: string,
@@ -113,14 +95,10 @@ function createRuntime(
 
 const initialHandleAccount = matrixHandleAccount()
 
-export const $matrixAgentAttribution = atom<MatrixAgentAttributionStoreState>(
-  emptyStoreState(initialHandleAccount.owner, '', generationCounter)
-)
-
 let runtime: AttributionRuntime = createRuntime(
   initialHandleAccount.owner,
   '',
-  generationCounter,
+  0,
   initialHandleAccount.generation
 )
 
@@ -133,37 +111,32 @@ function clearExpiryTimer(target: AttributionRuntime): void {
   target.expiryTimerAt = undefined
 }
 
-function resetRuntime(owner: string, deviceId: string, handleGeneration: number): AttributionRuntime {
-  clearTimeout(runtime.timer)
-  clearExpiryTimer(runtime)
-  runtime.subscriptions.clear()
-  generationCounter += 1
-  runtime = createRuntime(owner, deviceId, generationCounter, handleGeneration)
-  $matrixAgentAttribution.set(emptyStoreState(owner, deviceId, runtime.generation))
+const attributionStore = createAccountFencedStore<
+  { entries: Readonly<Record<string, MatrixAgentAttributionEntry>> },
+  MatrixAgentAttributionBridge
+>({
+  initialSlice: () => ({ entries: {} }),
+  resolveDefaultBridge: () => (typeof window === 'undefined' ? undefined : window.atumMatrix?.agentAttribution),
+  syncWithHandles: true,
+  onReset: ({ owner, deviceId, generation, handleGeneration }) => {
+    clearTimeout(runtime.timer)
+    clearExpiryTimer(runtime)
+    runtime.subscriptions.clear()
+    runtime = createRuntime(owner, deviceId, generation, handleGeneration)
+  }
+})
 
-  return runtime
+export const $matrixAgentAttribution = attributionStore.$store
+
+function defaultBridge(): MatrixAgentAttributionBridge | undefined {
+  return attributionStore.bridge()
 }
 
 function syncWithHandleAccount(): AttributionRuntime {
-  const account = matrixHandleAccount()
-
-  if (runtime.handleGeneration !== account.generation) {
-    return resetRuntime(account.owner, '', account.generation)
-  }
+  attributionStore.sync()
 
   return runtime
 }
-
-$matrixHandles.listen(() => {
-  void syncWithHandleAccount()
-})
-
-$matrixHandleDirectoryEnabled.listen(enabled => {
-  if (!enabled) {
-    const account = matrixHandleAccount()
-    resetRuntime(account.owner, runtime.deviceId, account.generation)
-  }
-})
 
 /**
  * Binds the attribution store to the signed-in account identity (`userId` + `deviceId`).
@@ -171,15 +144,7 @@ $matrixHandleDirectoryEnabled.listen(enabled => {
  * invalidates all in-flight responses.
  */
 export function bindMatrixAgentAttributionOwner(identity: MatrixIdentity | null | undefined): number {
-  const current = syncWithHandleAccount()
-  const nextOwner = identity?.userId ?? ''
-  const nextDeviceId = identity?.deviceId ?? ''
-
-  if (current.owner !== nextOwner || current.deviceId !== nextDeviceId) {
-    return resetRuntime(nextOwner, nextDeviceId, matrixHandleAccount().generation).generation
-  }
-
-  return current.generation
+  return attributionStore.bindOwner(identity)
 }
 
 function isExpiredVerifiedEntry(entry: MatrixAgentAttributionEntry | undefined, now: number): boolean {
@@ -762,6 +727,6 @@ export function resetMatrixAgentAttributionStoreForTest(options?: {
   bridge?: MatrixAgentAttributionBridge
 }): void {
   nowProvider = options?.now ?? (() => Date.now())
-  bridgeOverride = options?.bridge
-  resetRuntime('', '', matrixHandleAccount().generation)
+  attributionStore.setBridgeOverride(options?.bridge)
+  attributionStore.reset()
 }

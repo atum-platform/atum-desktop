@@ -1,5 +1,5 @@
 import { createPublicKey, type KeyObject, timingSafeEqual } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
 import {
   checkCompanyWorkReadAssertionConformance,
@@ -1516,6 +1516,36 @@ function singleHeader(value: string | string[] | undefined): string | undefined 
 
 const MAX_COMPANY_CONNECTOR_BODY_BYTES = 64 * 1024
 
+function writeJson(res: ServerResponse, status: number, body: unknown): void {
+  if (!res.writableEnded) {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+}
+
+function replyHandlerResult(
+  res: ServerResponse,
+  result: { ok: true; answer: unknown } | { ok: false; status: number; error: string }
+): void {
+  if ('answer' in result) {
+    writeJson(res, 200, result.answer)
+  } else {
+    writeJson(res, result.status, { error: result.error })
+  }
+}
+
+async function withRequestAbort<T>(req: IncomingMessage, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController()
+  const onClose = () => abort.abort()
+  req.once('close', onClose)
+
+  try {
+    return await fn(abort.signal)
+  } finally {
+    req.off('close', onClose)
+  }
+}
+
 /**
  * Dedicated localhost-bound HTTP connector server for the Company Work sidecar.
  * Exposes ONLY `/company-admission`, `/company-scope`, `/company-redeem`, `/company-run-open`.
@@ -1534,23 +1564,16 @@ export class CompanyConnectorHttp {
     const server = createServer(async (req, res) => {
       res.setHeader('cache-control', 'no-store')
 
-      const reply = (status: number, value: unknown) => {
-        if (!res.writableEnded) {
-          res.writeHead(status, { 'content-type': 'application/json' })
-          res.end(JSON.stringify(value))
-        }
-      }
-
       const auth = Buffer.from(req.headers.authorization ?? '')
 
       if (auth.length !== expectedAuth.length || !timingSafeEqual(auth, expectedAuth)) {
-        reply(401, { error: 'unauthorized' })
+        writeJson(res, 401, { error: 'unauthorized' })
 
         return
       }
 
       if (req.headers.origin) {
-        reply(404, { error: 'unavailable' })
+        writeJson(res, 404, { error: 'unavailable' })
 
         return
       }
@@ -1582,11 +1605,11 @@ export class CompanyConnectorHttp {
       if (target === '/company-admission' && req.method === 'POST') {
         let assertion = singleHeader(req.headers['x-atum-company-work-assertion']) ?? ''
 
-        if (!assertion && req.method === 'POST') {
+        if (!assertion) {
           const parsedBody = await readJsonBody()
 
           if ('error' in parsedBody) {
-            reply(parsedBody.status, { error: parsedBody.error })
+            writeJson(res, parsedBody.status, { error: parsedBody.error })
 
             return
           }
@@ -1601,27 +1624,15 @@ export class CompanyConnectorHttp {
         }
 
         if (!assertion) {
-          reply(400, { error: 'bad_signature' })
+          writeJson(res, 400, { error: 'bad_signature' })
 
           return
         }
 
-        const abort = new AbortController()
-        const onClose = () => abort.abort()
-        req.once('close', onClose)
-
         try {
-          const result = await this.handlers.admit({ assertion, signal: abort.signal })
-
-          if ('answer' in result) {
-            reply(200, result.answer)
-          } else {
-            reply(result.status, { error: result.error })
-          }
+          replyHandlerResult(res, await withRequestAbort(req, signal => this.handlers.admit({ assertion, signal })))
         } catch {
-          reply(503, { error: 'authority_unavailable' })
-        } finally {
-          req.removeListener('close', onClose)
+          writeJson(res, 503, { error: 'authority_unavailable' })
         }
 
         return
@@ -1629,7 +1640,7 @@ export class CompanyConnectorHttp {
 
       if (target.startsWith('/company-scope?') && req.method === 'GET') {
         if (!this.handlers.isEnabled()) {
-          reply(403, { error: 'capability_off' })
+          writeJson(res, 403, { error: 'capability_off' })
 
           return
         }
@@ -1639,7 +1650,7 @@ export class CompanyConnectorHttp {
         const waitParam = params.get('wait')
 
         if (params.size !== (waitParam === null ? 1 : 2) || afterParam === null || !/^[0-9]{1,16}$/u.test(afterParam)) {
-          reply(400, { error: 'invalid_request' })
+          writeJson(res, 400, { error: 'invalid_request' })
 
           return
         }
@@ -1647,7 +1658,7 @@ export class CompanyConnectorHttp {
         const after = Number(afterParam)
 
         if (!Number.isSafeInteger(after) || after < 0) {
-          reply(400, { error: 'invalid_request' })
+          writeJson(res, 400, { error: 'invalid_request' })
 
           return
         }
@@ -1656,7 +1667,7 @@ export class CompanyConnectorHttp {
 
         if (waitParam !== null) {
           if (!/^[0-9]{1,3}$/u.test(waitParam)) {
-            reply(400, { error: 'invalid_request' })
+            writeJson(res, 400, { error: 'invalid_request' })
 
             return
           }
@@ -1664,7 +1675,7 @@ export class CompanyConnectorHttp {
           const waitSeconds = Number(waitParam)
 
           if (!Number.isSafeInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 25) {
-            reply(400, { error: 'invalid_request' })
+            writeJson(res, 400, { error: 'invalid_request' })
 
             return
           }
@@ -1672,17 +1683,10 @@ export class CompanyConnectorHttp {
           waitMs = waitSeconds * 1_000
         }
 
-        const abort = new AbortController()
-        const onClose = () => abort.abort()
-        req.once('close', onClose)
-
         try {
-          const update = await this.handlers.waitScope(after, waitMs, abort.signal)
-          reply(200, update)
+          writeJson(res, 200, await withRequestAbort(req, signal => this.handlers.waitScope(after, waitMs, signal)))
         } catch {
-          reply(503, { error: 'unavailable' })
-        } finally {
-          req.removeListener('close', onClose)
+          writeJson(res, 503, { error: 'unavailable' })
         }
 
         return
@@ -1692,126 +1696,66 @@ export class CompanyConnectorHttp {
         const parsedBody = await readJsonBody()
 
         if ('error' in parsedBody) {
-          reply(parsedBody.status, { error: parsedBody.error })
+          writeJson(res, parsedBody.status, { error: parsedBody.error })
 
           return
         }
 
         if (!parsedBody.value || typeof parsedBody.value !== 'object' || Array.isArray(parsedBody.value)) {
-          reply(400, { error: 'bad_signature' })
+          writeJson(res, 400, { error: 'bad_signature' })
 
           return
         }
 
-        const abort = new AbortController()
-        const onClose = () => abort.abort()
-        req.once('close', onClose)
-
         try {
-          const result = await this.handlers.redeem(
-            parsedBody.value as CompanyRedeemRequestInput,
-            abort.signal
+          replyHandlerResult(
+            res,
+            await withRequestAbort(req, signal =>
+              this.handlers.redeem(parsedBody.value as CompanyRedeemRequestInput, signal)
+            )
           )
-
-          if ('answer' in result) {
-            reply(200, result.answer)
-          } else {
-            reply(result.status, { error: result.error })
-          }
         } catch {
-          reply(503, { error: 'authority_unavailable' })
-        } finally {
-          req.removeListener('close', onClose)
+          writeJson(res, 503, { error: 'authority_unavailable' })
         }
 
         return
       }
 
-      if (target === '/company-ticket-settle' && req.method === 'POST') {
+      if (
+        req.method === 'POST' &&
+        (target === '/company-ticket-settle' || target === '/company-run-open' || target === '/company-run-close')
+      ) {
         const parsedBody = await readJsonBody()
 
         if ('error' in parsedBody) {
-          reply(parsedBody.status, { error: parsedBody.error })
+          writeJson(res, parsedBody.status, { error: parsedBody.error })
 
           return
         }
 
-        if (!this.handlers.settleTicket) {
-          reply(503, { error: 'unavailable' })
+        const handler =
+          target === '/company-ticket-settle'
+            ? this.handlers.settleTicket
+            : target === '/company-run-open'
+              ? this.handlers.openRun
+              : this.handlers.closeRun
+
+        if (!handler) {
+          writeJson(res, 503, { error: 'unavailable' })
 
           return
         }
 
         try {
-          const result = await this.handlers.settleTicket(parsedBody.value)
-
-          if ('answer' in result) {
-            reply(200, result.answer)
-          } else {
-            reply(result.status, { error: result.error })
-          }
+          replyHandlerResult(res, await handler(parsedBody.value))
         } catch {
-          reply(503, { error: 'unavailable' })
+          writeJson(res, 503, { error: 'unavailable' })
         }
 
         return
       }
 
-      if (target === '/company-run-open' && req.method === 'POST') {
-        const parsedBody = await readJsonBody()
-
-        if ('error' in parsedBody) {
-          reply(parsedBody.status, { error: parsedBody.error })
-
-          return
-        }
-
-        try {
-          const result = await this.handlers.openRun(parsedBody.value)
-
-          if ('answer' in result) {
-            reply(200, result.answer)
-          } else {
-            reply(result.status, { error: result.error })
-          }
-        } catch {
-          reply(503, { error: 'unavailable' })
-        }
-
-        return
-      }
-
-      if (target === '/company-run-close' && req.method === 'POST') {
-        const parsedBody = await readJsonBody()
-
-        if ('error' in parsedBody) {
-          reply(parsedBody.status, { error: parsedBody.error })
-
-          return
-        }
-
-        if (!this.handlers.closeRun) {
-          reply(503, { error: 'unavailable' })
-
-          return
-        }
-
-        try {
-          const result = await this.handlers.closeRun(parsedBody.value)
-
-          if ('answer' in result) {
-            reply(200, result.answer)
-          } else {
-            reply(result.status, { error: result.error })
-          }
-        } catch {
-          reply(503, { error: 'unavailable' })
-        }
-
-        return
-      }
-
-      reply(404, { error: 'unavailable' })
+      writeJson(res, 404, { error: 'unavailable' })
     })
 
     server.requestTimeout = 55_000

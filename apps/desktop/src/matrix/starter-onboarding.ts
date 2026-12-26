@@ -1,7 +1,9 @@
-import { ClientEvent, type MatrixClient, Method } from 'matrix-js-sdk'
+import { ClientEvent, type MatrixClient } from 'matrix-js-sdk'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import { createMatrixSyncHealth, matrixSyncedAfter } from '../../shared/matrix-sync-health'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 export const MATRIX_STARTER_MARKER = 'io.atum.onboarding.starter'
 
@@ -68,9 +70,7 @@ export function matrixStarterOnboarding(
     }
 
     // A new-schema or already-seen record can have arrived on another Mac since sync.
-    const raw = await client.http.authedRequest<unknown>(Method.Get,
-      `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${MATRIX_STARTER_MARKER}`)
-      .catch(error => { if (error?.errcode === 'M_NOT_FOUND') { return undefined }; throw error })
+    const raw = await readAccountDataFromServer(client, MATRIX_STARTER_MARKER)
 
     if (!live() || !synced) { throw new Error('matrix_starter_stale') }
 

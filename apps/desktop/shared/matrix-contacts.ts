@@ -5,6 +5,8 @@
  * Pinned against `atum-platform` `spec/contacts/v1` (`PINNED-SHA256`).
  */
 
+import { z } from 'zod'
+
 export const PERSONAL_CONTACTS_PROFILE = 'atum.contacts/1' as const
 export const PERSONAL_CONTACTS_SCHEMA_VERSION = 1 as const
 export const PERSONAL_CONTACTS_MAX_COUNT = 500 as const
@@ -256,42 +258,7 @@ const NON_WS_CLASS =
 const CANONICAL_SINGLE_LINE_RE = new RegExp(`^${NON_WS_CLASS}+(?: ${NON_WS_CLASS}+)*$`, 'u')
 const CANONICAL_NOTE_RE = new RegExp(`^${NON_WS_CLASS}+(?:(?: |\\n+)${NON_WS_CLASS}+)*$`, 'u')
 
-const ERROR_CODES = new Set<PersonalContactErrorCode>([
-  'invalid',
-  'unauthenticated',
-  'denied',
-  'not_found',
-  'subject_unavailable',
-  'too_large',
-  'rate_limited',
-  'unavailable'
-])
-
 const utf8Encoder = new TextEncoder()
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function hasAllowedKeys(
-  record: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = []
-): boolean {
-  for (const key of required) {
-    if (!Object.hasOwn(record, key)) {
-      return false
-    }
-  }
-
-  for (const key of Object.keys(record)) {
-    if (!required.includes(key) && !optional.includes(key)) {
-      return false
-    }
-  }
-
-  return true
-}
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -340,30 +307,55 @@ function maxCodePointsFor(kind: PersonalContactTextFieldKind): number {
   return PERSONAL_CONTACTS_LIMITS.noteMaxCodePoints
 }
 
-export function isValidPersonalContactId(value: unknown): value is string {
-  return typeof value === 'string' && value.length === 36 && UUID_RE.test(value)
-}
+const zSchemaVersion = z.literal(PERSONAL_CONTACTS_SCHEMA_VERSION)
+const zContactId = z.string().length(36).regex(UUID_RE)
 
-export function isValidPersonalContactMatrixUser(value: unknown): value is string {
-  if (typeof value !== 'string' || hasLoneSurrogate(value)) {
+const zMatrixUser = z.string().refine(v => {
+  if (hasLoneSurrogate(v)) {
     return false
   }
 
-  const len = contactCodePointLength(value)
+  const len = contactCodePointLength(v)
 
-  return len >= 4 && len <= 1024 && MATRIX_USER_RE.test(value)
+  return len >= 4 && len <= 1024 && MATRIX_USER_RE.test(v)
+})
+
+const zIsoUtc = z.string().min(20).max(27).regex(ISO_UTC_RE)
+const zBookRevision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zContactRevision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zSubjectState = z.enum(['active', 'unavailable'])
+const zOrigin = z.enum(['invite', 'manual'])
+const zConflictScope = z.enum(['book', 'contact'])
+
+const zErrorCode = z.enum([
+  'invalid',
+  'unauthenticated',
+  'denied',
+  'not_found',
+  'subject_unavailable',
+  'too_large',
+  'rate_limited',
+  'unavailable'
+])
+
+export function isValidPersonalContactId(value: unknown): value is string {
+  return zContactId.safeParse(value).success
+}
+
+export function isValidPersonalContactMatrixUser(value: unknown): value is string {
+  return zMatrixUser.safeParse(value).success
 }
 
 export function isValidPersonalContactIsoUtc(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 20 && value.length <= 27 && ISO_UTC_RE.test(value)
+  return zIsoUtc.safeParse(value).success
 }
 
 export function isValidPersonalContactBookRevision(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  return zBookRevision.safeParse(value).success
 }
 
 export function isValidPersonalContactRevision(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+  return zContactRevision.safeParse(value).success
 }
 
 /**
@@ -461,211 +453,145 @@ export function sanitizeContactNote(raw: string): string | null {
   return sanitizeContactText(raw, 'note')
 }
 
-function parseNullableCanonicalText(value: unknown, kind: PersonalContactTextFieldKind): string | null | undefined {
-  if (value === null) {
-    return null
-  }
+const zNullableCanonical = (kind: PersonalContactTextFieldKind) =>
+  z.string().refine(v => isCanonicalContactText(v, kind)).nullable()
 
-  return isCanonicalContactText(value, kind) ? value : undefined
+const zNullableAlias = zNullableCanonical('alias')
+const zNullableRelationship = zNullableCanonical('relationship')
+const zNullableNote = zNullableCanonical('note')
+
+const PersonalContactSubjectSchema = z.strictObject({
+  matrixUser: zMatrixUser,
+  state: zSubjectState
+})
+
+const PersonalContactSchema = z
+  .strictObject({
+    contactId: zContactId,
+    subject: PersonalContactSubjectSchema,
+    alias: zNullableAlias,
+    relationship: zNullableRelationship,
+    note: zNullableNote,
+    revision: zContactRevision,
+    createdAt: zIsoUtc,
+    updatedAt: zIsoUtc,
+    origin: zOrigin.optional()
+  })
+  .transform(c => ({
+    contactId: c.contactId,
+    subject: c.subject,
+    alias: c.alias,
+    relationship: c.relationship,
+    note: c.note,
+    revision: c.revision,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    ...(c.origin !== undefined ? { origin: c.origin } : {})
+  }))
+
+const PersonalContactListResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  bookRevision: zBookRevision,
+  contacts: z.array(PersonalContactSchema).max(PERSONAL_CONTACTS_MAX_COUNT)
+})
+
+const PersonalContactReadResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  bookRevision: zBookRevision,
+  contact: PersonalContactSchema
+})
+
+const PersonalContactSaveRequestSchema = z
+  .strictObject({
+    schemaVersion: zSchemaVersion,
+    expectedBookRevision: zBookRevision,
+    subject: z.strictObject({ matrixUser: zMatrixUser }),
+    alias: zNullableAlias.optional(),
+    relationship: zNullableRelationship.optional(),
+    note: zNullableNote.optional()
+  })
+  .transform(req => ({
+    schemaVersion: req.schemaVersion,
+    expectedBookRevision: req.expectedBookRevision,
+    subject: req.subject,
+    ...(req.alias !== undefined ? { alias: req.alias } : {}),
+    ...(req.relationship !== undefined ? { relationship: req.relationship } : {}),
+    ...(req.note !== undefined ? { note: req.note } : {})
+  }))
+
+const PersonalContactUpdateRequestSchema = z
+  .strictObject({
+    schemaVersion: zSchemaVersion,
+    expectedRevision: zContactRevision,
+    alias: zNullableAlias.optional(),
+    relationship: zNullableRelationship.optional(),
+    note: zNullableNote.optional()
+  })
+  .refine(req => req.alias !== undefined || req.relationship !== undefined || req.note !== undefined)
+  .transform(req => ({
+    schemaVersion: req.schemaVersion,
+    expectedRevision: req.expectedRevision,
+    ...(req.alias !== undefined ? { alias: req.alias } : {}),
+    ...(req.relationship !== undefined ? { relationship: req.relationship } : {}),
+    ...(req.note !== undefined ? { note: req.note } : {})
+  }))
+
+const PersonalContactRemoveRequestSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  expectedRevision: zContactRevision
+})
+
+const PersonalContactRemoveResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  bookRevision: zBookRevision,
+  contactId: zContactId,
+  removed: z.literal(true)
+})
+
+const PersonalContactConflictResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  error: z.literal('conflict'),
+  scope: zConflictScope,
+  current: PersonalContactSchema.nullable(),
+  bookRevision: zBookRevision
+})
+
+const PersonalContactLimitReachedResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  error: z.literal('limit_reached'),
+  limit: z.literal(PERSONAL_CONTACTS_MAX_COUNT),
+  bookRevision: zBookRevision
+})
+
+const PersonalContactErrorResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  error: zErrorCode
+})
+
+function parseStrict<T>(schema: z.ZodType, value: unknown): T | null {
+  const parsed = schema.safeParse(value)
+
+  return parsed.success ? (parsed.data as T) : null
 }
 
 export function parsePersonalContactSubject(value: unknown): PersonalContactSubject | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['matrixUser', 'state'])) {
-    return null
-  }
-
-  if (!isValidPersonalContactMatrixUser(value.matrixUser)) {
-    return null
-  }
-
-  if (value.state !== 'active' && value.state !== 'unavailable') {
-    return null
-  }
-
-  return {
-    matrixUser: value.matrixUser,
-    state: value.state
-  }
+  return parseStrict<PersonalContactSubject>(PersonalContactSubjectSchema, value)
 }
 
 export function parsePersonalContact(value: unknown): PersonalContact | null {
-  if (
-    !isPlainObject(value) ||
-    !hasAllowedKeys(value, [
-      'contactId',
-      'subject',
-      'alias',
-      'relationship',
-      'note',
-      'revision',
-      'createdAt',
-      'updatedAt'
-    ], ['origin'])
-  ) {
-    return null
-  }
-
-  if (value.origin !== undefined && value.origin !== 'invite' && value.origin !== 'manual') {
-    return null
-  }
-
-  if (!isValidPersonalContactId(value.contactId)) {
-    return null
-  }
-
-  const subject = parsePersonalContactSubject(value.subject)
-
-  if (!subject) {
-    return null
-  }
-
-  const alias = parseNullableCanonicalText(value.alias, 'alias')
-  const relationship = parseNullableCanonicalText(value.relationship, 'relationship')
-  const note = parseNullableCanonicalText(value.note, 'note')
-
-  if (alias === undefined || relationship === undefined || note === undefined) {
-    return null
-  }
-
-  if (
-    !isValidPersonalContactRevision(value.revision) ||
-    !isValidPersonalContactIsoUtc(value.createdAt) ||
-    !isValidPersonalContactIsoUtc(value.updatedAt)
-  ) {
-    return null
-  }
-
-  return {
-    contactId: value.contactId,
-    subject,
-    alias,
-    relationship,
-    note,
-    revision: value.revision,
-    createdAt: value.createdAt,
-    updatedAt: value.updatedAt,
-    ...(value.origin === 'invite' || value.origin === 'manual' ? { origin: value.origin } : {})
-  }
+  return parseStrict<PersonalContact>(PersonalContactSchema, value)
 }
 
 export function parsePersonalContactListResponse(value: unknown): PersonalContactListResponse | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'bookRevision', 'contacts'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    !isValidPersonalContactBookRevision(value.bookRevision) ||
-    !Array.isArray(value.contacts) ||
-    value.contacts.length > PERSONAL_CONTACTS_MAX_COUNT
-  ) {
-    return null
-  }
-
-  const contacts: PersonalContact[] = []
-
-  for (const item of value.contacts) {
-    const parsed = parsePersonalContact(item)
-
-    if (!parsed) {
-      return null
-    }
-
-    contacts.push(parsed)
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    bookRevision: value.bookRevision,
-    contacts
-  }
+  return parseStrict<PersonalContactListResponse>(PersonalContactListResponseSchema, value)
 }
 
 export function parsePersonalContactReadResponse(value: unknown): PersonalContactReadResponse | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'bookRevision', 'contact'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    !isValidPersonalContactBookRevision(value.bookRevision)
-  ) {
-    return null
-  }
-
-  const contact = parsePersonalContact(value.contact)
-
-  if (!contact) {
-    return null
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    bookRevision: value.bookRevision,
-    contact
-  }
+  return parseStrict<PersonalContactReadResponse>(PersonalContactReadResponseSchema, value)
 }
 
 export function parsePersonalContactSaveRequest(value: unknown): PersonalContactSaveRequest | null {
-  if (
-    !isPlainObject(value) ||
-    !hasAllowedKeys(value, ['schemaVersion', 'expectedBookRevision', 'subject'], ['alias', 'relationship', 'note'])
-  ) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    !isValidPersonalContactBookRevision(value.expectedBookRevision)
-  ) {
-    return null
-  }
-
-  if (
-    !isPlainObject(value.subject) ||
-    !hasAllowedKeys(value.subject, ['matrixUser']) ||
-    !isValidPersonalContactMatrixUser(value.subject.matrixUser)
-  ) {
-    return null
-  }
-
-  const out: PersonalContactSaveRequest = {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    expectedBookRevision: value.expectedBookRevision,
-    subject: { matrixUser: value.subject.matrixUser }
-  }
-
-  if (Object.hasOwn(value, 'alias') && value.alias !== undefined) {
-    const alias = parseNullableCanonicalText(value.alias, 'alias')
-
-    if (alias === undefined) {
-      return null
-    }
-
-    out.alias = alias
-  }
-
-  if (Object.hasOwn(value, 'relationship') && value.relationship !== undefined) {
-    const relationship = parseNullableCanonicalText(value.relationship, 'relationship')
-
-    if (relationship === undefined) {
-      return null
-    }
-
-    out.relationship = relationship
-  }
-
-  if (Object.hasOwn(value, 'note') && value.note !== undefined) {
-    const note = parseNullableCanonicalText(value.note, 'note')
-
-    if (note === undefined) {
-      return null
-    }
-
-    out.note = note
-  }
-
-  return out
+  return parseStrict<PersonalContactSaveRequest>(PersonalContactSaveRequestSchema, value)
 }
 
 export function parsePersonalContactSaveResponse(value: unknown): PersonalContactSaveResponse | null {
@@ -673,65 +599,7 @@ export function parsePersonalContactSaveResponse(value: unknown): PersonalContac
 }
 
 export function parsePersonalContactUpdateRequest(value: unknown): PersonalContactUpdateRequest | null {
-  if (
-    !isPlainObject(value) ||
-    !hasAllowedKeys(value, ['schemaVersion', 'expectedRevision'], ['alias', 'relationship', 'note'])
-  ) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    !isValidPersonalContactRevision(value.expectedRevision)
-  ) {
-    return null
-  }
-
-  const out: PersonalContactUpdateRequest = {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    expectedRevision: value.expectedRevision
-  }
-
-  let fieldCount = 0
-
-  if (Object.hasOwn(value, 'alias') && value.alias !== undefined) {
-    const alias = parseNullableCanonicalText(value.alias, 'alias')
-
-    if (alias === undefined) {
-      return null
-    }
-
-    out.alias = alias
-    fieldCount += 1
-  }
-
-  if (Object.hasOwn(value, 'relationship') && value.relationship !== undefined) {
-    const relationship = parseNullableCanonicalText(value.relationship, 'relationship')
-
-    if (relationship === undefined) {
-      return null
-    }
-
-    out.relationship = relationship
-    fieldCount += 1
-  }
-
-  if (Object.hasOwn(value, 'note') && value.note !== undefined) {
-    const note = parseNullableCanonicalText(value.note, 'note')
-
-    if (note === undefined) {
-      return null
-    }
-
-    out.note = note
-    fieldCount += 1
-  }
-
-  if (fieldCount < 1) {
-    return null
-  }
-
-  return out
+  return parseStrict<PersonalContactUpdateRequest>(PersonalContactUpdateRequestSchema, value)
 }
 
 export function parsePersonalContactUpdateResponse(value: unknown): PersonalContactUpdateResponse | null {
@@ -739,121 +607,21 @@ export function parsePersonalContactUpdateResponse(value: unknown): PersonalCont
 }
 
 export function parsePersonalContactRemoveRequest(value: unknown): PersonalContactRemoveRequest | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'expectedRevision'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    !isValidPersonalContactRevision(value.expectedRevision)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    expectedRevision: value.expectedRevision
-  }
+  return parseStrict<PersonalContactRemoveRequest>(PersonalContactRemoveRequestSchema, value)
 }
 
 export function parsePersonalContactRemoveResponse(value: unknown): PersonalContactRemoveResponse | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'bookRevision', 'contactId', 'removed'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    !isValidPersonalContactBookRevision(value.bookRevision) ||
-    !isValidPersonalContactId(value.contactId) ||
-    value.removed !== true
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    bookRevision: value.bookRevision,
-    contactId: value.contactId,
-    removed: true
-  }
+  return parseStrict<PersonalContactRemoveResponse>(PersonalContactRemoveResponseSchema, value)
 }
 
 export function parsePersonalContactConflictResponse(value: unknown): PersonalContactConflictResponse | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'error', 'scope', 'current', 'bookRevision'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    value.error !== 'conflict' ||
-    (value.scope !== 'book' && value.scope !== 'contact') ||
-    !isValidPersonalContactBookRevision(value.bookRevision)
-  ) {
-    return null
-  }
-
-  if (value.current === null) {
-    return {
-      schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-      error: 'conflict',
-      scope: value.scope,
-      current: null,
-      bookRevision: value.bookRevision
-    }
-  }
-
-  const current = parsePersonalContact(value.current)
-
-  if (!current) {
-    return null
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    error: 'conflict',
-    scope: value.scope,
-    current,
-    bookRevision: value.bookRevision
-  }
+  return parseStrict<PersonalContactConflictResponse>(PersonalContactConflictResponseSchema, value)
 }
 
 export function parsePersonalContactLimitReachedResponse(value: unknown): PersonalContactLimitReachedResponse | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'error', 'limit', 'bookRevision'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    value.error !== 'limit_reached' ||
-    value.limit !== PERSONAL_CONTACTS_MAX_COUNT ||
-    !isValidPersonalContactBookRevision(value.bookRevision)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    error: 'limit_reached',
-    limit: PERSONAL_CONTACTS_MAX_COUNT,
-    bookRevision: value.bookRevision
-  }
+  return parseStrict<PersonalContactLimitReachedResponse>(PersonalContactLimitReachedResponseSchema, value)
 }
 
 export function parsePersonalContactErrorResponse(value: unknown): PersonalContactErrorResponse | null {
-  if (!isPlainObject(value) || !hasAllowedKeys(value, ['schemaVersion', 'error'])) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== PERSONAL_CONTACTS_SCHEMA_VERSION ||
-    typeof value.error !== 'string' ||
-    !ERROR_CODES.has(value.error as PersonalContactErrorCode)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: PERSONAL_CONTACTS_SCHEMA_VERSION,
-    error: value.error as PersonalContactErrorCode
-  }
+  return parseStrict<PersonalContactErrorResponse>(PersonalContactErrorResponseSchema, value)
 }

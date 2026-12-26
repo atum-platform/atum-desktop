@@ -5,6 +5,8 @@
  * `POST /api/matrix/v1/agents/[assistantId]/guests/intro`.
  */
 
+import { z } from 'zod'
+
 export const GUEST_MONTHLY_MICRO_USD_MIN = 1
 export const GUEST_MONTHLY_MICRO_USD_MAX = 10_000_000
 export const GUEST_MONTHLY_MICRO_USD_DEFAULT = 10_000_000
@@ -107,28 +109,24 @@ function utf8ByteLength(value: string): number {
   return utf8Encoder.encode(value).length
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function hasRequiredKeys(value: Record<string, unknown>, required: readonly string[]): boolean {
-  return required.every(key => Object.hasOwn(value, key))
-}
+const zUuid = z.string().regex(UUID_RE)
+const zWireMxid = z.string().refine(v => utf8ByteLength(v) <= GUEST_MXID_MAX_BYTES && MXID_RE.test(v))
+const zRoomId = z.string().refine(v => utf8ByteLength(v) <= GUEST_ROOM_MAX_BYTES && ROOM_ID_RE.test(v))
+const zEventId = z.string().regex(EVENT_ID_RE)
+const zMonthlyMicroUsd = z.number().int().min(GUEST_MONTHLY_MICRO_USD_MIN).max(GUEST_MONTHLY_MICRO_USD_MAX)
+const zRevision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zNonBlankString = z.string().refine(v => v.trim().length > 0)
 
 export function isValidGuestAssistantId(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value)
+  return zUuid.safeParse(value).success
 }
 
 export function isValidGuestRoomId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    utf8ByteLength(value) <= GUEST_ROOM_MAX_BYTES &&
-    ROOM_ID_RE.test(value)
-  )
+  return zRoomId.safeParse(value).success
 }
 
 export function isValidGuestEventId(value: unknown): value is string {
-  return typeof value === 'string' && EVENT_ID_RE.test(value)
+  return zEventId.safeParse(value).success
 }
 
 /**
@@ -139,16 +137,11 @@ export function isValidGuestHumanMxid(
   value: unknown,
   options?: { ownerMxid?: string; agentMxid?: string }
 ): value is string {
-  if (
-    typeof value !== 'string' ||
-    utf8ByteLength(value) > GUEST_MXID_MAX_BYTES ||
-    !MXID_RE.test(value) ||
-    RESERVED_BOT_PREFIX_RE.test(value)
-  ) {
+  if (!zWireMxid.safeParse(value).success || RESERVED_BOT_PREFIX_RE.test(value as string)) {
     return false
   }
 
-  const lower = value.toLowerCase()
+  const lower = (value as string).toLowerCase()
 
   if (options?.ownerMxid && lower === options.ownerMxid.toLowerCase()) {
     return false
@@ -162,11 +155,7 @@ export function isValidGuestHumanMxid(
 }
 
 export function isValidGuestMonthlyMicroUsd(value: unknown): value is number {
-  return (
-    Number.isSafeInteger(value) &&
-    (value as number) >= GUEST_MONTHLY_MICRO_USD_MIN &&
-    (value as number) <= GUEST_MONTHLY_MICRO_USD_MAX
-  )
+  return zMonthlyMicroUsd.safeParse(value).success
 }
 
 export function isValidGuestIntroMessage(value: unknown): value is string {
@@ -186,81 +175,83 @@ export function formatGuestIntroServerPrefix(ownerDisplayName: string): string {
   return name ? `I'm ${name}'s assistant.` : "I'm an assistant."
 }
 
+const GuestContactWireSchema = z
+  .object({
+    id: zUuid,
+    owner: zUuid,
+    agent: zUuid,
+    mxid: zWireMxid,
+    room: zRoomId,
+    enabled: z.boolean(),
+    monthly_micro_usd: zMonthlyMicroUsd,
+    revision: zRevision,
+    intro_event: zEventId.nullable().optional(),
+    intro_sent_at: zNonBlankString.nullable().optional()
+  })
+  .superRefine((row, ctx) => {
+    const introEvent = row.intro_event ?? null
+    const introSentAt = row.intro_sent_at ?? null
+
+    if ((introEvent === null) !== (introSentAt === null)) {
+      ctx.addIssue({ code: 'custom', message: 'intro_event and intro_sent_at must both be set or both null' })
+    }
+  })
+
+function hasExplicitUndefinedIntroField(value: unknown): boolean {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      ((Object.hasOwn(value, 'intro_event') && (value as Record<string, unknown>).intro_event === undefined) ||
+        (Object.hasOwn(value, 'intro_sent_at') && (value as Record<string, unknown>).intro_sent_at === undefined))
+  )
+}
+
 /**
  * Decodes a wire snake_case `GuestContactRecord` into camelCase `MatrixGuestContact`.
  * Forward-compatible: ignores unknown additive keys from newer server releases.
  */
 export function decodeGuestContactRecord(value: unknown): MatrixGuestContact | null {
-  if (
-    !isPlainObject(value) ||
-    !hasRequiredKeys(value, [
-      'id',
-      'owner',
-      'agent',
-      'mxid',
-      'room',
-      'enabled',
-      'monthly_micro_usd',
-      'revision'
-    ])
-  ) {
+  if (hasExplicitUndefinedIntroField(value)) {
     return null
   }
 
-  const introEventRaw = Object.hasOwn(value, 'intro_event') ? value.intro_event : null
-  const introSentAtRaw = Object.hasOwn(value, 'intro_sent_at') ? value.intro_sent_at : null
+  const parsed = GuestContactWireSchema.safeParse(value)
 
-  const introEvent =
-    introEventRaw === null ? null : isValidGuestEventId(introEventRaw) ? introEventRaw : undefined
-
-  const introSentAt =
-    introSentAtRaw === null
-      ? null
-      : typeof introSentAtRaw === 'string' && introSentAtRaw.trim().length > 0
-        ? introSentAtRaw
-        : undefined
-
-  if (
-    !isValidGuestAssistantId(value.id) ||
-    !isValidGuestAssistantId(value.owner) ||
-    !isValidGuestAssistantId(value.agent) ||
-    typeof value.mxid !== 'string' ||
-    utf8ByteLength(value.mxid) > GUEST_MXID_MAX_BYTES ||
-    !MXID_RE.test(value.mxid) ||
-    !isValidGuestRoomId(value.room) ||
-    typeof value.enabled !== 'boolean' ||
-    !isValidGuestMonthlyMicroUsd(value.monthly_micro_usd) ||
-    !Number.isSafeInteger(value.revision) ||
-    (value.revision as number) < 1 ||
-    introEvent === undefined ||
-    introSentAt === undefined ||
-    (introEvent === null) !== (introSentAt === null)
-  ) {
+  if (!parsed.success) {
     return null
   }
+
+  const row = parsed.data
 
   return {
-    id: value.id,
-    owner: value.owner,
-    agent: value.agent,
-    mxid: value.mxid,
-    room: value.room,
-    enabled: value.enabled,
-    monthlyMicroUsd: value.monthly_micro_usd,
-    revision: value.revision as number,
-    introEvent,
-    introSentAt
+    id: row.id,
+    owner: row.owner,
+    agent: row.agent,
+    mxid: row.mxid,
+    room: row.room,
+    enabled: row.enabled,
+    monthlyMicroUsd: row.monthly_micro_usd,
+    revision: row.revision,
+    introEvent: row.intro_event ?? null,
+    introSentAt: row.intro_sent_at ?? null
   }
 }
 
+const GuestListEnvelopeSchema = z.object({ contacts: z.array(z.unknown()) })
+const GuestSetEnvelopeSchema = z.object({ contact: z.unknown() })
+const GuestIntroEnvelopeSchema = z.object({ contact: z.unknown(), room: zRoomId, introEventId: zEventId })
+
 export function decodeMatrixGuestListResponse(value: unknown): readonly MatrixGuestContact[] | null {
-  if (!isPlainObject(value) || !hasRequiredKeys(value, ['contacts']) || !Array.isArray(value.contacts)) {
+  const parsed = GuestListEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
   const decoded: MatrixGuestContact[] = []
 
-  for (const item of value.contacts) {
+  for (const item of parsed.data.contacts) {
     const contact = decodeGuestContactRecord(item)
 
     if (!contact) {
@@ -274,29 +265,33 @@ export function decodeMatrixGuestListResponse(value: unknown): readonly MatrixGu
 }
 
 export function decodeMatrixGuestSetResponse(value: unknown): MatrixGuestContact | null {
-  if (!isPlainObject(value) || !hasRequiredKeys(value, ['contact'])) {
+  const parsed = GuestSetEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  return decodeGuestContactRecord(value.contact)
+  return decodeGuestContactRecord(parsed.data.contact)
 }
 
 export function decodeMatrixGuestIntroResponse(
   value: unknown
 ): { contact: MatrixGuestContact; room: string; introEventId: string } | null {
-  if (!isPlainObject(value) || !hasRequiredKeys(value, ['contact', 'room', 'introEventId'])) {
+  const parsed = GuestIntroEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const contact = decodeGuestContactRecord(value.contact)
+  const contact = decodeGuestContactRecord(parsed.data.contact)
 
-  if (!contact || !isValidGuestRoomId(value.room) || !isValidGuestEventId(value.introEventId)) {
+  if (!contact) {
     return null
   }
 
   return {
     contact,
-    room: value.room,
-    introEventId: value.introEventId
+    room: parsed.data.room,
+    introEventId: parsed.data.introEventId
   }
 }

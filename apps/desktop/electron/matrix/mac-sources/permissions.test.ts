@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { probeFullDiskAccess } from './permissions'
+import { probeFullDiskAccess, resetFullDiskAccessCache } from './permissions'
 
 describe('passive Full Disk Access detection', () => {
+  afterEach(resetFullDiskAccessCache)
+
   it('opens existing databases read-only and returns granted only when every probe works', () => {
     const database = new DatabaseSync(':memory:')
     database.exec('CREATE TABLE proof (id INTEGER)')
@@ -38,5 +40,36 @@ describe('passive Full Disk Access detection', () => {
         { exists: () => false, open: denied }
       )
     ).toBe('unknown')
+  })
+
+  it('caches probe results within TTL and respects expiry, forceRefresh, and cache reset', () => {
+    resetFullDiskAccessCache()
+    let clock = 5_000
+
+    const open = vi.fn(() => {
+      const database = new DatabaseSync(':memory:')
+      database.exec('CREATE TABLE proof (id INTEGER)')
+
+      return database
+    })
+
+    const paths = { messages: '/fixture/ttl-chat.db', safari: '/fixture/ttl-history.db' }
+    const deps = { exists: (file: string) => file.endsWith('ttl-chat.db'), open, cacheTtlMs: 4_000, now: () => clock }
+
+    expect(probeFullDiskAccess(paths, deps)).toBe('granted')
+    clock += 3_999
+    expect(probeFullDiskAccess(paths, deps)).toBe('granted')
+    expect(open).toHaveBeenCalledTimes(1)
+
+    clock += 1
+    expect(probeFullDiskAccess(paths, deps)).toBe('granted')
+    expect(open).toHaveBeenCalledTimes(2)
+
+    expect(probeFullDiskAccess(paths, { ...deps, forceRefresh: true })).toBe('granted')
+    expect(open).toHaveBeenCalledTimes(3)
+
+    resetFullDiskAccessCache()
+    expect(probeFullDiskAccess(paths, deps)).toBe('granted')
+    expect(open).toHaveBeenCalledTimes(4)
   })
 })

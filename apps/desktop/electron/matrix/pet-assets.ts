@@ -1,26 +1,20 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
+import { createReadStream } from 'node:fs'
+import { lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { parsePetBundle } from '../../shared/atum-account-pets'
 import type { AtumSkillBundle } from '../../shared/atum-agent-content'
 import { MATRIX_BUNDLED_PETS } from '../../shared/matrix-pet'
 import { hasValidPetPresentationMetadata, type PetInfo } from '../../shared/pet'
+import { Serial } from '../work/session/serial'
 
 import type { MatrixHermesRuntimeConfig } from './hermes-runtime'
+
+const SHA256_HEX = /^[a-f0-9]{64}$/u
+const ALLOWED_PET_FILES = new Set(['pet.json', 'spec.json', 'spritesheet.webp', 'spritesheet.png'])
+const RECEIPT_FILE = '.matrix-pet-receipt.json'
 
 /** Both the checked-out and packaged Hermes trees ship these same assets.
  * Read them in place: never install over a personal pet with the same slug. */
@@ -42,62 +36,7 @@ export function readMatrixBundledPet(
     return Promise.reject(new Error('matrix_pet_asset_unavailable'))
   }
 
-  return new Promise((resolve, reject) => {
-    execFile(
-      runtime.python,
-      [
-        '-B',
-        '-m',
-        'hermes_cli.atum_pet_sprite',
-        '--root',
-        matrixBundledPetsRoot(runtime),
-        '--slug',
-        slug,
-        '--scale',
-        String(scale)
-      ],
-      {
-        cwd: runtime.source,
-        // A cosmetic reader gets no model keys, profile/home selection or shell.
-        env: { PATH: path.dirname(runtime.python), PYTHONPATH: runtime.source, PYTHONNOUSERSITE: '1' },
-        timeout: 15_000,
-        maxBuffer: 6 * 1024 * 1024,
-        windowsHide: true
-      },
-      (error, stdout) => {
-        try {
-          if (error) {
-            throw error
-          }
-
-          const value = JSON.parse(stdout) as PetInfo
-
-          if (
-            value.slug !== slug ||
-            value.scale !== scale ||
-            value.enabled !== true ||
-            value.held ||
-            !['image/png', 'image/webp'].includes(value.mime ?? '') ||
-            typeof value.spritesheetBase64 !== 'string' ||
-            !value.spritesheetBase64 ||
-            !Number.isFinite(value.size) ||
-            value.size! <= 0 ||
-            value.size! > 4 ||
-            value.frameW !== 192 ||
-            value.frameH !== 208 ||
-            !Array.isArray(value.stateRows) ||
-            !hasValidPetPresentationMetadata(value)
-          ) {
-            throw new Error('invalid_sprite')
-          }
-
-          resolve(value)
-        } catch {
-          reject(new Error('matrix_pet_asset_unavailable'))
-        }
-      }
-    )
-  })
+  return readSprite(runtime, matrixBundledPetsRoot(runtime), slug, scale, false)
 }
 
 /**
@@ -141,13 +80,167 @@ export function cachedBundledPetReader(
   }
 }
 
+async function writeExclusiveFsyncAsync(target: string, data: Uint8Array | string): Promise<void> {
+  const handle = await open(target, 'wx', 0o600)
+
+  try {
+    await handle.writeFile(data)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+interface ParsedPetReceipt {
+  bytes: number
+  files: Array<{ path: string; bytes: number; sha256: string }>
+  expectedEntries: string[]
+}
+
+function parsePetReceipt(raw: string, expectedSha256: string, expectedPetId?: string): ParsedPetReceipt | null {
+  try {
+    const receipt = JSON.parse(raw) as {
+      version?: unknown
+      sha256?: unknown
+      petId?: unknown
+      bytes?: unknown
+      files?: unknown
+    }
+    const receiptBytes = receipt.bytes
+
+    if (
+      receipt.version !== 1 ||
+      receipt.sha256 !== expectedSha256 ||
+      !validPetId(receipt.petId) ||
+      (expectedPetId !== undefined && receipt.petId !== expectedPetId) ||
+      !Number.isSafeInteger(receiptBytes) ||
+      typeof receiptBytes !== 'number' ||
+      receiptBytes < 1 ||
+      !Array.isArray(receipt.files) ||
+      receipt.files.length < 2 ||
+      receipt.files.length > 3
+    ) {
+      return null
+    }
+
+    const files = receipt.files.map(value => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('invalid_receipt')
+      }
+
+      const file = value as { path?: unknown; bytes?: unknown; sha256?: unknown }
+      const fileBytes = file.bytes
+
+      if (
+        typeof file.path !== 'string' ||
+        !ALLOWED_PET_FILES.has(file.path) ||
+        !Number.isSafeInteger(fileBytes) ||
+        typeof fileBytes !== 'number' ||
+        fileBytes < 1 ||
+        typeof file.sha256 !== 'string' ||
+        !SHA256_HEX.test(file.sha256)
+      ) {
+        throw new Error('invalid_receipt')
+      }
+
+      return { path: file.path, bytes: fileBytes, sha256: file.sha256 }
+    })
+
+    const paths = files.map(file => file.path)
+
+    if (
+      new Set(paths).size !== paths.length ||
+      !paths.includes('pet.json') ||
+      paths.filter(file => file === 'spritesheet.webp' || file === 'spritesheet.png').length !== 1 ||
+      paths.some(file => !ALLOWED_PET_FILES.has(file))
+    ) {
+      return null
+    }
+
+    return { bytes: receiptBytes, files, expectedEntries: [...paths, RECEIPT_FILE].sort() }
+  } catch {
+    return null
+  }
+}
+
+function decodePetBundleFiles(
+  bundleInput: AtumSkillBundle,
+  petId: string
+): { sha256: string; files: Array<{ path: string; bytes: Buffer }>; receipt: string } {
+  const bundle = parsePetBundle(bundleInput)
+
+  if (!validPetId(petId)) {
+    throw new Error('matrix_pet_asset_unavailable')
+  }
+
+  const decodedFiles = bundle.files.map(file => {
+    if (!ALLOWED_PET_FILES.has(file.path)) {
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    const bytes = Buffer.from(file.content_base64, 'base64')
+
+    if (!bytes.length || bytes.toString('base64').replace(/=+$/u, '') !== file.content_base64.replace(/=+$/u, '')) {
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    return { path: file.path, bytes }
+  })
+
+  if (canonicalBundleDigest(decodedFiles) !== bundle.sha256) {
+    throw new Error('matrix_pet_asset_unavailable')
+  }
+
+  // The record's sha256 is a server-verified canonical bundle digest. Keep
+  // a local receipt too, so a corrupted cache is never silently trusted.
+  const receipt = JSON.stringify({
+    version: 1,
+    sha256: bundle.sha256,
+    petId,
+    bytes: decodedFiles.reduce((total, file) => total + file.bytes.length, 0),
+    files: decodedFiles
+      .map(file => ({
+        path: file.path,
+        bytes: file.bytes.length,
+        sha256: createHash('sha256').update(file.bytes).digest('hex')
+      }))
+      .sort((left, right) => left.path.localeCompare(right.path))
+  })
+
+  return { sha256: bundle.sha256, files: decodedFiles, receipt }
+}
+
+function streamFileDigestAndBundle(
+  target: string,
+  canonical: ReturnType<typeof createHash>
+): Promise<{ bytes: number; sha256: string }> {
+  return new Promise((resolve, reject) => {
+    const fileHash = createHash('sha256')
+    let bytes = 0
+    const stream = createReadStream(target)
+
+    stream.on('data', (chunk: string | Buffer) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      bytes += buf.length
+      fileHash.update(buf)
+      canonical.update(buf)
+    })
+    stream.on('error', reject)
+    stream.on('end', () => resolve({ bytes, sha256: fileHash.digest('hex') }))
+  })
+}
+
 /** A private, content-addressed materialisation of an account pet.  Main writes
  * it atomically and the renderer receives only the decoded sprite. */
 export class MatrixPersonalPetCache {
+  // Chat and Work share these receipts. A withdrawal must follow any earlier
+  // staged write, and later offline reads must wait for that withdrawal.
+  private readonly operations = new Serial()
+
   constructor(private readonly root: string) {}
 
   private directory(accountKey: string, sha256: string): string {
-    if (!/^[a-f0-9]{64}$/u.test(accountKey) || !/^[a-f0-9]{64}$/u.test(sha256)) {
+    if (!SHA256_HEX.test(accountKey) || !SHA256_HEX.test(sha256)) {
       throw new Error('matrix_pet_asset_unavailable')
     }
 
@@ -158,34 +251,47 @@ export class MatrixPersonalPetCache {
    * cached content file. `sha256` is the platform's canonical bundle identity;
    * the receipt binds each on-disk byte sequence to that identity so a local
    * directory is never trusted merely because it exists. */
-  cached(accountKey: string, sha256: string): { root: string; slug: string } | null {
+  cachedAsync(accountKey: string, sha256: string): Promise<{ root: string; slug: string } | null> {
+    return this.operations.run(() => this.cached(accountKey, sha256))
+  }
+
+  private async cached(accountKey: string, sha256: string): Promise<{ root: string; slug: string } | null> {
     const root = this.directory(accountKey, sha256)
     const slug = `pet-${sha256.slice(0, 24)}`
     const destination = path.join(root, slug)
 
-    return this.validReceipt(destination, sha256) ? { root, slug } : null
+    return (await this.validReceiptAsync(destination, sha256)) ? { root, slug } : null
   }
 
   /** Resolve an account's last receipt-bound personal pet for conservative
    * offline rendering. The lookup never crosses account roots and validates
    * every cached byte before returning a sprite location. */
-  cachedByPetId(accountKey: string, petId: string): { root: string; slug: string; sha256: string } | null {
-    if (!/^[a-f0-9]{64}$/u.test(accountKey) || !validPetId(petId)) {
+  cachedByPetIdAsync(accountKey: string, petId: string): Promise<{ root: string; slug: string; sha256: string } | null> {
+    return this.operations.run(() => this.cachedByPetId(accountKey, petId))
+  }
+
+  private async cachedByPetId(
+    accountKey: string,
+    petId: string
+  ): Promise<{ root: string; slug: string; sha256: string } | null> {
+    if (!SHA256_HEX.test(accountKey) || !validPetId(petId)) {
       throw new Error('matrix_pet_asset_unavailable')
     }
 
     const accountRoot = path.join(this.root, accountKey)
 
     try {
-      for (const entry of readdirSync(accountRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/u.test(entry.name)) {
+      const entries = await readdir(accountRoot, { withFileTypes: true })
+
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !SHA256_HEX.test(entry.name)) {
           continue
         }
 
         const root = path.join(accountRoot, entry.name)
         const slug = `pet-${entry.name.slice(0, 24)}`
 
-        if (this.validReceipt(path.join(root, slug), entry.name, petId)) {
+        if (await this.validReceiptAsync(path.join(root, slug), entry.name, petId)) {
           return { root, slug, sha256: entry.name }
         }
       }
@@ -196,103 +302,59 @@ export class MatrixPersonalPetCache {
     return null
   }
 
-  materialize(accountKey: string, bundleInput: AtumSkillBundle, petId: string): { root: string; slug: string } {
-    const bundle = parsePetBundle(bundleInput)
+  materializeAsync(
+    accountKey: string,
+    bundleInput: AtumSkillBundle,
+    petId: string
+  ): Promise<{ root: string; slug: string }> {
+    return this.operations.run(() => this.materialize(accountKey, bundleInput, petId))
+  }
 
-    if (!validPetId(petId)) {
-      throw new Error('matrix_pet_asset_unavailable')
-    }
-
-    if (
-      canonicalBundleDigest(
-        bundle.files.map(file => ({ path: file.path, bytes: Buffer.from(file.content_base64, 'base64') }))
-      ) !== bundle.sha256
-    ) {
-      throw new Error('matrix_pet_asset_unavailable')
-    }
-
-    const root = this.directory(accountKey, bundle.sha256)
-    const slug = `pet-${bundle.sha256.slice(0, 24)}`
+  private async materialize(
+    accountKey: string,
+    bundleInput: AtumSkillBundle,
+    petId: string
+  ): Promise<{ root: string; slug: string }> {
+    const { sha256, files, receipt } = decodePetBundleFiles(bundleInput, petId)
+    const root = this.directory(accountKey, sha256)
+    const slug = `pet-${sha256.slice(0, 24)}`
     const destination = path.join(root, slug)
 
-    if (existsSync(destination)) {
-      const cached = this.cached(accountKey, bundle.sha256)
+    const existingStat = await lstat(destination).catch(() => null)
+
+    if (existingStat) {
+      const cached = await this.cached(accountKey, sha256)
 
       if (cached) {
         return cached
       }
 
-      // `destination` is derived from two validated digests under the app's
-      // private root. Remove only this invalid cache entry before rebuilding
-      // it from freshly authorized content.
-      rmSync(destination, { recursive: true, force: true })
+      await rm(destination, { recursive: true, force: true })
     }
 
     const stage = `${destination}.${randomUUID()}.tmp`
-    mkdirSync(stage, { recursive: true, mode: 0o700 })
+    await mkdir(stage, { recursive: true, mode: 0o700 })
 
     try {
-      for (const file of bundle.files) {
-        if (!['pet.json', 'spec.json', 'spritesheet.webp', 'spritesheet.png'].includes(file.path)) {
-          throw new Error('matrix_pet_asset_unavailable')
-        }
-
-        const bytes = Buffer.from(file.content_base64, 'base64')
-
-        if (!bytes.length || bytes.toString('base64').replace(/=+$/u, '') !== file.content_base64.replace(/=+$/u, '')) {
-          throw new Error('matrix_pet_asset_unavailable')
-        }
-
-        const target = path.join(stage, file.path)
-        const descriptor = openSync(target, 'wx', 0o600)
-
-        try {
-          writeFileSync(descriptor, bytes)
-          fsyncSync(descriptor)
-        } finally {
-          closeSync(descriptor)
-        }
+      for (const file of files) {
+        await writeExclusiveFsyncAsync(path.join(stage, file.path), file.bytes)
       }
 
-      // The record's sha256 is a server-verified canonical bundle digest.  Keep
-      // a local receipt too, so a corrupted cache is never silently trusted.
-      const receipt = JSON.stringify({
-        version: 1,
-        sha256: bundle.sha256,
-        petId,
-        bytes: bundle.files.reduce((total, file) => total + Buffer.byteLength(file.content_base64, 'base64'), 0),
-        files: bundle.files
-          .map(file => {
-            const bytes = Buffer.from(file.content_base64, 'base64')
-
-            return { path: file.path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
-          })
-          .sort((left, right) => left.path.localeCompare(right.path))
-      })
-
-      const receiptDescriptor = openSync(path.join(stage, '.matrix-pet-receipt.json'), 'wx', 0o600)
+      await writeExclusiveFsyncAsync(path.join(stage, RECEIPT_FILE), receipt)
+      await mkdir(root, { recursive: true, mode: 0o700 })
 
       try {
-        writeFileSync(receiptDescriptor, receipt)
-        fsyncSync(receiptDescriptor)
-      } finally {
-        closeSync(receiptDescriptor)
-      }
-
-      mkdirSync(root, { recursive: true, mode: 0o700 })
-
-      try {
-        renameSync(stage, destination)
+        await rename(stage, destination)
       } catch (error) {
-        if (!existsSync(destination)) {
+        if (!(await lstat(destination).catch(() => null))) {
           throw error
         }
       }
     } finally {
-      rmSync(stage, { recursive: true, force: true })
+      await rm(stage, { recursive: true, force: true })
     }
 
-    const cached = this.cached(accountKey, bundle.sha256)
+    const cached = await this.cached(accountKey, sha256)
 
     if (!cached) {
       throw new Error('matrix_pet_asset_unavailable')
@@ -303,24 +365,30 @@ export class MatrixPersonalPetCache {
 
   /** A fresh library denial/reversal removes the old receipt binding so a
    * later offline selection cannot resurrect withdrawn authority. */
-  invalidatePet(accountKey: string, petId: string): void {
-    if (!/^[a-f0-9]{64}$/u.test(accountKey) || !validPetId(petId)) {
+  invalidatePetAsync(accountKey: string, petId: string): Promise<void> {
+    return this.operations.run(() => this.invalidatePet(accountKey, petId))
+  }
+
+  private async invalidatePet(accountKey: string, petId: string): Promise<void> {
+    if (!SHA256_HEX.test(accountKey) || !validPetId(petId)) {
       return
     }
 
     const accountRoot = path.join(this.root, accountKey)
 
     try {
-      for (const entry of readdirSync(accountRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/u.test(entry.name)) {
+      const entries = await readdir(accountRoot, { withFileTypes: true })
+
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !SHA256_HEX.test(entry.name)) {
           continue
         }
 
         const root = path.join(accountRoot, entry.name)
         const destination = path.join(root, `pet-${entry.name.slice(0, 24)}`)
 
-        if (this.validReceipt(destination, entry.name, petId)) {
-          rmSync(root, { recursive: true, force: true })
+        if (await this.validReceiptAsync(destination, entry.name, petId)) {
+          await rm(root, { recursive: true, force: true })
         }
       }
     } catch {
@@ -329,111 +397,57 @@ export class MatrixPersonalPetCache {
     }
   }
 
-  private validReceipt(destination: string, expectedSha256: string, expectedPetId?: string): boolean {
+  private async validReceiptAsync(destination: string, expectedSha256: string, expectedPetId?: string): Promise<boolean> {
     try {
-      if (!lstatSync(destination).isDirectory()) {
+      if (!(await lstat(destination)).isDirectory()) {
         return false
       }
 
-      const receiptPath = path.join(destination, '.matrix-pet-receipt.json')
+      const receiptPath = path.join(destination, RECEIPT_FILE)
 
-      if (!lstatSync(receiptPath).isFile()) {
+      if (!(await lstat(receiptPath)).isFile()) {
         return false
       }
 
-      const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as {
-        version?: unknown
-        sha256?: unknown
-        petId?: unknown
-        bytes?: unknown
-        files?: unknown
-      }
+      const parsed = parsePetReceipt(await readFile(receiptPath, 'utf8'), expectedSha256, expectedPetId)
 
-      const receiptBytes = receipt.bytes
-
-      if (
-        receipt.version !== 1 ||
-        receipt.sha256 !== expectedSha256 ||
-        !validPetId(receipt.petId) ||
-        (expectedPetId !== undefined && receipt.petId !== expectedPetId) ||
-        !Number.isSafeInteger(receiptBytes) ||
-        typeof receiptBytes !== 'number' ||
-        receiptBytes < 1 ||
-        !Array.isArray(receipt.files) ||
-        receipt.files.length < 2 ||
-        receipt.files.length > 3
-      ) {
+      if (!parsed || JSON.stringify((await readdir(destination)).sort()) !== JSON.stringify(parsed.expectedEntries)) {
         return false
       }
 
-      const files = receipt.files.map(value => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) {
-          throw new Error('invalid_receipt')
-        }
-
-        const file = value as { path?: unknown; bytes?: unknown; sha256?: unknown }
-        const fileBytes = file.bytes
-
-        if (
-          typeof file.path !== 'string' ||
-          !['pet.json', 'spec.json', 'spritesheet.webp', 'spritesheet.png'].includes(file.path) ||
-          !Number.isSafeInteger(fileBytes) ||
-          typeof fileBytes !== 'number' ||
-          fileBytes < 1 ||
-          typeof file.sha256 !== 'string' ||
-          !/^[a-f0-9]{64}$/u.test(file.sha256)
-        ) {
-          throw new Error('invalid_receipt')
-        }
-
-        return { path: file.path, bytes: fileBytes, sha256: file.sha256 }
-      })
-
-      const paths = files.map(file => file.path)
-
-      if (
-        new Set(paths).size !== paths.length ||
-        !paths.includes('pet.json') ||
-        paths.filter(file => file === 'spritesheet.webp' || file === 'spritesheet.png').length !== 1 ||
-        paths.some(file => !['pet.json', 'spec.json', 'spritesheet.webp', 'spritesheet.png'].includes(file))
-      ) {
-        return false
-      }
-
-      const expectedEntries = [...paths, '.matrix-pet-receipt.json'].sort()
-
-      if (JSON.stringify(readdirSync(destination).sort()) !== JSON.stringify(expectedEntries)) {
-        return false
-      }
-
+      const sortedFiles = [...parsed.files].sort((left, right) =>
+        Buffer.compare(Buffer.from(left.path), Buffer.from(right.path))
+      )
+      const canonical = createHash('sha256')
       let total = 0
-      const content: Array<{ path: string; bytes: Buffer }> = []
 
-      for (const file of files) {
+      for (const file of sortedFiles) {
         const target = path.join(destination, file.path)
 
-        if (!lstatSync(target).isFile()) {
+        if (!(await lstat(target)).isFile()) {
           return false
         }
 
-        const bytes = readFileSync(target)
+        canonical.update(file.path, 'utf8')
+        canonical.update('\0')
+        const { bytes, sha256 } = await streamFileDigestAndBundle(target, canonical)
+        canonical.update('\0')
 
-        if (bytes.length !== file.bytes || createHash('sha256').update(bytes).digest('hex') !== file.sha256) {
+        if (bytes !== file.bytes || sha256 !== file.sha256) {
           return false
         }
 
-        total += bytes.length
-        content.push({ path: file.path, bytes })
+        total += bytes
       }
 
-      return total === receiptBytes && canonicalBundleDigest(content) === expectedSha256
+      return total === parsed.bytes && canonical.digest('hex') === expectedSha256
     } catch {
       return false
     }
   }
 }
 
-export function readMatrixPersonalPet(
+export async function readMatrixPersonalPet(
   runtime: MatrixHermesRuntimeConfig,
   cache: MatrixPersonalPetCache,
   accountKey: string,
@@ -442,15 +456,15 @@ export function readMatrixPersonalPet(
   scale: number
 ): Promise<PetInfo> {
   if (!Number.isFinite(scale) || scale < 0.1 || scale > 3) {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   let materialized: { root: string; slug: string }
 
   try {
-    materialized = cache.materialize(accountKey, bundle, petId)
+    materialized = await cache.materializeAsync(accountKey, bundle, petId)
   } catch {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   return readSprite(runtime, materialized.root, materialized.slug, scale, true)
@@ -459,7 +473,7 @@ export function readMatrixPersonalPet(
 /** Read a prior, receipt-verified materialisation without fetching the private
  * bundle again. Callers still need a fresh platform authorization before using
  * this online; this only avoids a redundant content transfer. */
-export function readCachedMatrixPersonalPet(
+export async function readCachedMatrixPersonalPet(
   runtime: MatrixHermesRuntimeConfig,
   cache: MatrixPersonalPetCache,
   accountKey: string,
@@ -467,25 +481,25 @@ export function readCachedMatrixPersonalPet(
   scale: number
 ): Promise<PetInfo> {
   if (!Number.isFinite(scale) || scale < 0.1 || scale > 3) {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   let materialized: { root: string; slug: string } | null
 
   try {
-    materialized = cache.cached(accountKey, sha256)
+    materialized = await cache.cachedAsync(accountKey, sha256)
   } catch {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   if (!materialized) {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   return readSprite(runtime, materialized.root, materialized.slug, scale, true)
 }
 
-export function readCachedMatrixPersonalPetById(
+export async function readCachedMatrixPersonalPetById(
   runtime: MatrixHermesRuntimeConfig,
   cache: MatrixPersonalPetCache,
   accountKey: string,
@@ -493,19 +507,19 @@ export function readCachedMatrixPersonalPetById(
   scale: number
 ): Promise<PetInfo> {
   if (!Number.isFinite(scale) || scale < 0.1 || scale > 3) {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   let materialized: { root: string; slug: string; sha256: string } | null
 
   try {
-    materialized = cache.cachedByPetId(accountKey, petId)
+    materialized = await cache.cachedByPetIdAsync(accountKey, petId)
   } catch {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   if (!materialized) {
-    return Promise.reject(new Error('matrix_pet_asset_unavailable'))
+    throw new Error('matrix_pet_asset_unavailable')
   }
 
   return readSprite(runtime, materialized.root, materialized.slug, scale, true)
@@ -559,6 +573,7 @@ function readSprite(
       ],
       {
         cwd: runtime.source,
+        // A cosmetic reader gets no model keys, profile/home selection or shell.
         env: { PATH: path.dirname(runtime.python), PYTHONPATH: runtime.source, PYTHONNOUSERSITE: '1' },
         timeout: 15_000,
         maxBuffer: 6 * 1024 * 1024,

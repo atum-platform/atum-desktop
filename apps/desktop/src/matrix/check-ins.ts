@@ -1,4 +1,4 @@
-import { type MatrixClient, Method } from 'matrix-js-sdk'
+import { type MatrixClient } from 'matrix-js-sdk'
 
 import type { MatrixIdentity } from '../../shared/matrix'
 import {
@@ -16,6 +16,8 @@ import {
   parseMatrixCheckInLedger,
   parseMatrixCheckInSettings
 } from '../../shared/matrix-check-ins'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
@@ -36,16 +38,7 @@ type CheckInEvent = (typeof MATRIX_CHECK_IN_EVENTS)[keyof typeof MATRIX_CHECK_IN
 export function matrixCheckIns(client: MatrixClient, identity: MatrixIdentity, active: () => boolean, now: () => number = Date.now) {
   const busy = new Set<CheckInEvent>()
 
-  const fresh = (type: CheckInEvent) =>
-    client.http
-      .authedRequest<unknown>(Method.Get, `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${type}`)
-      .catch(error => {
-        if (error?.errcode === 'M_NOT_FOUND') {
-          return undefined
-        }
-
-        throw error
-      })
+  const fresh = (type: CheckInEvent) => readAccountDataFromServer(client, type)
 
   const live = () => active() && client.getUserId() === identity.userId
 

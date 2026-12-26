@@ -1,4 +1,4 @@
-import { type MatrixClient, Method } from 'matrix-js-sdk'
+import { type MatrixClient } from 'matrix-js-sdk'
 
 import { DEFAULT_DESKTOP_LOCALE, type DesktopLocale } from '../../shared/desktop-locale'
 import type { MatrixIdentity } from '../../shared/matrix'
@@ -10,6 +10,8 @@ import {
   type MatrixDisplayPreferences,
   type MatrixTextSize
 } from '../../shared/matrix-display-preferences'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
@@ -143,18 +145,7 @@ export function matrixDisplayPreferences(
 
         // Fresh per-field read preserves extensions and refuses newer schemas even
         // if this device's last sync still contains an older writable record.
-        const raw = await client.http
-          .authedRequest<unknown>(
-            Method.Get,
-            `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${type}`
-          )
-          .catch(error => {
-            if (error?.errcode === 'M_NOT_FOUND') {
-              return undefined
-            }
-
-            throw error
-          })
+        const raw = await readAccountDataFromServer(client, type)
 
         if (input.onlyIfUnset && raw !== undefined) {
           throw new Error('matrix_display_preference_preserved')

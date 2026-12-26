@@ -1,4 +1,4 @@
-import { ClientEvent, type MatrixClient, type MatrixEvent, Method } from 'matrix-js-sdk'
+import { ClientEvent, type MatrixClient, type MatrixEvent } from 'matrix-js-sdk'
 
 import type { MatrixIdentity } from '../../shared/matrix'
 import {
@@ -8,6 +8,8 @@ import {
   parseMatrixGoogleFence
 } from '../../shared/matrix-google-fence'
 import { createMatrixSyncHealth, matrixSyncedAfter } from '../../shared/matrix-sync-health'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
@@ -32,12 +34,11 @@ export function matrixGoogleFencePublisher(client: MatrixClient, identity: Matri
     const started = Date.now()
 
     try {
-      const raw = await client.http.authedRequest<unknown>(Method.Get,
-        `/user/${encodeURIComponent(identity.userId)}/account_data/${MATRIX_GOOGLE_FENCE_ACCOUNT_DATA}`)
-        .catch(error => {
-          if (error?.errcode === 'M_NOT_FOUND') { return undefined }
-          throw new Error('matrix_google_fence_unavailable')
-        })
+      const raw = await readAccountDataFromServer(client, MATRIX_GOOGLE_FENCE_ACCOUNT_DATA, {
+        userId: identity.userId
+      }).catch(() => {
+        throw new Error('matrix_google_fence_unavailable')
+      })
       if (!current(input)) { throw new Error('matrix_google_fence_stale') }
       const previous = raw === undefined ? undefined : parseMatrixGoogleFence(raw)
       if (previous === null) { throw new Error('matrix_google_fence_readonly') }

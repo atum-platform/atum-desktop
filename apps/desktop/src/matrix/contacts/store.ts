@@ -1,4 +1,4 @@
-import { atom, type ReadableAtom } from 'nanostores'
+import type { ReadableAtom } from 'nanostores'
 
 import {
   isValidPersonalContactId,
@@ -18,6 +18,7 @@ import {
   type PersonalContactUpdateRequest,
   type PersonalContactUpdateResult
 } from '../../../shared/matrix-contacts'
+import { createAccountFencedStore } from '../account-fenced-store'
 
 /**
  * Account-scoped, generation-fenced renderer store for Personal Contacts (`atum.contacts/1`).
@@ -179,11 +180,10 @@ function nextBookRevision(current: number | null, incoming: number): number {
   return current === null ? incoming : Math.max(current, incoming)
 }
 
-function makeEmptyState(owner: string, deviceId: string, generation: number): PersonalContactsState {
+type PersonalContactsSlice = Omit<PersonalContactsState, 'owner' | 'deviceId' | 'generation'>
+
+function makeEmptySlice(): PersonalContactsSlice {
   return {
-    owner,
-    deviceId,
-    generation,
     status: 'idle',
     refreshing: false,
     hasAuthoritativeList: false,
@@ -193,6 +193,15 @@ function makeEmptyState(owner: string, deviceId: string, generation: number): Pe
     byMatrixUser: {},
     stale: false,
     lastError: null
+  }
+}
+
+function makeEmptyState(owner: string, deviceId: string, generation: number): PersonalContactsState {
+  return {
+    owner,
+    deviceId,
+    generation,
+    ...makeEmptySlice()
   }
 }
 
@@ -213,14 +222,8 @@ function toStoreError(
   return { code: result.outcome }
 }
 
-function identityForState(state: PersonalContactsState): PersonalContactBridgeIdentity | undefined {
-  return state.owner && state.deviceId ? { userId: state.owner, deviceId: state.deviceId } : undefined
-}
-
 export function createPersonalContactsStore(options: CreatePersonalContactsStoreOptions = {}): PersonalContactsStore {
-  const resolveBridge = options.getBridge ?? defaultBridge
-  let generationCounter = 0
-  const $state = atom<PersonalContactsState>(makeEmptyState('', '', generationCounter))
+  const resolveDefaultBridge = options.getBridge ?? defaultBridge
 
   let inFlightLoad: { generation: number; promise: Promise<PersonalContactListResult> } | null = null
   // Tracks subjects whose previous POST ended in an unknown outcome (503 / network / timeout)
@@ -235,18 +238,24 @@ export function createPersonalContactsStore(options: CreatePersonalContactsStore
   // Highest bookRevision of any applied authoritative `GET /contacts` list within this account generation.
   let authoritativeListBookRevision: number | null = null
 
-  function resetInternal(owner: string, deviceId: string): number {
-    generationCounter += 1
-    inFlightLoad = null
-    unknownOutcomeSaves.clear()
-    permanentlyRemovedContactIds.clear()
-    removedSubjectAtBookRevision.clear()
-    subjectBookRevision.clear()
-    authoritativeListBookRevision = null
-    $state.set(makeEmptyState(owner, deviceId, generationCounter))
+  const fenced = createAccountFencedStore<PersonalContactsSlice, MatrixContactsBridge>({
+    initialSlice: makeEmptySlice,
+    resolveDefaultBridge,
+    syncWithHandles: false,
+    onReset: () => {
+      inFlightLoad = null
+      unknownOutcomeSaves.clear()
+      permanentlyRemovedContactIds.clear()
+      removedSubjectAtBookRevision.clear()
+      subjectBookRevision.clear()
+      authoritativeListBookRevision = null
+    }
+  })
 
-    return generationCounter
-  }
+  const $state = fenced.$store
+  const resolveBridge = () => fenced.bridge()
+  const isCurrentGeneration = (generation: number) => fenced.isCurrent(generation)
+  const identityForState = (state: PersonalContactsState) => fenced.identity(state)
 
   function recordSubjectBookRevision(matrixUser: string, bookRevision: number): void {
     const prev = subjectBookRevision.get(matrixUser)
@@ -254,10 +263,6 @@ export function createPersonalContactsStore(options: CreatePersonalContactsStore
     if (prev === undefined || bookRevision > prev) {
       subjectBookRevision.set(matrixUser, bookRevision)
     }
-  }
-
-  function isCurrentGeneration(generation: number): boolean {
-    return $state.get().generation === generation
   }
 
   function recordSubjectRemovedAt(matrixUser: string, bookRevision: number): void {
@@ -543,17 +548,8 @@ export function createPersonalContactsStore(options: CreatePersonalContactsStore
     }
   }
 
-  function bindAccountScope(identity: PersonalContactBridgeIdentity | null | undefined): number {
-    const current = $state.get()
-    const nextOwner = identity?.userId ?? ''
-    const nextDeviceId = identity?.deviceId ?? ''
-
-    if (current.owner !== nextOwner || current.deviceId !== nextDeviceId) {
-      return resetInternal(nextOwner, nextDeviceId)
-    }
-
-    return current.generation
-  }
+  const bindAccountScope = (identity: PersonalContactBridgeIdentity | null | undefined): number =>
+    fenced.bindOwner(identity)
 
   return {
     $state,
@@ -567,7 +563,7 @@ export function createPersonalContactsStore(options: CreatePersonalContactsStore
     setAccountScope: bindAccountScope,
 
     reset(): number {
-      return resetInternal('', '')
+      return fenced.reset()
     },
 
     findById(contactId: string): PersonalContact | undefined {

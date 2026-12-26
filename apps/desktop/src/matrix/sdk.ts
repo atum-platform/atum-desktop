@@ -114,6 +114,7 @@ import { MATRIX_TASK_FILES_KEY, parseMatrixTaskFilesPromise } from '../../shared
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
 
+import { readAccountDataFromServer } from './account-data-http'
 import { agentIdentityCarrier } from './agent-identity-carrier'
 import { sendMatrixAgentSeen, sendMatrixAgentTyping } from './agent-signals'
 import {
@@ -2852,16 +2853,11 @@ export async function startMatrixSdk(
   }
 
   async function serverAppBotPointerRoom(pointerType: `io.atum.app_bot.dm.${string}`, botUserId: string): Promise<string | undefined> {
-    try {
-      const p = await client.http.authedRequest<Record<string, unknown>>(
-        Method.Get, `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${encodeURIComponent(pointerType)}`
-      )
-      return p?.v === 1 && p.bot_user_id === botUserId && typeof p.room_id === 'string' && p.room_id.startsWith('!') && p.room_id.length <= 1024
-        ? p.room_id : undefined
-    } catch (error) {
-      if ((error as { errcode?: unknown } | null)?.errcode === 'M_NOT_FOUND') { return undefined }
-      throw error
-    }
+    const p = await readAccountDataFromServer<Record<string, unknown>>(client, pointerType)
+
+    return p?.v === 1 && p.bot_user_id === botUserId && typeof p.room_id === 'string' && p.room_id.startsWith('!') && p.room_id.length <= 1024
+      ? p.room_id
+      : undefined
   }
 
   function inspectAppBotRoomState(roomState: Awaited<ReturnType<MatrixClient['roomState']>>, appId: string, botUserId: string) {

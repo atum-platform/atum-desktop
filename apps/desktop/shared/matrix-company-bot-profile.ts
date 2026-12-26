@@ -7,6 +7,8 @@
  * - `spec/company-workspace/v1.12` (`e97510afccb147fb837c6452a2d22533f2f677e34f9b2f9bb52d3601e4f6480a`)
  */
 
+import { z } from 'zod'
+
 import type { MatrixIdentity } from './matrix'
 import type { MatrixCompanyAvatarPhoto } from './matrix-company'
 import type { CompanyBotPresetId } from './matrix-company-bot-presets'
@@ -92,14 +94,6 @@ const BOT_HANDLE_RE = /^[a-z][a-z0-9_]{0,27}_bot$/u
 const BOT_HANDLE_INPUT_RE = /^@?[A-Za-z][A-Za-z0-9_]{0,27}_[Bb][Oo][Tt]$/u
 const SHA256_RE = /^[0-9a-f]{64}$/u
 
-const MODEL_ALIAS_SET: ReadonlySet<string> = new Set(COMPANY_BOT_MODEL_ALIASES)
-const REASONING_EFFORT_SET: ReadonlySet<string> = new Set(COMPANY_BOT_REASONING_EFFORTS)
-const HANDLE_STATE_SET: ReadonlySet<string> = new Set(COMPANY_BOT_HANDLE_STATES)
-const CREATE_HANDLE_STATUS_SET: ReadonlySet<string> = new Set(COMPANY_BOT_CREATE_HANDLE_STATUSES)
-const AGENT_STATE_SET: ReadonlySet<string> = new Set(COMPANY_BOT_AGENT_STATES)
-const HANDLE_CHECK_CODE_SET: ReadonlySet<string> = new Set(COMPANY_BOT_HANDLE_CHECK_CODES)
-const ERROR_CODE_SET: ReadonlySet<string> = new Set(COMPANY_BOT_ERROR_CODES)
-
 const FORBIDDEN_REQUEST_KEYS: ReadonlySet<string> = new Set([
   'actor',
   'ownerPrincipal',
@@ -107,22 +101,6 @@ const FORBIDDEN_REQUEST_KEYS: ReadonlySet<string> = new Set([
   'masUser',
   'accessToken'
 ])
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(record)
-
-  return actual.length === keys.length && keys.every(key => Object.hasOwn(record, key))
-}
-
-function hasAllowedKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const allowedSet = new Set(allowed)
-
-  return Object.keys(record).every(key => allowedSet.has(key))
-}
 
 function containsForbiddenResponseKey(value: unknown, depth = 0): boolean {
   if (depth > 8 || value === null || typeof value !== 'object') {
@@ -175,22 +153,34 @@ function containsForbiddenRequestKey(value: unknown, depth = 0): boolean {
   return false
 }
 
-function isNonEmptyBoundedString(value: unknown, min: number, max: number): value is string {
-  return typeof value === 'string' && value.length >= min && value.length <= max
-}
-
 /* ------------------------------------------------------------------ Primitives */
 
+const zSchemaVersion = z.literal(COMPANY_BOT_PROFILE_SCHEMA_VERSION)
+const zUuid = z.string().regex(UUID_RE)
+const zRevision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zMxc = z.string().max(COMPANY_BOT_MXC_MAX).regex(MXC_RE)
+const zHandle = z.string().min(COMPANY_BOT_HANDLE_MIN).max(COMPANY_BOT_HANDLE_MAX).regex(BOT_HANDLE_RE)
+const zHandleInput = z.string().min(COMPANY_BOT_HANDLE_MIN).max(COMPANY_BOT_HANDLE_INPUT_MAX).regex(BOT_HANDLE_INPUT_RE)
+const zSha256 = z.string().regex(SHA256_RE)
+const zModelAlias = z.enum(COMPANY_BOT_MODEL_ALIASES)
+const zReasoningEffort = z.enum(COMPANY_BOT_REASONING_EFFORTS)
+const zHandleState = z.enum(COMPANY_BOT_HANDLE_STATES)
+const zCreateHandleStatus = z.enum(COMPANY_BOT_CREATE_HANDLE_STATUSES)
+const zAgentState = z.enum(COMPANY_BOT_AGENT_STATES)
+const zHandleCheckCode = z.enum(COMPANY_BOT_HANDLE_CHECK_CODES)
+const zErrorCode = z.enum(COMPANY_BOT_ERROR_CODES)
+
 export function isValidCompanyBotUuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value)
+  return zUuid.safeParse(value).success
 }
 
 export function isValidCompanyBotRevision(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+  return zRevision.safeParse(value).success
 }
 
 export function isValidCompanyBotMxc(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= COMPANY_BOT_MXC_MAX && MXC_RE.test(value)
+  return zMxc.safeParse(value).success
 }
 
 /** Matrix server name, including an explicit port when present. */
@@ -222,11 +212,9 @@ export function companyBotMxcServerName(value: unknown): string | null {
 export function isValidCompanyBotMxcForHomeserver(value: unknown, homeserverName?: string | null): value is string {
   const server = companyBotMxcServerName(value)
 
-  if (!server) {
+  if (!server || homeserverName === null) {
     return false
   }
-
-  if (homeserverName === null) {return false}
 
   if (homeserverName !== undefined) {
     return server.toLowerCase() === homeserverName.trim().toLowerCase()
@@ -236,21 +224,11 @@ export function isValidCompanyBotMxcForHomeserver(value: unknown, homeserverName
 }
 
 export function isValidCompanyBotHandle(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length >= COMPANY_BOT_HANDLE_MIN &&
-    value.length <= COMPANY_BOT_HANDLE_MAX &&
-    BOT_HANDLE_RE.test(value)
-  )
+  return zHandle.safeParse(value).success
 }
 
 export function isValidCompanyBotHandleInput(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length >= COMPANY_BOT_HANDLE_MIN &&
-    value.length <= COMPANY_BOT_HANDLE_INPUT_MAX &&
-    BOT_HANDLE_INPUT_RE.test(value)
-  )
+  return zHandleInput.safeParse(value).success
 }
 
 export function normalizeCompanyBotHandleInput(value: unknown): string | null {
@@ -411,114 +389,162 @@ export interface CompanyWorkspaceCreateBotResult {
 
 /* ------------------------------------------------------------------ Decoders & Validators */
 
-function decodeSkillRef(value: unknown): CompanyBotSkillRef | null {
-  if (!isPlainRecord(value) || !hasExactKeys(value, ['name', 'sha256'])) {
-    return null
-  }
+const SkillRefSchema = z.strictObject({
+  name: z.string().min(1).max(200),
+  sha256: zSha256
+})
 
-  if (
-    !isNonEmptyBoundedString(value.name, 1, 200) ||
-    typeof value.sha256 !== 'string' ||
-    !SHA256_RE.test(value.sha256)
-  ) {
-    return null
-  }
+const ReasoningSchema = z.union([
+  z.null(),
+  z.strictObject({ enabled: z.literal(false), effort: z.null() }),
+  z.strictObject({ enabled: z.literal(true), effort: zReasoningEffort })
+])
 
-  return { name: value.name, sha256: value.sha256 }
+const AssistantDefinitionSchema = z.strictObject({
+  schema_version: z.literal(1),
+  soul: z.string().max(COMPANY_BOT_SOUL_MAX),
+  model_alias: zModelAlias,
+  reasoning: ReasoningSchema,
+  skills: z.array(SkillRefSchema).max(COMPANY_BOT_SKILLS_MAX)
+})
+
+const profileViewBaseShape = {
+  schemaVersion: zSchemaVersion,
+  companyId: zUuid,
+  displayName: z.string().min(1).max(COMPANY_BOT_VIEW_DISPLAY_NAME_MAX),
+  customDisplayName: z.string().min(1).max(COMPANY_BOT_VIEW_DISPLAY_NAME_MAX).nullable(),
+  isNamed: z.boolean(),
+  handle: zHandle.nullable(),
+  handleState: zHandleState,
+  avatarMxc: zMxc.nullable(),
+  modelAlias: z.string().min(1).max(128),
+  profileRevision: zRevision,
+  definitionRevision: zRevision,
+  enabled: z.boolean(),
+  agentState: zAgentState,
+  agentUserId: z.string().min(4).max(512).nullable()
 }
 
-function decodeReasoning(value: unknown): CompanyBotReasoning | undefined {
-  if (value === null) {
+const ProfileViewSchema = z.discriminatedUnion('canEdit', [
+  z.strictObject({ ...profileViewBaseShape, canEdit: z.literal(false) }),
+  z.strictObject({ ...profileViewBaseShape, canEdit: z.literal(true), definition: AssistantDefinitionSchema })
+])
+
+const HandleWriteRequestSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  requestId: zUuid,
+  handle: zHandleInput
+})
+
+const HandleWriteResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  handle: zHandle,
+  state: z.enum(['assigned', 'held_unassigned']),
+  principal: zUuid.nullable(),
+  generation: zNonNegInt,
+  previous: zHandle.nullable(),
+  profileRevision: zRevision,
+  replayed: z.boolean()
+})
+
+const HandleCheckResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  handle: z.string().min(1).max(COMPANY_BOT_HANDLE_MAX).nullable(),
+  available: z.boolean(),
+  code: zHandleCheckCode.nullable()
+})
+
+const ErrorResponseSchema = z
+  .strictObject({
+    schemaVersion: zSchemaVersion,
+    error: z.strictObject({
+      code: zErrorCode,
+      retryAfterSeconds: z.number().int().min(1).max(COMPANY_BOT_RENAME_COOLDOWN_MAX_SECONDS).optional()
+    })
+  })
+  .transform(res => ({
+    schemaVersion: res.schemaVersion,
+    error: {
+      code: res.error.code,
+      ...(res.error.retryAfterSeconds !== undefined ? { retryAfterSeconds: res.error.retryAfterSeconds } : {})
+    }
+  }))
+
+const DefinitionReadRequestSchema = z
+  .strictObject({
+    schemaVersion: zSchemaVersion,
+    includeBody: z.boolean().optional()
+  })
+  .transform(req => ({
+    schemaVersion: req.schemaVersion,
+    ...(req.includeBody !== undefined ? { includeBody: req.includeBody } : {})
+  }))
+
+const definitionHeadShape = {
+  schemaVersion: zSchemaVersion,
+  companyId: zUuid,
+  companyName: z.string().min(1).max(COMPANY_BOT_COMPANY_NAME_MAX),
+  displayName: z.string().min(1).max(COMPANY_BOT_VIEW_DISPLAY_NAME_MAX),
+  profileRevision: zRevision,
+  definitionRevision: zRevision,
+  enabled: z.boolean()
+}
+
+const DefinitionHeadResponseSchema = z.strictObject(definitionHeadShape)
+const DefinitionBodyResponseSchema = z.strictObject({ ...definitionHeadShape, definition: AssistantDefinitionSchema })
+
+const ReconcileRequestSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  companyId: zUuid
+})
+
+const ReconcileResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  companyId: zUuid,
+  profileRevision: zRevision,
+  reconciledProfileRevision: zNonNegInt,
+  applied: z.boolean(),
+  targetsUpdated: z.number().int().min(0).max(10_000),
+  handle: zHandle.nullable()
+})
+
+const WorkspaceCreateBotResultSchema = z.strictObject({
+  displayName: z.string().min(1).max(COMPANY_BOT_VIEW_DISPLAY_NAME_MAX),
+  isNamed: z.boolean(),
+  handle: zHandle.nullable(),
+  handleStatus: zCreateHandleStatus,
+  avatarMxc: zMxc.nullable(),
+  profileRevision: zRevision
+})
+
+const HandleSetInputSchema = z.strictObject({
+  companyId: zUuid,
+  requestId: zUuid,
+  handle: zHandleInput
+})
+
+const avatarMxcForHomeserverSchema = (homeserverName?: string | null) =>
+  z.string().refine(v => isValidCompanyBotMxcForHomeserver(v, homeserverName)).nullable().optional()
+
+function parseGuarded<T>(
+  schema: z.ZodType,
+  value: unknown,
+  forbidden: (v: unknown) => boolean
+): T | null {
+  if (forbidden(value)) {
     return null
   }
 
-  if (!isPlainRecord(value) || !hasExactKeys(value, ['enabled', 'effort'])) {
-    return undefined
-  }
+  const parsed = schema.safeParse(value)
 
-  if (value.enabled === false && value.effort === null) {
-    return { enabled: false, effort: null }
-  }
-
-  if (
-    value.enabled === true &&
-    typeof value.effort === 'string' &&
-    REASONING_EFFORT_SET.has(value.effort)
-  ) {
-    return { enabled: true, effort: value.effort as CompanyBotReasoningEffort }
-  }
-
-  return undefined
+  return parsed.success ? (parsed.data as T) : null
 }
 
 export function decodeCompanyBotAssistantDefinition(value: unknown): CompanyBotAssistantDefinition | null {
-  if (
-    !isPlainRecord(value) ||
-    !hasExactKeys(value, ['schema_version', 'soul', 'model_alias', 'reasoning', 'skills'])
-  ) {
-    return null
-  }
+  const parsed = AssistantDefinitionSchema.safeParse(value)
 
-  if (
-    value.schema_version !== 1 ||
-    typeof value.soul !== 'string' ||
-    value.soul.length > COMPANY_BOT_SOUL_MAX ||
-    typeof value.model_alias !== 'string' ||
-    !MODEL_ALIAS_SET.has(value.model_alias)
-  ) {
-    return null
-  }
-
-  const reasoning = decodeReasoning(value.reasoning)
-
-  if (reasoning === undefined) {
-    return null
-  }
-
-  if (!Array.isArray(value.skills) || value.skills.length > COMPANY_BOT_SKILLS_MAX) {
-    return null
-  }
-
-  const skills: CompanyBotSkillRef[] = []
-
-  for (const item of value.skills) {
-    const decoded = decodeSkillRef(item)
-
-    if (!decoded) {
-      return null
-    }
-
-    skills.push(decoded)
-  }
-
-  return {
-    schema_version: 1,
-    soul: value.soul,
-    model_alias: value.model_alias as CompanyBotModelAlias,
-    reasoning,
-    skills
-  }
+  return parsed.success ? (parsed.data as CompanyBotAssistantDefinition) : null
 }
-
-const PROFILE_VIEW_MEMBER_KEYS = [
-  'schemaVersion',
-  'companyId',
-  'displayName',
-  'customDisplayName',
-  'isNamed',
-  'handle',
-  'handleState',
-  'avatarMxc',
-  'modelAlias',
-  'profileRevision',
-  'definitionRevision',
-  'canEdit',
-  'enabled',
-  'agentState',
-  'agentUserId'
-] as const
-
-const PROFILE_VIEW_OWNER_KEYS = [...PROFILE_VIEW_MEMBER_KEYS, 'definition'] as const
 
 /**
  * Decodes `profile.view.response`.
@@ -526,419 +552,83 @@ const PROFILE_VIEW_OWNER_KEYS = [...PROFILE_VIEW_MEMBER_KEYS, 'definition'] as c
  * carrying `definition` are strictly rejected.
  */
 export function decodeCompanyBotProfileView(value: unknown): CompanyBotProfileView | null {
-  if (!isPlainRecord(value) || containsForbiddenResponseKey(value)) {
-    return null
-  }
-
-  if (typeof value.canEdit !== 'boolean') {
-    return null
-  }
-
-  if (value.canEdit) {
-    if (!hasExactKeys(value, PROFILE_VIEW_OWNER_KEYS)) {
-      return null
-    }
-  } else if (!hasExactKeys(value, PROFILE_VIEW_MEMBER_KEYS)) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotUuid(value.companyId) ||
-    !isNonEmptyBoundedString(value.displayName, 1, COMPANY_BOT_VIEW_DISPLAY_NAME_MAX) ||
-    (value.customDisplayName !== null &&
-      !isNonEmptyBoundedString(value.customDisplayName, 1, COMPANY_BOT_VIEW_DISPLAY_NAME_MAX)) ||
-    typeof value.isNamed !== 'boolean' ||
-    (value.handle !== null && !isValidCompanyBotHandle(value.handle)) ||
-    typeof value.handleState !== 'string' ||
-    !HANDLE_STATE_SET.has(value.handleState) ||
-    (value.avatarMxc !== null && !isValidCompanyBotMxc(value.avatarMxc)) ||
-    !isNonEmptyBoundedString(value.modelAlias, 1, 128) ||
-    !isValidCompanyBotRevision(value.profileRevision) ||
-    !isValidCompanyBotRevision(value.definitionRevision) ||
-    typeof value.enabled !== 'boolean' ||
-    typeof value.agentState !== 'string' ||
-    !AGENT_STATE_SET.has(value.agentState) ||
-    (value.agentUserId !== null && !isNonEmptyBoundedString(value.agentUserId, 4, 512))
-  ) {
-    return null
-  }
-
-  const base: CompanyBotProfileViewBase = {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    companyId: value.companyId,
-    displayName: value.displayName,
-    customDisplayName: value.customDisplayName === null ? null : (value.customDisplayName as string),
-    isNamed: value.isNamed,
-    handle: value.handle === null ? null : (value.handle as string),
-    handleState: value.handleState as CompanyBotHandleState,
-    avatarMxc: value.avatarMxc === null ? null : (value.avatarMxc as string),
-    modelAlias: value.modelAlias,
-    profileRevision: value.profileRevision,
-    definitionRevision: value.definitionRevision,
-    enabled: value.enabled,
-    agentState: value.agentState as CompanyBotAgentState,
-    agentUserId: value.agentUserId === null ? null : (value.agentUserId as string)
-  }
-
-  if (!value.canEdit) {
-    return { ...base, canEdit: false }
-  }
-
-  const definition = decodeCompanyBotAssistantDefinition(value.definition)
-
-  if (!definition) {
-    return null
-  }
-
-  return { ...base, canEdit: true, definition }
+  return parseGuarded<CompanyBotProfileView>(ProfileViewSchema, value, containsForbiddenResponseKey)
 }
-
-const PROFILE_WRITE_REQUEST_KEYS = [
-  'schemaVersion',
-  'requestId',
-  'expectedProfileRevision',
-  'expectedDefinitionRevision',
-  'displayName',
-  'avatarMxc',
-  'definition'
-] as const
 
 export function parseCompanyBotProfileWriteRequest(
   value: unknown,
   homeserverName?: string | null
 ): CompanyBotProfileWriteRequest | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasAllowedKeys(value, PROFILE_WRITE_REQUEST_KEYS)
-  ) {
+  if (containsForbiddenRequestKey(value)) {
     return null
   }
 
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotUuid(value.requestId) ||
-    !isValidCompanyBotRevision(value.expectedProfileRevision)
-  ) {
+  const parsed = z
+    .strictObject({
+      schemaVersion: zSchemaVersion,
+      requestId: zUuid,
+      expectedProfileRevision: zRevision,
+      expectedDefinitionRevision: zRevision.optional(),
+      displayName: z.string().min(1).max(COMPANY_BOT_DISPLAY_NAME_MAX).optional(),
+      avatarMxc: avatarMxcForHomeserverSchema(homeserverName),
+      definition: AssistantDefinitionSchema.optional()
+    })
+    .safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  let expectedDefinitionRevision: number | undefined
-
-  if (value.expectedDefinitionRevision !== undefined) {
-    if (!isValidCompanyBotRevision(value.expectedDefinitionRevision)) {
-      return null
-    }
-
-    expectedDefinitionRevision = value.expectedDefinitionRevision
-  }
-
-  let displayName: string | undefined
-
-  if (value.displayName !== undefined) {
-    if (!isNonEmptyBoundedString(value.displayName, 1, COMPANY_BOT_DISPLAY_NAME_MAX)) {
-      return null
-    }
-
-    displayName = value.displayName
-  }
-
-  let avatarMxc: string | null | undefined
-
-  if (Object.hasOwn(value, 'avatarMxc') && value.avatarMxc !== undefined) {
-    if (value.avatarMxc !== null && !isValidCompanyBotMxcForHomeserver(value.avatarMxc, homeserverName)) {
-      return null
-    }
-
-    avatarMxc = value.avatarMxc === null ? null : (value.avatarMxc as string)
-  }
-
-  let definition: CompanyBotAssistantDefinition | undefined
-
-  if (value.definition !== undefined) {
-    const decoded = decodeCompanyBotAssistantDefinition(value.definition)
-
-    if (!decoded) {
-      return null
-    }
-
-    definition = decoded
-  }
+  const d = parsed.data
 
   return {
     schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    requestId: value.requestId,
-    expectedProfileRevision: value.expectedProfileRevision,
-    ...(expectedDefinitionRevision !== undefined ? { expectedDefinitionRevision } : {}),
-    ...(displayName !== undefined ? { displayName } : {}),
-    ...(avatarMxc !== undefined ? { avatarMxc } : {}),
-    ...(definition !== undefined ? { definition } : {})
+    requestId: d.requestId,
+    expectedProfileRevision: d.expectedProfileRevision,
+    ...(d.expectedDefinitionRevision !== undefined ? { expectedDefinitionRevision: d.expectedDefinitionRevision } : {}),
+    ...(d.displayName !== undefined ? { displayName: d.displayName } : {}),
+    ...(d.avatarMxc !== undefined ? { avatarMxc: d.avatarMxc } : {}),
+    ...(d.definition !== undefined ? { definition: d.definition as CompanyBotAssistantDefinition } : {})
   }
 }
 
 export function parseCompanyBotHandleWriteRequest(value: unknown): CompanyBotHandleWriteRequest | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'requestId', 'handle'])
-  ) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotUuid(value.requestId) ||
-    !isValidCompanyBotHandleInput(value.handle)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    requestId: value.requestId,
-    handle: value.handle
-  }
+  return parseGuarded<CompanyBotHandleWriteRequest>(HandleWriteRequestSchema, value, containsForbiddenRequestKey)
 }
 
 export function decodeCompanyBotHandleWriteResponse(value: unknown): CompanyBotHandleWriteResponse | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenResponseKey(value) ||
-    !hasExactKeys(value, [
-      'schemaVersion',
-      'handle',
-      'state',
-      'principal',
-      'generation',
-      'previous',
-      'profileRevision',
-      'replayed'
-    ])
-  ) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotHandle(value.handle) ||
-    (value.state !== 'assigned' && value.state !== 'held_unassigned') ||
-    (value.principal !== null && !isValidCompanyBotUuid(value.principal)) ||
-    typeof value.generation !== 'number' ||
-    !Number.isSafeInteger(value.generation) ||
-    value.generation < 0 ||
-    (value.previous !== null && !isValidCompanyBotHandle(value.previous)) ||
-    !isValidCompanyBotRevision(value.profileRevision) ||
-    typeof value.replayed !== 'boolean'
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    handle: value.handle,
-    state: value.state,
-    principal: value.principal === null ? null : (value.principal as string),
-    generation: value.generation,
-    previous: value.previous === null ? null : (value.previous as string),
-    profileRevision: value.profileRevision,
-    replayed: value.replayed
-  }
+  return parseGuarded<CompanyBotHandleWriteResponse>(HandleWriteResponseSchema, value, containsForbiddenResponseKey)
 }
 
 export function decodeCompanyBotHandleCheckResponse(value: unknown): CompanyBotHandleCheckResponse | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenResponseKey(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'handle', 'available', 'code'])
-  ) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    (value.handle !== null && !isNonEmptyBoundedString(value.handle, 1, COMPANY_BOT_HANDLE_MAX)) ||
-    typeof value.available !== 'boolean' ||
-    (value.code !== null && (typeof value.code !== 'string' || !HANDLE_CHECK_CODE_SET.has(value.code)))
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    handle: value.handle === null ? null : (value.handle as string),
-    available: value.available,
-    code: value.code as CompanyBotHandleCheckCode | null
-  }
+  return parseGuarded<CompanyBotHandleCheckResponse>(HandleCheckResponseSchema, value, containsForbiddenResponseKey)
 }
 
 export function decodeCompanyBotErrorResponse(value: unknown): CompanyBotErrorResponse | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenResponseKey(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'error']) ||
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isPlainRecord(value.error) ||
-    !hasAllowedKeys(value.error, ['code', 'retryAfterSeconds']) ||
-    typeof value.error.code !== 'string' ||
-    !ERROR_CODE_SET.has(value.error.code)
-  ) {
-    return null
-  }
-
-  let retryAfterSeconds: number | undefined
-
-  if (value.error.retryAfterSeconds !== undefined) {
-    if (
-      typeof value.error.retryAfterSeconds !== 'number' ||
-      !Number.isSafeInteger(value.error.retryAfterSeconds) ||
-      value.error.retryAfterSeconds < 1 ||
-      value.error.retryAfterSeconds > COMPANY_BOT_RENAME_COOLDOWN_MAX_SECONDS
-    ) {
-      return null
-    }
-
-    retryAfterSeconds = value.error.retryAfterSeconds
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    error: {
-      code: value.error.code as CompanyBotErrorCode,
-      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {})
-    }
-  }
+  return parseGuarded<CompanyBotErrorResponse>(ErrorResponseSchema, value, containsForbiddenResponseKey)
 }
 
 export function parseCompanyBotDefinitionReadRequest(value: unknown): CompanyBotDefinitionReadRequest | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasAllowedKeys(value, ['schemaVersion', 'includeBody']) ||
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION
-  ) {
-    return null
-  }
-
-  if (value.includeBody !== undefined && typeof value.includeBody !== 'boolean') {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    ...(typeof value.includeBody === 'boolean' ? { includeBody: value.includeBody } : {})
-  }
+  return parseGuarded<CompanyBotDefinitionReadRequest>(DefinitionReadRequestSchema, value, containsForbiddenRequestKey)
 }
 
 export function decodeCompanyBotDefinitionReadResponse(value: unknown): CompanyBotDefinitionReadResponse | null {
-  if (!isPlainRecord(value) || containsForbiddenResponseKey(value)) {
+  if (containsForbiddenResponseKey(value) || !value || typeof value !== 'object' || Array.isArray(value)) {
     return null
   }
 
-  const hasDefinition = Object.hasOwn(value, 'definition')
-  const expectedKeys = hasDefinition
-    ? ['schemaVersion', 'companyId', 'companyName', 'displayName', 'profileRevision', 'definitionRevision', 'enabled', 'definition']
-    : ['schemaVersion', 'companyId', 'companyName', 'displayName', 'profileRevision', 'definitionRevision', 'enabled']
+  const schema = Object.hasOwn(value, 'definition') ? DefinitionBodyResponseSchema : DefinitionHeadResponseSchema
+  const parsed = schema.safeParse(value)
 
-  if (!hasExactKeys(value, expectedKeys)) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotUuid(value.companyId) ||
-    !isNonEmptyBoundedString(value.companyName, 1, COMPANY_BOT_COMPANY_NAME_MAX) ||
-    !isNonEmptyBoundedString(value.displayName, 1, COMPANY_BOT_VIEW_DISPLAY_NAME_MAX) ||
-    !isValidCompanyBotRevision(value.profileRevision) ||
-    !isValidCompanyBotRevision(value.definitionRevision) ||
-    typeof value.enabled !== 'boolean'
-  ) {
-    return null
-  }
-
-  const head: CompanyBotDefinitionHeadResponse = {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    companyId: value.companyId,
-    companyName: value.companyName,
-    displayName: value.displayName,
-    profileRevision: value.profileRevision,
-    definitionRevision: value.definitionRevision,
-    enabled: value.enabled
-  }
-
-  if (!hasDefinition) {
-    return head
-  }
-
-  const definition = decodeCompanyBotAssistantDefinition(value.definition)
-
-  if (!definition) {
-    return null
-  }
-
-  return { ...head, definition }
+  return parsed.success ? (parsed.data as CompanyBotDefinitionReadResponse) : null
 }
 
 export function parseCompanyBotReconcileRequest(value: unknown): CompanyBotReconcileRequest | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'companyId']) ||
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotUuid(value.companyId)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    companyId: value.companyId
-  }
+  return parseGuarded<CompanyBotReconcileRequest>(ReconcileRequestSchema, value, containsForbiddenRequestKey)
 }
 
 export function decodeCompanyBotReconcileResponse(value: unknown): CompanyBotReconcileResponse | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenResponseKey(value) ||
-    !hasExactKeys(value, [
-      'schemaVersion',
-      'companyId',
-      'profileRevision',
-      'reconciledProfileRevision',
-      'applied',
-      'targetsUpdated',
-      'handle'
-    ])
-  ) {
-    return null
-  }
-
-  if (
-    value.schemaVersion !== COMPANY_BOT_PROFILE_SCHEMA_VERSION ||
-    !isValidCompanyBotUuid(value.companyId) ||
-    !isValidCompanyBotRevision(value.profileRevision) ||
-    typeof value.reconciledProfileRevision !== 'number' ||
-    !Number.isSafeInteger(value.reconciledProfileRevision) ||
-    value.reconciledProfileRevision < 0 ||
-    typeof value.applied !== 'boolean' ||
-    typeof value.targetsUpdated !== 'number' ||
-    !Number.isSafeInteger(value.targetsUpdated) ||
-    value.targetsUpdated < 0 ||
-    value.targetsUpdated > 10_000 ||
-    (value.handle !== null && !isValidCompanyBotHandle(value.handle))
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION,
-    companyId: value.companyId,
-    profileRevision: value.profileRevision,
-    reconciledProfileRevision: value.reconciledProfileRevision,
-    applied: value.applied,
-    targetsUpdated: value.targetsUpdated,
-    handle: value.handle === null ? null : (value.handle as string)
-  }
+  return parseGuarded<CompanyBotReconcileResponse>(ReconcileResponseSchema, value, containsForbiddenResponseKey)
 }
 
 /* ------------------------------------------------------------------ company-workspace/1.12 helpers */
@@ -947,80 +637,37 @@ export function parseCompanyWorkspaceCreateBotInput(
   value: unknown,
   homeserverName?: string | null
 ): CompanyWorkspaceCreateBotInput | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasAllowedKeys(value, ['displayName', 'handle', 'avatarMxc'])
-  ) {
+  if (containsForbiddenRequestKey(value)) {
     return null
   }
 
-  let displayName: string | undefined
+  const parsed = z
+    .strictObject({
+      displayName: z.string().min(1).max(COMPANY_BOT_DISPLAY_NAME_MAX).optional(),
+      handle: zHandleInput.optional(),
+      avatarMxc: avatarMxcForHomeserverSchema(homeserverName)
+    })
+    .safeParse(value)
 
-  if (value.displayName !== undefined) {
-    if (!isNonEmptyBoundedString(value.displayName, 1, COMPANY_BOT_DISPLAY_NAME_MAX)) {
-      return null
-    }
-
-    displayName = value.displayName
+  if (!parsed.success) {
+    return null
   }
 
-  let handle: string | undefined
-
-  if (value.handle !== undefined) {
-    if (!isValidCompanyBotHandleInput(value.handle)) {
-      return null
-    }
-
-    handle = value.handle
-  }
-
-  let avatarMxc: string | null | undefined
-
-  if (Object.hasOwn(value, 'avatarMxc') && value.avatarMxc !== undefined) {
-    if (value.avatarMxc !== null && !isValidCompanyBotMxcForHomeserver(value.avatarMxc, homeserverName)) {
-      return null
-    }
-
-    avatarMxc = value.avatarMxc === null ? null : (value.avatarMxc as string)
-  }
+  const d = parsed.data
 
   return {
-    ...(displayName !== undefined ? { displayName } : {}),
-    ...(handle !== undefined ? { handle } : {}),
-    ...(avatarMxc !== undefined ? { avatarMxc } : {})
+    ...(d.displayName !== undefined ? { displayName: d.displayName } : {}),
+    ...(d.handle !== undefined ? { handle: d.handle } : {}),
+    ...(d.avatarMxc !== undefined ? { avatarMxc: d.avatarMxc } : {})
   }
 }
 
 export function decodeCompanyWorkspaceCreateBotResult(value: unknown): CompanyWorkspaceCreateBotResult | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenResponseKey(value) ||
-    !hasExactKeys(value, ['displayName', 'isNamed', 'handle', 'handleStatus', 'avatarMxc', 'profileRevision'])
-  ) {
-    return null
-  }
-
-  if (
-    !isNonEmptyBoundedString(value.displayName, 1, COMPANY_BOT_VIEW_DISPLAY_NAME_MAX) ||
-    typeof value.isNamed !== 'boolean' ||
-    (value.handle !== null && !isValidCompanyBotHandle(value.handle)) ||
-    typeof value.handleStatus !== 'string' ||
-    !CREATE_HANDLE_STATUS_SET.has(value.handleStatus) ||
-    (value.avatarMxc !== null && !isValidCompanyBotMxc(value.avatarMxc)) ||
-    !isValidCompanyBotRevision(value.profileRevision)
-  ) {
-    return null
-  }
-
-  return {
-    displayName: value.displayName,
-    isNamed: value.isNamed,
-    handle: value.handle === null ? null : (value.handle as string),
-    handleStatus: value.handleStatus as CompanyBotCreateHandleStatus,
-    avatarMxc: value.avatarMxc === null ? null : (value.avatarMxc as string),
-    profileRevision: value.profileRevision
-  }
+  return parseGuarded<CompanyWorkspaceCreateBotResult>(
+    WorkspaceCreateBotResultSchema,
+    value,
+    containsForbiddenResponseKey
+  )
 }
 
 /* ------------------------------------------------------------------ IPC & Preload Bridge Types */
@@ -1048,63 +695,41 @@ export function parseMatrixCompanyBotProfileUpdateInput(
   value: unknown,
   homeserverName?: string | null
 ): MatrixCompanyBotProfileUpdateInput | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasAllowedKeys(value, [
-      'companyId',
-      'requestId',
-      'expectedProfileRevision',
-      'expectedDefinitionRevision',
-      'displayName',
-      'avatarMxc',
-      'definition'
-    ]) ||
-    !isValidCompanyBotUuid(value.companyId)
-  ) {
+  if (containsForbiddenRequestKey(value)) {
     return null
   }
 
-  const { companyId, ...rest } = value
-  const parsed = parseCompanyBotProfileWriteRequest(
-    { schemaVersion: COMPANY_BOT_PROFILE_SCHEMA_VERSION, ...rest },
-    homeserverName
-  )
+  const parsed = z
+    .strictObject({
+      companyId: zUuid,
+      requestId: zUuid,
+      expectedProfileRevision: zRevision,
+      expectedDefinitionRevision: zRevision.optional(),
+      displayName: z.string().min(1).max(COMPANY_BOT_DISPLAY_NAME_MAX).optional(),
+      avatarMxc: avatarMxcForHomeserverSchema(homeserverName),
+      definition: AssistantDefinitionSchema.optional()
+    })
+    .safeParse(value)
 
-  if (!parsed) {
+  if (!parsed.success) {
     return null
   }
+
+  const d = parsed.data
 
   return {
-    companyId,
-    requestId: parsed.requestId,
-    expectedProfileRevision: parsed.expectedProfileRevision,
-    ...(parsed.expectedDefinitionRevision !== undefined
-      ? { expectedDefinitionRevision: parsed.expectedDefinitionRevision }
-      : {}),
-    ...(parsed.displayName !== undefined ? { displayName: parsed.displayName } : {}),
-    ...(parsed.avatarMxc !== undefined ? { avatarMxc: parsed.avatarMxc } : {}),
-    ...(parsed.definition !== undefined ? { definition: parsed.definition } : {})
+    companyId: d.companyId,
+    requestId: d.requestId,
+    expectedProfileRevision: d.expectedProfileRevision,
+    ...(d.expectedDefinitionRevision !== undefined ? { expectedDefinitionRevision: d.expectedDefinitionRevision } : {}),
+    ...(d.displayName !== undefined ? { displayName: d.displayName } : {}),
+    ...(d.avatarMxc !== undefined ? { avatarMxc: d.avatarMxc } : {}),
+    ...(d.definition !== undefined ? { definition: d.definition as CompanyBotAssistantDefinition } : {})
   }
 }
 
 export function parseMatrixCompanyBotHandleSetInput(value: unknown): MatrixCompanyBotHandleSetInput | null {
-  if (
-    !isPlainRecord(value) ||
-    containsForbiddenRequestKey(value) ||
-    !hasExactKeys(value, ['companyId', 'requestId', 'handle']) ||
-    !isValidCompanyBotUuid(value.companyId) ||
-    !isValidCompanyBotUuid(value.requestId) ||
-    !isValidCompanyBotHandleInput(value.handle)
-  ) {
-    return null
-  }
-
-  return {
-    companyId: value.companyId,
-    requestId: value.requestId,
-    handle: value.handle
-  }
+  return parseGuarded<MatrixCompanyBotHandleSetInput>(HandleSetInputSchema, value, containsForbiddenRequestKey)
 }
 
 export type MatrixCompanyBotProfileReadResult =

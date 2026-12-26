@@ -1,7 +1,9 @@
-import { ClientEvent, type MatrixClient, Method } from 'matrix-js-sdk'
+import { ClientEvent, type MatrixClient } from 'matrix-js-sdk'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import { createMatrixSyncHealth, matrixSyncedAfter } from '../../shared/matrix-sync-health'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 /**
  * The first run's answer (golden path §3 step 1), as account data: whether the person let
@@ -136,19 +138,8 @@ export function matrixFirstRunOnboarding(
   client.on(ClientEvent.Sync, sync)
 
   /** The record as the server has it now (another device may have written since this one synced). */
-  async function serverRecord(type: string): Promise<unknown> {
-    return client.http
-      .authedRequest<unknown>(
-        Method.Get,
-        `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${type}`
-      )
-      .catch(error => {
-        if (error?.errcode === 'M_NOT_FOUND') {
-          return undefined
-        }
-
-        throw error
-      })
+  function serverRecord(type: string): Promise<unknown> {
+    return readAccountDataFromServer(client, type)
   }
 
   function timestamp(): number {

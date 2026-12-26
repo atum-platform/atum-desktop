@@ -542,6 +542,8 @@ function CompanyBoardList({
     ? 'sm:grid-cols-[minmax(12rem,2fr)_minmax(6rem,0.8fr)_minmax(8rem,1fr)_minmax(6rem,0.8fr)_minmax(6rem,0.8fr)_minmax(5rem,0.7fr)]'
     : 'sm:grid-cols-[minmax(12rem,2fr)_minmax(6rem,0.8fr)_minmax(8rem,1fr)_minmax(6rem,0.8fr)]'
 
+  const membersByRef = useMemo(() => new Map(members.map(member => [member.memberRef, member])), [members])
+
   const sortedCards = useMemo(
     () => cards.toSorted((left, right) => compareListCards(left, right, sort, direction)),
     [cards, direction, sort]
@@ -606,7 +608,7 @@ function CompanyBoardList({
               const extension = isCompanyBoardCardV11(card) ? card : undefined
 
               const ownerNames = card.owners
-                .map(owner => members.find(member => member.memberRef === owner)?.displayName)
+                .map(owner => membersByRef.get(owner)?.displayName)
                 .filter((name): name is string => Boolean(name))
 
               const checklistDone = extension?.checklist.filter(item => item.done).length ?? 0
@@ -773,6 +775,7 @@ function CardDetail({
 }) {
   const { locale } = useI18n()
   const copy = matrixCompanyBoardCopy(locale)
+  const membersByRef = useMemo(() => new Map(members.map(member => [member.memberRef, member])), [members])
   const added = card.updatedAt === card.createdAt
   const actor = added ? card.createdBy : card.updatedBy
   const activityAt = added ? card.createdAt : card.updatedAt
@@ -780,7 +783,7 @@ function CardDetail({
   const actorName =
     actor.kind === 'cos'
       ? copy.changedByChief
-      : (members.find(member => member.memberRef === actor.memberRef)?.displayName ?? copy.changedByMember)
+      : (membersByRef.get(actor.memberRef)?.displayName ?? copy.changedByMember)
 
   const latestActivitySource = card.citations
     .map(citation => companyCitationPlace(citation, citationContext ?? {}, copy.citedMessage))
@@ -793,7 +796,7 @@ function CardDetail({
   // Every owner, the primary first; one the directory no longer lists keeps its place unnamed.
   const owners = [...card.owners]
     .sort((a, b) => Number(b === card.primaryOwner) - Number(a === card.primaryOwner))
-    .map(memberRef => members.find(member => member.memberRef === memberRef))
+    .map(memberRef => membersByRef.get(memberRef))
     .filter((member): member is CompanyBoardMember => Boolean(member))
 
   const ownerNames = owners.map(member => member.displayName).join(', ')
@@ -1379,7 +1382,7 @@ function CardDetail({
 
                     const eventActor = eventMemberRef === undefined
                       ? copy.changedByChief
-                      : (members.find(member => member.memberRef === eventMemberRef)?.displayName ?? copy.changedByMember)
+                      : (membersByRef.get(eventMemberRef)?.displayName ?? copy.changedByMember)
 
                     const source = activitySource(event, citationContext ?? {}, copy.citedMessage)
                     const undo = event.undo.state === 'available' ? event.undo : undefined

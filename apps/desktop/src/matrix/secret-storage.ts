@@ -1,6 +1,7 @@
-import { type AccountDataEvents, type MatrixClient, MatrixError, Method } from 'matrix-js-sdk'
+import { type AccountDataEvents, type MatrixClient, MatrixError } from 'matrix-js-sdk'
 import { type SecretStorageKey, ServerSideSecretStorageImpl } from 'matrix-js-sdk/lib/secret-storage'
 
+import { readAccountDataFromServer } from './account-data-http'
 import type { recoveryKeyCache } from './security'
 
 /** SDK encryption with authoritative reads for native identity setup. The SDK's
@@ -13,37 +14,31 @@ export function currentSecretStorage(client: MatrixClient, cache: ReturnType<typ
   adapter.off = client.off.bind(client)
 
   adapter.getAccountDataFromServer = async type => {
-    try {
-      const data = await client.http.authedRequest<AccountDataEvents[typeof type]>(
-        Method.Get,
-        `/user/${encodeURIComponent(client.getUserId()!)}/account_data/${encodeURIComponent(type)}`,
-        undefined,
-        undefined,
-        { prefix: '/_matrix/client/v3' }
-      )
+    const data = await readAccountDataFromServer<AccountDataEvents[typeof type]>(client, type, {
+      userId: client.getUserId()!,
+      prefix: '/_matrix/client/v3',
+      isNotFound: error => error instanceof MatrixError && error.httpStatus === 404 && error.errcode === 'M_NOT_FOUND'
+    })
 
-      // First-Mac setup writes only to empty slots or its own single-key exports.
-      // The SDK otherwise treats a malformed default as absent and can decrypt one
-      // of several recipients before overwriting the others during re-export.
-      if (pendingId) {
-        const value = data as { key?: unknown; encrypted?: Record<string, unknown> }
-
-        if (!value || typeof value !== 'object' || Array.isArray(value) ||
-            (type === 'm.secret_storage.default_key' && value.key !== pendingId) ||
-            ((type.startsWith('m.cross_signing.') || type === 'm.megolm_backup.v1') &&
-              (!value.encrypted || Object.keys(value.encrypted).length !== 1 || !Object.hasOwn(value.encrypted, pendingId)))) {
-          throw new Error('matrix_recovery_exists')
-        }
-      }
-
-      return data
-    } catch (error) {
-      if (error instanceof MatrixError && error.httpStatus === 404 && error.errcode === 'M_NOT_FOUND') {
-        return null
-      }
-
-      throw error
+    if (data === undefined) {
+      return null
     }
+
+    // First-Mac setup writes only to empty slots or its own single-key exports.
+    // The SDK otherwise treats a malformed default as absent and can decrypt one
+    // of several recipients before overwriting the others during re-export.
+    if (pendingId) {
+      const value = data as { key?: unknown; encrypted?: Record<string, unknown> }
+
+      if (!value || typeof value !== 'object' || Array.isArray(value) ||
+          (type === 'm.secret_storage.default_key' && value.key !== pendingId) ||
+          ((type.startsWith('m.cross_signing.') || type === 'm.megolm_backup.v1') &&
+            (!value.encrypted || Object.keys(value.encrypted).length !== 1 || !Object.hasOwn(value.encrypted, pendingId)))) {
+        throw new Error('matrix_recovery_exists')
+      }
+    }
+
+    return data
   }
 
   return new ServerSideSecretStorageImpl(adapter, cache.callbacks)

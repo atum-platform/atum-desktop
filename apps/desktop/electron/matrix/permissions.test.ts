@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
 
 import { requireMatrixCaller } from './ipc-policy'
+import { probeFullDiskAccess, resetFullDiskAccessCache } from './mac-sources/permissions'
 import { MATRIX_PERMISSION_SETTINGS_URLS, registerMatrixPermissions } from './permissions'
 
 type Handler = (event: object, ...args: unknown[]) => unknown
@@ -42,6 +45,8 @@ function handler(handlers: Map<string, Handler>, channel: string) {
 }
 
 describe('Matrix permission IPC', () => {
+  afterEach(resetFullDiskAccessCache)
+
   it('uses passive independent probes and preserves manual-only permissions', () => {
     const { deps, handlers } = setup({
       isTrustedAccessibilityClient: vi.fn(() => false),
@@ -284,5 +289,44 @@ describe('Matrix permission IPC', () => {
     ui.mainFrame.url = 'https://untrusted.example/'
     resolve()
     await expect(result).rejects.toThrow('matrix_ipc_denied')
+  })
+
+  it('caches Full Disk Access probes within TTL and invalidates on fullDisk settings launch', async () => {
+    let clock = 1_000
+    let granted = false
+    const open = vi.fn(() => {
+      if (!granted) {
+        throw new Error('permission denied')
+      }
+
+      return new DatabaseSync(':memory:')
+    })
+    const paths = { messages: 'messages', safari: 'safari' }
+    const { handlers } = setup({
+      getFullDiskAccessStatus: () => probeFullDiskAccess(paths, {
+        exists: file => file === paths.messages,
+        open,
+        cacheTtlMs: 4_000,
+        now: () => clock
+      })
+    })
+
+    const readStatus = handler(handlers, MATRIX_PERMISSIONS_IPC.status)
+    const openSettings = handler(handlers, MATRIX_PERMISSIONS_IPC.settings)
+
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'not-granted' } })
+    granted = true
+    clock += 3_999
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'not-granted' } })
+    expect(open).toHaveBeenCalledTimes(1)
+
+    clock += 1
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'granted' } })
+    expect(open).toHaveBeenCalledTimes(2)
+
+    granted = false
+    await openSettings(event, 'fullDisk')
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'not-granted' } })
+    expect(open).toHaveBeenCalledTimes(3)
   })
 })

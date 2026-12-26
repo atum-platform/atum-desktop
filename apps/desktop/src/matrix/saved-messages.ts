@@ -1,4 +1,4 @@
-import { EventType, type MatrixClient, MatrixEvent, Method, type Room } from 'matrix-js-sdk'
+import { EventType, type MatrixClient, MatrixEvent, type Room } from 'matrix-js-sdk'
 
 import type { MatrixIdentity } from '../../shared/matrix'
 import {
@@ -17,6 +17,7 @@ import {
   updateMatrixSavedMessages
 } from '../../shared/matrix-saved-messages'
 
+import { readAccountDataFromServer } from './account-data-http'
 import { historyMessageText } from './history-message-text'
 import { matrixMessage } from './message'
 import { matrixReadableRoomName } from './person-name'
@@ -95,18 +96,7 @@ export function matrixSavedMessages(
 ) {
   let pending = false
 
-  const fresh = () => client.http
-    .authedRequest<unknown>(
-      Method.Get,
-      `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${MATRIX_SAVED_MESSAGES_ACCOUNT_DATA}`
-    )
-    .catch(error => {
-      if (error?.errcode === 'M_NOT_FOUND') {
-        return undefined
-      }
-
-      throw error
-    })
+  const fresh = () => readAccountDataFromServer(client, MATRIX_SAVED_MESSAGES_ACCOUNT_DATA)
 
   const cached = () => client.getAccountData(MATRIX_SAVED_MESSAGES_ACCOUNT_DATA)?.getContent()
 

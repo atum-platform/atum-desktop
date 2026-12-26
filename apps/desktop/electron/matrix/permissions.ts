@@ -7,6 +7,8 @@ import {
   type MatrixPermissionStatus
 } from '../../shared/matrix-permissions'
 
+import { resetFullDiskAccessCache } from './mac-sources/permissions'
+
 const settingsUrls: Readonly<Record<MatrixPermission, string>> = Object.freeze({
   accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
   screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
@@ -140,10 +142,20 @@ export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: Ma
       throw new Error('matrix_permissions_unsupported')
     }
 
+    // Settings and source readiness share the SQLite probe's single four-second cache.
+    if (permission === 'fullDisk') {
+      resetFullDiskAccessCache()
+    }
+
     try {
       await deps.openExternal(settingsUrls[permission])
     } catch {
       throw new Error('matrix_permissions_open_failed')
+    } finally {
+      // A status poll may have repopulated the cache while the pane was opening.
+      if (permission === 'fullDisk') {
+        resetFullDiskAccessCache()
+      }
     }
 
     deps.assertTrusted(event)

@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import { type AccountConnectionsView } from './account-connections'
 import { type AtumPetBinding, parsePetBinding } from './atum-account-preferences'
 import type { FirstRunLabels } from './first-run-labels'
@@ -235,50 +237,53 @@ export interface WorkSidebarSnapshot {
 export interface WorkOpenThread { title: string; repo?: string; branch?: string }
 
 const THREAD_TEXT_MAX = 500
+const zBoundedThreadText = z.string().max(THREAD_TEXT_MAX).transform(s => s.trim())
+const WorkOpenThreadSchema = z.object({
+  title: zBoundedThreadText.refine(s => s.length > 0),
+  repo: zBoundedThreadText.catch(''),
+  branch: zBoundedThreadText.catch('')
+})
 
 /** A thread entry from the view: a title, then repo and branch when it has them. Anything else names no thread. */
 export function parseWorkOpenThread(value: unknown): WorkOpenThread | null {
-  if (!value || typeof value !== 'object') {
+  const parsed = WorkOpenThreadSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const row = value as Record<string, unknown>
-  const text = (entry: unknown) => (typeof entry === 'string' && entry.length <= THREAD_TEXT_MAX ? entry.trim() : '')
-  const title = text(row.title)
-
-  if (!title) {
-    return null
-  }
-
-  const repo = text(row.repo)
-  const branch = text(row.branch)
+  const { title, repo, branch } = parsed.data
 
   return { title, ...(repo ? { repo } : {}), ...(branch ? { branch } : {}) }
 }
 
+const WorkSidebarSchema = z.object({
+  open: z.boolean(),
+  edge: z.number().finite().min(0).max(10_000),
+  back: z.boolean().optional(),
+  forward: z.boolean().optional(),
+  rightPanel: z.enum(['open', 'closed']).optional(),
+  thread: z.unknown().optional()
+})
+
 /** A report from the view, or null when it is not one (the view is another origin's page). */
 export function parseWorkSidebar(value: unknown): WorkSidebarSnapshot | null {
-  if (!value || typeof value !== 'object') {
+  const parsed = WorkSidebarSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const row = value as Record<string, unknown>
+  const row = parsed.data
 
-  const history = (entry: unknown) => entry === undefined || typeof entry === 'boolean'
-
-  const panel = row.rightPanel === undefined || row.rightPanel === 'open' || row.rightPanel === 'closed'
-
-  return typeof row.open === 'boolean' && typeof row.edge === 'number' && Number.isFinite(row.edge) && row.edge >= 0 && row.edge <= 10_000 &&
-    history(row.back) && history(row.forward) && panel
-    ? {
-        open: row.open,
-        edge: Math.round(row.edge),
-        ...(row.back ? { back: true } : {}),
-        ...(row.forward ? { forward: true } : {}),
-        ...(row.rightPanel ? { rightPanel: row.rightPanel as 'open' | 'closed' } : {}),
-        ...(row.thread !== undefined ? { thread: parseWorkOpenThread(row.thread) } : {})
-      }
-    : null
+  return {
+    open: row.open,
+    edge: Math.round(row.edge),
+    ...(row.back ? { back: true } : {}),
+    ...(row.forward ? { forward: true } : {}),
+    ...(row.rightPanel ? { rightPanel: row.rightPanel } : {}),
+    ...(row.thread !== undefined ? { thread: parseWorkOpenThread(row.thread) } : {})
+  }
 }
 
 /**
@@ -288,27 +293,19 @@ export function parseWorkSidebar(value: unknown): WorkSidebarSnapshot | null {
  */
 export interface WorkAttentionSnapshot { waiting: number; finished: number; working?: number }
 
+const zAttentionCount = z.number().int().min(0).max(10_000)
+const WorkAttentionSchema = z.object({
+  waiting: zAttentionCount,
+  finished: zAttentionCount,
+  working: zAttentionCount.optional()
+})
+
 export function parseWorkAttention(value: unknown): WorkAttentionSnapshot | null {
-  if (!value || typeof value !== 'object') {
-    return null
-  }
+  const parsed = WorkAttentionSchema.safeParse(value)
 
-  const row = value as Record<string, unknown>
-  const count = (entry: unknown) => typeof entry === 'number' && Number.isInteger(entry) && entry >= 0 && entry <= 10_000
-
-  if (!count(row.waiting) || !count(row.finished)) {
-    return null
-  }
-
-  if (row.working !== undefined && !count(row.working)) {
-    return null
-  }
-
-  return {
-    waiting: row.waiting as number,
-    finished: row.finished as number,
-    working: row.working === undefined ? 0 : (row.working as number)
-  }
+  return parsed.success
+    ? { waiting: parsed.data.waiting, finished: parsed.data.finished, working: parsed.data.working ?? 0 }
+    : null
 }
 
 /** T3 commands the Work title band offers as buttons over the roster column (spec §1.4). */
@@ -496,313 +493,247 @@ export interface MatrixWorkBridge {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const WORK_ENTITY_ID = /^[A-Za-z0-9:_-]{1,255}$/u
 
-function uuidList(value: unknown, max: number): string[] | null {
-  if (!Array.isArray(value) || value.length < 1 || value.length > max) {
-    return null
-  }
+const zUuid = z.string().regex(UUID)
+const zWorkEntityId = z.string().regex(WORK_ENTITY_ID)
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zWorkRelayPlan = z.enum(WORK_RELAY_PLANS)
+const zWorkRelayEffort = z.enum(WORK_RELAY_EFFORTS)
+const zWorkBandCommand = z.enum(WORK_BAND_COMMANDS)
+const zWorkSettingsPage = z.enum(WORK_SETTINGS_PAGES)
+const zWorkSettingsInstance = z.enum(WORK_SETTINGS_INSTANCES)
+const zTripSerial = z.custom<number>(isWorkSettingsTripSerial)
+const zWorkLocalPlan = z.custom<WorkLocalPlan>(isWorkLocalPlan)
+const zProviderUpdateAction = z.custom<ProviderUpdateAction>(isProviderUpdateAction)
+const zProviderUpdatePlan = z.custom<ProviderUpdatePlan>(isProviderUpdatePlan)
+const zUniqueUuidList = (max: number) =>
+  z.array(zUuid).min(1).max(max).refine(list => new Set(list).size === list.length)
 
-  if (!value.every(item => typeof item === 'string' && UUID.test(item)) || new Set(value).size !== value.length) {
-    return null
-  }
+const PlanConsentInputSchema = z.strictObject({
+  agents: zUniqueUuidList(256),
+  macs: zUniqueUuidList(32),
+  alsoWhenScheduled: z.boolean()
+})
 
-  return [...(value as string[])]
-}
-
-function parseConsentInput(value: unknown): MatrixWorkPlanConsentInput | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
-  }
-
-  const row = value as Record<string, unknown>
-
-  if (Object.keys(row).length !== 3 || typeof row.alsoWhenScheduled !== 'boolean') {
-    return null
-  }
-
-  const agents = uuidList(row.agents, 256)
-  const macs = uuidList(row.macs, 32)
-
-  return agents && macs ? { agents, macs, alsoWhenScheduled: row.alsoWhenScheduled } : null
-}
-
-const ACCOUNT_CONSENT_KEYS = new Set(['state', 'alsoWhenScheduled', 'revision', 'grantedAt', 'revokedAt', 'pausedPlans'])
-
-function safeNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
+const WorkAccountConsentRecordSchema = z
+  .strictObject({
+    state: z.enum(['on', 'off']),
+    alsoWhenScheduled: z.boolean(),
+    revision: zSafeNonNegInt,
+    grantedAt: zSafeNonNegInt.optional(),
+    revokedAt: zSafeNonNegInt.optional(),
+    pausedPlans: z
+      .array(zWorkRelayPlan)
+      .max(WORK_RELAY_PLANS.length)
+      .refine(plans => new Set(plans).size === plans.length)
+  })
+  .superRefine((row, ctx) => {
+    // Enforce backend state invariants fail-closed.
+    if (row.state === 'off') {
+      if (row.alsoWhenScheduled !== false || row.pausedPlans.length !== 0) {
+        ctx.addIssue({ code: 'custom', message: 'invalid_off_consent_state' })
+      }
+    } else if (row.grantedAt === undefined || row.revision < 1 || row.revokedAt !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'invalid_on_consent_state' })
+    }
+  })
 
 /** Strict fail-closed validator for `WorkAccountConsentRecord` replies and IPC payloads. */
 export function parseWorkAccountConsentRecord(value: unknown): WorkAccountConsentRecord | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  const parsed = WorkAccountConsentRecordSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const row = value as Record<string, unknown>
-  const keys = Object.keys(row)
-
-  if (keys.some(key => !ACCOUNT_CONSENT_KEYS.has(key))) {
-    return null
-  }
-
-  const grantedAt = row.grantedAt === undefined ? undefined : safeNonNegativeInt(row.grantedAt) ? row.grantedAt : null
-  const revokedAt = row.revokedAt === undefined ? undefined : safeNonNegativeInt(row.revokedAt) ? row.revokedAt : null
-
-  if (
-    (row.state !== 'on' && row.state !== 'off') ||
-    typeof row.alsoWhenScheduled !== 'boolean' ||
-    !safeNonNegativeInt(row.revision) ||
-    grantedAt === null ||
-    revokedAt === null ||
-    !Array.isArray(row.pausedPlans) ||
-    row.pausedPlans.length > WORK_RELAY_PLANS.length
-  ) {
-    return null
-  }
-
-  const pausedPlans: WorkRelayPlan[] = []
-  const seen = new Set<WorkRelayPlan>()
-
-  for (const item of row.pausedPlans) {
-    const plan = WORK_RELAY_PLANS.find(candidate => candidate === item)
-
-    if (!plan || seen.has(plan)) {
-      return null
-    }
-
-    seen.add(plan)
-    pausedPlans.push(plan)
-  }
-
-  // Enforce backend state invariants fail-closed.
-  if (row.state === 'off') {
-    if (row.alsoWhenScheduled !== false || pausedPlans.length !== 0) {
-      return null
-    }
-  } else if (grantedAt === undefined || row.revision < 1 || revokedAt !== undefined) {
-    return null
-  }
+  const row = parsed.data
 
   return {
     state: row.state,
     alsoWhenScheduled: row.alsoWhenScheduled,
     revision: row.revision,
-    ...(grantedAt !== undefined ? { grantedAt } : {}),
-    ...(revokedAt !== undefined ? { revokedAt } : {}),
-    pausedPlans
+    ...(row.grantedAt !== undefined ? { grantedAt: row.grantedAt } : {}),
+    ...(row.revokedAt !== undefined ? { revokedAt: row.revokedAt } : {}),
+    pausedPlans: [...row.pausedPlans]
   }
 }
 
+const WorkAccountConsentSetInputSchema = z
+  .strictObject({
+    alsoWhenScheduled: z.boolean(),
+    resumePlan: zWorkRelayPlan.optional(),
+    onlyIfUntouched: z.literal(true).exactOptional()
+  })
+  .superRefine((row, ctx) => {
+    if (row.onlyIfUntouched && row.resumePlan) {
+      ctx.addIssue({ code: 'custom', message: 'cannot_combine_only_if_untouched_and_resume_plan' })
+    }
+  })
+
 /** Strict fail-closed validator for `WorkAccountConsentSetInput`. */
 export function parseWorkAccountConsentSetInput(value: unknown): WorkAccountConsentSetInput | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  const parsed = WorkAccountConsentSetInputSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const row = value as Record<string, unknown>
-  const hasResume = Object.hasOwn(row, 'resumePlan')
-  const resumePlan = WORK_RELAY_PLANS.find(plan => plan === row.resumePlan)
-  const onlyIfUntouched = row.onlyIfUntouched === true
-  const keys = Object.keys(row).filter(key => key !== 'alsoWhenScheduled')
-
-  if (
-    typeof row.alsoWhenScheduled !== 'boolean' ||
-    keys.some(key => key !== 'resumePlan' && key !== 'onlyIfUntouched') ||
-    (Object.hasOwn(row, 'onlyIfUntouched') && !onlyIfUntouched) ||
-    (hasResume && row.resumePlan !== undefined && !resumePlan) ||
-    (onlyIfUntouched && resumePlan)
-  ) {
-    return null
-  }
+  const { alsoWhenScheduled, resumePlan, onlyIfUntouched } = parsed.data
 
   return {
-    alsoWhenScheduled: row.alsoWhenScheduled,
+    alsoWhenScheduled,
     ...(resumePlan ? { resumePlan } : {}),
     ...(onlyIfUntouched ? { onlyIfUntouched: true as const } : {})
   }
 }
 
+const zPlainNonArrayObject = z.custom<Record<string, unknown>>(
+  val => Boolean(val) && typeof val === 'object' && !Array.isArray(val)
+)
+
+const PublishGeneratedPetInputSchema = z.strictObject({
+  operationId: zUuid,
+  displayName: z
+    .string()
+    .transform(s => s.trim())
+    .refine(s => s.length >= 1 && s.length <= 100),
+  description: z.string().max(2_000).transform(s => s.trim()),
+  bundle: zPlainNonArrayObject
+})
+
+const zWorkRelayDeviceOrder = z.unknown().transform((val, ctx) => {
+  const order = parseWorkRelayDeviceOrder(val)
+
+  if (!order) {
+    ctx.addIssue({ code: 'custom', message: 'invalid_device_order' })
+
+    return z.NEVER
+  }
+
+  return order
+})
+
+const zPetBinding = z.unknown().transform((val, ctx): AtumPetBinding => {
+  try {
+    return parsePetBinding(val)
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'invalid_pet_binding' })
+
+    return z.NEVER
+  }
+})
+
+const MatrixWorkRequestSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('getSurfaceMode') }),
+  z.strictObject({ kind: z.literal('getSidebar') }),
+  z.strictObject({ kind: z.literal('getAttention') }),
+  z.strictObject({ kind: z.literal('runCommand'), command: zWorkBandCommand }),
+  z.strictObject({ kind: z.literal('openRelayApproval'), threadId: zWorkEntityId, runId: zWorkEntityId }),
+  z.strictObject({ kind: z.literal('setSurfaceMode'), projectId: z.string().min(1).max(255), mode: z.enum(['work', 'code']) }),
+  z.strictObject({ kind: z.literal('readAgentPlans'), principal: zUuid }),
+  z.strictObject({
+    kind: z.literal('selectRelay'),
+    principal: zUuid,
+    model: z.string().min(1).max(200),
+    plan: zWorkRelayPlan.optional(),
+    effort: zWorkRelayEffort.optional(),
+    expectedRevision: zSafeNonNegInt.exactOptional()
+  }),
+  z.strictObject({
+    kind: z.literal('setRelayPriority'),
+    expectedRevision: z.custom<number>(isWorkRelayPriorityRevision),
+    deviceOrder: zWorkRelayDeviceOrder
+  }),
+  z.strictObject({ kind: z.literal('readRelayPriority') }),
+  z.strictObject({ kind: z.literal('readOwnerMacs') }),
+  z.strictObject({ kind: z.literal('read') }),
+  z.strictObject({ kind: z.literal('open') }),
+  z.strictObject({ kind: z.literal('retry') }),
+  z.strictObject({ kind: z.literal('readConnections') }),
+  z.strictObject({ kind: z.literal('leaveSettings') }),
+  z.strictObject({ kind: z.literal('closeSettings') }),
+  z.strictObject({ kind: z.literal('readLocalPlans') }),
+  z.strictObject({ kind: z.literal('readProviderUpdates') }),
+  z.strictObject({ kind: z.literal('readPlanLabels') }),
+  z.strictObject({ kind: z.literal('readAccountConsent') }),
+  z.strictObject({ kind: z.literal('revokeAccountConsent') }),
+  z.strictObject({ kind: z.literal('setAccountConsent'), input: WorkAccountConsentSetInputSchema }),
+  z.strictObject({
+    kind: z.literal('openSettings'),
+    page: zWorkSettingsPage,
+    instance: zWorkSettingsInstance.exactOptional(),
+    trip: zTripSerial.exactOptional()
+  }).superRefine((row, ctx) => {
+    if (row.instance !== undefined && row.page !== 'providers') {
+      ctx.addIssue({ code: 'custom', message: 'instance_only_for_providers_page' })
+    }
+  }),
+  z.strictObject({ kind: z.literal('cancelSettingsTrip'), serial: zTripSerial }),
+  z.strictObject({
+    kind: z.literal('openPlanConnect'),
+    plan: zWorkRelayPlan.optional(),
+    trip: zTripSerial.exactOptional()
+  }),
+  z.strictObject({ kind: z.literal('readPlanConsent'), plan: zWorkRelayPlan.optional() }),
+  z.strictObject({ kind: z.literal('revokePlanConsent'), plan: zWorkRelayPlan.optional() }),
+  z.strictObject({ kind: z.literal('setPlanConsent'), consent: PlanConsentInputSchema, plan: zWorkRelayPlan.optional() }),
+  z.strictObject({
+    kind: z.literal('localPlanAction'),
+    plan: zWorkLocalPlan,
+    action: z.unknown(),
+    trip: zTripSerial.exactOptional()
+  }).superRefine((row, ctx) => {
+    if (!isWorkLocalPlanAction(row.plan, row.action)) {
+      ctx.addIssue({ code: 'custom', message: 'invalid_local_plan_action' })
+    }
+
+    // Only Manage opens a page, so only Manage may carry a trip.
+    if (row.trip !== undefined && row.action !== 'manage') {
+      ctx.addIssue({ code: 'custom', message: 'trip_only_for_manage_action' })
+    }
+  }),
+  z.strictObject({
+    kind: z.literal('providerUpdateAction'),
+    action: zProviderUpdateAction,
+    plan: zProviderUpdatePlan.exactOptional()
+  }),
+  z.strictObject({ kind: z.literal('setWork'), on: z.boolean() }),
+  z.strictObject({ kind: z.literal('readPet') }),
+  z.strictObject({ kind: z.literal('readPetCatalog') }),
+  z.strictObject({ kind: z.literal('beginPetVisit') }),
+  z.strictObject({ kind: z.literal('openPetOverlay') }),
+  z.strictObject({ kind: z.literal('notifyPetChanged') }),
+  z.strictObject({ kind: z.literal('writePet'), revision: zSafeNonNegInt, pet: zPetBinding }),
+  z.strictObject({ kind: z.literal('publishGeneratedPet'), input: PublishGeneratedPetInputSchema })
+])
+
+function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {}
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v
+    }
+  }
+
+  return out as T
+}
+
 /** Main's check of what a renderer may ask. Anything else is refused, not trimmed. */
 export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  const parsed = MatrixWorkRequestSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const row = value as Record<string, unknown>
-  const keys = Object.keys(row)
+  const data = parsed.data
 
-  const relayPlan = WORK_RELAY_PLANS.find(plan => plan === row.plan)
-
-  switch (row.kind) {
-    case 'getSurfaceMode': return keys.length === 1 ? { kind: 'getSurfaceMode' } : null
-
-    case 'getSidebar': return keys.length === 1 ? { kind: 'getSidebar' } : null
-
-    case 'getAttention': return keys.length === 1 ? { kind: 'getAttention' } : null
-    case 'runCommand': {
-      const command = WORK_BAND_COMMANDS.find(each => each === row.command)
-
-      return keys.length === 2 && command ? { kind: 'runCommand', command } : null
+  if (data.kind === 'setAccountConsent') {
+    return {
+      kind: 'setAccountConsent',
+      input: stripUndefinedFields(data.input)
     }
-    case 'openRelayApproval':
-      return keys.length === 3 && typeof row.threadId === 'string' && WORK_ENTITY_ID.test(row.threadId) && typeof row.runId === 'string' && WORK_ENTITY_ID.test(row.runId)
-        ? { kind: 'openRelayApproval', threadId: row.threadId, runId: row.runId } : null
-
-    case 'setSurfaceMode':
-      return keys.length === 3 && typeof row.projectId === 'string' && row.projectId.length > 0 && row.projectId.length <= 255 && (row.mode === 'work' || row.mode === 'code')
-        ? { kind: 'setSurfaceMode', projectId: row.projectId, mode: row.mode } : null
-
-    case 'readAgentPlans':
-      return keys.length === 2 && typeof row.principal === 'string' && UUID.test(row.principal)
-        ? { kind: 'readAgentPlans', principal: row.principal } : null
-    case 'selectRelay': {
-      if (row.plan !== undefined && !relayPlan) {return null}
-
-      const effort = WORK_RELAY_EFFORTS.find(each => each === row.effort)
-
-      if (row.effort !== undefined && !effort) {return null}
-
-      const { expectedRevision } = row
-      if ('expectedRevision' in row && (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {return null}
-
-      return keys.length === 3 + ('plan' in row ? 1 : 0) + ('effort' in row ? 1 : 0) + ('expectedRevision' in row ? 1 : 0) && typeof row.principal === 'string' && UUID.test(row.principal) && typeof row.model === 'string' && row.model.length > 0 && row.model.length <= 200
-        ? { kind: 'selectRelay', principal: row.principal, model: row.model, ...(relayPlan ? { plan: relayPlan } : {}), ...(effort ? { effort } : {}), ...(typeof expectedRevision === 'number' ? { expectedRevision } : {}) } : null
-    }
-
-    case 'setRelayPriority': {
-      const deviceOrder = parseWorkRelayDeviceOrder(row.deviceOrder)
-
-      return keys.length === 3 && isWorkRelayPriorityRevision(row.expectedRevision) && deviceOrder
-        ? { kind: 'setRelayPriority', expectedRevision: row.expectedRevision, deviceOrder } : null
-    }
-
-    case 'readRelayPriority':
-
-    case 'readOwnerMacs':
-
-    case 'read':
-
-    case 'open':
-
-    case 'retry':
-
-    case 'readConnections':
-
-    case 'leaveSettings':
-
-    case 'closeSettings':
-
-    case 'readLocalPlans':
-    case 'readProviderUpdates':
-    case 'readPlanLabels':
-    case 'readAccountConsent':
-    case 'revokeAccountConsent':
-      return keys.length === 1 ? { kind: row.kind } : null
-    case 'setAccountConsent': {
-      const input = keys.length === 2 ? parseWorkAccountConsentSetInput(row.input) : null
-
-      return input ? { kind: 'setAccountConsent', input } : null
-    }
-
-    case 'openSettings': {
-      const page = WORK_SETTINGS_PAGES.find(each => each === row.page)
-      const instance = WORK_SETTINGS_INSTANCES.find(each => each === row.instance)
-
-      if (!page || ('instance' in row && (!instance || page !== 'providers')) || ('trip' in row && !isWorkSettingsTripSerial(row.trip))) {return null}
-
-      return keys.length === 2 + ('instance' in row ? 1 : 0) + ('trip' in row ? 1 : 0)
-        ? { kind: 'openSettings', page, ...(instance ? { instance } : {}), ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) }
-        : null
-    }
-
-    case 'cancelSettingsTrip':
-      return keys.length === 2 && isWorkSettingsTripSerial(row.serial) ? { kind: 'cancelSettingsTrip', serial: row.serial } : null
-
-    case 'openPlanConnect':
-      if ('trip' in row && !isWorkSettingsTripSerial(row.trip)) {return null}
-
-      return keys.length === 1 + ('plan' in row ? 1 : 0) + ('trip' in row ? 1 : 0) && (row.plan === undefined || relayPlan)
-        ? { kind: 'openPlanConnect', ...(relayPlan ? { plan: relayPlan } : {}), ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) } : null
-
-    case 'readPlanConsent':
-
-    case 'revokePlanConsent':
-      return keys.length === ('plan' in row ? 2 : 1) && (row.plan === undefined || relayPlan)
-        ? { kind: row.kind, ...(relayPlan ? { plan: relayPlan } : {}) } : null
-    case 'setPlanConsent': {
-      const consent = keys.length === ('plan' in row ? 3 : 2) ? parseConsentInput(row.consent) : null
-
-      return consent && (row.plan === undefined || relayPlan)
-        ? { kind: 'setPlanConsent', consent, ...(relayPlan ? { plan: relayPlan } : {}) } : null
-    }
-
-    case 'localPlanAction':
-      // Only Manage opens a page, so only Manage may carry a trip.
-      if ('trip' in row && (row.action !== 'manage' || !isWorkSettingsTripSerial(row.trip))) {return null}
-
-      return keys.length === 3 + ('trip' in row ? 1 : 0) && isWorkLocalPlan(row.plan) && isWorkLocalPlanAction(row.plan, row.action)
-        ? { kind: 'localPlanAction', plan: row.plan, action: row.action, ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) } : null
-
-    case 'providerUpdateAction':
-      return keys.length === 2 + ('plan' in row ? 1 : 0) && isProviderUpdateAction(row.action) &&
-        (!('plan' in row) || isProviderUpdatePlan(row.plan))
-        ? { kind: 'providerUpdateAction', action: row.action, ...(isProviderUpdatePlan(row.plan) ? { plan: row.plan } : {}) } : null
-
-    case 'setWork':
-      return keys.length === 2 && typeof row.on === 'boolean' ? { kind: 'setWork', on: row.on } : null
-
-    case 'readPet':
-    case 'readPetCatalog':
-    case 'beginPetVisit':
-    case 'openPetOverlay':
-    case 'notifyPetChanged':
-      return keys.length === 1 ? { kind: row.kind } : null
-    case 'writePet': {
-      if (keys.length !== 3 || !safeNonNegativeInt(row.revision)) {
-        return null
-      }
-
-      try {
-        return { kind: 'writePet', revision: row.revision, pet: parsePetBinding(row.pet) }
-      } catch {
-        return null
-      }
-    }
-
-    case 'publishGeneratedPet': {
-      if (keys.length !== 2 || !row.input || typeof row.input !== 'object' || Array.isArray(row.input)) {
-        return null
-      }
-
-      const input = row.input as Record<string, unknown>
-
-      if (
-        Object.keys(input).length !== 4 ||
-        typeof input.operationId !== 'string' ||
-        !UUID.test(input.operationId) ||
-        typeof input.displayName !== 'string' ||
-        input.displayName.trim().length < 1 ||
-        input.displayName.trim().length > 100 ||
-        typeof input.description !== 'string' ||
-        input.description.length > 2_000 ||
-        !input.bundle ||
-        typeof input.bundle !== 'object' ||
-        Array.isArray(input.bundle)
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'publishGeneratedPet',
-        input: {
-          operationId: input.operationId,
-          displayName: input.displayName.trim(),
-          description: input.description.trim(),
-          bundle: input.bundle
-        }
-      }
-    }
-
-    default:
-      return null
   }
+
+  return stripUndefinedFields(data) as MatrixWorkRequest
 }

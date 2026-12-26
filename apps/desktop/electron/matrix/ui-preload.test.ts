@@ -60,6 +60,7 @@ describe('Matrix UI preload window appearance', () => {
 
   it('forwards only the chosen room/event Stop target; native owns principal, route and request ID', async () => {
     electron.invoke.mockClear()
+
     const input = {
       action: 'stopTurn' as const,
       roomId: '!room:test',
@@ -69,6 +70,7 @@ describe('Matrix UI preload window appearance', () => {
       url: 'https://wrong.test',
       token: 'renderer'
     }
+
     await bridge().cloudAgent!(input)
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:ui', { kind: 'cloudAgent', action: 'stopTurn', roomId: '!room:test', eventId: '$event' }]
@@ -85,6 +87,7 @@ describe('Matrix UI preload window appearance', () => {
   })
   it('forwards only the trial versions shown; native reads the owner, the offer route and the request ID', async () => {
     electron.invoke.mockClear()
+
     const input = {
       action: 'trialAccept' as const,
       offerVersion: 4,
@@ -92,6 +95,7 @@ describe('Matrix UI preload window appearance', () => {
       requestId: 'renderer',
       ownerUserId: '@other:test'
     }
+
     await bridge().cloudAgent!(input)
     await bridge().cloudAgent!({ action: 'readerEnroll' })
     expect(electron.invoke.mock.calls).toEqual([
@@ -101,6 +105,7 @@ describe('Matrix UI preload window appearance', () => {
   })
   it('omits retired local execution, listening, prompt, and Mac-setup preload members', () => {
     const exposed = bridge() as unknown as Record<string, unknown>
+
     for (const retired of [
       'listenHermes',
       'setContinuousListening',
@@ -112,6 +117,7 @@ describe('Matrix UI preload window appearance', () => {
     ]) {
       expect(exposed[retired]).toBeUndefined()
     }
+
     expect((exposed.subscriptions as Record<string, unknown>).catalog).toBeUndefined()
     expect((exposed.agentHome as Record<string, unknown>).prepare).toBeUndefined()
     expect((exposed.executionPolicy as Record<string, unknown>).save).toBeUndefined()
@@ -150,6 +156,7 @@ describe('Matrix UI preload app-bot intake', () => {
       appVersionId: appId, profile: 'atum.app-intake-direct/1', locale: 'vi',
       owner: { userId: '@owner:test', deviceId: 'TEST' }
     }
+
     const intakeDraft = { schemaRevision: 'revision-1', sessionId: appId }
     const intakeLifetime = appId
     await apps.botIntakeSetup(appId, intakeTarget)
@@ -169,6 +176,7 @@ describe('Matrix UI preload app-bot intake', () => {
 
   it('forwards only the app and exact Matrix event identity for bot-api media', async () => {
     electron.invoke.mockClear()
+
     const input = {
       appId: '00000000-0000-4000-8000-11e594f48195',
       roomId: '!moon:test',
@@ -219,6 +227,7 @@ describe('Matrix UI preload consumer browser bridge', () => {
     const links = bridge().messageLinks!
     const unsubscribe = links.subscribe(listener)
     const receive = electron.on.mock.calls.find(([name]) => name === MATRIX_MESSAGE_LINK_IPC.opened)?.[1]
+
     const target = {
       companyId: '00000000-0000-4000-8000-4423c334534f',
       roomId: '!general:atum.example',
@@ -702,6 +711,7 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
   it('forwards only closed fields and optional userId+deviceId fence, stripping stray authority fields', async () => {
     electron.invoke.mockClear()
     const assistantId = '00000000-0000-4000-8000-aaaaaaaa1111'
+
     const identity = { userId: '@alice:test', deviceId: 'DEV_A', accessToken: 'leak' } as unknown as {
       userId: string
       deviceId: string
@@ -850,6 +860,7 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
     electron.invoke.mockClear()
     const contacts = bridge().contacts!
     const contactId = '0b6f5c9b-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+
     const identity = { userId: '@alice:test', deviceId: 'DEV_A', accessToken: 'leak' } as unknown as {
       userId: string
       deviceId: string
@@ -1081,6 +1092,7 @@ describe('Matrix UI preload assistant reach bridge (D2, #1220 & #1229)', () => {
 
     const invalid = { ok: false, code: 'invalid' }
     expect(await bridge().assistantReach!.listBlocks('bad', identity)).toEqual(invalid)
+
     for (const bad of [null, false, { ...identity, extra: 1 }, { ...identity, deviceId: 1 }]) {
       expect(await bridge().assistantReach!.listBlocks(assistantId, bad as never)).toEqual(invalid)
       expect(await bridge().assistantReach!.unblock({ assistantId, visitorMxid: '@bob:test' }, bad as never)).toEqual(invalid)
@@ -1291,5 +1303,33 @@ describe('Matrix UI preload companyOnboarding bridge', () => {
       ['matrix:ui', { kind: 'companyOnboardingRetry', companyId, requestId, identity }],
       ['matrix:ui', { kind: 'companyOnboardingGet', companyId }]
     ])
+  })
+})
+
+describe('Matrix UI preload permissions watch throttling', () => {
+  it('polls immediately and throttles periodic permission checks to 5000ms instead of 1500ms', async () => {
+    vi.useFakeTimers()
+
+    try {
+      electron.invoke.mockClear()
+      electron.invoke.mockResolvedValue({ platform: 'macos', permissions: { fullDisk: 'granted' } })
+      const listener = vi.fn()
+      const stop = bridge().permissions!.watch(listener)
+
+      expect(electron.invoke).toHaveBeenCalledTimes(1)
+      expect(electron.invoke).toHaveBeenLastCalledWith(MATRIX_PERMISSIONS_IPC.status)
+
+      vi.advanceTimersByTime(4_999)
+      expect(electron.invoke).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(1)
+      expect(electron.invoke).toHaveBeenCalledTimes(2)
+
+      stop()
+      vi.advanceTimersByTime(10_000)
+      expect(electron.invoke).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

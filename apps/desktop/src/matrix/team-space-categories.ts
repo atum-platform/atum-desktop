@@ -1,4 +1,4 @@
-import { type MatrixClient, Method } from 'matrix-js-sdk'
+import { type MatrixClient } from 'matrix-js-sdk'
 
 import { matrixTargetAccountDataType } from '../../shared/matrix-target-account-data'
 import {
@@ -10,6 +10,7 @@ import {
   type TeamSpaceSidebarSnapshot
 } from '../../shared/matrix-team-space-sidebar'
 
+import { readAccountDataFromServer } from './account-data-http'
 import { joinedTeamSpaceRoom } from './drafts'
 import { markMatrixRoomUnread } from './message-commands'
 
@@ -22,13 +23,7 @@ import { markMatrixRoomUnread } from './message-commands'
 export function matrixTeamSpaceSidebar(client: MatrixClient, active: () => boolean, now: () => number = Date.now) {
   let tail = Promise.resolve()
 
-  const fresh = (eventType: string) => client.http
-    .authedRequest<unknown>(Method.Get, `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${eventType}`)
-    .catch(error => {
-      if (error?.errcode === 'M_NOT_FOUND') {return undefined}
-
-      throw error
-    })
+  const fresh = (eventType: string) => readAccountDataFromServer(client, eventType)
 
   const requireActive = () => {
     if (!active()) {throw new Error('matrix_team_space_sidebar_stale')}

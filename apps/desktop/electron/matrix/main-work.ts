@@ -853,6 +853,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   let heartbeatChain: Promise<void> = Promise.resolve()
   let lastAcknowledgedHeartbeat: { key: string; state: WorkLivenessState; at: number } | undefined
 
+  const exitedSignal = (running: WorkIncarnation): AbortSignal => {
+    const scope = new AbortController()
+    void running.exited.then(() => scope.abort())
+
+    return scope.signal
+  }
+
   const ensureBootstrapProbe = (running: WorkIncarnation): Promise<'supported' | 'unsupported' | 'unavailable'> => {
     const token = running.desktopBootstrapToken?.()
 
@@ -874,10 +881,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return existing
     }
 
-    const scope = new AbortController()
-    void running.exited.then(() => scope.abort())
-
-    const probe = probeWorkLoopbackBootstrap(running.origin, token, scope.signal)
+    const probe = probeWorkLoopbackBootstrap(running.origin, token, exitedSignal(running))
       .then(result => {
         if (result.status === 'supported' || result.status === 'unsupported') {
           bootstrapAuthState.set(running, result.status)
@@ -1331,15 +1335,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return modelDefaultWatch
     }
 
-    const scope = new AbortController()
-    void running.exited.then(() => scope.abort())
     const owner = authMode === 'bootstrap'
       ? ownerFetchFor(boundKey, running)
       : deps.sessionFromPartition(partitionFor(boundKey))
     const monitor = watchWorkModelDefault(
       running.origin,
       owner,
-      scope.signal,
+      exitedSignal(running),
       () => !deps.closing() && host.current() === running && host.enabled(),
       providers => observeNativePlans(running, providers)
     )
@@ -2051,15 +2053,27 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   const launchCompanyWorkChild = deps.companyWorkLaunchRuntime ?? startCompanyWorkRuntime
   let companyQuitPlatform: DeviceServicePlatformOptions | undefined
+  const companyWorkDeviceSigner = () => deps.deviceSigner?.() ?? null
+  const companyWorkAccountRoot = () => {
+    const scope = deps.scope()
+
+    return scope ? rootFor(scope.accountKey) : undefined
+  }
+  const companyWorkDeviceIdentity = () => {
+    const deviceServiceId = deps.deviceServiceId()
+    const enrollmentEpoch = deps.deviceEnrollmentEpoch()
+
+    if (!deviceServiceId || !enrollmentEpoch || revokedDevices.has(deviceServiceId)) {
+      return undefined
+    }
+
+    return { deviceServiceId, enrollmentEpoch }
+  }
 
   const companyWorkRuntime = new CompanyWorkHostRuntime({
     isEnabled: deps.companyWorkEnabled,
     homeDir: deps.home,
-    accountRoot: () => {
-      const scope = deps.scope()
-
-      return scope ? rootFor(scope.accountKey) : undefined
-    },
+    accountRoot: companyWorkAccountRoot,
     platformOrigin: () => {
       const endpoint = deps.deviceServicesEndpoint()
 
@@ -2076,17 +2090,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     gatewayOrigin: deps.companyWorkGatewayOrigin,
     runCeilingMicroProtons: deps.companyWorkRunCeilingMicroProtons ?? (() => readCompanyWorkRunCeilingMicroProtons()),
     onMemberErased: deps.companyWorkMemberErased,
-    deviceIdentity: () => {
-      const deviceServiceId = deps.deviceServiceId()
-      const enrollmentEpoch = deps.deviceEnrollmentEpoch()
-
-      if (!deviceServiceId || !enrollmentEpoch || revokedDevices.has(deviceServiceId)) {
-        return undefined
-      }
-
-      return { deviceServiceId, enrollmentEpoch }
-    },
-    deviceSigner: () => deps.deviceSigner?.() ?? null,
+    deviceIdentity: companyWorkDeviceIdentity,
+    deviceSigner: companyWorkDeviceSigner,
     systemPolicy: deps.companyWorkSystemPolicy ?? (() => readCompanyWorkSystemPolicy()),
     managedLink: t3Mcp.linkOwner(),
     capabilities: deps.companyWorkCapabilities,
@@ -2099,22 +2104,17 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
           const endpoint = deps.deviceServicesEndpoint()
           const scope = deps.scope()
+          const url = endpoint && scope && !deps.closing()
+            ? companyWorkCapabilitiesUrlFromDeviceServices(endpoint)
+            : null
 
-          if (!endpoint || !scope || deps.closing()) {
-            return null
-          }
-
-          const url = companyWorkCapabilitiesUrlFromDeviceServices(endpoint)
-
-          if (!url) {
-            return null
-          }
-
-          return fetchCompanyWorkCapabilities({
-            url,
-            bearer: deviceOptions(endpoint, scope).bearer,
-            fetch: deps.companyWorkFetch
-          })
+          return url
+            ? fetchCompanyWorkCapabilities({
+                url,
+                bearer: deviceOptions(endpoint!, scope!).bearer,
+                fetch: deps.companyWorkFetch
+              })
+            : null
         },
     callPlatform: async (operation, body) => {
       // Electron tears down the account concurrently with Work. Use the captured
@@ -2240,21 +2240,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     log: line => deps.log(line)
   })
 
-  const companyWorkDeviceIdentity = () => {
-    const deviceServiceId = deps.deviceServiceId()
-    const enrollmentEpoch = deps.deviceEnrollmentEpoch()
+  const companyWorkCapabilityFor = async (companyId: string) => {
+    await companyWorkRuntime.ensureCapabilitiesLoaded()
 
-    if (!deviceServiceId || !enrollmentEpoch || revokedDevices.has(deviceServiceId)) {
-      return undefined
-    }
-
-    return { deviceServiceId, enrollmentEpoch }
-  }
-
-  const companyWorkAccountRoot = () => {
-    const scope = deps.scope()
-
-    return scope ? rootFor(scope.accountKey) : undefined
+    return companyWorkRuntime.capabilityFor(companyId)
   }
 
   const companyWorkTeammateClient = new CompanyWorkTeammateClient({
@@ -2264,26 +2253,20 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return JSON.stringify([scope.accountKey, scope.generation, deps.deviceServiceId(), deps.deviceEnrollmentEpoch()])
     },
     isEnabled: deps.companyWorkEnabled,
-    capabilityFor: async companyId => {
-      await companyWorkRuntime.ensureCapabilitiesLoaded()
-
-      return companyWorkRuntime.capabilityFor(companyId)
-    },
-    platformResourceUrl: () => {
-      const endpoint = deps.deviceServicesEndpoint()
-
-      if (!endpoint) {
-        return undefined
-      }
-
-      return endpoint.replace(/\/device-services\/?$/u, '')
-    },
+    capabilityFor: companyWorkCapabilityFor,
+    platformResourceUrl: () => deps.deviceServicesEndpoint()?.replace(/\/device-services\/?$/u, ''),
     bearer: request => deps.bearer(request),
     deviceIdentity: companyWorkDeviceIdentity,
-    deviceSigner: () => deps.deviceSigner?.() ?? null,
+    deviceSigner: companyWorkDeviceSigner,
     readCompanyRoster: deps.companyWorkReadRoster,
     fetch: deps.companyWorkFetch
   })
+
+  const retireCompanyWork = () => {
+    companyWorkTeammateClient.reset()
+
+    return companyWorkRuntime.retireAccount()
+  }
 
   const dispatchCompanyWorkIpc = createCompanyWorkIpcDispatcher({
     teammateClient: companyWorkTeammateClient,
@@ -2291,15 +2274,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       resolveCompanyWorkDesignationTarget(
         {
           isEnabled: deps.companyWorkEnabled,
-          capabilityFor: async id => {
-            await companyWorkRuntime.ensureCapabilitiesLoaded()
-
-            return companyWorkRuntime.capabilityFor(id)
-          },
+          capabilityFor: companyWorkCapabilityFor,
           homeDir: deps.home,
           accountRoot: companyWorkAccountRoot,
           deviceIdentity: companyWorkDeviceIdentity,
-          deviceSigner: () => deps.deviceSigner?.() ?? null,
+          deviceSigner: companyWorkDeviceSigner,
           safeStorage: deps.safeStorage,
           listProjects: deps.companyWorkListProjects
         },
@@ -2553,9 +2532,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
           throw new Error('work_setup_unavailable')
         }
 
-        const scope = new AbortController()
-        void running.exited.then(() => scope.abort())
-        return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
+        return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, exitedSignal(running))
       },
       deviceServiceId: () => deps.deviceServiceId(),
       publicationPending: () => {
@@ -2815,9 +2792,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
         cancelFloorReads()
-        companyWorkTeammateClient.reset()
         void stopPeers()
-        await companyWorkRuntime.retireAccount()
+        await retireCompanyWork()
       }
 
       await resolveOwnerShared()
@@ -2832,13 +2808,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     beginSignOut: () => {
-      companyWorkTeammateClient.reset()
-      void companyWorkRuntime.retireAccount().catch(() => deps.log('[atum-company-work] seal_failed'))
+      void retireCompanyWork().catch(() => deps.log('[atum-company-work] seal_failed'))
       void fencePeersForSignOut().catch(() => undefined)
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
-      companyWorkTeammateClient.reset()
-      const retireCompany = companyWorkRuntime.retireAccount()
+      const retireCompany = retireCompanyWork()
       deps.onWorkEnabledChanged?.(false)
       const scope = deps.scope() ?? owner
       const peerStop = fencePeersForSignOut()
@@ -2875,14 +2849,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const bound = lifecycle.boundAccount() ?? (scope && {
         key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey)
       })
-      companyWorkTeammateClient.reset()
       cancelFloorReads()
       const ended = endPeerAccess(bound, 'device_removed')
 
       const revoke = Promise.all([
         ended,
         stopPeers(),
-        companyWorkRuntime.retireAccount(),
+        retireCompanyWork(),
         Promise.resolve().then(() => bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined)
       ]).then(() => undefined)
       revokedDevices.set(deviceServiceId, revoke)

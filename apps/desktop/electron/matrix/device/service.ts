@@ -14,6 +14,8 @@
  * vendored `device-service/1` case fixtures exactly. `DeviceService` wires them to the real crypto
  * (`canonical.ts`), the ledger, the grants store and approvals.
  */
+import { z } from 'zod'
+
 import type { WorkspaceConfirm, WorkspaceFinalize } from '../../../../../packages/device-protocol'
 
 import { ApprovalWindow } from './approval-window'
@@ -755,10 +757,14 @@ interface InflightCommand {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const B64U_SHA256 = /^[A-Za-z0-9_-]{43}$/
-const TOOLS: ReadonlySet<string> = new Set(['terminal', 'read_file', 'write_file', 'patch', 'search_files', 'computer_use', 'send_file', 'mac_source'])
-const CAPABILITIES: ReadonlySet<string> = new Set(['terminal', 'files', 'computer', 'send_file', 'apple_pim'])
 
-const PROTECTED: ReadonlySet<string> = new Set([
+const zUuid = z.string().regex(UUID)
+const zB64uSha256 = z.string().regex(B64U_SHA256)
+const zSafeInt = z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER)
+const zTool = z.enum(['terminal', 'read_file', 'write_file', 'patch', 'search_files', 'computer_use', 'send_file', 'mac_source'])
+const zCapability = z.enum(['terminal', 'files', 'computer', 'send_file', 'apple_pim'])
+
+const zProtected = z.enum([
   'ssh_agent', 'keychain', 'browser_store', 'cloud_cli', 'persistence', 'network_new_host', 'sudo',
   'other_agent_write', 'exec_downloaded', 'bulk_destructive', 'gui_upload'
 ])
@@ -779,65 +785,53 @@ const RECORDED_REFUSALS: ReadonlySet<DeviceRefusal> = new Set([
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
+const ExecuteBodySchema = z.object({
+  commandId: zUuid,
+  grantId: zUuid,
+  seq: zSafeInt,
+  connectionId: zUuid,
+  connectionEpoch: zSafeInt,
+  deviceServiceId: zUuid,
+  enrollmentEpoch: zSafeInt,
+  accountEpoch: zSafeInt,
+  tool: zTool,
+  args: z.custom<Record<string, unknown>>(isPlainObject),
+  argsHash: zB64uSha256,
+  inputManifestHash: zB64uSha256.nullable(),
+  needs: z.array(zProtected),
+  proposedEffect: z.union([z.literal('ordinary'), zProtected]),
+  admitBy: zSafeInt,
+  timeoutMs: z.number().int().min(1000).max(900_000)
+})
+
+const GrantBodySchema = z
+  .object({
+    grantId: zUuid,
+    ownerUserId: z.string(),
+    agentUserId: z.string(),
+    agentPrincipal: z.string(),
+    originKind: z.enum(['device', 'other', 'schedule']),
+    originAssertionHash: z.string().nullable(),
+    writerEpoch: z.object({
+      leaseGeneration: zSafeInt,
+      leaseTokenHash: z.string()
+    }),
+    targetDeviceServiceId: zUuid,
+    enrollmentEpoch: zSafeInt,
+    accountEpoch: zSafeInt,
+    scopes: z.array(zCapability),
+    connectionId: zUuid,
+    issuedAt: zSafeInt,
+    expiresAt: zSafeInt
+  })
+  .refine(grant => grant.expiresAt >= grant.issuedAt && grant.expiresAt - grant.issuedAt <= 1_800_000)
+
 function parseExecute(body: Record<string, unknown>): ExecuteBody | null {
-  const { args, needs, proposedEffect } = body
-
-  if (
-    !UUID.test(String(body.commandId)) ||
-    !UUID.test(String(body.grantId)) ||
-    !Number.isSafeInteger(body.seq) ||
-    !UUID.test(String(body.connectionId)) ||
-    !Number.isSafeInteger(body.connectionEpoch) ||
-    !UUID.test(String(body.deviceServiceId)) ||
-    !Number.isSafeInteger(body.enrollmentEpoch) ||
-    !Number.isSafeInteger(body.accountEpoch) ||
-    !TOOLS.has(String(body.tool)) ||
-    !isPlainObject(args) ||
-    !B64U_SHA256.test(String(body.argsHash)) ||
-    !(body.inputManifestHash === null || B64U_SHA256.test(String(body.inputManifestHash))) ||
-    !Array.isArray(needs) ||
-    !needs.every(each => PROTECTED.has(String(each))) ||
-    !(proposedEffect === 'ordinary' || PROTECTED.has(String(proposedEffect))) ||
-    !Number.isSafeInteger(body.admitBy) ||
-    !Number.isSafeInteger(body.timeoutMs) ||
-    (body.timeoutMs as number) < 1000 ||
-    (body.timeoutMs as number) > 900_000
-  ) {
-    return null
-  }
-
-  return body as unknown as ExecuteBody
+  return ExecuteBodySchema.safeParse(body).success ? (body as unknown as ExecuteBody) : null
 }
 
 function parseGrant(body: Record<string, unknown>): DeviceGrant | null {
-  const scopes = body.scopes
-  const writer = body.writerEpoch as Record<string, unknown> | undefined
-
-  if (
-    !UUID.test(String(body.grantId)) ||
-    typeof body.ownerUserId !== 'string' ||
-    typeof body.agentUserId !== 'string' ||
-    typeof body.agentPrincipal !== 'string' ||
-    !['device', 'other', 'schedule'].includes(String(body.originKind)) ||
-    !(body.originAssertionHash === null || typeof body.originAssertionHash === 'string') ||
-    !isPlainObject(writer) ||
-    !Number.isSafeInteger(writer.leaseGeneration) ||
-    typeof writer.leaseTokenHash !== 'string' ||
-    !UUID.test(String(body.targetDeviceServiceId)) ||
-    !Number.isSafeInteger(body.enrollmentEpoch) ||
-    !Number.isSafeInteger(body.accountEpoch) ||
-    !Array.isArray(scopes) ||
-    !scopes.every(each => CAPABILITIES.has(String(each))) ||
-    !UUID.test(String(body.connectionId)) ||
-    !Number.isSafeInteger(body.issuedAt) ||
-    !Number.isSafeInteger(body.expiresAt) ||
-    (body.expiresAt as number) < (body.issuedAt as number) ||
-    (body.expiresAt as number) - (body.issuedAt as number) > 1_800_000
-  ) {
-    return null
-  }
-
-  return body as unknown as DeviceGrant
+  return GrantBodySchema.safeParse(body).success ? (body as unknown as DeviceGrant) : null
 }
 
 /**
