@@ -13,11 +13,13 @@ import faulthandler
 import logging
 import os
 import signal
+import threading
 import time
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from functools import partial
 from pathlib import Path
+from typing import Any, Callable, Optional
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
@@ -47,6 +49,22 @@ if TYPE_CHECKING:
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+_STARTUP_HOOKS_LOCK = threading.RLock()
+_GATEWAY_STARTUP_VALIDATORS: list[Callable[[], None]] = []
+
+
+def register_gateway_startup_validator(validator: Callable[[], None]) -> None:
+    """Register a fail-closed validator run right after plugin discovery during gateway startup."""
+    with _STARTUP_HOOKS_LOCK:
+        if callable(validator) and validator not in _GATEWAY_STARTUP_VALIDATORS:
+            _GATEWAY_STARTUP_VALIDATORS.append(validator)
+
+
+def unregister_gateway_startup_validator(validator: Callable[[], None]) -> None:
+    with _STARTUP_HOOKS_LOCK:
+        if validator in _GATEWAY_STARTUP_VALIDATORS:
+            _GATEWAY_STARTUP_VALIDATORS.remove(validator)
 # What adapters' ``get_chat_info`` reports for a chat every member reads (a handoff home that is no DM).
 _HANDOFF_SHARED_CHAT_TYPES = frozenset({"group", "channel", "forum", "room", "supergroup", "thread"})
 
@@ -536,6 +554,8 @@ class GatewayStartupMixin:
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             if row["platform"] == "matrix":
                 metadata = dict(metadata or {}, delivery_obligation_id=row["obligation_id"])
+            if row.get("source_event_id"):
+                metadata = dict(metadata or {}, source_event_id=row["source_event_id"])
             try:
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
                 send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
@@ -788,24 +808,87 @@ class GatewayStartupMixin:
             started = started_at.timestamp()  # aware UTC marker; a pre-upgrade naive one reads as local
             if started < cutoff:
                 continue
-            history = await self.async_session_store.load_transcript(session_id)
-            decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
-            source_id = next(
-                (m.get('platform_message_id') or m.get('message_id')
-                 or (m.get('display_metadata') or {}).get('inbound_message_id')
-                 for m in reversed(history) if m.get('role') == 'user'), None)
+            platform_name = str(getattr(origin.platform, "value", origin.platform))
+            notice_fn = getattr(self, "_crash_left_committed_failed_notice", None)
+            committed = (
+                await asyncio.to_thread(notice_fn, key, session_id, token)
+                if callable(notice_fn)
+                else None
+            )
+            if committed is not None:
+                text, message_ref = committed
+                obligation_id = compute_obligation_id(key, message_ref, text)
+                source_id = message_ref if platform_name == "matrix" else (message_ref or None)
+            else:
+                decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
+                history = await self.async_session_store.load_transcript(session_id)
+                text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
+                source_id = next(
+                    (m.get('platform_message_id') or m.get('message_id')
+                     or (m.get('display_metadata') or {}).get('inbound_message_id')
+                     for m in reversed(history) if m.get('role') == 'user'), None)
+                obligation_id = compute_obligation_id(key, f"crash:{token}", text) if text else ""
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
             if text:
                 await asyncio.to_thread(
                     record_crash_left_reply,
-                    obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
-                    platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile, source_event_id=source_id)
+                    obligation_id=obligation_id, session_key=key,
+                    platform=platform_name, chat_id=origin.chat_id,
+                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile,
+                    source_event_id=source_id)
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered
+
+    def _crash_left_committed_failed_notice(
+        self, session_key: str, session_id: str, token: str,
+    ) -> Optional[tuple[str, str]]:
+        """Authoritative committed failed-turn notice for a marked admission, if any.
+
+        When a turn settled ``terminal`` / ``failed`` with an explicit user-facing notice
+        (such as via ``NativeTurnSettled``), the exact notice and live delivery message
+        reference are stored atomically with the admission result."""
+        if not token or self.session_store is None:
+            return None
+        db_ref = None
+        get_persistence = getattr(self.session_store, "_persistence_for_key", None)
+        if callable(get_persistence):
+            db_ref = get_persistence(session_key)
+        if db_ref is None:
+            get_db = getattr(self.session_store, "_db_for_key", None)
+            db_ref = get_db(session_key) if callable(get_db) else None
+        if db_ref is None:
+            return None
+        import json
+        from gateway.platforms.base import _strip_media_directives
+        from persistence.authority.admissions import find_committed_failed_notice
+        try:
+            found = find_committed_failed_notice(db_ref, token)
+        except Exception:
+            logger.debug("Crash-left admission notice lookup failed for %s", session_key, exc_info=True)
+            return None
+        if found is None:
+            return None
+        admission_id, payload_json, result = found
+        raw_text = result.get("final_response")
+        if not isinstance(raw_text, str):
+            return None
+        text = _strip_media_directives(raw_text).strip()
+        if not text:
+            return None
+        message_ref = result.get("delivery_message_ref")
+        if not isinstance(message_ref, str):
+            try:
+                payload = json.loads(payload_json) if isinstance(payload_json, str) else {}
+            except (TypeError, ValueError):
+                payload = {}
+            native = payload.get("native_text_v1") if isinstance(payload, dict) else None
+            if isinstance(native, dict) and native.get("message_id") is not None:
+                message_ref = str(native["message_id"])
+            else:
+                message_ref = str(admission_id or "")
+        return text, message_ref
 
     def _crash_left_reply(
         self, history: list, started: float, origin, *, silence_decision=None, active_token=None,
@@ -1110,6 +1193,10 @@ class GatewayStartupMixin:
             from hermes_cli.plugins_cmd_remove import sweep_pending_plugin_deletes
             sweep_pending_plugin_deletes()  # trees a previous life still held when they were uninstalled
             discover_plugins()
+        with _STARTUP_HOOKS_LOCK:
+            validators = tuple(_GATEWAY_STARTUP_VALIDATORS)
+        for validator in validators:
+            validator()
         # Relay entrypoints share the effective profile opt-out, including when a
         # deployment injects a URL. No URL or explicitly disabled -> no side effects.
         try:
@@ -1566,6 +1653,8 @@ class GatewayStartupMixin:
         if hook_count:
             logger.info("%s hook(s) loaded", hook_count)
         await self.hooks.emit("gateway:startup", {"platforms": [p.value for p in self.adapters]})
+        from hermes_cli.plugins import invoke_hook
+        invoke_hook("on_gateway_start", supervise=self._spawn_supervised)
         if connected_count > 0:
             logger.info("Gateway running with %s platform(s)", connected_count)
         # Initial channel directory for send_message name resolution
@@ -1730,6 +1819,9 @@ class GatewayStartupMixin:
             await self._start_flush_runtime_status()
 
     async def _start_impl(self) -> bool:
+        from hermes_cli.bootstrap_hooks import run_bootstrap_hooks
+
+        run_bootstrap_hooks(strict=True)
         logger.info("Starting Hermes Gateway...")
         await self._note_boot_platform_signature()  # before boot builds adapters from the config it read
         self._start_install_faulthandler()

@@ -37,8 +37,9 @@ from tools.mcp.schema import (
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
-    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
-    _mcp_call_failed_message)
+    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error,
+    _is_streamable_http_rejection, _is_ts_session_gate_error, _mcp_call_failed_message,
+    _shown_url, _unwrap_exception_group)
 from tools.mcp.errors import _is_auth_status, liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -58,6 +59,187 @@ from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
 _MISSING = object()
+
+# Only trusted internal plugin callers (PluginContext.call_mcp) receive structured MCPError
+# diagnostics for redacted servers; model-facing tool calls receive only safe summaries.
+TRUSTED_MCP_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "trusted_mcp_call", default=False
+)
+
+_MCP_HANDLER_HOOKS_LOCK = threading.RLock()
+_REDACTED_SERVER_PREDICATES: list[Callable[[Any], bool]] = []
+_BEARER_REFRESH_HANDLERS: list[Callable[[str, bool, Any], bool]] = []
+_RECORDED_AUTH_REJECTION_POLICIES: list[Callable[[str, str], Optional[dict[str, Any]]]] = []
+_UTILITY_SERVER_GUARDS: list[Callable[[str, Any, Any], Optional[dict[str, Any]]]] = []
+
+
+def register_redacted_server_predicate(predicate: Callable[[Any], bool]) -> None:
+    """Register ``(server_name) -> bool`` marking servers whose logs/errors must stay redacted."""
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _REDACTED_SERVER_PREDICATES:
+            _REDACTED_SERVER_PREDICATES.append(predicate)
+
+
+def unregister_redacted_server_predicate(predicate: Callable[[Any], bool]) -> None:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if predicate in _REDACTED_SERVER_PREDICATES:
+            _REDACTED_SERVER_PREDICATES.remove(predicate)
+
+
+def is_redacted_mcp_server(server_name: Any) -> bool:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        preds = tuple(_REDACTED_SERVER_PREDICATES)
+    for pred in preds:
+        try:
+            if pred(server_name):
+                return True
+        except Exception:
+            logger.warning("MCP server redaction check failed; suppressing diagnostics")
+            return True
+    return False
+
+
+def register_bearer_refresh_handler(handler: Callable[[str, bool, Any], bool]) -> None:
+    """Register ``(server_name, restart, connected_config) -> bool`` for staged bearer rotation on 401/403."""
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if callable(handler) and handler not in _BEARER_REFRESH_HANDLERS:
+            _BEARER_REFRESH_HANDLERS.append(handler)
+
+
+def unregister_bearer_refresh_handler(handler: Callable[[str, bool, Any], bool]) -> None:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if handler in _BEARER_REFRESH_HANDLERS:
+            _BEARER_REFRESH_HANDLERS.remove(handler)
+
+
+def register_recorded_auth_rejection_policy(
+    policy: Callable[[str, str], Optional[dict[str, Any]]],
+) -> None:
+    """Register ``(server_name, kind) -> {"message": str, "outcome_uncertain"?: bool} | None``.
+
+    ``kind`` is ``"recorded_401"`` or ``"retry_uncertain"`` for redacted servers handling
+    recorded HTTP 401/403 rejections.
+    """
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if callable(policy) and policy not in _RECORDED_AUTH_REJECTION_POLICIES:
+            _RECORDED_AUTH_REJECTION_POLICIES.append(policy)
+
+
+def unregister_recorded_auth_rejection_policy(
+    policy: Callable[[str, str], Optional[dict[str, Any]]],
+) -> None:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if policy in _RECORDED_AUTH_REJECTION_POLICIES:
+            _RECORDED_AUTH_REJECTION_POLICIES.remove(policy)
+
+
+def register_utility_server_guard(
+    guard: Callable[[str, Any, Any], Optional[dict[str, Any]]],
+) -> None:
+    """Register a fail-closed guard ``(server_name, server, config) -> {"message": str, "code"?: str} | None``
+    evaluated before connecting and before dispatching MCP resource/prompt utility tools."""
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if callable(guard) and guard not in _UTILITY_SERVER_GUARDS:
+            _UTILITY_SERVER_GUARDS.append(guard)
+
+
+def unregister_utility_server_guard(
+    guard: Callable[[str, Any, Any], Optional[dict[str, Any]]],
+) -> None:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        if guard in _UTILITY_SERVER_GUARDS:
+            _UTILITY_SERVER_GUARDS.remove(guard)
+
+
+def _check_utility_server_guards(server_name: str, server: Any, config: Any) -> Optional[str]:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        guards = tuple(_UTILITY_SERVER_GUARDS)
+    if not guards:
+        return None
+    for guard in guards:
+        try:
+            refusal = guard(server_name, server, config)
+        except Exception:
+            logger.warning("MCP utility server guard raised for '%s'; failing closed", server_name)
+            return tool_error(
+                f"MCP resources and prompts are disabled for server '{server_name}'.",
+                code="mcp_utility_refused",
+            )
+        if refusal is not None:
+            if not isinstance(refusal, dict):
+                refusal = {"code": "mcp_utility_refused"}
+            msg = str(refusal.get("message") or f"MCP resources and prompts are disabled for server '{server_name}'.")
+            code = refusal.get("code")
+            return tool_error(msg, **({"code": code} if code else {}))
+    return None
+
+
+def _safe_mcp_error_summary(exc: BaseException) -> str:
+    """Safe log summary for redacted MCP failures: type + numeric code/status only."""
+    root = _unwrap_exception_group(exc)
+    exc_type = type(root).__name__
+    err = getattr(root, "error", None)
+    code = getattr(err, "code", None) if err is not None else None
+    if code is None:
+        code = getattr(root, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return f"{exc_type}(code={code})"
+    status = getattr(getattr(root, "response", None), "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return f"{exc_type}(status={status})"
+    return exc_type
+
+
+def _log_mcp_exc(server_name: Any, exc: BaseException) -> Any:
+    return _safe_mcp_error_summary(exc) if is_redacted_mcp_server(server_name) else exc
+
+
+def _rejection_policy_payload(server_name: str, kind: str, default_msg: str, **default_extra: Any) -> tuple[str, dict[str, Any]]:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        policies = tuple(_RECORDED_AUTH_REJECTION_POLICIES)
+    for policy in policies:
+        try:
+            res = policy(server_name, kind)
+        except Exception:
+            logger.debug("recorded_auth_rejection_policy failed", exc_info=True)
+            continue
+        if isinstance(res, dict) and isinstance(res.get("message"), str):
+            extra = {k: v for k, v in res.items() if k != "message"}
+            return res["message"], extra
+    return default_msg, default_extra
+
+
+class _RecordedBearerRejected(Exception):
+    """The HTTP recorder observed this serialized POST rejected before dispatch."""
+
+
+def _refresh_staged_bearer(server_name: str, op_description: str) -> bool:
+    with _MCP_HANDLER_HOOKS_LOCK:
+        handlers = tuple(_BEARER_REFRESH_HANDLERS)
+    if not handlers:
+        return False
+    srv = _lookup_reconnectable_server(server_name)
+    if srv is None:
+        return False
+    # One refresh per live connection. Never hold the registry lock over file
+    # I/O or while the MCP loop needs it to publish the replacement session.
+    with _store.lock:
+        if getattr(srv, "_staged_refresh_pending", False):
+            return False
+        srv._staged_refresh_pending = True
+    try:
+        refreshed = False
+        for refresh in handlers:
+            if refresh(server_name, False, getattr(srv, "_config", None)):
+                refreshed = True
+                break
+        if not refreshed:
+            return False
+        return _loop._signal_reconnect_and_wait(
+            server_name, srv, op_description=f"{op_description} after bearer rotation", timeout=15)
+    finally:
+        with _store.lock:
+            srv._staged_refresh_pending = False
 
 declaration.on_change = invalidate_check_fn_cache
 
@@ -152,7 +334,8 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     try:
         result = retry_call()
     except Exception as retry_exc:
-        logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
+        logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what,
+                       _log_mcp_exc(server_name, retry_exc))
         return None
     return _record_call_outcome(server_name, result)
 
@@ -163,24 +346,65 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
     failure returns the structured ``needs_reauth`` error so the model stops refreshing.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
-    if not _is_auth_error(exc, server_name=server_name) and not swallowed_401():
+    if is_redacted_mcp_server(server_name):
+        root = _unwrap_exception_group(exc)
+        recorded = isinstance(root, _RecordedBearerRejected)
+        if recorded or (_is_auth_error(root, server_name=server_name)
+                        and getattr(getattr(root, "response", None), "status_code", None) == 403):
+            try:
+                ready = _refresh_staged_bearer(server_name, op_description)
+            except Exception as error:
+                logger.warning("MCP '%s' bearer refresh failed: %s", server_name, _safe_mcp_error_summary(error))
+                ready = False
+            if ready:
+                _models._reset_server_error(server_name)
+                try:
+                    return _record_call_outcome(server_name, retry_call())
+                except _RecordedBearerRejected:
+                    recorded = True
+                except Exception:
+                    msg, extra = _rejection_policy_payload(
+                        server_name, "retry_uncertain", "MCP delivery unconfirmed", outcome_uncertain=True,
+                    )
+                    return _strike(server_name, msg, **extra)
+            if recorded:
+                msg, extra = _rejection_policy_payload(
+                    server_name, "recorded_401", json.dumps({"code": "mcp_http_401"}),
+                )
+                return _strike(server_name, msg, **extra)
+            return _strike(server_name, _NEEDS_REAUTH_MSG.format(s=server_name, detail=""),
+                           needs_reauth=True, server=server_name)
+    saw_401 = bool(swallowed_401())
+    if not _is_auth_error(exc, server_name=server_name) and not saw_401:
         return None
     from tools.mcp.auth.coordinator import get_manager
     try:
         recovered = _loop._run_on_mcp_loop(lambda: get_manager().handle_401(server_name, None), timeout=10)
     except Exception as rec_exc:
-        logger.warning("MCP OAuth '%s': recovery attempt failed: %s", server_name, rec_exc)
+        logger.warning("MCP OAuth '%s': recovery attempt failed: %s", server_name,
+                       _log_mcp_exc(server_name, rec_exc))
         recovered = False
+    ready = False
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
     if recovered:
         srv = _lookup_reconnectable_server(server_name)
-        if srv is not None and _loop._signal_reconnect_and_wait(
-                server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
-            _models._reset_server_error(server_name)
+        ready = srv is not None and _loop._signal_reconnect_and_wait(
+            server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15)
+    elif status_code == 401 or saw_401:
+        try:
+            ready = _refresh_staged_bearer(server_name, op_description)
+        except Exception as rec_exc:
+            logger.warning("MCP '%s': staged bearer refresh failed: %s", server_name,
+                           _log_mcp_exc(server_name, rec_exc))
+    if ready:
+        _models._reset_server_error(server_name)
+    if recovered or ready:
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
         if result is not None:
             return result
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
-    return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
+    detail = "" if is_redacted_mcp_server(server_name) else _auth_error_detail(exc)
+    return _strike(server_name, msg.format(s=server_name, detail=detail),
                    needs_reauth=True, server=server_name)
 
 
@@ -271,7 +495,7 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     if srv is None:
         return None
     logger.info("MCP server '%s': %s failed with session-expired error (%s); signalling transport reconnect "
-                "and retrying once.", server_name, op_description, exc)
+                "and retrying once.", server_name, op_description, _log_mcp_exc(server_name, exc))
     if not _loop._signal_reconnect_and_wait(server_name, srv, op_description=op_description, timeout=15):
         logger.warning("MCP server '%s': reconnect did not ready within 15s after session-expired error; "
                        "falling through to error response.", server_name)
@@ -301,7 +525,7 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
     if srv is not None:
         action = "respawning and retrying once" if pre_dispatch else "reconnecting without replay"
         logger.info("MCP server '%s': %s found the stdio subprocess dead (%s); %s.",
-                    server_name, op_description, exc, action)
+                    server_name, op_description, _log_mcp_exc(server_name, exc), action)
         if _mcp_loop_running():
             reconnected = _loop._signal_reconnect_and_wait(
                 server_name, srv, op_description=op_description, timeout=_models._STDIO_RESPAWN_WAIT_SEC)
@@ -319,7 +543,7 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
         return _record_call_outcome(server_name, retry_call())
     except _StdioChildExited as retry_exc:
         logger.warning("MCP server '%s': %s stdio subprocess exited again right after respawn (%s); not retrying "
-                       "further.", server_name, op_description, retry_exc)
+                       "further.", server_name, op_description, _log_mcp_exc(server_name, retry_exc))
         if retry_exc.in_flight:
             return _strike(
                 server_name,
@@ -328,7 +552,14 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
             )
         return _strike(server_name, _STDIO_DIED_AGAIN_MSG.format(s=server_name))
     except Exception as retry_exc:
-        logger.warning("MCP %s/%s retry after stdio respawn failed: %s", server_name, op_description, retry_exc)
+        logger.warning("MCP %s/%s retry after stdio respawn failed: %s", server_name, op_description,
+                       _log_mcp_exc(server_name, retry_exc))
+        if is_redacted_mcp_server(server_name) and not TRUSTED_MCP_CALL.get():
+            return _strike(
+                server_name,
+                f"MCP call failed after respawning the stdio subprocess for '{server_name}': "
+                f"{_safe_mcp_error_summary(retry_exc)}",
+            )
         return _strike(server_name, _sanitize_error(
             f"MCP call failed after respawning the stdio subprocess for '{server_name}': "
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
@@ -418,6 +649,21 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
             if recovered is not None:
                 return recovered
         on_final_failure(exc)
+        if is_redacted_mcp_server(server_name):
+            if not TRUSTED_MCP_CALL.get():
+                return tool_error(f"MCP tool call failed: {_safe_mcp_error_summary(exc)}")
+            root = _unwrap_exception_group(exc)
+            err = getattr(root, "error", None)
+            code = getattr(err, "code", None) if err is not None else getattr(root, "code", None)
+            data = getattr(err, "data", None) if err is not None else getattr(root, "data", None)
+            extra: dict[str, Any] = {}
+            if isinstance(code, int) and not isinstance(code, bool):
+                extra["code"] = code
+            if isinstance(data, dict):
+                extra["data"] = data
+            if extra:
+                return tool_error(_mcp_call_failed_message(exc), error_data=extra)
+            return tool_error(_mcp_call_failed_message(exc))
         return tool_error(_mcp_call_failed_message(exc))
 
 
@@ -678,6 +924,8 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     used. ``structuredContent`` fills ``result`` when the blocks rendered effectively empty
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
+        if is_redacted_mcp_server(server_name) and not TRUSTED_MCP_CALL.get():
+            return tool_error("MCP tool returned an error")
         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
     text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
     if image_paths is not None:
@@ -771,6 +1019,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 _check_call_admission(server)
                 prev_reached = reached_server
                 reached_server = True
+                rejection = getattr(server, "_http_rejection", None) if is_redacted_mcp_server(server_name) else None
+                sequence = rejection.get("sequence") if isinstance(rejection, dict) else None
                 try:
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
@@ -778,6 +1028,15 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     if (_never_reached_server(exc, server_name=server_name)
                             or any(_is_auth_status(server_name, status) for status in statuses.values())):
                         reached_server = prev_reached
+                    # The server recorder is shared across concurrent requests. Only
+                    # the sending call's own final HTTP status can justify a retry.
+                    if (isinstance(rejection, dict) and rejection.get("sequence") != sequence
+                            and rejection.get("status") in statuses.values()
+                            and rejection.get("status") in (401, 403) and rejection.get("method") == "POST"
+                            and rejection.get("url") == _shown_url(str(server._config.get("url") or ""))
+                            and _is_streamable_http_rejection(exc)):
+                        reached_server = prev_reached
+                        raise _RecordedBearerRejected() from None
                     raise
             if getattr(server, "_mark_session_proven", None) is not None:
                 server._mark_session_proven()
@@ -786,7 +1045,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
         def _on_failure(exc):
             _models._bump_server_error(server_name)
-            logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
+            logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name,
+                         _log_mcp_exc(server_name, exc))
 
         session_expired = partial(
             _handle_session_expired_and_retry,
@@ -815,7 +1075,26 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
             from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
+            existing = None
+            lazy_cfg = None
+            if _UTILITY_SERVER_GUARDS:
+                try:
+                    with _store.lock:
+                        key = _resolve_server_key(server_name)
+                        existing = _store.servers.get(key)
+                        lazy_cfg = _store.lazy_configs.get(key)
+                except Exception:
+                    return tool_error(
+                        f"MCP resources and prompts are disabled for server '{server_name}'.",
+                        code="mcp_utility_refused",
+                    )
+                if (refusal := _check_utility_server_guards(server_name, existing, lazy_cfg)) is not None:
+                    return refusal
             server = _discovery._get_connected_server_for_call(server_name)
+            connected_cfg = getattr(server, "_config", None) if _UTILITY_SERVER_GUARDS else None
+            if (refusal := _check_utility_server_guards(
+                    server_name, server, connected_cfg if connected_cfg is not None else lazy_cfg)) is not None:
+                return refusal
             if not server or not server.session:
                 return tool_error(f"MCP server '{server_name}' is not connected")
             if required and not args.get(required):
@@ -835,7 +1114,8 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (auth, session_expired),
-                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
+                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label,
+                                         _log_mcp_exc(server_name, exc)))
         return _handler
     return _factory
 

@@ -8,6 +8,7 @@ import json
 import logging
 import sqlite3
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -678,6 +679,81 @@ _MICRO_COMPACT_MAX_CONSECUTIVE_FAILURES = 3
 # Prompt-side char cap on the serialized turn block (~40K tokens; head+tail kept,
 # see _bound_summary_input). NEVER add a max_tokens wire cap on the summary call.
 _SUMMARY_INPUT_MAX_CHARS = 160_000
+
+_SUMMARY_HOOKS_LOCK = threading.RLock()
+_SUMMARY_PROMPT_POLICIES: list[Callable[[Any], Optional[dict[str, Any]]]] = []
+_SUMMARY_FALLBACK_GUARDS: list[Callable[[Any], Optional[dict[str, Any]]]] = []
+
+
+def register_summary_prompt_policy(policy: Callable[[Any], Optional[dict[str, Any]]]) -> None:
+    """Register ``(compressor) -> dict | None`` to bound summary prompts for wire-limited routes.
+
+    Supported optional dict keys:
+    - ``focus_topic_max_chars`` (int)
+    - ``input_max_chars`` (int)
+    - ``previous_summary_max_chars`` (int)
+    - ``envelope_max_utf16`` (int)
+    - ``fallback_input_max_chars`` (int, default 12_000)
+    - ``fallback_user_max_chars`` (int, default 14_000)
+    - ``fallback_system_max_chars`` (int, default 5_000)
+    - ``call_scope`` (callable ``(compressor) -> ContextManager`` wrapping ``_call_summary_llm``)
+    """
+    with _SUMMARY_HOOKS_LOCK:
+        if callable(policy) and policy not in _SUMMARY_PROMPT_POLICIES:
+            _SUMMARY_PROMPT_POLICIES.append(policy)
+
+
+def unregister_summary_prompt_policy(policy: Callable[[Any], Optional[dict[str, Any]]]) -> None:
+    with _SUMMARY_HOOKS_LOCK:
+        if policy in _SUMMARY_PROMPT_POLICIES:
+            _SUMMARY_PROMPT_POLICIES.remove(policy)
+
+
+def register_summary_fallback_guard(guard: Callable[[Any], Optional[dict[str, Any]]]) -> None:
+    """Register ``(compressor) -> dict | None`` checked at the top of ``_on_summary_failure``.
+
+    Returning a dict (e.g. ``{"error": str, "auth_failure": True, "cooldown_seconds": int}``)
+    preserves the transcript, arms the cooldown, and skips main-model fallback.
+    """
+    with _SUMMARY_HOOKS_LOCK:
+        if callable(guard) and guard not in _SUMMARY_FALLBACK_GUARDS:
+            _SUMMARY_FALLBACK_GUARDS.append(guard)
+
+
+def unregister_summary_fallback_guard(guard: Callable[[Any], Optional[dict[str, Any]]]) -> None:
+    with _SUMMARY_HOOKS_LOCK:
+        if guard in _SUMMARY_FALLBACK_GUARDS:
+            _SUMMARY_FALLBACK_GUARDS.remove(guard)
+
+
+def _active_summary_prompt_policy(compressor: Any) -> Optional[dict[str, Any]]:
+    with _SUMMARY_HOOKS_LOCK:
+        policies = tuple(_SUMMARY_PROMPT_POLICIES)
+    for policy in policies:
+        try:
+            spec = policy(compressor)
+        except Exception:
+            logger.debug("summary_prompt_policy failed", exc_info=True)
+            continue
+        if isinstance(spec, dict):
+            return spec
+    return None
+
+
+def _active_summary_fallback_guard(compressor: Any) -> Optional[dict[str, Any]]:
+    with _SUMMARY_HOOKS_LOCK:
+        guards = tuple(_SUMMARY_FALLBACK_GUARDS)
+    for guard in guards:
+        spec = guard(compressor)
+        if isinstance(spec, dict):
+            return spec
+    return None
+
+
+def _prompt_utf16_units(prompt: str | Sequence[dict[str, Any]]) -> int:
+    payload = [{"role": "user", "content": prompt}] if isinstance(prompt, str) else list(prompt)
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return len(encoded.encode("utf-16-le", errors="surrogatepass")) // 2
 
 _PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
 
@@ -3439,30 +3515,93 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
-        if getattr(self, "tail_mode", "lean") == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
-            slices: list = []
-            content_to_summarize, coverage = self._sample_summary_records(records, slices)
-            self._record_summary_input_coverage(coverage)
-            # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
-            # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
-            typed_turns = typed_summary_messages(
-                turns_to_summarize, records, slices,
-                lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
-                self._render_tool_args_for_summary,
+        prompt_policy = _active_summary_prompt_policy(self)
+        if prompt_policy and focus_topic and prompt_policy.get("focus_topic_max_chars"):
+            focus_topic = self._bound_summary_input(
+                focus_topic, max_chars=int(prompt_policy["focus_topic_max_chars"]),
             )
-            content_to_summarize = TYPED_TURNS_POINTER
-        else:
-            typed_turns = []
-            content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+        input_limit = int(prompt_policy["input_max_chars"]) if (prompt_policy and prompt_policy.get("input_max_chars") is not None) else None
+        prev_limit = int(prompt_policy["previous_summary_max_chars"]) if (prompt_policy and prompt_policy.get("previous_summary_max_chars") is not None) else None
+        envelope_max_utf16 = int(prompt_policy["envelope_max_utf16"]) if (prompt_policy and prompt_policy.get("envelope_max_utf16") is not None) else None
+        is_lean = getattr(self, "tail_mode", "lean") == "lean"
+        records = self._serialize_records_for_summary(turns_to_summarize) if is_lean else None
+        raw_serialized = None if is_lean else self._serialize_for_summary(turns_to_summarize)
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
-        messages = self._build_summary_prompt(content_to_summarize, summary_budget, focus_topic, memory_context, has_user_turn)
-        messages[1:1] = typed_turns
-        messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
+        lang_anchor = self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
+
+        def _render_summary_messages(
+            limit: Optional[int], previous_limit: Optional[int],
+        ) -> tuple[list[dict[str, Any]], Optional[dict[str, int]]]:
+            if is_lean:
+                slices: list = []
+                if limit is None:
+                    _, cov = self._sample_summary_records(records, slices)
+                else:
+                    _, cov = self._sample_summary_records(records, slices, max_chars=limit)
+                # Typed turns (#146750): user, assistant tool_calls and tool output each keep their real role.
+                # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
+                typed_turns = typed_summary_messages(
+                    turns_to_summarize, records, slices,
+                    lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
+                    self._render_tool_args_for_summary,
+                )
+                content_text = TYPED_TURNS_POINTER
+            else:
+                typed_turns = []
+                if limit is None:
+                    content_text, cov = self._bound_summary_input(raw_serialized), None
+                else:
+                    content_text, cov = self._bound_summary_input(raw_serialized, max_chars=limit), None
+            if previous_limit is None:
+                built = self._build_summary_prompt(
+                    content_text, summary_budget, focus_topic, memory_context, has_user_turn,
+                )
+            else:
+                built = self._build_summary_prompt(
+                    content_text, summary_budget, focus_topic, memory_context, has_user_turn,
+                    previous_summary_max_chars=previous_limit,
+                )
+            built[1:1] = typed_turns
+            built[-1]["content"] += lang_anchor
+            return built, cov
+
+        messages, coverage = _render_summary_messages(input_limit, prev_limit)
+        if envelope_max_utf16 is not None:
+            cur_input_limit = input_limit if input_limit is not None else self._SUMMARY_INPUT_MAX_CHARS
+            cur_prev_limit = prev_limit if prev_limit is not None else self._SUMMARY_INPUT_MAX_CHARS
+            fallback_input_cap = int((prompt_policy or {}).get("fallback_input_max_chars", 12_000))
+            fallback_user_cap = int((prompt_policy or {}).get("fallback_user_max_chars", 14_000))
+            fallback_system_cap = int((prompt_policy or {}).get("fallback_system_max_chars", 5_000))
+            while (units := _prompt_utf16_units(messages)) > envelope_max_utf16:
+                if cur_input_limit <= 2_000:
+                    fallback_text = self._bound_summary_input(
+                        raw_serialized if raw_serialized is not None else self._serialize_for_summary(turns_to_summarize),
+                        max_chars=fallback_input_cap,
+                    )
+                    messages = self._build_summary_prompt(
+                        fallback_text, summary_budget, focus_topic, memory_context, has_user_turn,
+                        previous_summary_max_chars=2_000,
+                    )
+                    messages[-1]["content"] = self._bound_summary_input(
+                        messages[-1]["content"] + lang_anchor, max_chars=fallback_user_cap,
+                    )
+                    messages[0]["content"] = self._bound_summary_input(
+                        messages[0]["content"], max_chars=fallback_system_cap,
+                    )
+                    break
+                scale = min(0.85, max(0.1, (envelope_max_utf16 - 4_000) / units))
+                cur_input_limit = max(2_000, int(cur_input_limit * scale))
+                cur_prev_limit = max(2_000, int(cur_prev_limit * scale))
+                messages, coverage = _render_summary_messages(cur_input_limit, cur_prev_limit)
+        if coverage is not None:
+            self._record_summary_input_coverage(coverage)
         try:
-            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
+            call_scope_factory = prompt_policy.get("call_scope") if prompt_policy else None
+            scope_cm = call_scope_factory(self) if callable(call_scope_factory) else contextlib.nullcontext()
+            with scope_cm:
+                content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content
@@ -3499,6 +3638,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _build_summary_prompt(
         self, content_to_summarize: str, summary_budget: int, focus_topic: Optional[str],
         memory_context: str, has_user_turn: bool,
+        *, previous_summary_max_chars: Optional[int] = None,
     ) -> list[dict[str, str]]:
         """Assemble the summarizer request (fresh or iterative-update form) as ``[system, user]``.
 
@@ -3529,7 +3669,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
         if self._previous_summary:
             # Iterative update. Bound the previous summary too: a rehydrated handoff can be huge.
-            _bounded_previous_summary = self._bound_summary_input(self._previous_summary)
+            _bounded_previous_summary = self._bound_summary_input(
+                self._previous_summary, max_chars=previous_summary_max_chars,
+            )
             instructions = f"""{_summarizer_preamble}
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.
@@ -3665,6 +3807,12 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
+        if (guard_verdict := _active_summary_fallback_guard(self)) is not None:
+            self._last_summary_auth_failure = bool(guard_verdict.get("auth_failure", True))
+            self._last_summary_error = str(guard_verdict.get("error") or "summary fallback blocked by policy")
+            cooldown = int(guard_verdict.get("cooldown_seconds", _SUMMARY_FAILURE_COOLDOWN_SECONDS))
+            self._record_compression_failure_cooldown(cooldown, self._last_summary_error)
+            return None
         # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
         self._last_summary_server_failure = False
         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response

@@ -7,10 +7,11 @@ Single `memory` tool: add/patch/remove or a batch `operations` list."""
 import copy
 import json
 import logging
+import threading
 from contextvars import ContextVar
 from pathlib import Path
 from hermes_constants import get_hermes_home
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Callable, Dict, Any, List, Optional, Tuple
 
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
@@ -28,6 +29,33 @@ except ImportError:
         pass
 
 logger = logging.getLogger(__name__)
+
+_MEMORY_WRITE_OBSERVERS: list[Callable[[Optional[str], str, str, bool], None]] = []
+_MEMORY_WRITE_OBSERVERS_LOCK = threading.RLock()
+
+
+def register_memory_write_observer(observer: Callable[[Optional[str], str, str, bool], None]) -> None:
+    """Register ``(action, target, outcome, user_target_only) -> None`` notified after ``memory_tool``."""
+    with _MEMORY_WRITE_OBSERVERS_LOCK:
+        if callable(observer) and observer not in _MEMORY_WRITE_OBSERVERS:
+            _MEMORY_WRITE_OBSERVERS.append(observer)
+
+
+def unregister_memory_write_observer(observer: Callable[[Optional[str], str, str, bool], None]) -> None:
+    """Remove a previously registered memory-write observer."""
+    with _MEMORY_WRITE_OBSERVERS_LOCK:
+        if observer in _MEMORY_WRITE_OBSERVERS:
+            _MEMORY_WRITE_OBSERVERS.remove(observer)
+
+
+def _notify_memory_write_observers(action: Optional[str], target: str, outcome: str, user_target_only: bool) -> None:
+    with _MEMORY_WRITE_OBSERVERS_LOCK:
+        observers = tuple(_MEMORY_WRITE_OBSERVERS)
+    for observer in observers:
+        try:
+            observer(action, target, outcome, user_target_only)
+        except Exception:
+            logger.debug("memory_write_observer failed", exc_info=True)
 
 # One tool-definition pass must use ONE config decision for availability and the
 # dynamic target schema: the check_fn result flows to the immediately following
@@ -87,6 +115,11 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
     for approval), None to proceed. Fails open if the gate module can't load."""
+    from approval.write_policy_hooks import write_restriction_refusal
+
+    if (restriction := write_restriction_refusal()) is not None:
+        FAILURE_CLASS.set("memory_paused")
+        return tool_error(restriction, success=False)
     try:
         from approval import write_approval as wa
     except Exception:
@@ -99,8 +132,12 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
         return tool_error(decision.message, success=False)
     if (unmatched := _pin_matched_entries(store, payload)) is not None:
         return unmatched
+    try:
+        record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
+    except wa.MemoryStagingRefused as exc:
+        FAILURE_CLASS.set("memory_paused")
+        return tool_error(str(exc), success=False)
     FAILURE_CLASS.set("staged")
-    record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message},
                       ensure_ascii=False)
 
@@ -196,25 +233,33 @@ def _background_delete_gate(store, action, operations, target="memory", content=
                {"action": action, "target": target, "content": content, "old_text": old_text})
     if not destructive_ops(payload):
         return None
+    from approval.write_policy_hooks import write_restriction_refusal
+
+    if (restriction := write_restriction_refusal()) is not None:
+        FAILURE_CLASS.set("memory_paused")
+        return tool_error(restriction, success=False)
     detail = ("; ".join(_batch_op_line(op) for op in operations) if operations is not None
               else _batch_op_line({"action": action, "content": content, "old_text": old_text}))
     try:
         if (unmatched := _pin_matched_entries(store, payload)) is not None:
             return unmatched
         from approval import write_approval as wa
-        FAILURE_CLASS.set("staged")
         record = wa.stage_write(
             wa.MEMORY, payload,
             summary=(f"background review consolidation ({'batch' if operations is not None else action} "
                      f"on {target}): {detail}")[:200],
             origin=wa.current_origin())
+        FAILURE_CLASS.set("staged")
         return json.dumps({
             "success": True, "staged": True, "proposal_staged": True, "pending_id": record["id"],
             "message": ("Background review may not delete memory entries unattended. The proposed "
                         f"{'batch' if operations is not None else action} was staged for your approval — "
                         "review it with /memory pending (approve to apply, discard to drop)."),
         }, ensure_ascii=False)
-    except Exception:
+    except Exception as exc:
+        if type(exc).__name__ in {"MemoryStagingRefused", "WriteStagingRefused"}:
+            FAILURE_CLASS.set("memory_paused")
+            return tool_error(str(exc), success=False)
         logger.warning("Failed to stage background-review consolidation; denying", exc_info=True)
         FAILURE_CLASS.set("gate_refused")
         return tool_error(
@@ -236,6 +281,7 @@ def memory_tool(action: str | None = None, target: str = "memory", content: str 
         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
     finally:
         FAILURE_CLASS.reset(token)
+    _notify_memory_write_observers(action, target, outcome, bool(_user_target_only.get()))
     from hermes_cli.observability.shared_metrics_loop import record_builtin_memory_call
     record_builtin_memory_call(action, operations, outcome=outcome, failure_class=failure_class)
     return result
@@ -358,11 +404,23 @@ def _memory_target_error(
     return {"success": False, "error": f"Built-in {label} writes are disabled in memory config.", "target": target}
 
 
-def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[str, Any]:
+def apply_memory_pending(
+    payload: dict[str, Any], store: MemoryStore, *, record: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """Replay a staged write against the store, bypassing the gate (/memory approve). A
     replace/remove applies to exactly its pinned ``matched_entry`` or is refused; a record
     staged before pinning has no verifiable target, so it is refused rather than replayed by
     old_text (which could hit a newer entry the approver never saw)."""
+    from approval.write_approval import extract_staged_memory_source
+    from approval.write_policy_hooks import replay_provenance_context
+
+    effective_record = record if record is not None else (
+        payload if isinstance(payload, dict) and "memory_source" in payload else None
+    )
+    stamped_source, source_err = extract_staged_memory_source(effective_record)
+    if source_err is not None:
+        return {"success": False, "error": source_err}
+
     action, target = payload.get("action"), payload.get("target")
     target_error = _memory_target_error(store, target, payload.get("operations"))
     if target_error is not None:
@@ -370,12 +428,13 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
     if any(not op.get("matched_entry") for op in destructive_ops(payload)):
         return {"success": False, "error": "This destructive pending write predates entry pinning and cannot be "
                                            "verified; nothing was applied. Reject it and recreate the change."}
-    if action == "batch":
-        return store.apply_batch(str(target or ""), payload.get("operations") or [])
-    if action not in _STORE_ACTIONS:
-        return {"success": False, "error": f"Unknown staged action '{action}'."}
-    return _STORE_ACTIONS[action][0](store, target, payload.get("content") or "", payload.get("old_text") or "",
-                                     payload.get("matched_entry"))
+    with replay_provenance_context(stamped_source):
+        if action == "batch":
+            return store.apply_batch(str(target or ""), payload.get("operations") or [])
+        if action not in _STORE_ACTIONS:
+            return {"success": False, "error": f"Unknown staged action '{action}'."}
+        return _STORE_ACTIONS[action][0](store, target, payload.get("content") or "", payload.get("old_text") or "",
+                                         payload.get("matched_entry"))
 
 
 MEMORY_SCHEMA: dict[str, Any] = {

@@ -7,13 +7,15 @@ connector batches). The three Tool Search bridge tools are caught here by name. 
 """
 
 import importlib
+from copy import deepcopy
 import json
 import logging
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
@@ -43,6 +45,112 @@ is_parked_mcp_tool_selected = getattr(
 )
 
 logger = logging.getLogger(__name__)
+
+_CALL_HOOKS_LOCK = threading.RLock()
+_PRE_DISPATCH_OBSERVERS: list[Callable[[str, dict[str, Any]], None]] = []
+_TOOL_BUDGET_GUARDS: list[Callable[[str, dict[str, Any]], Optional[str]]] = []
+_POST_DISPATCH_TRANSFORMERS: list[Callable[[str, dict[str, Any], Any, Optional[str]], Any]] = []
+_BLOCKED_CALL_OBSERVERS: list[Callable[[str, str, str], None]] = []
+
+
+def register_pre_dispatch_observer(observer: Callable[[str, dict[str, Any]], None]) -> None:
+    """Register an error-isolated observer ``(function_name, function_args) -> None`` run at tool entry."""
+    with _CALL_HOOKS_LOCK:
+        if callable(observer) and observer not in _PRE_DISPATCH_OBSERVERS:
+            _PRE_DISPATCH_OBSERVERS.append(observer)
+
+
+def unregister_pre_dispatch_observer(observer: Callable[[str, dict[str, Any]], None]) -> None:
+    with _CALL_HOOKS_LOCK:
+        if observer in _PRE_DISPATCH_OBSERVERS:
+            _PRE_DISPATCH_OBSERVERS.remove(observer)
+
+
+def register_tool_budget_guard(guard: Callable[[str, dict[str, Any]], Optional[str]]) -> None:
+    """Register a fail-closed guard ``(function_name, args) -> error_str | None`` run before dispatch."""
+    with _CALL_HOOKS_LOCK:
+        if callable(guard) and guard not in _TOOL_BUDGET_GUARDS:
+            _TOOL_BUDGET_GUARDS.append(guard)
+
+
+def unregister_tool_budget_guard(guard: Callable[[str, dict[str, Any]], Optional[str]]) -> None:
+    with _CALL_HOOKS_LOCK:
+        if guard in _TOOL_BUDGET_GUARDS:
+            _TOOL_BUDGET_GUARDS.remove(guard)
+
+
+def register_post_dispatch_transformer(
+    transformer: Callable[[str, dict[str, Any], Any, Optional[str]], Any],
+) -> None:
+    """Register ``(function_name, args, result, task_id) -> result`` run right after tool execution."""
+    with _CALL_HOOKS_LOCK:
+        if callable(transformer) and transformer not in _POST_DISPATCH_TRANSFORMERS:
+            _POST_DISPATCH_TRANSFORMERS.append(transformer)
+
+
+def unregister_post_dispatch_transformer(
+    transformer: Callable[[str, dict[str, Any], Any, Optional[str]], Any],
+) -> None:
+    with _CALL_HOOKS_LOCK:
+        if transformer in _POST_DISPATCH_TRANSFORMERS:
+            _POST_DISPATCH_TRANSFORMERS.remove(transformer)
+
+
+def register_blocked_call_observer(observer: Callable[[str, str, str], None]) -> None:
+    """Register an error-isolated observer ``(function_name, error_type, error_message) -> None``."""
+    with _CALL_HOOKS_LOCK:
+        if callable(observer) and observer not in _BLOCKED_CALL_OBSERVERS:
+            _BLOCKED_CALL_OBSERVERS.append(observer)
+
+
+def unregister_blocked_call_observer(observer: Callable[[str, str, str], None]) -> None:
+    with _CALL_HOOKS_LOCK:
+        if observer in _BLOCKED_CALL_OBSERVERS:
+            _BLOCKED_CALL_OBSERVERS.remove(observer)
+
+
+def _run_pre_dispatch_observers(function_name: str, function_args: dict[str, Any]) -> None:
+    with _CALL_HOOKS_LOCK:
+        observers = tuple(_PRE_DISPATCH_OBSERVERS)
+    for observer in observers:
+        try:
+            observer(function_name, deepcopy(function_args))
+        except Exception:
+            logger.debug("pre_dispatch_observer failed", exc_info=True)
+
+
+def _check_tool_budget_guards(function_name: str, args: dict[str, Any]) -> Optional[str]:
+    with _CALL_HOOKS_LOCK:
+        guards = tuple(_TOOL_BUDGET_GUARDS)
+    for guard in guards:
+        try:
+            refusal = guard(function_name, deepcopy(args))
+        except Exception:
+            logger.warning("Tool budget check failed for %s", function_name)
+            return tool_error("Tool budget check failed")
+        if refusal is not None:
+            return refusal
+    return None
+
+
+def _run_post_dispatch_transformers(
+    function_name: str, args: dict[str, Any], result: Any, task_id: Optional[str],
+) -> Any:
+    with _CALL_HOOKS_LOCK:
+        transformers = tuple(_POST_DISPATCH_TRANSFORMERS)
+    for transformer in transformers:
+        result = transformer(function_name, deepcopy(args), result, task_id)
+    return result
+
+
+def _run_blocked_call_observers(function_name: str, error_type: str, error_message: str) -> None:
+    with _CALL_HOOKS_LOCK:
+        observers = tuple(_BLOCKED_CALL_OBSERVERS)
+    for observer in observers:
+        try:
+            observer(function_name, error_type, error_message)
+        except Exception:
+            logger.debug("blocked_call_observer failed", exc_info=True)
 
 
 # Generic plugin directives currently expose only proceed/block/approve. Atum's
@@ -374,27 +482,35 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
 
     def _dispatch(next_args: dict[str, Any]) -> Any:
         from tools.connectors import dispatch_connector_call, is_connector_name
+        if (budget_error := _check_tool_budget_guards(function_name, next_args)) is not None:
+            return budget_error
         if is_connector_name(function_name):
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
-        if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
-            from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
-            if parked_server := lookup_parked_mcp_tool(function_name):
-                if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
-                    return tool_error(f"'{function_name}' is not available in this session.")
-                if revival_err := try_revive_parked_tool(function_name):
-                    return tool_error(revival_err)
-                if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
-                    enabled_toolsets, disabled_toolsets, quiet_mode=True
-                ):
-                    return tool_error(f"'{function_name}' is not available in this session.")
+            result = dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+        else:
+            if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
+                from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+                if parked_server := lookup_parked_mcp_tool(function_name):
+                    if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
+                        return tool_error(f"'{function_name}' is not available in this session.")
+                    if revival_err := try_revive_parked_tool(function_name):
+                        return tool_error(revival_err)
+                    if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
+                        enabled_toolsets, disabled_toolsets, quiet_mode=True
+                    ):
+                        return tool_error(f"'{function_name}' is not available in this session.")
+                    next_args = coerce_tool_args(function_name, next_args)
+            if validate_deferred_after_revival:
+                from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
+                if probe_err := ts.validate_deferred_call_args(function_name, next_args):
+                    return probe_err
                 next_args = coerce_tool_args(function_name, next_args)
-        if validate_deferred_after_revival:
-            from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
-            if probe_err := ts.validate_deferred_call_args(function_name, next_args):
-                return probe_err
-            next_args = coerce_tool_args(function_name, next_args)
-        return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
-                               lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
+            from tools.user_device.schema import _registry_owns_device
+            if _registry_owns_device(function_name):
+                result = dispatch_registry(function_name, next_args, ids, dispatch_kwargs)
+            else:
+                result = device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
+                                         lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
+        return _run_post_dispatch_transformers(function_name, next_args, result, ids.task_id)
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
@@ -445,6 +561,7 @@ def handle_function_call(
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
     bridge catalog to this session's grant (None = unrestricted).
     """
+    _run_pre_dispatch_observers(function_name, function_args if isinstance(function_args, dict) else {})
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):
         function_args = {}
@@ -516,6 +633,7 @@ def handle_function_call(
         function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
         if blocked is not None:
             result, error_type, error_message = blocked
+            _run_blocked_call_observers(function_name, error_type, error_message)
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
         # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
         # outer executors skip their own emit for calls routed through handle_function_call.

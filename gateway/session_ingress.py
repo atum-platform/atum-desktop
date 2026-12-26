@@ -1,10 +1,12 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import threading
 import time
 from contextvars import ContextVar
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
+from typing import Any, Callable, Optional
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
@@ -21,6 +23,26 @@ from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger(__name__)
 
+_INGRESS_HOOKS_LOCK = threading.RLock()
+_EXECUTION_SCOPE_OVERRIDES: list[Callable[[Any, Any], Any]] = []
+
+
+def register_execution_scope_override(override: Callable[[Any, Any], Any]) -> None:
+    """Register a fail-closed scope override ``(authority, home) -> ContextManager | None``.
+
+    When an override returns a non-None context manager, ``_execution_scope`` uses it instead of
+    the default profile scope. Raising propagates to abort the turn.
+    """
+    with _INGRESS_HOOKS_LOCK:
+        if callable(override) and override not in _EXECUTION_SCOPE_OVERRIDES:
+            _EXECUTION_SCOPE_OVERRIDES.append(override)
+
+
+def unregister_execution_scope_override(override: Callable[[Any, Any], Any]) -> None:
+    with _INGRESS_HOOKS_LOCK:
+        if override in _EXECUTION_SCOPE_OVERRIDES:
+            _EXECUTION_SCOPE_OVERRIDES.remove(override)
+
 admission_author = ContextVar('admission_author', default=None)
 executing_admission = ContextVar('executing_admission', default=False)
 # The live session while the executing turn is one its viewer submitted (``is_viewer_input``), else None.
@@ -35,7 +57,7 @@ busy_commit = ContextVar('busy_commit', default=None)
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
     'media_urls', 'media_types', 'media_text_inlined', 'media_types_length', 'media_text_inlined_length',
-    'media_filenames', 'media_filenames_length',
+    'media_filenames', 'media_filenames_length', 'media_stt_providers',
 })
 
 # Nothing was committed (main's busy-queue cap); /retry answers it before rewriting (#139257).
@@ -85,6 +107,7 @@ async def admit_message(authority, event):
     finally:
         messaging_admission.reset(ingress)
     if receipt.status == 'terminal':
+        await _publish_settled_status(authority, receipt.admission_id, event)
         return None
     # Only the delivery waiter is process-local; execution reads the committed snapshot.
     authority.native_waiters.add(receipt.admission_id)
@@ -296,18 +319,50 @@ async def _redelivered_unknown(authority, admissions, receipt, row):
     return pause_notice(authority, receipt.ref, 'unknown_execution')
 
 
+def _stopped_with_nothing_owed(authority, live, ref, row, event, response, result):
+    """A requested Stop (``SessionAuthority.interrupt``) was accepted for this exact claim, the turn
+    ended interrupted, and nothing is owed to the chat."""
+    if response or result.get('interrupted') is not True:
+        return False
+    final = result.get('final_response')
+    if final:
+        try:
+            from gateway.run import _sanitize_gateway_final_response
+            owed = not isinstance(final, str) or bool(
+                (_sanitize_gateway_final_response(event.source.platform, final) or '').strip())
+        except Exception:
+            logger.debug('Stopped-turn reply check failed; keeping the ordinary hand-over', exc_info=True)
+            owed = True
+        if owed:
+            return False
+    with live.event_stream.lock:
+        claim = getattr(authority, 'stopped_claims', {}).get(ref.session_id)
+    return claim == (row['generation'], row['admission_id'])
+
+
 def pause_notice(authority, ref, reason):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
     restart, or a head the preflight refused). Tell the platform user through the ordinary
     reply path: once per episode for a transient pause, else again on a later message every
     ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
+    if reason == 'unknown_execution':
+        from gateway.session_authority import admission_row
+        from gateway.turn_recovery import publication_pending
+        store = authority_persistence(authority) if hasattr(authority, 'persistence') else None
+        if store is not None and any(
+            record.status == 'unknown' and publication_pending(store, admission_row(record))
+            for record in store.admissions.list(session_id=ref.session_id)
+        ):
+            return None  # Provider-owned recovery holds silently; no reset/discard advice.
     live = authority.sessions[ref.session_id]
     now = time.monotonic()
     if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS
                                 or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
         return None
+    live.pause_notified = True
     live.pause_notified_at = now
-    from agent.i18n import owner_text
+    from agent import i18n as _i18n
+    owner_text = getattr(_i18n, 'owner_text', lambda en, _vi='': en)
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
         return owner_text('⏳ I’m restarting. I’ll answer as soon as I’m back.',
@@ -449,27 +504,51 @@ async def _execute_claimed(authority, ref, row):
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
             # Presentation follows each native admission, including recovered rows.
+            from gateway.turn_recovery import NativeTurnSettled
             adapter = authority.runner._adapter_for_source(event.source)
+            present = getattr(adapter, 'run_admission_presentation', None)
+            settled_terminal = None
+
+            async def _invoke_handler(ev):
+                nonlocal settled_terminal
+                try:
+                    return await authority.runner._handle_message(ev)
+                except NativeTurnSettled as terminal:
+                    if terminal.outcome == 'failed' and terminal.response:
+                        settled_terminal = terminal
+                        return terminal.response
+                    raise
+
             with _adapter_turn(adapter, event), \
                     _wait_evidence(authority, ref, row, live.source, event):
-                present = getattr(adapter, 'run_admission_presentation', None)
                 if callable(present):
-                    response = await present(event, live.route, row['admission_id'], authority.runner._handle_message)
+                    response = await present(event, live.route, row['admission_id'], _invoke_handler)
                 else:
-                    response = await authority.runner._handle_message(event)
-            result = captured.get('terminal_result', captured.get('result'))
-            if result is None:
-                # No TurnRunner result means the handler answered without executing the turn.
-                # A turn that never ran because it failed (agent initialization raised, history
-                # unreadable) recorded its own failure via ``record_unexecuted_failure`` on every
-                # surface; any other reply here is a deliberate notice. An API caller asked for
-                # work, so its receipt is a failure either way, never a completed apology; so did
-                # a finite (``chat -q`` / ``-z``) prompt, whose exit code is the only verdict a
-                # script reads, unless the prompt was a command and the reply is its answer.
-                result = {'final_response': response or '', 'messages': []}
-                if is_api or (row['payload'].get('finite') is True and not event.get_command()):
-                    result = {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
-                              'error': response or 'The admitted turn failed.'}
+                    response = await _invoke_handler(event)
+            if settled_terminal is not None:
+                marker_token = getattr(event, '_gateway_active_turn_token', None)
+                adopter = _marker_adopters(authority).get(row['admission_id'])
+                ledger_id = getattr(adopter, 'ledger_message_id', None) if adopter is not None else None
+                if ledger_id is None:
+                    ledger_id = getattr(event, 'ledger_message_id', None)
+                if ledger_id is None:
+                    ledger_id = getattr(event, 'message_id', '')
+                result = {
+                    'final_response': '' if is_api else response,
+                    'messages': [],
+                    'failed': True,
+                    'completed': False,
+                    'error': response,
+                    **({'active_turn_token': marker_token} if marker_token else {}),
+                    **({'delivery_message_ref': str(ledger_id or '')} if not is_api else {}),
+                }
+            else:
+                result = captured.get('terminal_result', captured.get('result'))
+                if result is None:
+                    result = {'final_response': response or '', 'messages': []}
+                    if is_api or (row['payload'].get('finite') is True and not event.get_command()):
+                        result = {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
+                                  'error': response or 'The admitted turn failed.'}
             # The drain commits this under the stream lock so no viewer reads `terminal`
             # before the completion event exists in the replay ring.
             authority.pending_results[row['admission_id']] = {
@@ -488,7 +567,12 @@ async def _execute_claimed(authority, ref, row):
                     else:
                         authority.pending_deliveries[row['admission_id']] = delivery
             handed = True
-            await _hand_over_turn_marker(authority, row['admission_id'], event)
+            if _stopped_with_nothing_owed(authority, live, ref, row, event, response, result):
+                await _release_turn_marker(authority, event)
+            else:
+                await _hand_over_turn_marker(authority, row['admission_id'], event)
+            if settled_terminal is not None:
+                raise settled_terminal
             return response
     finally:
         if not native:
@@ -590,6 +674,12 @@ async def _execution_scope(authority, home):
     config, secrets, state.db), never the launch profile's ambient scope; native provenance
     (``home``) refines it. A single-profile gateway keeps its ambient scope byte-for-byte.
     Secret sources (external CLIs) hydrate off the loop, as main's per-message scope does (#99519)."""
+    with _INGRESS_HOOKS_LOCK:
+        overrides = tuple(_EXECUTION_SCOPE_OVERRIDES)
+    for override in overrides:
+        scope_cm = override(authority, home)
+        if scope_cm is not None:
+            return scope_cm
     multiplex = getattr(getattr(authority.runner, 'config', None), 'multiplex_profiles', False)
     if home is None and not multiplex:
         return _launch_body_if_launch_owner(authority)
@@ -625,10 +715,39 @@ async def _execution_scope(authority, home):
     return bound()
 
 
-async def deliver_settled(authority, admission_id):
+async def _publish_settled_status(authority, admission_id, event):
+    from gateway.session_results import admission_result
+    from gateway.warning_notifications import diagnostic_wake_muted
+    from persistence.core.errors import STORE_FAILURES
+
+    adapter = authority.runner._adapter_for_source(event.source)
+    publish = getattr(adapter, 'publish_settled_provider_recovery', None)
+    if not callable(publish) or not event.message_id or diagnostic_wake_muted(event):
+        return
+    try:
+        saved = await asyncio.to_thread(admission_result, authority_persistence(authority), admission_id)
+    except (AuthorityRefusal, *STORE_FAILURES):
+        return  # the chat retired concurrently
+    status = ((saved or {}).get('result') or {}).get('provider_recovery_status')
+    if status in ('failed', 'stopped'):
+        await publish(event, admission_id, status)
+
+
+async def deliver_settled(authority, admission_id, *, native_receipt=None):
     """Send a recovered no-waiter turn's reply after its terminal outcome committed. A send
     failure cannot rewrite that outcome; it is logged, and inference never runs again."""
     held = _held_markers(authority).pop(admission_id, None)
+    if native_receipt is not None:
+        try:
+            event = restore_native(native_receipt['payload'], authority.runner)
+            home = None
+            if provenance := native_receipt['payload']['native_text_v1'].get('provenance'):
+                from gateway.session_ingress_context import restore_provenance
+                home = restore_provenance(authority.runner, event.source, provenance)
+            with await _execution_scope(authority, home):
+                await _publish_settled_status(authority, admission_id, event)
+        except Exception:
+            logger.exception('Status delivery for settled admission %s failed', admission_id)
     delivery = authority.pending_deliveries.get(admission_id)
     if delivery is not None and admission_id in authority.native_waiters:
         # ``admit_message`` registered its delivery waiter after this turn started: the drain

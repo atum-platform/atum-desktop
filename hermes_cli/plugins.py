@@ -21,6 +21,7 @@ import sys
 import threading
 import types
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -69,6 +70,39 @@ from hermes_cli.plugins_state import (
 )
 # PluginContext lives in plugins_context.py; this facade stays its public import path.
 from hermes_cli.plugins_context import PluginContext, _UNSET, _ignore_after_abandoned_load
+from hermes_cli.bootstrap_hooks import run_bootstrap_hooks
+
+_IN_PLUGIN_MCP_CALL: ContextVar[bool] = ContextVar("plugin_in_mcp_call", default=False)
+_PLUGIN_HOME_RESOLVERS: list[Callable[[], Optional[Path]]] = []
+_PLUGIN_HOME_RESOLVERS_LOCK = threading.RLock()
+
+
+def register_plugin_home_resolver(resolver: Callable[[], Optional[Path]]) -> None:
+    """Register a resolver ``() -> Path | None`` overriding the plugin-manager home key."""
+    with _PLUGIN_HOME_RESOLVERS_LOCK:
+        if callable(resolver) and resolver not in _PLUGIN_HOME_RESOLVERS:
+            _PLUGIN_HOME_RESOLVERS.append(resolver)
+
+
+def unregister_plugin_home_resolver(resolver: Callable[[], Optional[Path]]) -> None:
+    """Remove a previously registered plugin-home resolver."""
+    with _PLUGIN_HOME_RESOLVERS_LOCK:
+        if resolver in _PLUGIN_HOME_RESOLVERS:
+            _PLUGIN_HOME_RESOLVERS.remove(resolver)
+
+
+def _resolved_plugin_home_key() -> Path:
+    with _PLUGIN_HOME_RESOLVERS_LOCK:
+        resolvers = tuple(_PLUGIN_HOME_RESOLVERS)
+    for resolver in resolvers:
+        override = resolver()
+        if override is not None:
+            return Path(override).resolve()
+    return _plugin_home_key()
+
+
+# Allow an optional runtime bootstrap module to register early hooks before first discovery.
+run_bootstrap_hooks(bootstrap_only=True, strict=True)
 
 
 def get_bundled_plugins_dir() -> Path:
@@ -112,6 +146,8 @@ _install_plugin_debug_handler()
 # The function that fires each name is listed in apps/docs/content/en/developer-guide/plugins/index.md
 # ("Where each hook fires"); add a row there when you add a hook.
 VALID_HOOKS: set[str] = {
+    "on_gateway_start",  # synchronous registration of supervised gateway background tasks
+    "post_gateway_turn",  # finalizer observer, including silent/error turns
     # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
     "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
@@ -498,6 +534,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # deadline worker that cannot re-acquire the sweep's RLock; the flag is already set for the
             # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
             return
+        if (not self._discovered or force) and not _IN_PLUGIN_MCP_CALL.get():
+            run_bootstrap_hooks()
         with self._discovery_lock, _plugin_home_scope(self.owner_home):
             if self._discovered and not force:
                 return
@@ -662,7 +700,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         """Route one winning manifest per :func:`gate_manifest`: load now, defer, or record as
         skipped (introspection-only placeholder). Returns True only for plugins that go through the
         dependency-ordered load pass."""
-        if manifest.fail_closed_admission and (
+        if getattr(manifest, "fail_closed_admission", False) and (
             {manifest_key(manifest), manifest.name} & (enabled or set())
             or manifest.source == "bundled" and manifest.kind in {"backend", "platform"}
         ):
@@ -955,7 +993,7 @@ def get_plugin_manager() -> PluginManager:
     """Return the plugin manager for the active Hermes profile/home (cached per resolved home; a
     profile switch gets its own manager and plugin submodules)."""
     global _plugin_manager
-    current_home = _plugin_home_key()
+    current_home = _resolved_plugin_home_key()
     with _plugin_managers_lock:
         # Tests/embedders monkeypatch ``_plugin_manager`` directly: adopt a single-slot manager the
         # keyed cache doesn't know about at all.
@@ -1012,9 +1050,11 @@ def discover_plugins(force: bool = False) -> None:
     background discovery instead of racing a second scan."""
     from agent.safe_worker_policy import safe_worker_enabled
 
-    if safe_worker_enabled():
+    if safe_worker_enabled() or plugin_discovery_suppressed():
         return
     _join_background_discovery()
+    if not _IN_PLUGIN_MCP_CALL.get():
+        run_bootstrap_hooks()
     get_plugin_manager().discover_and_load(force=force)
 
 
@@ -1028,12 +1068,14 @@ def start_background_plugin_discovery() -> None:
     registry. No-op when already done or in flight."""
     from agent.safe_worker_policy import safe_worker_enabled
 
-    if safe_worker_enabled():
+    if safe_worker_enabled() or plugin_discovery_suppressed():
         return
     global _background_discovery_thread
     manager = get_plugin_manager()
     if manager._discovered:
         return
+    if not _IN_PLUGIN_MCP_CALL.get():
+        run_bootstrap_hooks()
     with _background_discovery_lock:
         if _background_discovery_thread is not None and _background_discovery_thread.is_alive():
             return
@@ -1641,3 +1683,10 @@ def get_plugin_toolsets() -> list[tuple]:
         desc = (plugin.manifest.description if plugin else "") or ", ".join(sorted(toolset_tools[ts_key]))
         result.append((ts_key, f"🔌 {ts_key.replace('_', ' ').title()}", desc))
     return result
+
+
+def require_hooks(*hook_names: str, error_message: str = "required_hooks_missing") -> None:
+    """Discover plugins and fail closed if any required lifecycle hook is missing."""
+    discover_plugins()
+    if not all(has_hook(name) for name in hook_names):
+        raise RuntimeError(error_message)

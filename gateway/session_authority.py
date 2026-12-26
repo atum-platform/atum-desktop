@@ -1954,7 +1954,7 @@ class SessionAuthority:
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
         the FIFO and re-raises ManagedExecutionUnknown."""
-        from gateway.turn_recovery import NativeContinuationPending
+        from gateway.turn_recovery import NativeContinuationPending, NativeTurnSettled
         from gateway.session_finite import execute_finite_admission
         from gateway.session_managed_worker import ManagedExecutionUnknown
         review = getattr(live.review, '_background_review_run', None)
@@ -1975,6 +1975,8 @@ class SessionAuthority:
             finally:
                 with live.event_stream.lock:
                     self.executing.pop(ref.session_id, None)
+        except NativeTurnSettled as terminal:
+            return terminal.response, terminal.outcome
         except (NativeContinuationPending, ManagedExecutionUnknown) as exc:
             if isinstance(exc, NativeContinuationPending):
                 await authority_persistence(self).aio.admissions.mark_unknown(

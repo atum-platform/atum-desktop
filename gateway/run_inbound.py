@@ -8,7 +8,8 @@ so ``patch("gateway.run.X")`` keeps intercepting them at call time.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any, Callable, Optional
 import asyncio
 import concurrent.futures
 import dataclasses
@@ -49,6 +50,43 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+_INBOUND_HOOKS_LOCK = threading.RLock()
+_INBOUND_REPLY_CONTEXT_GUARDS: list[Callable[[Any, Any], bool]] = []
+_IMAGE_INPUT_MODE_RESOLVERS: list[Callable[[str, str, dict, str], Optional[tuple[str, str, dict, str]]]] = []
+
+
+def register_inbound_reply_context_guard(guard: Callable[[Any, Any], bool]) -> None:
+    """Register a fail-closed guard ``(event, source) -> bool`` evaluated before injecting reply context.
+
+    Returning False or raising suppresses reply context and clears ``event.reply_to_text``.
+    """
+    with _INBOUND_HOOKS_LOCK:
+        if callable(guard) and guard not in _INBOUND_REPLY_CONTEXT_GUARDS:
+            _INBOUND_REPLY_CONTEXT_GUARDS.append(guard)
+
+
+def unregister_inbound_reply_context_guard(guard: Callable[[Any, Any], bool]) -> None:
+    with _INBOUND_HOOKS_LOCK:
+        if guard in _INBOUND_REPLY_CONTEXT_GUARDS:
+            _INBOUND_REPLY_CONTEXT_GUARDS.remove(guard)
+
+
+def register_image_input_mode_resolver(
+    resolver: Callable[[str, str, dict, str], Optional[tuple[str, str, dict, str]]],
+) -> None:
+    """Register ``(provider, model, cfg, requested_provider) -> (provider, model, cfg, requested_provider) | None``."""
+    with _INBOUND_HOOKS_LOCK:
+        if callable(resolver) and resolver not in _IMAGE_INPUT_MODE_RESOLVERS:
+            _IMAGE_INPUT_MODE_RESOLVERS.append(resolver)
+
+
+def unregister_image_input_mode_resolver(
+    resolver: Callable[[str, str, dict, str], Optional[tuple[str, str, dict, str]]],
+) -> None:
+    with _INBOUND_HOOKS_LOCK:
+        if resolver in _IMAGE_INPUT_MODE_RESOLVERS:
+            _IMAGE_INPUT_MODE_RESOLVERS.remove(resolver)
 
 # ``RelayMediaClient.download`` temp-file prefix: the rest of such a basename is random, not a name.
 _RELAY_MEDIA_PREFIX = "relay_media_"
@@ -703,6 +741,8 @@ class GatewayInboundMixin(
                           frozenset({'session:submit', 'session:control'}), 'busy-command')
         if (store := authority_persistence(authority)) is None:
             raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+        from gateway.turn_recovery import stop_session
+        await stop_session(store, sid)
         rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         # A FIFO paused on a lost (``unknown``) turn is the operator's to resume: its pause notice
         # promised the queued followers stay saved, so a /new from the chat leaves them queued.
@@ -1234,7 +1274,10 @@ class GatewayInboundMixin(
         them; commands pierce it too. Internal events skip both, so completions are never lost."""
         if is_internal:
             return False, None
-        _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
+        from gateway.session_ingress_context import transport_control
+        _reply = await transport_control(
+            event, lambda: self._hm_pending_reply_intercepts(event, source, _quick_key),
+            consumed=lambda result: result is not None)
         if _reply is not None:
             return True, _reply
         if not self._mute_drops(event):
@@ -1347,8 +1390,9 @@ class GatewayInboundMixin(
         # A bare "yes"/"no" to a blocking dangerous-command approval answers it (#46866):
         # never an interrupt (read as deny) nor a queued turn (auto-deny deadlock).
         # A turn a slash command produced (``/queue yes``) is never live typing.
-        if busy and (await transport_control(event, lambda: self._route_plaintext_approval_while_busy(event, _quick_key))
-                     or await transport_control(event, lambda: self._hm_busy_preempt(event, source, _quick_key))):
+        if (busy and not getattr(event, "_matrix_backlog", False)) and (
+                await transport_control(event, lambda: self._route_plaintext_approval_while_busy(event, _quick_key))
+                or await transport_control(event, lambda: self._hm_busy_preempt(event, source, _quick_key))):
             return True, None
         _consumed, _consumer_reply = await transport_control(
             event, lambda: self._hm_post_admission_consume(event, source, _quick_key),
@@ -1517,6 +1561,9 @@ class GatewayInboundMixin(
             # Turn lease is keyed by (routing key, run generation) so this unwind can only free
             # the lease its own turn acquired, never a newer turn's.
             self._release_turn_lease(_quick_key, _run_generation)
+            # Native turn boundary: runs even when inference returns no text or raises.
+            from gateway.run_inbound_consumer import run_turn_end_hook
+            await run_turn_end_hook(self, event, source, _quick_key)
 
     def _restore_pending_one_turn_model_override(self, session_key: str, run_generation: int | None = None) -> None:
         """Restore the per-session model override captured by ``/model --once`` or ``/moa``.
@@ -1569,15 +1616,16 @@ class GatewayInboundMixin(
         as an image). MessageType.AUDIO / mixed DOCUMENT audio is a file attachment, never STT."""
         from gateway.run import _event_media_is_audio, _event_media_is_image, _event_media_is_stt_input
         image_paths, audio_paths, audio_file_paths, video_paths = [], [], [], []
+        approved = getattr(event, "media_stt_providers", None) or []
         for i, path in enumerate(event.media_urls or []):
-            mtype = event.media_types[i] if i < len(event.media_types) else ""
-            if _event_media_is_image(event, i):
-                image_paths.append(path)
-            approved = getattr(event, "media_stt_providers", None) or []
             if i < len(approved) and approved[i] is not None:
                 if not pending_stt_prepared:
                     audio_paths.append(path)
-            elif _event_media_is_audio(event, i):
+                continue
+            mtype = event.media_types[i] if i < len(event.media_types) else ""
+            if _event_media_is_image(event, i):
+                image_paths.append(path)
+            if _event_media_is_audio(event, i):
                 if event.message_type in {MessageType.AUDIO, MessageType.DOCUMENT}:
                     audio_file_paths.append(path)
                 elif not pending_stt_prepared and _event_media_is_stt_input(event, i):
@@ -1727,7 +1775,22 @@ class GatewayInboundMixin(
     @staticmethod
     def _prepend_inbound_reply_context(event: MessageEvent, source: SessionSource, message_text: str) -> str:
         """Prepend the reply-to pointer, then the Discord triggering-message note (outermost)."""
-        if getattr(event, "reply_to_text", None) and event.reply_to_message_id:
+        _reply_allowed = True
+        if getattr(event, "reply_to_message_id", None):
+            with _INBOUND_HOOKS_LOCK:
+                guards = tuple(_INBOUND_REPLY_CONTEXT_GUARDS)
+            for guard in guards:
+                try:
+                    if not guard(event, source):
+                        _reply_allowed = False
+                        break
+                except Exception:
+                    _reply_allowed = False
+                    break
+            if not _reply_allowed:
+                with suppress(Exception):
+                    event.reply_to_text = None
+        if _reply_allowed and getattr(event, "reply_to_text", None) and event.reply_to_message_id:
             # Always inject the reply-to pointer even when the quoted text is already in history:
             # it's disambiguation (*which* prior message), not deduplication.
             # Adapters resolve the original message (or the user's native partial quote).
@@ -1838,7 +1901,7 @@ class GatewayInboundMixin(
             check_turn_admission, platform=source.platform.value,
             session_id=session_key, user_message=event.text, stage="gateway_media",
         )
-        if refusal is not None:
+        if isinstance(refusal, dict):
             from gateway.session_results import execution_result
 
             captured = execution_result.get()
@@ -1992,9 +2055,23 @@ class GatewayInboundMixin(
                         exc,
                     )
 
+            effective_provider = resolved_provider or _read_main_provider()
+            effective_model = resolved_model or _read_main_model()
+            effective_cfg = cfg
+            effective_requested = resolved_requested_provider
+            with _INBOUND_HOOKS_LOCK:
+                resolvers = tuple(_IMAGE_INPUT_MODE_RESOLVERS)
+            for resolver in resolvers:
+                try:
+                    override = resolver(effective_provider, effective_model, effective_cfg, effective_requested)
+                    if override is not None:
+                        effective_provider, effective_model, effective_cfg, effective_requested = override
+                        break
+                except Exception as exc:
+                    logger.debug("image_routing: custom resolver failed — %s", exc)
             return decide_image_input_mode(
-                resolved_provider or _read_main_provider(), resolved_model or _read_main_model(),
-                cfg, requested_provider=resolved_requested_provider,
+                effective_provider, effective_model,
+                effective_cfg, requested_provider=effective_requested,
             )
         except Exception as exc:
             logger.debug("image_routing: decision failed, falling back to text — %s", exc)

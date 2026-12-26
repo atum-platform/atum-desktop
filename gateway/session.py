@@ -12,7 +12,7 @@ from pathlib import Path
 
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field, fields
-from typing import Dict, List, Optional, Any
+from typing import Callable, Dict, Iterable, List, Optional, Any
 
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
@@ -28,6 +28,40 @@ from gateway.session_transcript import SessionTranscriptMixin
 from session_keys import profile_from_session_key_namespace
 
 logger = logging.getLogger(__name__)
+
+_SESSION_HOOKS_LOCK = threading.RLock()
+_SESSION_CONTEXT_LINE_PROVIDERS: list[Callable[[Any], Iterable[str]]] = []
+_SESSION_KEY_CUSTOMIZERS: list[Callable[[Any, Optional[str], Optional[str]], tuple[Optional[str], Optional[str]]]] = []
+
+
+def register_session_context_line_provider(provider: Callable[[Any], Iterable[str]]) -> None:
+    """Register ``(source) -> Iterable[str]`` appending platform-specific lines to session context prompts."""
+    with _SESSION_HOOKS_LOCK:
+        if callable(provider) and provider not in _SESSION_CONTEXT_LINE_PROVIDERS:
+            _SESSION_CONTEXT_LINE_PROVIDERS.append(provider)
+
+
+def unregister_session_context_line_provider(provider: Callable[[Any], Iterable[str]]) -> None:
+    with _SESSION_HOOKS_LOCK:
+        if provider in _SESSION_CONTEXT_LINE_PROVIDERS:
+            _SESSION_CONTEXT_LINE_PROVIDERS.remove(provider)
+
+
+def register_session_key_customizer(
+    customizer: Callable[[Any, Optional[str], Optional[str]], tuple[Optional[str], Optional[str]]],
+) -> None:
+    """Register ``(source, thread_id, profile) -> (thread_id, profile)`` for ``build_session_key``."""
+    with _SESSION_HOOKS_LOCK:
+        if callable(customizer) and customizer not in _SESSION_KEY_CUSTOMIZERS:
+            _SESSION_KEY_CUSTOMIZERS.append(customizer)
+
+
+def unregister_session_key_customizer(
+    customizer: Callable[[Any, Optional[str], Optional[str]], tuple[Optional[str], Optional[str]]],
+) -> None:
+    with _SESSION_HOOKS_LOCK:
+        if customizer in _SESSION_KEY_CUSTOMIZERS:
+            _SESSION_KEY_CUSTOMIZERS.remove(customizer)
 
 
 # -- PII redaction helpers --------------------------------------------------------------------
@@ -436,6 +470,15 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
             "only. Do not assume unresolved references are about other Matrix rooms or projects "
             "unless the user explicitly says so."
         )
+    with _SESSION_HOOKS_LOCK:
+        line_providers = tuple(_SESSION_CONTEXT_LINE_PROVIDERS)
+    for provider in line_providers:
+        try:
+            for line in provider(src) or ():
+                if isinstance(line, str) and line:
+                    lines.append(line)
+        except Exception:
+            logger.debug("session_context_line_provider failed", exc_info=True)
 
     # Shared multi-user sessions: never pin one user name in the system prompt (changes per turn ->
     # busts the prompt cache); sender names are prefixed on each user message instead.
@@ -773,6 +816,10 @@ def build_session_key(
     # in-thread follow-ups byte-match. A real thread_id always wins. DMs use thread_id only.
     thread_id = source.thread_id or (None if is_dm else source.prospective_thread_id)
     chat_type_slot = "thread" if thread_id and not source.thread_id else source.chat_type
+    with _SESSION_HOOKS_LOCK:
+        customizers = tuple(_SESSION_KEY_CUSTOMIZERS)
+    for customizer in customizers:
+        thread_id, profile = customizer(source, thread_id, profile)
     if is_dm:
         # No chat_id: fall back to the sender id before the bare per-platform sink, or every
         # chat_id-less DM shares one agent.
