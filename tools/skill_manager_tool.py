@@ -124,9 +124,11 @@ class _SkillMutationLockStack(ExitStack):
         super().__init__()
         self._effect = effect
         self._effect_closed = False
+        self.committed = False
 
     def check_deadline(self) -> bool:
-        return True if self._effect is None else bool(self._effect.check_deadline())
+        from approval.write_policy_hooks import write_deadline_allows
+        return write_deadline_allows(self._effect)
 
     def __exit__(self, exc_type, exc, tb):
         try:
@@ -135,9 +137,9 @@ class _SkillMutationLockStack(ExitStack):
             if not self._effect_closed:
                 self._effect_closed = True
                 if self._effect is not None:
-                    if exc_type is None:
+                    if exc_type is None and self.committed:
                         outcome = "committed"
-                    elif issubclass(exc_type, _SkillMemoryEffectRefused):
+                    elif exc_type is None or issubclass(exc_type, _SkillMemoryEffectRefused):
                         outcome = "refused"
                     else:
                         outcome = "failed"
@@ -153,14 +155,14 @@ def _skill_mutation_locks(names):
     effect, refusal = open_write_effect("skill")
     if refusal is not None:
         raise _SkillMemoryEffectRefused(refusal)
-    held = getattr(_held_locks, "paths", set())
-    name_locks = {n: _skill_lock_path(n) for n in names}
-    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
     stack = _SkillMutationLockStack(effect)
     try:
+        held = getattr(_held_locks, "paths", set())
+        name_locks = {n: _skill_lock_path(n) for n in names}
+        targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
         for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
             stack.enter_context(skill_file_lock(lock_path))
-        if effect is not None and not effect.check_deadline():
+        if not stack.check_deadline():
             raise _SkillMemoryEffectRefused(deadline_refusal_message())
     except BaseException:
         stack.__exit__(*sys.exc_info())
@@ -934,6 +936,7 @@ def skill_manage(
             if isinstance(result, str):
                 return result  # tool_error JSON for argument-shape problems (patch)
             if result.get("success"):
+                effect.committed = True
                 _record_success(
                     action, name, result, file_path=file_path, absorbed_into=absorbed_into,
                     task_id=task_id, session_id=session_id, ledger_before=_ledger_before)

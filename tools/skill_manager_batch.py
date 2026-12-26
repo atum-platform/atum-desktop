@@ -296,7 +296,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     # Every target's lock is held from the snapshot through commit or rollback; the per-op
     # skill_manage() calls re-enter them. Without the outer fence a concurrent writer landing
     # between the snapshot and a rollback would be silently reverted.
-    with _smt._skill_mutation_locks(names):
+    with _smt._skill_mutation_locks(names) as effect:
         snap_root = Path(tempfile.mkdtemp(prefix="skill_batch_"))
         create_targets = {names[i]: _smt._resolve_skill_dir(names[i], op.get("category"))
                           for i, op in enumerate(operations) if op.get("action") == "create"}
@@ -310,8 +310,12 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         token = _smt._skill_gate_bypass.set(True)
         try:
             for i, op in enumerate(operations):
-                raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
-                                              task_id=task_id, session_id=session_id)
+                if effect.check_deadline():
+                    raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
+                                                  task_id=task_id, session_id=session_id)
+                else:
+                    from approval.write_policy_hooks import deadline_refusal_message
+                    raw = tool_error(deadline_refusal_message(), success=False)
                 try:
                     parsed = json.loads(raw)
                 except Exception:
@@ -335,6 +339,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
                 results.append(entry)
+            effect.committed = True
         finally:
             _smt._skill_gate_bypass.reset(token)
             if rollback_failed:

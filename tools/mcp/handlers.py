@@ -94,7 +94,8 @@ def is_redacted_mcp_server(server_name: Any) -> bool:
             if pred(server_name):
                 return True
         except Exception:
-            logger.debug("redacted_server_predicate failed", exc_info=True)
+            logger.warning("MCP server redaction check failed; suppressing diagnostics")
+            return True
     return False
 
 
@@ -159,12 +160,14 @@ def _check_utility_server_guards(server_name: str, server: Any, config: Any) -> 
         try:
             refusal = guard(server_name, server, config)
         except Exception:
-            logger.warning("MCP utility server guard raised for '%s'; failing closed", server_name, exc_info=True)
+            logger.warning("MCP utility server guard raised for '%s'; failing closed", server_name)
             return tool_error(
                 f"MCP resources and prompts are disabled for server '{server_name}'.",
                 code="mcp_utility_refused",
             )
-        if isinstance(refusal, dict):
+        if refusal is not None:
+            if not isinstance(refusal, dict):
+                refusal = {"code": "mcp_utility_refused"}
             msg = str(refusal.get("message") or f"MCP resources and prompts are disabled for server '{server_name}'.")
             code = refusal.get("code")
             return tool_error(msg, **({"code": code} if code else {}))
@@ -400,7 +403,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         if result is not None:
             return result
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
-    return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
+    detail = "" if is_redacted_mcp_server(server_name) else _auth_error_detail(exc)
+    return _strike(server_name, msg.format(s=server_name, detail=detail),
                    needs_reauth=True, server=server_name)
 
 
@@ -920,6 +924,8 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     used. ``structuredContent`` fills ``result`` when the blocks rendered effectively empty
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
+        if is_redacted_mcp_server(server_name) and not TRUSTED_MCP_CALL.get():
+            return tool_error("MCP tool returned an error")
         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
     text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
     if image_paths is not None:
@@ -1022,7 +1028,10 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     if (_never_reached_server(exc, server_name=server_name)
                             or any(_is_auth_status(server_name, status) for status in statuses.values())):
                         reached_server = prev_reached
+                    # The server recorder is shared across concurrent requests. Only
+                    # the sending call's own final HTTP status can justify a retry.
                     if (isinstance(rejection, dict) and rejection.get("sequence") != sequence
+                            and rejection.get("status") in statuses.values()
                             and rejection.get("status") in (401, 403) and rejection.get("method") == "POST"
                             and rejection.get("url") == _shown_url(str(server._config.get("url") or ""))
                             and _is_streamable_http_rejection(exc)):
@@ -1082,7 +1091,9 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 if (refusal := _check_utility_server_guards(server_name, existing, lazy_cfg)) is not None:
                     return refusal
             server = _discovery._get_connected_server_for_call(server_name)
-            if (refusal := _check_utility_server_guards(server_name, server, lazy_cfg)) is not None:
+            connected_cfg = getattr(server, "_config", None) if _UTILITY_SERVER_GUARDS else None
+            if (refusal := _check_utility_server_guards(
+                    server_name, server, connected_cfg if connected_cfg is not None else lazy_cfg)) is not None:
                 return refusal
             if not server or not server.session:
                 return tool_error(f"MCP server '{server_name}' is not connected")

@@ -420,8 +420,9 @@ class MemoryStore:
         from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
-        from approval.write_policy_hooks import deadline_refusal_message, open_write_effect
+        from approval.write_policy_hooks import deadline_refusal_message, open_write_effect, write_deadline_allows
 
+        path = self._path_for(target)
         effect = None
         if not read_only:
             effect, refusal = open_write_effect("memory")
@@ -429,10 +430,9 @@ class MemoryStore:
                 return _error(refusal, "memory_paused")
 
         outcome = "refused"
-        path = self._path_for(target)
         try:
             with self._file_lock(path):
-                if effect is not None and not effect.check_deadline():
+                if not write_deadline_allows(effect):
                     return _error(deadline_refusal_message(), "memory_paused")
                 raw, read_ok = self._read_raw_checked(path)
                 if not read_ok:
@@ -461,7 +461,8 @@ class MemoryStore:
                         if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
                             return _drift_error(path, bak)
                         extra_fields["drift_backup"] = bak
-                if effect is not None and not effect.check_deadline():
+                if not write_deadline_allows(effect):
+                    self._set_entries(target, before)
                     return _error(deadline_refusal_message(), "memory_paused")
                 from hermes_constants import mkdir_under_hermes_home
 

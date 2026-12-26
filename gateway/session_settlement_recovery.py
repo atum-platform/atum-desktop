@@ -212,7 +212,8 @@ def _owner_stop_unanswered(row, captured):
     from gateway.session_unattended_unknown import is_unattended
     result = (captured or {}).get('result') or {}
     issuer = _INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN.replace(' ', '_')
-    return (result.get('interrupted') is True
+    # Requeue only a single claim. A head-only update would strand its started siblings.
+    return (not row.get('batch_ids') and result.get('interrupted') is True
             and result.get('turn_exit_reason') in (f'interrupted_by_system({issuer})',
                                                    f'interrupted_during_api_call({issuer})')
             and not result.get('already_sent') and not result.get('output_delivered')

@@ -135,15 +135,32 @@ def open_write_effect(kind: str) -> tuple[Any, Optional[str]]:
     policy = get_write_policy()
     if policy is None:
         return None, None
+    if (restriction := write_restriction_refusal()) is not None:
+        return None, restriction
     opener = getattr(policy, "open_write_effect", None)
     if not callable(opener):
         return None, None
     try:
         effect, refusal = opener(kind)
+        if refusal is not None:
+            if effect is not None:
+                effect.close("refused")
+            return None, refusal or deadline_refusal_message()
         return effect, refusal
     except Exception:
         logger.warning("write_policy.open_write_effect(%s) raised; failing closed", kind, exc_info=True)
         return None, deadline_refusal_message()
+
+
+def write_deadline_allows(effect: Any) -> bool:
+    """A failed deadline check is a refusal, including while an approval is staged."""
+    if effect is None:
+        return True
+    try:
+        return bool(effect.check_deadline())
+    except Exception:
+        logger.warning("Write effect deadline check failed")
+        return False
 
 
 def resolve_staging_provenance(subsystem: str) -> Optional[dict[str, Any]]:

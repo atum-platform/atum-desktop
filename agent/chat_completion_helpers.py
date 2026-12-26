@@ -1967,6 +1967,12 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
     if _is_entitlement_rejected(agent, fb_provider, fb_model):
         logger.info("Fallback skip: %s/%s was rejected as unentitled for this account", fb_provider, fb_model)
         return True
+    # Ordinary routes use the provider pool. Explicit endpoints or keys may be
+    # independent, so decide those only after resolving their actual client.
+    if (not any(fb.get(k) for k in ("base_url", "api_key", "key_env", "api_key_env"))
+            and _candidate_pool_exhausted(agent, fb_provider, fb_model)):
+        logger.warning("Fallback skip: %s/%s credential pool is exhausted", fb_provider, fb_model)
+        return True
     local_skip_reason = _fallback_entry_unavailable_without_network(agent, fb)
     if local_skip_reason:
         unavailable.add(fb_key)

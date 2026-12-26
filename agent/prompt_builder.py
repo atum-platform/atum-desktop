@@ -276,7 +276,7 @@ _PROMPT_HOOKS_LOCK = threading.RLock()
 _MANAGED_PROFILE_PROMPT_PROVIDER: Any = None
 _SKILL_INDEX_FILTERS: list[Callable[[Path, str], bool]] = []
 _PROMPT_TEXT_ORIGINALS: dict[str, Any] = {}
-_PLATFORM_HINTS_ORIGINALS: dict[str, str] = {}
+_PLATFORM_HINTS_ORIGINALS: dict[str, str | None] = {}
 _PROMPT_TEXT_OPTIONS: dict[str, Any] = {}
 
 _OVERRIDABLE_PROMPT_CONSTANTS = frozenset({
@@ -362,8 +362,8 @@ def register_prompt_text_overrides(overrides: Mapping[str, Any]) -> None:
         for key, value in overrides.items():
             if key == "PLATFORM_HINTS" and isinstance(value, Mapping):
                 for pk, pv in value.items():
-                    if pk not in _PLATFORM_HINTS_ORIGINALS and pk in PLATFORM_HINTS:
-                        _PLATFORM_HINTS_ORIGINALS[pk] = PLATFORM_HINTS[pk]
+                    if pk not in _PLATFORM_HINTS_ORIGINALS:
+                        _PLATFORM_HINTS_ORIGINALS[pk] = PLATFORM_HINTS.get(pk)
                     PLATFORM_HINTS[pk] = pv
             elif key in _OVERRIDABLE_PROMPT_CONSTANTS:
                 if key not in _PROMPT_TEXT_ORIGINALS:
@@ -387,7 +387,10 @@ def reset_prompt_text_overrides() -> None:
                 setattr(sp_mod, key, orig)
         _PROMPT_TEXT_ORIGINALS.clear()
         for pk, orig in list(_PLATFORM_HINTS_ORIGINALS.items()):
-            PLATFORM_HINTS[pk] = orig
+            if orig is None:
+                PLATFORM_HINTS.pop(pk, None)
+            else:
+                PLATFORM_HINTS[pk] = orig
         _PLATFORM_HINTS_ORIGINALS.clear()
         _PROMPT_TEXT_OPTIONS.clear()
 

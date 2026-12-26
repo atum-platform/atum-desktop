@@ -195,6 +195,7 @@ def _openai_http_client_kwargs(base_url: Optional[str], *, async_mode: bool = Fa
 
 
 _AUX_HOOKS_LOCK = threading.RLock()
+_CLIENT_POLICY_GENERATION = 0
 _OPENAI_CLIENT_GUARDS: list[Callable[[str, str], None]] = []
 _OPENROUTER_ROUTE_POLICIES: list[Any] = []
 _CLIENT_CACHE_KEY_EXTENDERS: list[Callable[[], Any]] = []
@@ -203,15 +204,19 @@ _AUX_CALL_INTERCEPTORS: list[Callable[[dict[str, Any]], Optional[dict[str, Any]]
 
 def register_openai_client_guard(guard: Callable[[str, str], None]) -> None:
     """Register a fail-closed guard ``(provider, base_url) -> None`` run in ``_create_openai_client``."""
+    global _CLIENT_POLICY_GENERATION
     with _AUX_HOOKS_LOCK:
         if callable(guard) and guard not in _OPENAI_CLIENT_GUARDS:
             _OPENAI_CLIENT_GUARDS.append(guard)
+            _CLIENT_POLICY_GENERATION += 1
 
 
 def unregister_openai_client_guard(guard: Callable[[str, str], None]) -> None:
+    global _CLIENT_POLICY_GENERATION
     with _AUX_HOOKS_LOCK:
         if guard in _OPENAI_CLIENT_GUARDS:
             _OPENAI_CLIENT_GUARDS.remove(guard)
+            _CLIENT_POLICY_GENERATION += 1
 
 
 def register_openrouter_route_policy(policy: Any) -> None:
@@ -226,28 +231,36 @@ def register_openrouter_route_policy(policy: Any) -> None:
       ``{"allow": True, "client_kwargs": {...}, "validate_client": callable}``.
     - ``skip_pool_when_explicit_key`` (bool attribute): skip pool lookup when caller supplied an explicit key.
     """
+    global _CLIENT_POLICY_GENERATION
     with _AUX_HOOKS_LOCK:
         if policy is not None and policy not in _OPENROUTER_ROUTE_POLICIES:
             _OPENROUTER_ROUTE_POLICIES.append(policy)
+            _CLIENT_POLICY_GENERATION += 1
 
 
 def unregister_openrouter_route_policy(policy: Any) -> None:
+    global _CLIENT_POLICY_GENERATION
     with _AUX_HOOKS_LOCK:
         if policy in _OPENROUTER_ROUTE_POLICIES:
             _OPENROUTER_ROUTE_POLICIES.remove(policy)
+            _CLIENT_POLICY_GENERATION += 1
 
 
 def register_client_cache_key_extender(extender: Callable[[], Any]) -> None:
     """Register ``() -> hashable`` appended to ``_client_cache_key`` to isolate route switches."""
+    global _CLIENT_POLICY_GENERATION
     with _AUX_HOOKS_LOCK:
         if callable(extender) and extender not in _CLIENT_CACHE_KEY_EXTENDERS:
             _CLIENT_CACHE_KEY_EXTENDERS.append(extender)
+            _CLIENT_POLICY_GENERATION += 1
 
 
 def unregister_client_cache_key_extender(extender: Callable[[], Any]) -> None:
+    global _CLIENT_POLICY_GENERATION
     with _AUX_HOOKS_LOCK:
         if extender in _CLIENT_CACHE_KEY_EXTENDERS:
             _CLIENT_CACHE_KEY_EXTENDERS.remove(extender)
+            _CLIENT_POLICY_GENERATION += 1
 
 
 def register_aux_call_interceptor(
@@ -2325,11 +2338,17 @@ def _openrouter_profile_client(**kwargs):
     kwargs.setdefault("max_retries", 0)
     profile = get_provider_profile("openrouter")
     client = profile.create_client(**kwargs) if profile is not None else None
-    if callable(validate_client) and not validate_client(client):
-        if callable(getattr(client, "close", None)):
+    if client is None:
+        client = _create_openai_client(**kwargs)
+    if not callable(validate_client):
+        return client
+    accepted = False
+    try:
+        accepted = bool(validate_client(client))
+        return client if accepted else None
+    finally:
+        if not accepted and callable(getattr(client, "close", None)):
             client.close()
-        return None
-    return client if client is not None else _create_openai_client(**kwargs)
 
 
 def _try_openrouter(explicit_api_key: Optional[str | Callable[[], str]] = None, model: str | None = None,
@@ -5708,6 +5727,8 @@ def _client_cache_key(
             _borrowed_main_credential_key(provider, base_url, api_key, runtime))
     with _AUX_HOOKS_LOCK:
         extenders = tuple(_CLIENT_CACHE_KEY_EXTENDERS)
+        if extenders or _OPENAI_CLIENT_GUARDS or _OPENROUTER_ROUTE_POLICIES:
+            base_key = (*base_key, _CLIENT_POLICY_GENERATION)
     if not extenders:
         return base_key
     return (*base_key, *(ext() for ext in extenders))
@@ -8112,7 +8133,7 @@ def _call_llm_impl(
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
-    retry_policy: str = "default",
+    retry_policy: str = "default", _intercepted: Optional[dict[str, Any]] = None,
 ) -> Any:
     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
@@ -8123,6 +8144,9 @@ def _call_llm_impl(
     on_route_mismatch = None
     with _AUX_HOOKS_LOCK:
         interceptors = tuple(_AUX_CALL_INTERCEPTORS)
+    if _intercepted is not None:
+        # An async policy already decided this request. Apply that exact decision once.
+        interceptors = (lambda _ctx: _intercepted,)
     if interceptors:
         call_ctx = {
             "async_mode": False, "task": task, "provider": provider, "model": model,
@@ -8374,11 +8398,15 @@ async def _async_call_llm_impl(
         }
         for interceptor in interceptors:
             decision = interceptor(call_ctx)
-            if isinstance(decision, dict) and decision.get("delegate_to_sync"):
+            if not isinstance(decision, dict):
+                continue
+            resolved = decision.get("response") is not None or isinstance(decision.get("override"), dict)
+            if resolved or decision.get("delegate_to_sync"):
                 import asyncio
 
                 return await asyncio.to_thread(
-                    _call_llm_impl, task, provider=provider, model=model, base_url=base_url,
+                    _call_llm_impl, task, _intercepted=decision if resolved else None,
+                    provider=provider, model=model, base_url=base_url,
                     api_key=api_key, main_runtime=main_runtime, messages=messages, temperature=temperature,
                     max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                     reasoning_config=reasoning_config, route_info=route_info,

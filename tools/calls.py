@@ -7,6 +7,7 @@ connector batches). The three Tool Search bridge tools are caught here by name. 
 """
 
 import importlib
+from copy import deepcopy
 import json
 import logging
 import threading
@@ -113,7 +114,7 @@ def _run_pre_dispatch_observers(function_name: str, function_args: dict[str, Any
         observers = tuple(_PRE_DISPATCH_OBSERVERS)
     for observer in observers:
         try:
-            observer(function_name, function_args)
+            observer(function_name, deepcopy(function_args))
         except Exception:
             logger.debug("pre_dispatch_observer failed", exc_info=True)
 
@@ -122,7 +123,11 @@ def _check_tool_budget_guards(function_name: str, args: dict[str, Any]) -> Optio
     with _CALL_HOOKS_LOCK:
         guards = tuple(_TOOL_BUDGET_GUARDS)
     for guard in guards:
-        refusal = guard(function_name, args)
+        try:
+            refusal = guard(function_name, deepcopy(args))
+        except Exception:
+            logger.warning("Tool budget check failed for %s", function_name)
+            return tool_error("Tool budget check failed")
         if refusal is not None:
             return refusal
     return None
@@ -134,7 +139,7 @@ def _run_post_dispatch_transformers(
     with _CALL_HOOKS_LOCK:
         transformers = tuple(_POST_DISPATCH_TRANSFORMERS)
     for transformer in transformers:
-        result = transformer(function_name, args, result, task_id)
+        result = transformer(function_name, deepcopy(args), result, task_id)
     return result
 
 

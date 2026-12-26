@@ -398,17 +398,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         except (TypeError, ValueError):
             timeout = 30.0
         timeout = max(1.0, min(timeout, 600.0))
+        from tools.mcp import handlers as _mcp_handlers
+        from tools.mcp import runtime as _mcp_runtime
+        outer_deadline = _mcp_runtime.MCP_CALL_DEADLINE.get()
+        if outer_deadline is not None:
+            deadline = outer_deadline if deadline is None else min(outer_deadline, deadline)
         if deadline is not None:
             timeout = min(timeout, deadline - _time.monotonic())
             if timeout <= 0:
                 raise TimeoutError("MCP call deadline expired")
-        from tools.mcp import handlers as _mcp_handlers
-        from tools.mcp import runtime as _mcp_runtime
         trusted_var = getattr(_mcp_handlers, "TRUSTED_MCP_CALL", None)
-        trusted_token = trusted_var.set(True) if trusted_var is not None else None
         in_call_var = getattr(_facade(), "_IN_PLUGIN_MCP_CALL", None)
-        in_call_token = in_call_var.set(True) if in_call_var is not None else None
+        trusted_token = trusted_var.set(True) if trusted_var is not None else None
+        in_call_token = None
         try:
+            in_call_token = in_call_var.set(True) if in_call_var is not None else None
             if deadline is not None:
                 dl_token = _mcp_runtime.MCP_CALL_DEADLINE.set(deadline)
                 try:

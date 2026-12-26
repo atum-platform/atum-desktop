@@ -73,7 +73,12 @@ def get_runtime_extension_module() -> Optional[Any]:
     """
     configured = (os.environ.get("HERMES_BOOTSTRAP_MODULE") or "").strip()
     if configured:
-        return _resolve_optional_module(configured)
+        module = _resolve_optional_module(configured)
+        if module is None:
+            raise ModuleNotFoundError("Configured bootstrap module was not found", name=configured)
+        if not callable(getattr(module, "install_neutral_hooks", None)):
+            raise RuntimeError("Configured bootstrap module has no install_neutral_hooks callable")
+        return module
     return _resolve_optional_module("plugins.runtime")
 
 

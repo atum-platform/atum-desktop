@@ -573,7 +573,7 @@ def requeue_interrupted_input(
     no admission is replayed across more than one restart. False when refused, or when the claim is
     no longer this owner's started one."""
     from persistence.sqlite.authority._runtime import (
-        _admission, _epoch, _retire_admission_workers, settle_steer_transfers,
+        _admission, _epoch, _retire_admission_workers, _session, settle_steer_transfers,
     )
 
     holder = _resolve_sqlite_holder(db)
@@ -586,7 +586,9 @@ def requeue_interrupted_input(
         _epoch(conn, epoch)
         current = _admission(conn, admission_id)
         if (reclaimed is not False or current["status"] != "started"
-                or current["owner_epoch"] != epoch or current["generation"] != generation):
+                or current["owner_epoch"] != epoch or current["generation"] != generation
+                or current["target_session_id"] != target_session_id
+                or _session(conn, target_session_id)["runtime_generation"] != generation):
             return False
         _retire_admission_workers(conn, current, epoch)
         conn.execute(
@@ -635,7 +637,8 @@ def requeue_checkpointed_input(
             checkpoint = json.loads(checkpoint_raw)
         except (ValueError, TypeError):
             return False
-        if (current["status"] != "unknown" or current["generation"] != generation
+        if (not isinstance(checkpoint, dict)
+                or current["status"] != "unknown" or current["generation"] != generation
                 or current["owner_epoch"] != owner_epoch
                 or current["target_session_id"] != target_session_id
                 or session["runtime_generation"] != generation

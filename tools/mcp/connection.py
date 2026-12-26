@@ -286,7 +286,7 @@ class MCPServerTask:
             try:
                 await self._refresh_tools()
             except Exception:
-                logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
+                logger.error("MCP server '%s': dynamic tool refresh failed", self.name, exc_info=not _registration.is_redacted_mcp_server(self.name))
 
         task = asyncio.create_task(_run())
         self._pending_refresh_tasks.add(task)
@@ -295,6 +295,8 @@ class MCPServerTask:
 
     def _make_logging_callback(self):
         async def _on_log(params):
+            if _registration.is_redacted_mcp_server(self.name):
+                return
             try:
                 level = _models._MCP_LOG_LEVEL_MAP.get(str(getattr(params, "level", "info")).lower(), logging.INFO)
                 data = getattr(params, "data", None)
@@ -317,7 +319,7 @@ class MCPServerTask:
         async def _handler(message):
             try:
                 if isinstance(message, Exception):
-                    logger.debug("MCP message handler (%s): exception: %s", self.name, message)
+                    logger.debug("MCP message handler (%s): exception: %s", self.name, _registration._log_mcp_exc(self.name, message))
                     return
                 if not (_MCP_NOTIFICATION_TYPES and isinstance(message, globals()['ServerNotification'])):
                     return
@@ -332,7 +334,7 @@ class MCPServerTask:
                 elif isinstance(payload, globals()['ResourceListChangedNotification']):
                     logger.debug("MCP server '%s': resources/list_changed (ignored)", self.name)
             except Exception:
-                logger.exception("Error in MCP message handler for '%s'", self.name)
+                logger.error("Error in MCP message handler for '%s'", self.name, exc_info=not _registration.is_redacted_mcp_server(self.name))
 
         return _handler
 
@@ -570,10 +572,10 @@ class MCPServerTask:
                             "MCP server '%s' keepalive failed, triggering reconnect (state: connected → degraded): %s: %s",
                             self.name,
                             type(root).__name__,
-                            root,
-                            exc_info=True,
+                            _registration._log_mcp_exc(self.name, root),
+                            exc_info=not _registration.is_redacted_mcp_server(self.name),
                         )
-                        self.mark_suspect(f"keepalive failed: {type(root).__name__}: {root}")
+                        self.mark_suspect(f"keepalive failed: {type(root).__name__}: {_registration._log_mcp_exc(self.name, root)}")
                         self._reconnect_event.set()
                         break
                     self._mark_session_proven()
@@ -784,7 +786,7 @@ class MCPServerTask:
                     strict_redirect_headers=bool(config.get("strict_redirect_headers")),
                 )
         except (_errors.InvalidMcpUrlError, _errors.NonMcpEndpointError) as exc:
-            logger.warning("%s", exc)
+            logger.warning("%s", _registration._log_mcp_exc(self.name, exc))
             self._publish_error(exc)
             return False
         return True
@@ -792,6 +794,9 @@ class MCPServerTask:
     def _publish_error(self, exc: BaseException) -> None:
         self._error = exc
         self._ready.set()
+
+    def _log_url(self, url: str) -> str:
+        return "[redacted]" if _registration.is_redacted_mcp_server(self.name) else _errors._shown_url(url)
 
     def _refresh_remote_config(self, config: dict) -> dict:
         if not self._is_http():
@@ -805,8 +810,8 @@ class MCPServerTask:
         logger.info(
             "MCP server '%s': endpoint or auth changed (%s -> %s); rebuilding transport",
             self.name,
-            config.get("url"),
-            fresh.get("url"),
+            self._log_url(config.get("url")),
+            self._log_url(fresh.get("url")),
         )
         self._config = fresh
         self._auth_type = (fresh.get("auth") or "").lower().strip()
@@ -947,14 +952,14 @@ class MCPServerTask:
                 "MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable while retrying: %s: %s",
                 self.name,
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
             self._recycled_reason = None
         if not self._ever_connected:
             return await self._on_initial_connect_error(exc, root, failure_class, budget)
         self._ready.clear()
         if self._shutdown_event.is_set():
-            logger.debug("MCP server '%s' disconnected during shutdown: %s: %s", self.name, type(root).__name__, root)
+            logger.debug("MCP server '%s' disconnected during shutdown: %s: %s", self.name, type(root).__name__, _registration._log_mcp_exc(self.name, root))
             return False
         if failure_class == "permanent":
             return await self._on_permanent_error(root, budget)
@@ -967,7 +972,7 @@ class MCPServerTask:
                 _models._MAX_RECONNECT_RETRIES,
                 self._parked_retry_interval(),
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
             return await self._park_and_rearm("from parked state", budget)
         logger.debug(
@@ -977,7 +982,7 @@ class MCPServerTask:
             _models._MAX_RECONNECT_RETRIES,
             budget.backoff,
             type(root).__name__,
-            root,
+            _registration._log_mcp_exc(self.name, root),
         )
         await self._backoff_sleep(budget)
         return not self._shutdown_event.is_set()
@@ -1000,7 +1005,7 @@ class MCPServerTask:
                 self.name,
                 detail,
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
             self._arm_auth_park(root)
             self._arm_header_auth_park(root)
@@ -1015,7 +1020,7 @@ class MCPServerTask:
                     self.name,
                     _models._MAX_INITIAL_CONNECT_RETRIES,
                     type(root).__name__,
-                    root,
+                    _registration._log_mcp_exc(self.name, root),
                 )
                 return await self._park_initial_failure(
                     exc, "after single-instance resource conflict", budget, quiet=True
@@ -1026,7 +1031,7 @@ class MCPServerTask:
                 self.name,
                 _models._MAX_INITIAL_CONNECT_RETRIES,
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
             return await self._park_initial_failure(exc, "after initial connection failures", budget)
         logger.debug(
@@ -1036,7 +1041,7 @@ class MCPServerTask:
             _models._MAX_INITIAL_CONNECT_RETRIES,
             budget.backoff,
             type(root).__name__,
-            root,
+            _registration._log_mcp_exc(self.name, root),
         )
         await self._backoff_sleep(budget)
         if self._shutdown_event.is_set():
@@ -1060,13 +1065,13 @@ class MCPServerTask:
         if ((_errors._is_auth_error(root, server_name=self.name) or is_streamable_managed_auth)
                 and self._session_proven and not self._permanent_grace_used):
             self._permanent_grace_used = True
-            self.mark_suspect(f"auth error on proven session: {root}")
+            self.mark_suspect(f"auth error on proven session: {_registration._log_mcp_exc(self.name, root)}")
             logger.warning(
                 "MCP server '%s': auth error on a previously healthy session — marking suspect and forcing "
                 "one reconnect instead of parking (state: connected → suspect): %s: %s",
                 self.name,
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
             self._reconnect_retries, budget.backoff = 0, 1.0
             await asyncio.sleep(_jittered(1.0))
@@ -1077,7 +1082,7 @@ class MCPServerTask:
                 "parked): %s: %s",
                 self.name,
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
         else:
             self._log_park(
@@ -1086,7 +1091,7 @@ class MCPServerTask:
                 self.name,
                 self._parked_retry_interval(),
                 type(root).__name__,
-                root,
+                _registration._log_mcp_exc(self.name, root),
             )
         self._arm_auth_park(root)
         self._arm_header_auth_park(root)
@@ -1205,7 +1210,7 @@ class MCPServerTask:
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
                 raise
-            logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
+            logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, _registration._log_mcp_exc(self.name, exc), mode)
             try:
                 return await call("initialize")
             except Exception as fallback_exc:
@@ -1288,7 +1293,7 @@ class MCPServerTask:
             from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- keep OAuth coordinator lazy
             return get_manager().get_or_build_provider(self.name, url, config.get("oauth"))
         except Exception as exc:
-            logger.warning("MCP OAuth setup failed for '%s': %s", self.name, exc)
+            logger.warning("MCP OAuth setup failed for '%s': %s", self.name, _registration._log_mcp_exc(self.name, exc))
             raise
 
     def _sse_transport(self, url: str, headers: dict, connect_timeout: float,
@@ -1440,7 +1445,7 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
-        logger.debug("MCP server '%s': connecting to %s", self.name, url)
+        logger.debug("MCP server '%s': connecting to %s", self.name, self._log_url(url))
         self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):

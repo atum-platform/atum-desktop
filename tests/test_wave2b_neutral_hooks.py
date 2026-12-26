@@ -1128,3 +1128,269 @@ async def test_session_ingress_scope_override_and_settlement_and_admissions():
     assert callable(tr.reset_route)
     assert callable(tr.publication_pending)
     assert callable(tr.settle_saved)
+
+
+def test_required_bootstrap_cannot_be_missing_or_lack_an_installer(monkeypatch):
+    from hermes_cli import bootstrap_hooks as hooks
+
+    monkeypatch.setenv("HERMES_BOOTSTRAP_MODULE", "missing_wave2b_runtime")
+    monkeypatch.setattr(hooks, "_RUNTIME_MODULE_CACHE", {})
+    hooks.run_bootstrap_hooks(strict=False)
+    with pytest.raises(ModuleNotFoundError):
+        hooks.run_bootstrap_hooks(strict=True)
+    monkeypatch.setenv("HERMES_BOOTSTRAP_MODULE", "types")
+    with pytest.raises(RuntimeError, match="install_neutral_hooks"):
+        hooks.run_bootstrap_hooks(strict=True)
+
+
+def test_prompt_reset_removes_new_platform_and_restores_original():
+    from agent import prompt_builder as builder
+
+    original = dict(builder.PLATFORM_HINTS)
+    existing = next(iter(original))
+    try:
+        for value in ("first", "second"):
+            builder.register_prompt_text_overrides({"PLATFORM_HINTS": {existing: value, "new-platform": value}})
+    finally:
+        builder.reset_prompt_text_overrides()
+    assert builder.PLATFORM_HINTS == original
+
+
+@pytest.mark.asyncio
+async def test_async_interceptor_response_never_builds_another_route(monkeypatch):
+    from agent import auxiliary_client as aux
+
+    expected = SimpleNamespace(model="chosen")
+    calls = []
+
+    def intercept(ctx):
+        calls.append(ctx["async_mode"])
+        return {"response": expected, "validate": False}
+
+    monkeypatch.setattr(aux, "_AUX_CALL_INTERCEPTORS", [intercept])
+    monkeypatch.setattr(aux, "_plan_aux_call", lambda *_a, **_k: pytest.fail("unexpected provider call"))
+    assert await aux._async_call_llm_impl("test", messages=[]) is expected
+    assert calls == [True]
+
+
+def test_write_policy_refuses_direct_mutations_and_closes_failed_effects(monkeypatch, tmp_path):
+    from approval import write_approval as wa, write_policy_hooks as policy
+    from tools import memory_tool_store, skill_manager_tool
+
+    outcomes = []
+
+    def fail(*_args):
+        raise RuntimeError("unavailable")
+
+    effect = SimpleNamespace(check_deadline=fail, close=outcomes.append)
+    active = SimpleNamespace(is_restricted=lambda: True)
+    monkeypatch.setattr(policy, "_WRITE_POLICY", active)
+    monkeypatch.setattr(wa, "_pending_dir", lambda sub: tmp_path / sub)
+    store = memory_tool_store.MemoryStore()
+    assert not store.add("memory", "denied")["success"]
+    with pytest.raises(policy.WriteStagingRefused):
+        wa.stage_write(wa.MEMORY, {}, summary="test", origin="foreground")
+    active.is_restricted = lambda: False
+    active.open_write_effect = lambda kind: (effect, None)
+    with pytest.raises(policy.WriteStagingRefused):
+        wa.stage_write(wa.MEMORY, {}, summary="test", origin="foreground")
+    assert not list(tmp_path.rglob("*.json"))
+    monkeypatch.setattr(skill_manager_tool, "_skill_lock_path", fail)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        skill_manager_tool._skill_mutation_locks(["example"])
+    active.open_write_effect = lambda kind: (effect, "refused")
+    assert policy.open_write_effect("memory") == (None, "refused")
+    assert outcomes == ["refused", "failed", "refused"]
+
+
+def test_tool_hooks_cannot_mutate_caller_arguments(monkeypatch):
+    from tools import calls
+
+    original = {"items": [{"value": 1}]}
+
+    def mutate(_name, args, *_extra):
+        args["items"][0]["value"] = 2
+        raise RuntimeError("guard failed")
+
+    monkeypatch.setattr(calls, "_PRE_DISPATCH_OBSERVERS", [mutate])
+    monkeypatch.setattr(calls, "_TOOL_BUDGET_GUARDS", [mutate])
+    monkeypatch.setattr(calls, "_POST_DISPATCH_TRANSFORMERS", [mutate])
+    calls._run_pre_dispatch_observers("demo", original)
+    assert "error" in json.loads(calls._check_tool_budget_guards("demo", original))
+    with pytest.raises(RuntimeError):
+        calls._run_post_dispatch_transformers("demo", original, None, None)
+    assert original == {"items": [{"value": 1}]}
+
+
+def test_batch_deadline_refusal_rolls_back_and_closes_once(monkeypatch, tmp_path):
+    from approval import write_policy_hooks as policy
+    from tools import skill_manager_tool as skills
+
+    checks = iter([True, True, False])
+    outcomes = []
+    effect = SimpleNamespace(check_deadline=lambda: next(checks), close=outcomes.append)
+    monkeypatch.setattr(policy, "_WRITE_POLICY", SimpleNamespace(open_write_effect=lambda _: (effect, None)))
+    monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", tmp_path)
+    monkeypatch.setattr("agent.skill_utils.get_all_skills_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(skills, "_run_write_gate", lambda _: None)
+    path = tmp_path / "example" / "SKILL.md"
+    path.parent.mkdir()
+    path.write_text("---\nname: example\ndescription: Example\n---\nOriginal", encoding="utf-8")
+    before = path.read_bytes()
+    applied = []
+
+    def apply(payload, **kwargs):
+        applied.append(payload["name"])
+        path.write_text("changed", encoding="utf-8")
+        return json.dumps({"success": True})
+
+    monkeypatch.setattr(skills, "_skill_manage_from", apply)
+    op = {"action": "patch", "name": "example", "old_string": "Original", "new_string": "Changed"}
+    result = json.loads(skills.skill_manage(action="", name="", operations=[op, op]))
+    assert not result["success"] and applied == ["example"]
+    assert path.read_bytes() == before
+    assert outcomes == ["refused"]
+
+
+def test_mcp_nested_deadlines_and_trust_are_restored_on_cancellation(monkeypatch):
+    from hermes_cli import plugins
+    from tools.mcp import handlers, runtime
+
+    outer = time.monotonic() + 20
+    ctx = SimpleNamespace(plugin_id="test", _mcp_allowlist=lambda _: ["demo"])
+
+    def handler(_args, **kwargs):
+        assert handlers.TRUSTED_MCP_CALL.get() and plugins._IN_PLUGIN_MCP_CALL.get()
+        assert runtime.MCP_CALL_DEADLINE.get() == kwargs["deadline"] == outer
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(handlers, "_make_tool_handler", lambda *_: handler)
+    token = runtime.MCP_CALL_DEADLINE.set(outer)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            plugins.PluginContext.call_mcp(ctx, "demo", "read", deadline=outer + 10)
+        assert not handlers.TRUSTED_MCP_CALL.get() and not plugins._IN_PLUGIN_MCP_CALL.get()
+        assert runtime.MCP_CALL_DEADLINE.get() == outer
+    finally:
+        runtime.MCP_CALL_DEADLINE.reset(token)
+
+
+def test_mcp_connected_config_rechecked_and_errors_redacted(monkeypatch):
+    from tools.mcp import handlers, connection, manager
+
+    checked = []
+    server = SimpleNamespace(_config={"blocked": True})
+
+    def check(name, live, cfg):
+        checked.append(live)
+        if cfg and cfg.get("blocked"):
+            return {"message": "blocked"}
+
+    monkeypatch.setattr(handlers, "_UTILITY_SERVER_GUARDS", [check])
+    monkeypatch.setattr(manager, "_get_connected_server_for_call", lambda _: server)
+    handler = handlers._make_utility_handler("list_resources", "list_resources", None, None)("demo", 5)
+    assert json.loads(handler({}))["error"] == "blocked"
+    assert checked == [None, server]
+    monkeypatch.setattr(handlers, "_REDACTED_SERVER_PREDICATES", [lambda name: True])
+    task = connection.MCPServerTask("demo")
+    assert "private" not in task._log_url("https://example.org/private")
+    result = SimpleNamespace(isError=True, content=[SimpleNamespace(type="text", text="private")])
+    assert "private" not in handlers._render_call_tool_result(result, "demo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["failed", "completed", "interrupted", "cancel", "keyboard"])
+async def test_terminal_reaches_settlement_after_execution_cleanup(monkeypatch, outcome):
+    from contextlib import nullcontext
+    from gateway import session_authority, session_finite, session_open, turn_recovery
+
+    async def ready(_ref):
+        pass
+
+    async def execute(*_args):
+        if outcome == "cancel":
+            raise asyncio.CancelledError()
+        if outcome == "keyboard":
+            raise KeyboardInterrupt()
+        raise turn_recovery.NativeTurnSettled("notice", outcome)
+
+    monkeypatch.setattr(session_open, "settled", ready)
+    monkeypatch.setattr(session_finite, "execute_finite_admission", execute)
+    authority = SimpleNamespace(executing={"s": "active"})
+    live = SimpleNamespace(review=None, event_stream=SimpleNamespace(lock=nullcontext()))
+    pending = session_authority.SessionAuthority._execute_claimed(
+        authority, SimpleNamespace(session_id="s"), live, {"admission_id": "a"})
+    if outcome in {"cancel", "keyboard"}:
+        with pytest.raises(asyncio.CancelledError if outcome == "cancel" else KeyboardInterrupt):
+            await pending
+    else:
+        assert await pending == ("notice", outcome)
+    assert not authority.executing
+
+
+def test_interrupted_admission_requeues_only_the_matching_claim_once(tmp_path):
+    from persistence.authority.admissions import requeue_interrupted_input
+    from persistence.conversation.sessions import NewSession
+    from persistence.sqlite.authority._admission_store import admit_session_input, claim_session_input
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+    from persistence_assembly import open_persistence, profile_scope
+
+    store = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        db = store._bound_store().holder()
+        store.sessions.create(NewSession(session_id="chat", source="local"))
+        epoch = begin_runtime_epoch(db, instance_id="first")
+        admit_session_input(db, epoch=epoch, principal_id="owner", session_id="chat",
+                            request_id="request", payload={"text": "hello"})
+        row = claim_session_input(db, epoch=epoch, session_id="chat")
+        assert not requeue_interrupted_input(store, epoch=epoch, row={**row, "target_session_id": "other"})
+        assert requeue_interrupted_input(store, epoch=epoch, row=row)
+        assert not requeue_interrupted_input(store, epoch=epoch, row=row)
+        again = claim_session_input(db, epoch=epoch, session_id="chat")
+        assert again["reclaimed"] and again["admission_id"] == row["admission_id"]
+        assert not requeue_interrupted_input(store, epoch=epoch, row=again)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("action", ["requeue", "completed", "failed"])
+def test_saved_checkpoint_transition_is_atomic_and_single_use(tmp_path, action):
+    from agent.request_checkpoint import RequestCheckpoint
+    from gateway.turn_recovery import settle_saved
+    from persistence.authority.admissions import requeue_checkpointed_input
+    from persistence.conversation.sessions import NewSession
+    from persistence.sqlite.authority._admission_store import (
+        admit_session_input, claim_session_input, get_session_admission, recover_session_inputs,
+    )
+    from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+    from persistence_assembly import open_persistence, profile_scope
+
+    store = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        db = store._bound_store().holder()
+        store.sessions.create(NewSession(session_id="chat", source="local"))
+        epoch = begin_runtime_epoch(db, instance_id="first")
+        admit_session_input(db, epoch=epoch, principal_id="owner", session_id="chat",
+                            request_id="request", payload={"text": "hello"})
+        claimed = claim_session_input(db, epoch=epoch, session_id="chat")
+        aid = claimed["admission_id"]
+        checkpoint = RequestCheckpoint(db, "native.admission:" + aid, {"owner": "one"})
+        checkpoint.pending({"request_id": "invocation"})
+        epoch = begin_runtime_epoch(db, instance_id="second")
+        recover_session_inputs(db, epoch=epoch)
+        row = get_session_admission(db, admission_id=aid)
+        args = dict(epoch=epoch, row=row, checkpoint_key=checkpoint.key, checkpoint_raw=checkpoint.raw)
+        transition = requeue_checkpointed_input
+        if action != "requeue":
+            transition = settle_saved
+            args["terminal"] = {"outcome": action, "response": "notice"}
+        assert not transition(store, **{**args, "checkpoint_raw": checkpoint.raw + " "})
+        assert transition(store, **args)
+        assert not transition(store, **args)
+        saved = get_session_admission(db, admission_id=aid)
+        assert saved["status"] == ("queued" if action == "requeue" else "terminal")
+        if action != "requeue":
+            assert saved["outcome"] == action
+            assert store.admissions.settled_result(admission_id=aid).result["result"]["final_response"] == "notice"
+    finally:
+        store.close()

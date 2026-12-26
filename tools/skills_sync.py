@@ -297,7 +297,7 @@ def compute_skill_tree_fingerprint(directory: Path) -> str | None:
 
 
 def _try_retired_skill_migrators(
-    st: _SyncState, skill_name: str, skill_src: Path, dest: Path, bundled_hash: str,
+    st: "_SyncState", skill_name: str, skill_src: Path, dest: Path, bundled_hash: str,
 ) -> bool:
     with _RETIRED_SKILLS_LOCK:
         migrators = tuple(_RETIRED_SKILL_MIGRATORS)

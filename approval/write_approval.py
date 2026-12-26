@@ -86,6 +86,7 @@ from approval.write_policy_hooks import (
     open_write_effect,
     resolve_staging_provenance,
     staging_refusal_message,
+    write_deadline_allows,
 )
 
 # Backwards-compatible alias for write-staging policy refusals.
@@ -103,9 +104,6 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
     memory_source = resolve_staging_provenance(subsystem)
-    effect, refusal = open_write_effect("memory" if subsystem == MEMORY else "skill")
-    if refusal:
-        raise MemoryStagingRefused(staging_refusal_message())
     pid = uuid.uuid4().hex[:8]
     record: dict[str, Any] = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
@@ -114,9 +112,12 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
     }
     if memory_source is not None:
         record["memory_source"] = memory_source
+    effect, refusal = open_write_effect("memory" if subsystem == MEMORY else "skill")
+    if refusal is not None:
+        raise MemoryStagingRefused(staging_refusal_message())
     outcome = "failed"
     try:
-        if effect is not None and not effect.check_deadline():
+        if not write_deadline_allows(effect):
             outcome = "refused"
             raise MemoryStagingRefused(staging_refusal_message())
         atomic_json_write(_pending_path(subsystem, pid), record)
