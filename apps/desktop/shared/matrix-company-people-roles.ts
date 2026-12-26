@@ -9,6 +9,8 @@
  * visible to active Team Space members and grant zero roles or capabilities.
  */
 
+import { z } from 'zod'
+
 export const COMPANY_PEOPLE_ROLES_SCHEMA_VERSION = 1 as const
 export const COMPANY_DESCRIPTION_TITLE_MAX_CODE_POINTS = 160 as const
 
@@ -20,8 +22,10 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/u
 // NFC, trimmed, single ASCII space separation, no control/bidi/line-sep/non-ASCII whitespace.
 const BIDI_OR_LINE_SEP_RE = /[\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/u
 const HORIZONTAL_SPACE_RUN_RE = /[ \u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]+/gu
+
 const NON_WS_CLASS =
   '[^ \\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u061c\\u1680\\u2000-\\u200a\\u200e\\u200f\\u2028\\u2029\\u202a-\\u202e\\u202f\\u205f\\u2066-\\u2069\\u3000]'
+
 const CANONICAL_TITLE_RE = new RegExp(`^${NON_WS_CLASS}+(?: ${NON_WS_CLASS}+)*$`, 'u')
 
 function hasSingleLineControlChar(value: string): boolean {
@@ -49,9 +53,6 @@ export const COMPANY_PEOPLE_ROLES_ERROR_CODES = [
   'unavailable'
 ] as const
 export type CompanyPeopleRolesErrorCode = (typeof COMPANY_PEOPLE_ROLES_ERROR_CODES)[number]
-
-const PERSON_ROLE_SET: ReadonlySet<string> = new Set(COMPANY_PERSON_ROLES)
-const ERROR_CODE_SET: ReadonlySet<string> = new Set(COMPANY_PEOPLE_ROLES_ERROR_CODES)
 
 export interface CompanyChannelLeadEntry {
   readonly channelId: string
@@ -140,22 +141,6 @@ export interface MatrixCompanyPeopleRolesBridge {
   ): Promise<MatrixCompanyMemberDescriptionPatchResult>
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const keys = Object.keys(value)
-
-  return keys.length === expected.length && expected.every(key => Object.hasOwn(value, key))
-}
-
-function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const allowedSet = new Set(allowed)
-
-  return Object.keys(value).every(key => allowedSet.has(key))
-}
-
 function hasUnpairedSurrogate(value: string): boolean {
   for (const ch of value) {
     const cp = ch.codePointAt(0)!
@@ -178,32 +163,41 @@ export function companyPeopleRolesCodePointLength(value: string): number {
   return count
 }
 
+const zUuid = z.string().regex(UUID_RE)
+const zMemberRef = z.string().regex(MEMBER_REF_RE)
+const zSnapshotDigest = z.string().regex(SHA256_HEX_RE)
+const zDescriptionRevision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zChannelLeadRevision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zPersonRole = z.enum(COMPANY_PERSON_ROLES)
+const zErrorCode = z.enum(COMPANY_PEOPLE_ROLES_ERROR_CODES)
+const zSchemaVersion = z.literal(COMPANY_PEOPLE_ROLES_SCHEMA_VERSION)
+
 export function isValidCompanyPeopleRolesCompanyId(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value)
+  return zUuid.safeParse(value).success
 }
 
 export function isValidCompanyMemberRef(value: unknown): value is string {
-  return typeof value === 'string' && MEMBER_REF_RE.test(value)
+  return zMemberRef.safeParse(value).success
 }
 
 export function isValidCompanySnapshotDigest(value: unknown): value is string {
-  return typeof value === 'string' && SHA256_HEX_RE.test(value)
+  return zSnapshotDigest.safeParse(value).success
 }
 
 export function isValidCompanyDescriptionRevision(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  return zDescriptionRevision.safeParse(value).success
 }
 
 export function isValidCompanyChannelLeadRevision(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+  return zChannelLeadRevision.safeParse(value).success
 }
 
 export function isCompanyPersonRole(value: unknown): value is CompanyPersonRole {
-  return typeof value === 'string' && PERSON_ROLE_SET.has(value)
+  return zPersonRole.safeParse(value).success
 }
 
 export function isCompanyPeopleRolesErrorCode(value: unknown): value is CompanyPeopleRolesErrorCode {
-  return typeof value === 'string' && ERROR_CODE_SET.has(value)
+  return zErrorCode.safeParse(value).success
 }
 
 /**
@@ -248,310 +242,155 @@ export function sanitizeCompanyTitle(raw: string): string | null {
   return isCanonicalCompanyTitle(normalized) ? normalized : null
 }
 
-function decodeNullableTitle(value: unknown): { ok: true; value: string | null } | { ok: false } {
-  if (value === null) {
-    return { ok: true, value: null }
-  }
+const zNullableTitle = z.string().refine(isCanonicalCompanyTitle).nullable()
+const zNullableMemberRef = zMemberRef.nullable()
 
-  if (typeof value === 'string' && isCanonicalCompanyTitle(value)) {
-    return { ok: true, value }
-  }
+const ChannelLeadEntrySchema = z.strictObject({
+  channelId: zUuid,
+  revision: zChannelLeadRevision
+})
 
-  return { ok: false }
-}
+const PeopleRolesViewerSchema = z.strictObject({
+  memberRef: zMemberRef,
+  role: zPersonRole
+})
 
-function decodeNullableMemberRef(value: unknown): { ok: true; value: string | null } | { ok: false } {
-  if (value === null) {
-    return { ok: true, value: null }
-  }
+const PersonRoleEntrySchema = z.strictObject({
+  memberRef: zMemberRef,
+  role: zPersonRole,
+  channelLeadOf: z.array(ChannelLeadEntrySchema),
+  title: zNullableTitle,
+  reportsTo: zNullableMemberRef,
+  descriptionRevision: zDescriptionRevision
+})
 
-  if (isValidCompanyMemberRef(value)) {
-    return { ok: true, value }
-  }
+const PeopleRolesResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  companyId: zUuid,
+  viewer: PeopleRolesViewerSchema,
+  snapshotDigest: zSnapshotDigest,
+  people: z.array(PersonRoleEntrySchema)
+})
 
-  return { ok: false }
+const MemberDescriptionSchema = z.strictObject({
+  memberRef: zMemberRef,
+  title: zNullableTitle,
+  reportsTo: zNullableMemberRef,
+  descriptionRevision: zDescriptionRevision
+})
+
+const MemberDescriptionPatchRequestSchema = z
+  .strictObject({
+    schemaVersion: zSchemaVersion,
+    expectedRevision: zDescriptionRevision,
+    title: zNullableTitle.optional(),
+    reportsTo: zNullableMemberRef.optional()
+  })
+  .refine(patch => patch.title !== undefined || patch.reportsTo !== undefined)
+
+const MemberDescriptionUpdateInputSchema = z
+  .strictObject({
+    companyId: zUuid,
+    memberRef: zMemberRef,
+    expectedRevision: zDescriptionRevision,
+    title: zNullableTitle.optional(),
+    reportsTo: zNullableMemberRef.optional()
+  })
+  .refine(
+    input =>
+      (input.title !== undefined || input.reportsTo !== undefined) &&
+      (input.reportsTo === undefined || input.reportsTo === null || input.reportsTo !== input.memberRef)
+  )
+
+const MemberDescriptionPatchResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  companyId: zUuid,
+  description: MemberDescriptionSchema
+})
+
+const MemberDescriptionConflictResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  error: z.literal('conflict'),
+  scope: z.literal('description'),
+  current: MemberDescriptionSchema
+})
+
+const PeopleRolesErrorResponseSchema = z.strictObject({
+  schemaVersion: zSchemaVersion,
+  error: zErrorCode
+})
+
+function parseStrict<T>(schema: z.ZodType, value: unknown): T | null {
+  const parsed = schema.safeParse(value)
+
+  return parsed.success ? (parsed.data as T) : null
 }
 
 export function decodeCompanyChannelLeadEntry(value: unknown): CompanyChannelLeadEntry | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['channelId', 'revision']) ||
-    !isValidCompanyPeopleRolesCompanyId(value.channelId) ||
-    !isValidCompanyChannelLeadRevision(value.revision)
-  ) {
-    return null
-  }
-
-  return { channelId: value.channelId, revision: value.revision }
+  return parseStrict<CompanyChannelLeadEntry>(ChannelLeadEntrySchema, value)
 }
 
 export function decodeCompanyPeopleRolesViewer(value: unknown): CompanyPeopleRolesViewer | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['memberRef', 'role']) ||
-    !isValidCompanyMemberRef(value.memberRef) ||
-    !isCompanyPersonRole(value.role)
-  ) {
-    return null
-  }
-
-  return { memberRef: value.memberRef, role: value.role }
+  return parseStrict<CompanyPeopleRolesViewer>(PeopleRolesViewerSchema, value)
 }
 
 export function decodeCompanyPersonRoleEntry(value: unknown): CompanyPersonRoleEntry | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['memberRef', 'role', 'channelLeadOf', 'title', 'reportsTo', 'descriptionRevision']) ||
-    !isValidCompanyMemberRef(value.memberRef) ||
-    !isCompanyPersonRole(value.role) ||
-    !Array.isArray(value.channelLeadOf) ||
-    !isValidCompanyDescriptionRevision(value.descriptionRevision)
-  ) {
-    return null
-  }
-
-  const title = decodeNullableTitle(value.title)
-  const reportsTo = decodeNullableMemberRef(value.reportsTo)
-
-  if (!title.ok || !reportsTo.ok) {
-    return null
-  }
-
-  const channelLeadOf: CompanyChannelLeadEntry[] = []
-
-  for (const item of value.channelLeadOf) {
-    const decoded = decodeCompanyChannelLeadEntry(item)
-
-    if (!decoded) {
-      return null
-    }
-
-    channelLeadOf.push(decoded)
-  }
-
-  return {
-    memberRef: value.memberRef,
-    role: value.role,
-    channelLeadOf,
-    title: title.value,
-    reportsTo: reportsTo.value,
-    descriptionRevision: value.descriptionRevision
-  }
+  return parseStrict<CompanyPersonRoleEntry>(PersonRoleEntrySchema, value)
 }
 
 export function decodeCompanyPeopleRolesResponse(value: unknown): CompanyPeopleRolesResponse | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'companyId', 'viewer', 'snapshotDigest', 'people']) ||
-    value.schemaVersion !== COMPANY_PEOPLE_ROLES_SCHEMA_VERSION ||
-    !isValidCompanyPeopleRolesCompanyId(value.companyId) ||
-    !isValidCompanySnapshotDigest(value.snapshotDigest) ||
-    !Array.isArray(value.people)
-  ) {
-    return null
-  }
-
-  const viewer = decodeCompanyPeopleRolesViewer(value.viewer)
-
-  if (!viewer) {
-    return null
-  }
-
-  const people: CompanyPersonRoleEntry[] = []
-
-  for (const item of value.people) {
-    const decoded = decodeCompanyPersonRoleEntry(item)
-
-    if (!decoded) {
-      return null
-    }
-
-    people.push(decoded)
-  }
-
-  return {
-    schemaVersion: COMPANY_PEOPLE_ROLES_SCHEMA_VERSION,
-    companyId: value.companyId,
-    viewer,
-    snapshotDigest: value.snapshotDigest,
-    people
-  }
+  return parseStrict<CompanyPeopleRolesResponse>(PeopleRolesResponseSchema, value)
 }
 
 export function decodeCompanyMemberDescription(value: unknown): CompanyMemberDescription | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['memberRef', 'title', 'reportsTo', 'descriptionRevision']) ||
-    !isValidCompanyMemberRef(value.memberRef) ||
-    !isValidCompanyDescriptionRevision(value.descriptionRevision)
-  ) {
-    return null
-  }
-
-  const title = decodeNullableTitle(value.title)
-  const reportsTo = decodeNullableMemberRef(value.reportsTo)
-
-  if (!title.ok || !reportsTo.ok) {
-    return null
-  }
-
-  return {
-    memberRef: value.memberRef,
-    title: title.value,
-    reportsTo: reportsTo.value,
-    descriptionRevision: value.descriptionRevision
-  }
+  return parseStrict<CompanyMemberDescription>(MemberDescriptionSchema, value)
 }
 
 export function parseCompanyMemberDescriptionPatchRequest(value: unknown): CompanyMemberDescriptionPatchRequest | null {
-  if (
-    !isPlainObject(value) ||
-    !hasOnlyKeys(value, ['schemaVersion', 'expectedRevision', 'title', 'reportsTo']) ||
-    value.schemaVersion !== COMPANY_PEOPLE_ROLES_SCHEMA_VERSION ||
-    !isValidCompanyDescriptionRevision(value.expectedRevision)
-  ) {
+  const parsed = MemberDescriptionPatchRequestSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
-  }
-
-  const hasTitle = value.title !== undefined
-  const hasReportsTo = value.reportsTo !== undefined
-
-  if (!hasTitle && !hasReportsTo) {
-    return null
-  }
-
-  let parsedTitle: string | null | undefined
-
-  if (hasTitle) {
-    const decoded = decodeNullableTitle(value.title)
-
-    if (!decoded.ok) {
-      return null
-    }
-
-    parsedTitle = decoded.value
-  }
-
-  let parsedReportsTo: string | null | undefined
-
-  if (hasReportsTo) {
-    const decoded = decodeNullableMemberRef(value.reportsTo)
-
-    if (!decoded.ok) {
-      return null
-    }
-
-    parsedReportsTo = decoded.value
   }
 
   return {
     schemaVersion: COMPANY_PEOPLE_ROLES_SCHEMA_VERSION,
-    expectedRevision: value.expectedRevision,
-    ...(hasTitle ? { title: parsedTitle } : {}),
-    ...(hasReportsTo ? { reportsTo: parsedReportsTo } : {})
+    expectedRevision: parsed.data.expectedRevision,
+    ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+    ...(parsed.data.reportsTo !== undefined ? { reportsTo: parsed.data.reportsTo } : {})
   }
 }
 
 export function parseMatrixCompanyMemberDescriptionUpdateInput(
   value: unknown
 ): MatrixCompanyMemberDescriptionUpdateInput | null {
-  if (
-    !isPlainObject(value) ||
-    !hasOnlyKeys(value, ['companyId', 'memberRef', 'expectedRevision', 'title', 'reportsTo']) ||
-    !isValidCompanyPeopleRolesCompanyId(value.companyId) ||
-    !isValidCompanyMemberRef(value.memberRef)
-  ) {
-    return null
-  }
+  const parsed = MemberDescriptionUpdateInputSchema.safeParse(value)
 
-  const patch = parseCompanyMemberDescriptionPatchRequest({
-    schemaVersion: COMPANY_PEOPLE_ROLES_SCHEMA_VERSION,
-    expectedRevision: value.expectedRevision,
-    ...(value.title !== undefined ? { title: value.title } : {}),
-    ...(value.reportsTo !== undefined ? { reportsTo: value.reportsTo } : {})
-  })
-
-  if (!patch) {
-    return null
-  }
-
-  if (patch.reportsTo !== undefined && patch.reportsTo !== null && patch.reportsTo === value.memberRef) {
+  if (!parsed.success) {
     return null
   }
 
   return {
-    companyId: value.companyId,
-    memberRef: value.memberRef,
-    expectedRevision: patch.expectedRevision,
-    ...(patch.title !== undefined ? { title: patch.title } : {}),
-    ...(patch.reportsTo !== undefined ? { reportsTo: patch.reportsTo } : {})
+    companyId: parsed.data.companyId,
+    memberRef: parsed.data.memberRef,
+    expectedRevision: parsed.data.expectedRevision,
+    ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+    ...(parsed.data.reportsTo !== undefined ? { reportsTo: parsed.data.reportsTo } : {})
   }
 }
 
 export function decodeCompanyMemberDescriptionPatchResponse(
   value: unknown
 ): CompanyMemberDescriptionPatchResponse | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'companyId', 'description']) ||
-    value.schemaVersion !== COMPANY_PEOPLE_ROLES_SCHEMA_VERSION ||
-    !isValidCompanyPeopleRolesCompanyId(value.companyId)
-  ) {
-    return null
-  }
-
-  const description = decodeCompanyMemberDescription(value.description)
-
-  if (!description) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_PEOPLE_ROLES_SCHEMA_VERSION,
-    companyId: value.companyId,
-    description
-  }
+  return parseStrict<CompanyMemberDescriptionPatchResponse>(MemberDescriptionPatchResponseSchema, value)
 }
 
 export function decodeCompanyMemberDescriptionConflictResponse(
   value: unknown
 ): CompanyMemberDescriptionConflictResponse | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'error', 'scope', 'current']) ||
-    value.schemaVersion !== COMPANY_PEOPLE_ROLES_SCHEMA_VERSION ||
-    value.error !== 'conflict' ||
-    value.scope !== 'description'
-  ) {
-    return null
-  }
-
-  const current = decodeCompanyMemberDescription(value.current)
-
-  if (!current) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_PEOPLE_ROLES_SCHEMA_VERSION,
-    error: 'conflict',
-    scope: 'description',
-    current
-  }
+  return parseStrict<CompanyMemberDescriptionConflictResponse>(MemberDescriptionConflictResponseSchema, value)
 }
 
 export function decodeCompanyPeopleRolesErrorResponse(value: unknown): CompanyPeopleRolesErrorResponse | null {
-  if (
-    !isPlainObject(value) ||
-    !hasExactKeys(value, ['schemaVersion', 'error']) ||
-    value.schemaVersion !== COMPANY_PEOPLE_ROLES_SCHEMA_VERSION ||
-    !isCompanyPeopleRolesErrorCode(value.error)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: COMPANY_PEOPLE_ROLES_SCHEMA_VERSION,
-    error: value.error
-  }
+  return parseStrict<CompanyPeopleRolesErrorResponse>(PeopleRolesErrorResponseSchema, value)
 }

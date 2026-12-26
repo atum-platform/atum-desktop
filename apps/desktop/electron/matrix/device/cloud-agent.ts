@@ -25,6 +25,8 @@ import { open } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import path from 'node:path'
 
+import { z } from 'zod'
+
 import { fleetStatus } from '../../../../../packages/device-protocol/fleet-status'
 import type {
   MatrixAgentServiceStatus,
@@ -47,7 +49,6 @@ import {
   type DeviceMigrationSink,
   type DeviceSocketFactory
 } from './connection'
-import type { DeviceCapability } from './contracts'
 import { b64u, type DeviceKeyRun, type DeviceSigner, SecureEnclaveDeviceKeys, sha256 } from './device-key'
 import {
   type ControllerKeyRecord,
@@ -99,7 +100,6 @@ const KID = /^[A-Za-z0-9_-]{43}$/
 const SPKI_ED25519 = /^[A-Za-z0-9_-]{59}$/
 const DEVICE = /^[!-~]{1,255}$/
 const FINGERPRINT = /^[A-Za-z0-9+/]{43}$/
-const CAPABILITIES: readonly DeviceCapability[] = ['terminal', 'files', 'computer', 'send_file', 'apple_pim']
 
 const version = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 2 ** 31 - 1
@@ -363,97 +363,98 @@ export async function requestS1(
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
-const timestamp = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
-
 function invalid(): never {
   throw new DeviceRegistryError(0, 'invalid')
 }
 
-export function parseControllerKeys(value: unknown): ControllerKeyRecord[] {
-  if (!isObject(value) || !Array.isArray(value.keys) || value.keys.length < 1 || value.keys.length > 8) {
+const zUuid = z.string().regex(UUID)
+const zKid = z.string().regex(KID)
+const zSpkiEd25519 = z.string().regex(SPKI_ED25519)
+const zDevice = z.string().regex(DEVICE)
+const zFingerprint = z.string().regex(FINGERPRINT)
+const zSafeInt = z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER)
+const zTimestamp = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zPosInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zVersion = z.number().int().min(1).max(2 ** 31 - 1)
+const zCapability = z.enum(['terminal', 'files', 'computer', 'send_file', 'apple_pim'])
+
+function parseOrInvalid<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value)
+
+  if (!result.success) {
     invalid()
   }
 
-  return value.keys.map(key => {
-    if (
-      !isObject(key) ||
-      typeof key.kid !== 'string' ||
-      !KID.test(key.kid) ||
-      key.alg !== 'Ed25519' ||
-      typeof key.publicKey !== 'string' ||
-      !SPKI_ED25519.test(key.publicKey) ||
-      (key.state !== 'active' && key.state !== 'retired') ||
-      !timestamp(key.createdAt)
-    ) {
-      invalid()
-    }
-
-    return { kid: key.kid, alg: 'Ed25519', publicKey: key.publicKey, state: key.state, createdAt: key.createdAt }
-  })
+  return result.data
 }
+
+const ControllerKeysSchema = z.object({
+  keys: z
+    .array(
+      z.object({
+        kid: zKid,
+        alg: z.literal('Ed25519'),
+        publicKey: zSpkiEd25519,
+        state: z.enum(['active', 'retired']),
+        createdAt: zTimestamp
+      })
+    )
+    .min(1)
+    .max(8)
+})
+
+export function parseControllerKeys(value: unknown): ControllerKeyRecord[] {
+  return parseOrInvalid(ControllerKeysSchema, value).keys
+}
+
+const DeviceServiceSchema = z.object({
+  deviceServiceId: zUuid,
+  displayName: z.string(),
+  platform: z.literal('macos'),
+  identityKeyId: zKid,
+  approvalKeyId: zKid,
+  matrix: z.object({ deviceId: zDevice, fingerprint: zFingerprint }),
+  enrollmentEpoch: zPosInt,
+  scopes: z
+    .array(zCapability)
+    .min(1)
+    .refine(scopes => new Set(scopes).size === scopes.length),
+  pinnedControllerKeys: z.array(zKid).min(1).max(8),
+  state: z.enum(['active', 'revoked']),
+  revokeSeq: zTimestamp,
+  createdAt: zTimestamp,
+  rotatedAt: zTimestamp.nullable(),
+  revokedAt: zTimestamp.nullable()
+})
 
 export function parseDeviceService(value: unknown): DeviceServiceRecord {
-  const row = isObject(value) ? value : invalid()
-  const matrix = isObject(row.matrix) ? row.matrix : invalid()
-
-  if (
-    typeof row.deviceServiceId !== 'string' ||
-    !UUID.test(row.deviceServiceId) ||
-    typeof row.displayName !== 'string' ||
-    row.platform !== 'macos' ||
-    typeof row.identityKeyId !== 'string' ||
-    !KID.test(row.identityKeyId) ||
-    typeof row.approvalKeyId !== 'string' ||
-    !KID.test(row.approvalKeyId) ||
-    typeof matrix.deviceId !== 'string' ||
-    !DEVICE.test(matrix.deviceId) ||
-    typeof matrix.fingerprint !== 'string' ||
-    !FINGERPRINT.test(matrix.fingerprint) ||
-    !Number.isSafeInteger(row.enrollmentEpoch) ||
-    (row.enrollmentEpoch as number) < 1 ||
-    !Array.isArray(row.scopes) ||
-    !row.scopes.length ||
-    !row.scopes.every(scope => CAPABILITIES.includes(scope as DeviceCapability)) ||
-    new Set(row.scopes).size !== row.scopes.length ||
-    !Array.isArray(row.pinnedControllerKeys) ||
-    row.pinnedControllerKeys.length < 1 ||
-    row.pinnedControllerKeys.length > 8 ||
-    !row.pinnedControllerKeys.every(kid => typeof kid === 'string' && KID.test(kid)) ||
-    (row.state !== 'active' && row.state !== 'revoked') ||
-    !Number.isSafeInteger(row.revokeSeq) ||
-    (row.revokeSeq as number) < 0 ||
-    !timestamp(row.createdAt) ||
-    !(row.rotatedAt === null || timestamp(row.rotatedAt)) ||
-    !(row.revokedAt === null || timestamp(row.revokedAt))
-  ) {
-    invalid()
-  }
+  const parsed = parseOrInvalid(DeviceServiceSchema, value)
 
   return {
-    deviceServiceId: row.deviceServiceId,
-    displayName: row.displayName,
-    platform: 'macos',
-    identityKeyId: row.identityKeyId,
-    approvalKeyId: row.approvalKeyId,
-    matrix: { deviceId: matrix.deviceId, fingerprint: matrix.fingerprint },
-    enrollmentEpoch: row.enrollmentEpoch as number,
-    scopes: row.scopes as DeviceCapability[],
-    pinnedControllerKeys: row.pinnedControllerKeys as string[],
-    state: row.state,
-    revokeSeq: row.revokeSeq as number,
-    createdAt: row.createdAt as number,
-    rotatedAt: row.rotatedAt as number | null,
-    revokedAt: row.revokedAt as number | null,
-    ...fleetStatus(row)
+    deviceServiceId: parsed.deviceServiceId,
+    displayName: parsed.displayName,
+    platform: parsed.platform,
+    identityKeyId: parsed.identityKeyId,
+    approvalKeyId: parsed.approvalKeyId,
+    matrix: parsed.matrix,
+    enrollmentEpoch: parsed.enrollmentEpoch,
+    scopes: parsed.scopes,
+    pinnedControllerKeys: parsed.pinnedControllerKeys,
+    state: parsed.state,
+    revokeSeq: parsed.revokeSeq,
+    createdAt: parsed.createdAt,
+    rotatedAt: parsed.rotatedAt,
+    revokedAt: parsed.revokedAt,
+    ...fleetStatus(value as Record<string, unknown>)
   }
 }
 
-export function parseDeviceServices(value: unknown): DeviceServiceRecord[] {
-  if (!isObject(value) || !Array.isArray(value.deviceServices) || value.deviceServices.length > 64) {
-    invalid()
-  }
+const DeviceServicesSchema = z.object({
+  deviceServices: z.array(z.unknown()).max(64)
+})
 
-  return value.deviceServices.map(parseDeviceService)
+export function parseDeviceServices(value: unknown): DeviceServiceRecord[] {
+  return parseOrInvalid(DeviceServicesSchema, value).deviceServices.map(parseDeviceService)
 }
 
 /** Registration absence is a DA fact; a disconnected socket says nothing about other Macs. */
@@ -470,63 +471,52 @@ export interface AnsweringChange {
   changedAt: number
 }
 
+const AnsweringSchema = z.object({
+  agentPrincipal: z.string(),
+  mode: z.enum(['local', 'cloud']),
+  changedAt: zTimestamp
+})
+
 export function parseAnswering(value: unknown, agentPrincipal: string, mode: MatrixAnswering): AnsweringChange {
-  if (
-    !isObject(value) ||
-    value.agentPrincipal !== agentPrincipal ||
-    value.mode !== mode ||
-    !timestamp(value.changedAt)
-  ) {
+  const parsed = parseOrInvalid(AnsweringSchema, value)
+
+  if (parsed.agentPrincipal !== agentPrincipal || parsed.mode !== mode) {
     invalid()
   }
 
-  return { agentPrincipal, mode, changedAt: value.changedAt }
+  return parsed
 }
 
 const STATUS_REASON = /^[a-z][a-z0-9_]{0,63}$/
 
+const agentServiceStatusBase = {
+  profile: z.literal('atum.agent-service-status/1'),
+  agentPrincipal: z.string(),
+  asOf: zTimestamp,
+  presentSince: zTimestamp.optional()
+}
+
+const AgentServiceStatusSchema = z.discriminatedUnion('state', [
+  z.strictObject({ ...agentServiceStatusBase, state: z.literal('working') }),
+  z
+    .strictObject({ ...agentServiceStatusBase, state: z.literal('server_down'), serverDownSince: zTimestamp })
+    .refine(row => row.serverDownSince <= row.asOf),
+  z.strictObject({ ...agentServiceStatusBase, state: z.literal('refused'), reason: z.string().regex(STATUS_REASON) })
+])
+
 /** The Shell result is closed before it crosses main's renderer boundary. */
 export function parseAgentServiceStatus(value: unknown, agentPrincipal: string): MatrixAgentServiceStatus {
-  const row = isObject(value) ? value : invalid()
-
-  const common =
-    row.profile === 'atum.agent-service-status/1' &&
-    row.agentPrincipal === agentPrincipal &&
-    timestamp(row.asOf) &&
-    (row.presentSince === undefined || timestamp(row.presentSince))
-
-  const keys = Object.keys(row).sort().join(',')
-
-  const exact = (required: string[]) =>
-    keys === [...required, ...(row.presentSince === undefined ? [] : ['presentSince'])].sort().join(',')
-
-  if (!common) {
+  if (value && typeof value === 'object' && Object.hasOwn(value, 'presentSince') && (value as { presentSince?: unknown }).presentSince === undefined) {
     invalid()
   }
 
-  if (row.state === 'working' && exact(['agentPrincipal', 'asOf', 'profile', 'state'])) {
-    return row as MatrixAgentServiceStatus
+  const parsed = parseOrInvalid(AgentServiceStatusSchema, value)
+
+  if (parsed.agentPrincipal !== agentPrincipal) {
+    invalid()
   }
 
-  if (
-    row.state === 'server_down' &&
-    timestamp(row.serverDownSince) &&
-    (row.serverDownSince as number) <= (row.asOf as number) &&
-    exact(['agentPrincipal', 'asOf', 'profile', 'serverDownSince', 'state'])
-  ) {
-    return row as MatrixAgentServiceStatus
-  }
-
-  if (
-    row.state === 'refused' &&
-    typeof row.reason === 'string' &&
-    STATUS_REASON.test(row.reason) &&
-    exact(['agentPrincipal', 'asOf', 'profile', 'reason', 'state'])
-  ) {
-    return row as MatrixAgentServiceStatus
-  }
-
-  invalid()
+  return parsed
 }
 
 /** An agent's cloud enrollment as DA lists it (`atum.cloud-execution/1` `enrollment`). */
@@ -547,47 +537,40 @@ export interface CloudEnrollmentRecord {
   updatedAt: number
 }
 
-const ENROLLMENT_STATES = new Set(['provisioning', 'awaiting_trust', 'active', 'revoking', 'revoked', 'failed'])
-const TRUST = new Set(['pending', 'trusted', 'recovery_needed'])
+const CloudEnrollmentSchema = z.object({
+  enrollmentId: zUuid,
+  kind: z.enum(['cloud', 'owner_reader']),
+  executorId: zUuid,
+  deviceId: zDevice,
+  state: z.enum(['provisioning', 'awaiting_trust', 'active', 'revoking', 'revoked', 'failed']),
+  trust: z.enum(['pending', 'trusted', 'recovery_needed']),
+  conversationReady: z.unknown().optional(),
+  disclosureVersion: zSafeInt,
+  agentPrincipal: zUuid.optional(),
+  ownerDevice: zDevice.optional(),
+  handoffUntil: zTimestamp.optional(),
+  createdAt: zTimestamp,
+  updatedAt: zTimestamp
+})
 
 export function parseCloudEnrollment(value: unknown): CloudEnrollmentRecord {
-  const row = isObject(value) ? value : invalid()
-
-  if (
-    typeof row.enrollmentId !== 'string' ||
-    !UUID.test(row.enrollmentId) ||
-    (row.kind !== 'cloud' && row.kind !== 'owner_reader') ||
-    typeof row.executorId !== 'string' ||
-    !UUID.test(row.executorId) ||
-    typeof row.deviceId !== 'string' ||
-    !DEVICE.test(row.deviceId) ||
-    !ENROLLMENT_STATES.has(row.state as string) ||
-    !TRUST.has(row.trust as string) ||
-    !Number.isSafeInteger(row.disclosureVersion) ||
-    !timestamp(row.createdAt) ||
-    !timestamp(row.updatedAt) ||
-    (row.agentPrincipal !== undefined && (typeof row.agentPrincipal !== 'string' || !UUID.test(row.agentPrincipal))) ||
-    (row.ownerDevice !== undefined && (typeof row.ownerDevice !== 'string' || !DEVICE.test(row.ownerDevice))) ||
-    (row.handoffUntil !== undefined && !timestamp(row.handoffUntil))
-  ) {
-    invalid()
-  }
+  const row = parseOrInvalid(CloudEnrollmentSchema, value)
 
   return {
     enrollmentId: row.enrollmentId,
     kind: row.kind,
     executorId: row.executorId,
     deviceId: row.deviceId,
-    state: row.state as CloudEnrollmentRecord['state'],
-    trust: row.trust as CloudEnrollmentRecord['trust'],
+    state: row.state,
+    trust: row.trust,
     // Older platforms omit this additive projection; malformed values are never readiness.
     conversationReady: row.conversationReady === true,
-    disclosureVersion: row.disclosureVersion as number,
-    ...(typeof row.agentPrincipal === 'string' ? { agentPrincipal: row.agentPrincipal } : {}),
-    ...(typeof row.ownerDevice === 'string' ? { ownerDevice: row.ownerDevice } : {}),
-    ...(timestamp(row.handoffUntil) ? { handoffUntil: row.handoffUntil } : {}),
-    createdAt: row.createdAt as number,
-    updatedAt: row.updatedAt as number
+    disclosureVersion: row.disclosureVersion,
+    ...(row.agentPrincipal !== undefined ? { agentPrincipal: row.agentPrincipal } : {}),
+    ...(row.ownerDevice !== undefined ? { ownerDevice: row.ownerDevice } : {}),
+    ...(row.handoffUntil !== undefined ? { handoffUntil: row.handoffUntil } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
   }
 }
 
@@ -691,17 +674,20 @@ export async function setAgentAnswering(
 
 // ------------------------------------------------------------------ the cloud trial (atum.cloud-first-use/1 §3)
 
-const TRIAL_STATUSES = new Set(['eligible', 'declined', 'preparing', 'active', 'expired'])
 /** `atum.cloud-first-use/1` §3.1 fixes these terms; the trial copy states them as facts. */
 const TRIAL_DURATION_MS = 604_800_000
-/** Every key a trial may carry (any state, §3) and exactly the terms the contract defines: an
- * unknown term would be one main's confirmation never showed, so the offer is refused. */
-const TRIAL_KEYS = new Set(['offerVersion', 'status', 'startableNow', 'blockedReason', 'terms', 'acceptedAt', 'startsAt', 'endsAt', 'extendedByMs', 'reminders'])
-const TRIAL_TERM_KEYS = ['autoRenew', 'cardRequired', 'concurrentTasks', 'disclosureVersion', 'durationMs', 'includedComputeSeconds', 'includedMicroProtons', 'includedStorageBytes', 'modelAliases'].join(',')
 const TRIAL_STORAGE_MAX = 1_099_511_627_776
-const TRIAL_BLOCKED = new Set(['cohort_budget_exhausted', 'capacity_unavailable', 'verification_required'])
 
-const ACCESS_EFFECTIVE = new Set<MatrixCloudAccess['effective']>(['trial', 'paid', 'none'])
+const CloudAccessSchema = z.object({
+  access: z.discriminatedUnion('effective', [
+    z.object({ effective: z.literal('trial') }),
+    z.object({ effective: z.literal('paid') }),
+    z.object({
+      effective: z.literal('none'),
+      reason: z.custom<NonNullable<MatrixCloudAccess['reason']>>(isMatrixCloudAccessReason).optional()
+    })
+  ])
+})
 
 /**
  * The account's access from the same `GET /cloud/status` answer the offer comes from. Only the
@@ -710,28 +696,16 @@ const ACCESS_EFFECTIVE = new Set<MatrixCloudAccess['effective']>(['trial', 'paid
  * that names only `none` still means the assistant cannot answer.
  */
 export function parseCloudAccess(value: unknown): MatrixCloudAccess {
-  if (!isObject(value) || !isObject(value.access)) {
-    invalid()
-  }
-
-  const access = value.access
-
-  if (!ACCESS_EFFECTIVE.has(access.effective as MatrixCloudAccess['effective'])) {
-    invalid()
-  }
+  const { access } = parseOrInvalid(CloudAccessSchema, value)
 
   if (access.effective === 'none') {
-    if (access.reason !== undefined && !isMatrixCloudAccessReason(access.reason)) {
-      invalid()
-    }
-
     return {
       effective: 'none',
-      ...(isMatrixCloudAccessReason(access.reason) ? { reason: access.reason } : {})
+      ...(access.reason !== undefined ? { reason: access.reason } : {})
     }
   }
 
-  return { effective: access.effective as 'trial' | 'paid' }
+  return { effective: access.effective }
 }
 
 /**
@@ -771,62 +745,57 @@ export interface CloudTrialOffer {
   includedStorageBytes: number
 }
 
+/** Every key a trial may carry (any state, §3) and exactly the terms the contract defines: an
+ * unknown term would be one main's confirmation never showed, so the offer is refused. */
+const CloudTrialTermsSchema = z.strictObject({
+  autoRenew: z.literal(false),
+  cardRequired: z.literal(false),
+  concurrentTasks: z.number().int().min(1).max(5),
+  disclosureVersion: zVersion,
+  durationMs: z.literal(TRIAL_DURATION_MS),
+  includedComputeSeconds: z.number().int().min(0).max(604_800),
+  includedMicroProtons: zTimestamp,
+  includedStorageBytes: z.number().int().min(0).max(TRIAL_STORAGE_MAX),
+  modelAliases: z.tuple([z.literal('default')])
+})
+
+const CloudTrialEnvelopeSchema = z.object({
+  trial: z
+    .strictObject({
+      offerVersion: zVersion,
+      status: z.enum(['eligible', 'declined', 'preparing', 'active', 'expired']),
+      startableNow: z.boolean(),
+      blockedReason: z.enum(['cohort_budget_exhausted', 'capacity_unavailable', 'verification_required']).optional(),
+      terms: CloudTrialTermsSchema,
+      acceptedAt: z.unknown().optional(),
+      startsAt: z.unknown().optional(),
+      endsAt: z.unknown().optional(),
+      extendedByMs: z.unknown().optional(),
+      reminders: z.unknown().optional()
+    })
+    .nullable()
+})
+
 /** The offer in a status response; null when no offer applies to this account. Terms that differ
  * from the contract's (a card, a renewal, another model) are refused: the copy promises neither. */
 export function parseCloudTrial(value: unknown): CloudTrialOffer | null {
-  if (!isObject(value) || !('trial' in value)) {
-    invalid()
-  }
+  const { trial } = parseOrInvalid(CloudTrialEnvelopeSchema, value)
 
-  if (value.trial === null) {
+  if (trial === null) {
     return null
-  }
-
-  const trial = isObject(value.trial) ? value.trial : invalid()
-  const terms = isObject(trial.terms) ? trial.terms : invalid()
-
-  if (Object.keys(trial).some(key => !TRIAL_KEYS.has(key)) || Object.keys(terms).sort().join(',') !== TRIAL_TERM_KEYS) {
-    invalid()
-  }
-
-  if (
-    !version(trial.offerVersion) ||
-    !TRIAL_STATUSES.has(trial.status as string) ||
-    typeof trial.startableNow !== 'boolean' ||
-    (trial.blockedReason !== undefined && !TRIAL_BLOCKED.has(trial.blockedReason as string)) ||
-    !version(terms.disclosureVersion) ||
-    terms.durationMs !== TRIAL_DURATION_MS ||
-    terms.cardRequired !== false ||
-    terms.autoRenew !== false ||
-    !Array.isArray(terms.modelAliases) ||
-    terms.modelAliases.length !== 1 ||
-    terms.modelAliases[0] !== 'default' ||
-    !Number.isSafeInteger(terms.includedMicroProtons) ||
-    (terms.includedMicroProtons as number) < 0 ||
-    !Number.isSafeInteger(terms.includedComputeSeconds) ||
-    (terms.includedComputeSeconds as number) < 0 ||
-    (terms.includedComputeSeconds as number) > 604_800 ||
-    !Number.isSafeInteger(terms.includedStorageBytes) ||
-    (terms.includedStorageBytes as number) < 0 ||
-    (terms.includedStorageBytes as number) > TRIAL_STORAGE_MAX ||
-    !Number.isSafeInteger(terms.concurrentTasks) ||
-    (terms.concurrentTasks as number) < 1 ||
-    (terms.concurrentTasks as number) > 5
-  ) {
-    invalid()
   }
 
   return {
     offerVersion: trial.offerVersion,
-    status: trial.status as CloudTrialOffer['status'],
+    status: trial.status,
     startableNow: trial.startableNow,
-    ...(trial.blockedReason ? { blockedReason: trial.blockedReason as CloudTrialOffer['blockedReason'] } : {}),
-    disclosureVersion: terms.disclosureVersion,
-    durationMs: terms.durationMs as number,
-    computeSeconds: terms.includedComputeSeconds as number,
-    concurrentTasks: terms.concurrentTasks as number,
-    includedMicroProtons: terms.includedMicroProtons as number,
-    includedStorageBytes: terms.includedStorageBytes as number
+    ...(trial.blockedReason !== undefined ? { blockedReason: trial.blockedReason } : {}),
+    disclosureVersion: trial.terms.disclosureVersion,
+    durationMs: trial.terms.durationMs,
+    computeSeconds: trial.terms.includedComputeSeconds,
+    concurrentTasks: trial.terms.concurrentTasks,
+    includedMicroProtons: trial.terms.includedMicroProtons,
+    includedStorageBytes: trial.terms.includedStorageBytes
   }
 }
 
@@ -1943,7 +1912,7 @@ export class CloudAgentEnrollment {
         deviceId: ownerDevice,
         // Recovery-key handoff must reread authority fresh after opening secret storage; never
         // join an older in-flight read that may have sampled state before another device revoked.
-        enrollments: () => this.deps.call({ kind: 'cloud-enrollments', fresh: true }, new AbortController().signal),
+        enrollments: () => this.deps.call({ kind: 'cloud-enrollments', fresh: true }, AbortSignal.timeout(20_000)),
         roster: () => this.deps.roster(),
         receive: sender => this.deps.receive(sender),
         send: (recipient, event) => this.deps.send(recipient, event),

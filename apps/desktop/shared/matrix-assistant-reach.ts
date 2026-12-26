@@ -26,6 +26,8 @@
  * reach fields all fail closed to "not offered", never to a guessed "Off".
  */
 
+import { z } from 'zod'
+
 /** Owner decision OD-6: US$0.50 per contact, US$10 a month in total (micro-USD). */
 export const ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD = 500_000
 export const ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD = 10_000_000
@@ -39,6 +41,8 @@ export type AssistantReachAudienceMode = (typeof ASSISTANT_REACH_AUDIENCE_MODES)
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MXID_RE = /^@[^\s,]{1,255}:[^\s,]{1,255}$/
 const BOT_MXID_RE = /^@(?:agent|app)-/i
+const ROOM_ID_RE = /^![^\s:]{1,255}:[^\s]{1,255}$/
+const utf8Encoder = new TextEncoder()
 
 /** The assistant's audience policy, normalized. `supported` is false while Shell hides the reach fields. */
 export interface AssistantReachPolicy {
@@ -168,31 +172,28 @@ export interface MatrixAssistantReachBridge {
   ): Promise<ContactAssistantStartResult>
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
+const zUuid = z.string().regex(UUID_RE)
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zAudienceMode = z.enum(ASSISTANT_REACH_AUDIENCE_MODES)
+const zContactMicro = z.number().int().min(0).max(ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX)
+const zBudgetMicro = z.number().int().min(0).max(ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX)
+const zRoomId = z.string().regex(ROOM_ID_RE)
+const zVisitorMxid = z.string().refine(v => utf8Encoder.encode(v).length <= 255 && MXID_RE.test(v) && !BOT_MXID_RE.test(v))
 
-function isMicro(value: unknown, max: number): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max
-}
+const visitorMxidSchema = (ownerMxid?: string) =>
+  ownerMxid === undefined ? zVisitorMxid : zVisitorMxid.refine(v => v !== ownerMxid)
 
 export function isAssistantReachAudienceMode(value: unknown): value is AssistantReachAudienceMode {
-  return typeof value === 'string' && (ASSISTANT_REACH_AUDIENCE_MODES as readonly string[]).includes(value)
+  return zAudienceMode.safeParse(value).success
 }
 
 export function isValidAssistantReachAssistantId(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value)
+  return zUuid.safeParse(value).success
 }
 
 /** A person's MXID (never an assistant or app, never the owner). */
 export function isValidAssistantReachVisitorMxid(value: unknown, ownerMxid?: string): value is string {
-  return (
-    typeof value === 'string' &&
-    new TextEncoder().encode(value).length <= 255 &&
-    MXID_RE.test(value) &&
-    !BOT_MXID_RE.test(value) &&
-    value !== ownerMxid
-  )
+  return visitorMxidSchema(ownerMxid).safeParse(value).success
 }
 
 const REACH_KEYS = [
@@ -203,31 +204,39 @@ const REACH_KEYS = [
   'contactsSpendMicroUsd'
 ] as const
 
+const PolicyBaseSchema = z.object({
+  revision: zSafeNonNegInt,
+  audienceMode: zAudienceMode,
+  fundingReady: z.unknown().optional()
+})
+
+const PolicyReachFieldsSchema = z.object({
+  contactsReach: z.boolean(),
+  contactMonthlyMicroUsd: zContactMicro,
+  contactsMonthlyBudgetMicroUsd: zBudgetMicro,
+  contactsAllocatedMicroUsd: zSafeNonNegInt,
+  contactsSpendMicroUsd: zSafeNonNegInt
+})
+
 /**
  * The policy body, read or written. Extra keys are tolerated (the stranger fields belong to D3). The five
  * reach keys must be all present and well-formed, or all absent (`supported: false`); a half shape is refused.
  */
 export function decodeAssistantReachPolicy(value: unknown): AssistantReachPolicy | null {
-  if (!isPlainObject(value)) {
+  const base = PolicyBaseSchema.safeParse(value)
+
+  if (!base.success) {
     return null
   }
 
-  if (
-    typeof value.revision !== 'number' ||
-    !Number.isSafeInteger(value.revision) ||
-    value.revision < 0 ||
-    !isAssistantReachAudienceMode(value.audienceMode)
-  ) {
-    return null
-  }
-
-  const fundingReady = typeof value.fundingReady === 'boolean' ? value.fundingReady : null
-  const present = REACH_KEYS.filter(key => Object.hasOwn(value, key))
+  const record = value as Record<string, unknown>
+  const fundingReady = typeof base.data.fundingReady === 'boolean' ? base.data.fundingReady : null
+  const present = REACH_KEYS.filter(key => Object.hasOwn(record, key))
 
   if (present.length === 0) {
     return {
-      revision: value.revision,
-      audienceMode: value.audienceMode,
+      revision: base.data.revision,
+      audienceMode: base.data.audienceMode,
       supported: false,
       contactsReach: false,
       contactMonthlyMicroUsd: ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD,
@@ -238,41 +247,48 @@ export function decodeAssistantReachPolicy(value: unknown): AssistantReachPolicy
     }
   }
 
-  if (
-    present.length !== REACH_KEYS.length ||
-    typeof value.contactsReach !== 'boolean' ||
-    !isMicro(value.contactMonthlyMicroUsd, ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX) ||
-    !isMicro(value.contactsMonthlyBudgetMicroUsd, ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX) ||
-    !isMicro(value.contactsAllocatedMicroUsd, Number.MAX_SAFE_INTEGER) ||
-    !isMicro(value.contactsSpendMicroUsd, Number.MAX_SAFE_INTEGER)
-  ) {
+  if (present.length !== REACH_KEYS.length) {
+    return null
+  }
+
+  const reach = PolicyReachFieldsSchema.safeParse(value)
+
+  if (!reach.success) {
     return null
   }
 
   return {
-    revision: value.revision,
-    audienceMode: value.audienceMode,
+    revision: base.data.revision,
+    audienceMode: base.data.audienceMode,
     supported: true,
-    contactsReach: value.contactsReach && value.audienceMode !== 'only_me',
+    contactsReach: reach.data.contactsReach && base.data.audienceMode !== 'only_me',
     // An unconfigured policy reads 0; the OD-6 defaults are what the first opt-in writes.
-    contactMonthlyMicroUsd: value.contactMonthlyMicroUsd || ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD,
-    contactsMonthlyBudgetMicroUsd: value.contactsMonthlyBudgetMicroUsd || ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD,
-    contactsAllocatedMicroUsd: value.contactsAllocatedMicroUsd,
-    contactsSpendMicroUsd: value.contactsSpendMicroUsd,
+    contactMonthlyMicroUsd: reach.data.contactMonthlyMicroUsd || ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD,
+    contactsMonthlyBudgetMicroUsd:
+      reach.data.contactsMonthlyBudgetMicroUsd || ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD,
+    contactsAllocatedMicroUsd: reach.data.contactsAllocatedMicroUsd,
+    contactsSpendMicroUsd: reach.data.contactsSpendMicroUsd,
     fundingReady
   }
 }
+
+const BlockReceiptSchema = z.object({
+  blocked: z.literal(true),
+  visitorMxid: z.string(),
+  blockAllAssistants: z.boolean()
+})
 
 /** Shell's block reply: `{blocked: true, visitorMxid, blockAllAssistants, roomsRevoked, roomsTotal}`. */
 export function decodeAssistantReachBlockReceipt(
   value: unknown,
   input: Pick<AssistantReachBlockInput, 'visitorMxid' | 'blockAllAssistants'>
 ): AssistantReachBlockReceipt | null {
+  const parsed = BlockReceiptSchema.safeParse(value)
+
   if (
-    !isPlainObject(value) ||
-    value.blocked !== true ||
-    value.visitorMxid !== input.visitorMxid ||
-    value.blockAllAssistants !== input.blockAllAssistants
+    !parsed.success ||
+    parsed.data.visitorMxid !== input.visitorMxid ||
+    parsed.data.blockAllAssistants !== input.blockAllAssistants
   ) {
     return null
   }
@@ -280,37 +296,33 @@ export function decodeAssistantReachBlockReceipt(
   return { visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
 }
 
+const BlocksResponseSchema = z.object({
+  blocks: z.array(
+    z.object({
+      visitorMxid: zVisitorMxid,
+      visitorPrincipal: zUuid,
+      blockAllAssistants: z.boolean(),
+      blockedAt: z.string().min(1)
+    })
+  )
+})
+
 /** Platform #1229 `GET .../contacts/blocks` reply: fail-closed if any entry violates its wire invariants. */
 export function decodeAssistantReachBlocksResponse(value: unknown): AssistantReachBlocksResponse | null {
-  if (!isPlainObject(value) || !Array.isArray(value.blocks)) {
-    return null
-  }
+  const parsed = BlocksResponseSchema.safeParse(value)
 
-  const blocks: AssistantReachBlockEntry[] = []
-
-  for (const item of value.blocks) {
-    if (
-      !isPlainObject(item) ||
-      !isValidAssistantReachVisitorMxid(item.visitorMxid) ||
-      typeof item.visitorPrincipal !== 'string' ||
-      !UUID_RE.test(item.visitorPrincipal) ||
-      typeof item.blockAllAssistants !== 'boolean' ||
-      typeof item.blockedAt !== 'string' ||
-      !item.blockedAt.length
-    ) {
-      return null
-    }
-
-    blocks.push({
-      visitorMxid: item.visitorMxid,
-      visitorPrincipal: item.visitorPrincipal,
-      blockAllAssistants: item.blockAllAssistants,
-      blockedAt: item.blockedAt
-    })
-  }
-
-  return { blocks }
+  return parsed.success ? (parsed.data as AssistantReachBlocksResponse) : null
 }
+
+const UnblockResponseSchema = z
+  .object({
+    blocked: z.boolean(),
+    unblocked: z.boolean(),
+    visitorMxid: zVisitorMxid,
+    blockedAllAssistants: z.boolean(),
+    clearedRows: zSafeNonNegInt
+  })
+  .refine(row => row.unblocked === !row.blocked && (!row.blockedAllAssistants || row.blocked))
 
 /**
  * Platform #1229 `POST .../contacts/unblock` reply: enforces `unblocked === !blocked`,
@@ -321,112 +333,76 @@ export function decodeAssistantReachUnblockResponse(
   expectedVisitorMxid: string,
   unblockAllAssistants = false
 ): AssistantReachUnblockResponse | null {
+  const parsed = UnblockResponseSchema.safeParse(value)
+
   if (
-    !isPlainObject(value) ||
-    typeof value.blocked !== 'boolean' ||
-    typeof value.unblocked !== 'boolean' ||
-    value.unblocked !== !value.blocked ||
-    typeof value.blockedAllAssistants !== 'boolean' ||
-    (value.blockedAllAssistants && !value.blocked) ||
-    (unblockAllAssistants && value.blocked) ||
-    typeof value.clearedRows !== 'number' ||
-    !Number.isSafeInteger(value.clearedRows) ||
-    value.clearedRows < 0 ||
-    !isValidAssistantReachVisitorMxid(value.visitorMxid) ||
-    value.visitorMxid !== expectedVisitorMxid
+    !parsed.success ||
+    parsed.data.visitorMxid !== expectedVisitorMxid ||
+    (unblockAllAssistants && parsed.data.blocked)
   ) {
     return null
   }
 
-  return {
-    blocked: value.blocked,
-    unblocked: value.unblocked,
-    visitorMxid: value.visitorMxid,
-    blockedAllAssistants: value.blockedAllAssistants,
-    clearedRows: value.clearedRows
-  }
+  return parsed.data as AssistantReachUnblockResponse
 }
+
+const UpdateInputSchema = z
+  .strictObject({
+    assistantId: zUuid,
+    expectedRevision: zSafeNonNegInt,
+    audienceMode: zAudienceMode,
+    contactsReach: z.boolean(),
+    contactMonthlyMicroUsd: zContactMicro.optional(),
+    contactsMonthlyBudgetMicroUsd: zBudgetMicro.optional()
+  })
+  .superRefine((input, ctx) => {
+    if (!input.contactsReach) {
+      return
+    }
+
+    if (
+      input.audienceMode === 'only_me' ||
+      (input.contactMonthlyMicroUsd !== undefined && input.contactMonthlyMicroUsd < 1) ||
+      (input.contactMonthlyMicroUsd !== undefined &&
+        input.contactsMonthlyBudgetMicroUsd !== undefined &&
+        input.contactsMonthlyBudgetMicroUsd < input.contactMonthlyMicroUsd)
+    ) {
+      ctx.addIssue({ code: 'custom', message: 'invalid reach update bounds' })
+    }
+  })
 
 /** The renderer's input, validated by the same rules main applies before any request leaves the Mac. */
 export function parseAssistantReachUpdateInput(value: unknown): AssistantReachUpdateInput | null {
-  if (!isPlainObject(value)) {
+  const parsed = UpdateInputSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const allowed = [
-    'assistantId',
-    'expectedRevision',
-    'audienceMode',
-    'contactsReach',
-    'contactMonthlyMicroUsd',
-    'contactsMonthlyBudgetMicroUsd'
-  ]
-
-  if (Object.keys(value).some(key => !allowed.includes(key))) {
-    return null
-  }
-
-  if (
-    !isValidAssistantReachAssistantId(value.assistantId) ||
-    typeof value.expectedRevision !== 'number' ||
-    !Number.isSafeInteger(value.expectedRevision) ||
-    value.expectedRevision < 0 ||
-    !isAssistantReachAudienceMode(value.audienceMode) ||
-    typeof value.contactsReach !== 'boolean'
-  ) {
-    return null
-  }
-
-  const rawCap = value.contactMonthlyMicroUsd
-  const rawBudget = value.contactsMonthlyBudgetMicroUsd
-
-  if (rawCap !== undefined && !isMicro(rawCap, ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX)) {
-    return null
-  }
-
-  if (rawBudget !== undefined && !isMicro(rawBudget, ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX)) {
-    return null
-  }
-
-  const cap = rawCap as number | undefined
-  const budget = rawBudget as number | undefined
-
-  if (value.contactsReach) {
-    if (value.audienceMode === 'only_me') {
-      return null
-    }
-
-    if (cap !== undefined && cap < 1) {
-      return null
-    }
-
-    if (cap !== undefined && budget !== undefined && budget < cap) {
-      return null
-    }
-  }
+  const d = parsed.data
 
   return {
-    assistantId: value.assistantId,
-    expectedRevision: value.expectedRevision,
-    audienceMode: value.audienceMode,
-    contactsReach: value.contactsReach,
-    ...(cap !== undefined ? { contactMonthlyMicroUsd: cap } : {}),
-    ...(budget !== undefined ? { contactsMonthlyBudgetMicroUsd: budget } : {})
+    assistantId: d.assistantId,
+    expectedRevision: d.expectedRevision,
+    audienceMode: d.audienceMode,
+    contactsReach: d.contactsReach,
+    ...(d.contactMonthlyMicroUsd !== undefined ? { contactMonthlyMicroUsd: d.contactMonthlyMicroUsd } : {}),
+    ...(d.contactsMonthlyBudgetMicroUsd !== undefined
+      ? { contactsMonthlyBudgetMicroUsd: d.contactsMonthlyBudgetMicroUsd }
+      : {})
   }
 }
 
 export function parseAssistantReachBlockInput(value: unknown, ownerMxid?: string): AssistantReachBlockInput | null {
-  if (
-    !isPlainObject(value) ||
-    Object.keys(value).some(key => !['assistantId', 'visitorMxid', 'blockAllAssistants'].includes(key)) ||
-    !isValidAssistantReachAssistantId(value.assistantId) ||
-    !isValidAssistantReachVisitorMxid(value.visitorMxid, ownerMxid) ||
-    typeof value.blockAllAssistants !== 'boolean'
-  ) {
-    return null
-  }
+  const parsed = z
+    .strictObject({
+      assistantId: zUuid,
+      visitorMxid: visitorMxidSchema(ownerMxid),
+      blockAllAssistants: z.boolean()
+    })
+    .safeParse(value)
 
-  return { assistantId: value.assistantId, visitorMxid: value.visitorMxid, blockAllAssistants: value.blockAllAssistants }
+  return parsed.success ? (parsed.data as AssistantReachBlockInput) : null
 }
 
 /** Platform #1229 unblock input: strict allowed keys only (`assistantId`, `visitorMxid`, optional boolean `unblockAllAssistants`). */
@@ -434,41 +410,50 @@ export function parseAssistantReachUnblockInput(
   value: unknown,
   ownerMxid?: string
 ): AssistantReachUnblockInput | null {
-  if (
-    !isPlainObject(value) ||
-    Object.keys(value).some(key => !['assistantId', 'visitorMxid', 'unblockAllAssistants'].includes(key)) ||
-    !isValidAssistantReachAssistantId(value.assistantId) ||
-    !isValidAssistantReachVisitorMxid(value.visitorMxid, ownerMxid) ||
-    (value.unblockAllAssistants !== undefined && typeof value.unblockAllAssistants !== 'boolean')
-  ) {
+  const parsed = z
+    .strictObject({
+      assistantId: zUuid,
+      visitorMxid: visitorMxidSchema(ownerMxid),
+      unblockAllAssistants: z.boolean().optional()
+    })
+    .safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
   return {
-    assistantId: value.assistantId,
-    visitorMxid: value.visitorMxid,
-    ...(typeof value.unblockAllAssistants === 'boolean' ? { unblockAllAssistants: value.unblockAllAssistants } : {})
+    assistantId: parsed.data.assistantId,
+    visitorMxid: parsed.data.visitorMxid,
+    ...(parsed.data.unblockAllAssistants !== undefined
+      ? { unblockAllAssistants: parsed.data.unblockAllAssistants }
+      : {})
   }
 }
 
-const ROOM_ID_RE = /^![^\s:]{1,255}:[^\s]{1,255}$/
-
 /** `{ownerMxid}` and nothing else; a person who is not the caller (Shell's own `isHumanMxid` plus self). */
 export function parseContactAssistantStartInput(value: unknown, callerMxid?: string): ContactAssistantStartInput | null {
-  if (
-    !isPlainObject(value) ||
-    Object.keys(value).some(key => key !== 'ownerMxid') ||
-    !isValidAssistantReachVisitorMxid(value.ownerMxid, callerMxid)
-  ) {
-    return null
-  }
+  const parsed = z.strictObject({ ownerMxid: visitorMxidSchema(callerMxid) }).safeParse(value)
 
-  return { ownerMxid: value.ownerMxid }
+  return parsed.success ? (parsed.data as ContactAssistantStartInput) : null
 }
 
 function displayName(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() && value.length <= 1024 ? value.trim() : undefined
 }
+
+const ContactStartEnvelopeSchema = z.object({
+  room: zRoomId,
+  state: z.unknown().optional(),
+  reused: z.unknown().optional(),
+  attribution: z.unknown().optional()
+})
+
+const ContactStartAttributionSchema = z.object({
+  ownerMxid: z.string(),
+  ownerDisplayName: z.unknown().optional(),
+  assistantDisplayName: z.unknown().optional()
+})
 
 /**
  * Shell's `200` for `POST /public-agents/start`. The room is required and must be a room ID; `state`, `reused`
@@ -476,19 +461,23 @@ function displayName(value: unknown): string | undefined {
  * naming someone other than the person asked about is refused: that chat is not the one the owner chose.
  */
 export function decodeContactAssistantStart(value: unknown, ownerMxid: string): ContactAssistantStart | null {
-  if (!isPlainObject(value) || typeof value.room !== 'string' || !ROOM_ID_RE.test(value.room)) {
+  const parsed = ContactStartEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
   let attribution: ContactAssistantStart['attribution']
 
-  if (value.attribution !== undefined && value.attribution !== null) {
-    if (!isPlainObject(value.attribution) || value.attribution.ownerMxid !== ownerMxid) {
+  if (parsed.data.attribution !== undefined && parsed.data.attribution !== null) {
+    const rawAttr = ContactStartAttributionSchema.safeParse(parsed.data.attribution)
+
+    if (!rawAttr.success || rawAttr.data.ownerMxid !== ownerMxid) {
       return null
     }
 
-    const owner = displayName(value.attribution.ownerDisplayName)
-    const assistant = displayName(value.attribution.assistantDisplayName)
+    const owner = displayName(rawAttr.data.ownerDisplayName)
+    const assistant = displayName(rawAttr.data.assistantDisplayName)
     attribution = {
       ownerMxid,
       ...(owner ? { ownerDisplayName: owner } : {}),
@@ -497,9 +486,9 @@ export function decodeContactAssistantStart(value: unknown, ownerMxid: string): 
   }
 
   return {
-    room: value.room,
-    ...(value.state === 'active' || value.state === 'preparing' ? { state: value.state } : {}),
-    ...(typeof value.reused === 'boolean' ? { reused: value.reused } : {}),
+    room: parsed.data.room,
+    ...(parsed.data.state === 'active' || parsed.data.state === 'preparing' ? { state: parsed.data.state } : {}),
+    ...(typeof parsed.data.reused === 'boolean' ? { reused: parsed.data.reused } : {}),
     ...(attribution ? { attribution } : {})
   }
 }

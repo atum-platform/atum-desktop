@@ -285,4 +285,34 @@ describe('Matrix permission IPC', () => {
     resolve()
     await expect(result).rejects.toThrow('matrix_ipc_denied')
   })
+
+  it('caches Full Disk Access probes within TTL and invalidates on fullDisk settings launch', async () => {
+    let clock = 1_000
+    let probeCount = 0
+
+    const { deps, handlers } = setup({
+      now: () => clock,
+      getFullDiskAccessStatus: vi.fn(() => {
+        probeCount += 1
+
+        return probeCount === 1 ? 'not-granted' : 'granted'
+      })
+    })
+
+    const readStatus = handler(handlers, MATRIX_PERMISSIONS_IPC.status)
+    const openSettings = handler(handlers, MATRIX_PERMISSIONS_IPC.settings)
+
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'not-granted' } })
+    clock += 3_999
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'not-granted' } })
+    expect(deps.getFullDiskAccessStatus).toHaveBeenCalledTimes(1)
+
+    clock += 1
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'granted' } })
+    expect(deps.getFullDiskAccessStatus).toHaveBeenCalledTimes(2)
+
+    await openSettings(event, 'fullDisk')
+    expect(readStatus(event)).toMatchObject({ permissions: { fullDisk: 'granted' } })
+    expect(deps.getFullDiskAccessStatus).toHaveBeenCalledTimes(3)
+  })
 })

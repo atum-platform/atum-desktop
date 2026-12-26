@@ -3,6 +3,8 @@ import { constants, lstatSync, realpathSync } from 'node:fs'
 import { open, unlink } from 'node:fs/promises'
 import path from 'node:path'
 
+import { z } from 'zod'
+
 import type { WorkDeliverableStatus } from '../work/sidecar/deliverable-contract'
 
 import { parseAgentWorkspaceLabel } from './device/workspace'
@@ -15,6 +17,11 @@ const maxOfficeBytes = 32 * 1024 * 1024
 const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const SHA256_RE = /^[a-f0-9]{64}$/u
 
+const zNonEmptyString = z.string().min(1)
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zSafePosInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zDeliverableFormat = z.enum(['docx', 'pptx', 'xlsx', 'html', 'svg'])
+
 /** Explicit native skill result. All paths are relative to the host-owned run output directory. */
 export interface WorkDeliverableResult {
   path: string
@@ -22,22 +29,26 @@ export interface WorkDeliverableResult {
   preview: null
 }
 
-const workDeliverableFormats = new Set<WorkDeliverableResult['format']>(['docx', 'pptx', 'xlsx', 'html', 'svg'])
-
 function isDesignDeliverableFormat(format: WorkDeliverableResult['format']): format is 'html' | 'svg' {
   return format === 'html' || format === 'svg'
 }
 
-export function parseWorkDeliverableResult(value: unknown): WorkDeliverableResult | undefined {
-  if (!value || typeof value !== 'object') {return undefined}
-  const { path: relativePath, format, preview } = value as Partial<WorkDeliverableResult>
+const WorkDeliverableResultSchema = z
+  .object({
+    path: z
+      .string()
+      .refine(
+        relativePath => !relativePath.split('/').some(segment => segment.startsWith('.')) && validMacDeliverablePath(relativePath)
+      ),
+    format: zDeliverableFormat,
+    preview: z.null()
+  })
+  .refine(result => result.path.toLowerCase().endsWith(`.${result.format}`))
 
-  if (typeof format === 'string' && workDeliverableFormats.has(format as WorkDeliverableResult['format']) && preview === null &&
-      typeof relativePath === 'string' && !relativePath.split('/').some(segment => segment.startsWith('.')) &&
-      validMacDeliverablePath(relativePath) &&
-      relativePath.toLowerCase().endsWith('.' + format)) {
-    return { path: relativePath, format: format as WorkDeliverableResult['format'], preview }
-  }
+export function parseWorkDeliverableResult(value: unknown): WorkDeliverableResult | undefined {
+  const parsed = WorkDeliverableResultSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 export interface WorkDeliverableDriveResource {
@@ -223,86 +234,81 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
-function isSafeNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
+const DriveResourceSchema = z.object({
+  storage: zNonEmptyString,
+  space: zNonEmptyString,
+  opaque: zNonEmptyString
+})
 
 function isValidDriveResource(value: unknown): value is WorkDeliverableDriveResource {
-  if (!value || typeof value !== 'object') {return false}
-  const { storage, space, opaque } = value as Partial<WorkDeliverableDriveResource>
-
-  return isNonEmptyString(storage) && isNonEmptyString(space) && isNonEmptyString(opaque)
+  return DriveResourceSchema.safeParse(value).success
 }
+
+const DriveRevisionSchema = z
+  .object({
+    resourceId: zNonEmptyString,
+    etag: zNonEmptyString.refine(etag => {
+      const trimmed = etag.trim()
+
+      return trimmed.length > 0 && trimmed !== '*'
+    }),
+    resource: DriveResourceSchema.optional()
+  })
+  .refine(revision => revision.resource === undefined || formatDriveResourceId(revision.resource) === revision.resourceId)
+
+const DriveTargetSchema = z.object({
+  root: zNonEmptyString.refine(root => path.isAbsolute(root)),
+  dev: zSafeNonNegInt,
+  ino: zSafeNonNegInt,
+  ownerKey: zNonEmptyString,
+  bindingKey: zNonEmptyString
+})
 
 function isValidDriveRevision(value: unknown): value is WorkDeliverableDriveRevision {
-  if (!value || typeof value !== 'object') {return false}
-  const { resourceId, etag, resource } = value as Partial<WorkDeliverableDriveRevision>
-
-  if (!isNonEmptyString(resourceId) || !isNonEmptyString(etag) || etag.trim() === '*' || !etag.trim()) {return false}
-
-  if (resource !== undefined) {
-    if (!isValidDriveResource(resource) || formatDriveResourceId(resource) !== resourceId) {return false}
-  }
-
-  return true
-}
-
-function isValidTarget(value: unknown): value is NativeWorkDriveTarget {
-  if (!value || typeof value !== 'object') {return false}
-  const { root, dev, ino, ownerKey, bindingKey } = value as Partial<NativeWorkDriveTarget>
-
-  return isNonEmptyString(root) && path.isAbsolute(root) &&
-    isSafeNonNegativeInt(dev) && isSafeNonNegativeInt(ino) &&
-    isNonEmptyString(ownerKey) && isNonEmptyString(bindingKey)
+  return DriveRevisionSchema.safeParse(value).success
 }
 
 function sameFolder(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((segment, index) => segment === b[index])
 }
 
+const PlacementReceiptSchema = z
+  .object({
+    artifactId: z.string().regex(UUID_RE),
+    threadId: zNonEmptyString.optional(),
+    target: DriveTargetSchema,
+    folder: z.array(zNonEmptyString).refine(isValidDeliverablesFolder),
+    name: zNonEmptyString.refine(name => !name.includes('/')),
+    relativePath: zNonEmptyString.refine(validMacDeliverablePath),
+    dev: zSafeNonNegInt,
+    ino: zSafeNonNegInt,
+    size: zSafePosInt,
+    contentSha256: z.string().regex(SHA256_RE),
+    driveRevision: DriveRevisionSchema
+  })
+  .refine(receipt => receipt.relativePath === [...receipt.folder, receipt.name].join('/'))
+
 export function isValidPlacementReceipt(value: unknown): value is WorkDeliverablePlacementReceipt {
-  if (!value || typeof value !== 'object') {return false}
-  const candidate = value as Partial<WorkDeliverablePlacementReceipt>
-
-  if (typeof candidate.artifactId !== 'string' || !UUID_RE.test(candidate.artifactId)) {return false}
-
-  if (candidate.threadId !== undefined && !isNonEmptyString(candidate.threadId)) {return false}
-
-  if (!isValidTarget(candidate.target)) {return false}
-
-  if (!Array.isArray(candidate.folder) || !candidate.folder.every(isNonEmptyString) || !isValidDeliverablesFolder(candidate.folder)) {return false}
-
-  if (!isNonEmptyString(candidate.name) || !isNonEmptyString(candidate.relativePath)) {return false}
-
-  if (candidate.name.includes('/') || !validMacDeliverablePath(candidate.relativePath) ||
-      candidate.relativePath !== [...candidate.folder, candidate.name].join('/')) {return false}
-
-  if (!isSafeNonNegativeInt(candidate.dev) || !isSafeNonNegativeInt(candidate.ino) ||
-      !isSafeNonNegativeInt(candidate.size) || candidate.size <= 0) {
-    return false
-  }
-
-  if (typeof candidate.contentSha256 !== 'string' || !SHA256_RE.test(candidate.contentSha256)) {return false}
-
-  return isValidDriveRevision(candidate.driveRevision)
+  return PlacementReceiptSchema.safeParse(value).success
 }
 
-export function isValidReplaceIntent(value: unknown): value is WorkDeliverableReplaceIntent {
-  if (!value || typeof value !== 'object') {return false}
-  const candidate = value as Partial<WorkDeliverableReplaceIntent>
+const ReplaceIntentSchema = z.object({
+  state: z.enum(['prepared', 'pending_reconcile']),
+  attemptId: zNonEmptyString,
+  artifactId: z.string().regex(UUID_RE),
+  threadId: zNonEmptyString,
+  runId: zNonEmptyString,
+  relativePath: zNonEmptyString,
+  name: zNonEmptyString,
+  expectedRevision: DriveRevisionSchema,
+  expectedContentSha256: z.string().regex(SHA256_RE),
+  newContentSha256: z.string().regex(SHA256_RE),
+  newSize: zSafePosInt,
+  createdAt: zSafeNonNegInt
+})
 
-  return (candidate.state === 'prepared' || candidate.state === 'pending_reconcile') &&
-    isNonEmptyString(candidate.attemptId) &&
-    typeof candidate.artifactId === 'string' && UUID_RE.test(candidate.artifactId) &&
-    isNonEmptyString(candidate.threadId) &&
-    isNonEmptyString(candidate.runId) &&
-    isNonEmptyString(candidate.relativePath) &&
-    isNonEmptyString(candidate.name) &&
-    isValidDriveRevision(candidate.expectedRevision) &&
-    typeof candidate.expectedContentSha256 === 'string' && SHA256_RE.test(candidate.expectedContentSha256) &&
-    typeof candidate.newContentSha256 === 'string' && SHA256_RE.test(candidate.newContentSha256) &&
-    isSafeNonNegativeInt(candidate.newSize) && candidate.newSize > 0 &&
-    isSafeNonNegativeInt(candidate.createdAt)
+export function isValidReplaceIntent(value: unknown): value is WorkDeliverableReplaceIntent {
+  return ReplaceIntentSchema.safeParse(value).success
 }
 
 function directoryIdentity(folder: string): number[] {

@@ -17,6 +17,8 @@ const settingsUrls: Readonly<Record<MatrixPermission, string>> = Object.freeze({
   location: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices'
 })
 
+export const FULL_DISK_STATUS_CACHE_TTL_MS = 4_000
+
 export interface MatrixPermissionsDependencies {
   assertTrusted(event: IpcMainInvokeEvent): void
   platform: NodeJS.Platform
@@ -26,6 +28,8 @@ export interface MatrixPermissionsDependencies {
   getLocationAccessStatus(): MatrixPermissionStatus
   openExternal(url: string): Promise<unknown>
   relaunch(): void
+  fullDiskCacheTtlMs?: number
+  now?: () => number
 }
 
 function unknownSnapshot(): MatrixPermissionsSnapshot {
@@ -63,7 +67,15 @@ function knownPermission(value: unknown): value is MatrixPermission {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(settingsUrls, value)
 }
 
-function status(deps: MatrixPermissionsDependencies): MatrixPermissionsSnapshot {
+interface FullDiskCache {
+  value: MatrixPermissionStatus
+  expiresAt: number
+}
+
+function status(
+  deps: MatrixPermissionsDependencies,
+  readFullDisk: () => MatrixPermissionStatus
+): MatrixPermissionsSnapshot {
   if (deps.platform !== 'darwin') {
     return unknownSnapshot()
   }
@@ -93,7 +105,7 @@ function status(deps: MatrixPermissionsDependencies): MatrixPermissionsSnapshot 
   }
 
   try {
-    fullDisk = deps.getFullDiskAccessStatus()
+    fullDisk = readFullDisk()
   } catch {
     fullDisk = 'unknown'
   }
@@ -120,6 +132,26 @@ function status(deps: MatrixPermissionsDependencies): MatrixPermissionsSnapshot 
 
 /** Registers the passive Matrix permission facts and fixed-pane launcher. */
 export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: MatrixPermissionsDependencies): void {
+  const ttlMs = deps.fullDiskCacheTtlMs ?? FULL_DISK_STATUS_CACHE_TTL_MS
+  const now = deps.now ?? Date.now
+  let fullDiskCache: FullDiskCache | null = null
+
+  const readFullDisk = (): MatrixPermissionStatus => {
+    const current = now()
+
+    if (ttlMs > 0 && fullDiskCache && fullDiskCache.expiresAt > current) {
+      return fullDiskCache.value
+    }
+
+    const value = deps.getFullDiskAccessStatus()
+
+    if (ttlMs > 0) {
+      fullDiskCache = { value, expiresAt: current + ttlMs }
+    }
+
+    return value
+  }
+
   ipc.handle(MATRIX_PERMISSIONS_IPC.status, (event, ...args: unknown[]) => {
     deps.assertTrusted(event)
 
@@ -127,7 +159,7 @@ export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: Ma
       throw new Error('matrix_permissions_invalid_request')
     }
 
-    return status(deps)
+    return status(deps, readFullDisk)
   })
   ipc.handle(MATRIX_PERMISSIONS_IPC.settings, async (event, permission: unknown, ...args: unknown[]) => {
     deps.assertTrusted(event)
@@ -138,6 +170,10 @@ export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: Ma
 
     if (deps.platform !== 'darwin') {
       throw new Error('matrix_permissions_unsupported')
+    }
+
+    if (permission === 'fullDisk') {
+      fullDiskCache = null
     }
 
     try {

@@ -5,6 +5,8 @@
  * display a `peerScope` field. Only `myScope` exists (strictly owner-private).
  */
 
+import { z } from 'zod'
+
 import { isValidAgentAttributionMxid } from './matrix-agent-attribution'
 
 export const PEER_BOT_DAILY_TURNS_MIN = 1
@@ -122,50 +124,44 @@ function utf8ByteLength(value: string): number {
   return utf8Encoder.encode(value).length
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+const zUuid = z.string().regex(UUID_RE)
+const zRoomId = z.string().refine(v => utf8ByteLength(v) <= ROOM_ID_MAX_BYTES && ROOM_ID_RE.test(v) && !v.includes('..'))
+const zWireMxid = z.string().refine(v => utf8ByteLength(v) <= MXID_MAX_BYTES && MXID_RE.test(v))
+const zRequestId = z.string().regex(PEER_BOT_REQUEST_ID_RE)
+const zDailyTurns = z.number().int().min(PEER_BOT_DAILY_TURNS_MIN).max(PEER_BOT_DAILY_TURNS_MAX)
+const zMaxDepth = z.number().int().min(PEER_BOT_MAX_DEPTH_MIN).max(PEER_BOT_MAX_DEPTH_MAX)
+const zRevision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zRole = z.enum(['initiator', 'peer'])
+const zRoomState = z.enum(['pending_peer', 'active', 'revoked'])
+const zSideState = z.enum(['pending', 'active', 'revoked'])
+const zWireScope = z.string().max(PEER_BOT_SCOPE_MAX).nullable()
+const zNullableTimestamp = z.string().refine(v => v.trim().length > 0).nullable()
+const zNullablePeerAgentMxid = z.custom<string>(isValidAgentAttributionMxid).nullable()
+
+function hasForbiddenPeerScope(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, 'peerScope'))
 }
 
-function hasRequiredKeys(value: Record<string, unknown>, required: readonly string[]): boolean {
-  return required.every(key => Object.hasOwn(value, key))
-}
+function readOptionalAdditiveFields(value: Record<string, unknown>): Pick<MatrixPeerBotRoom, 'peerOwnerDisplayName' | 'fundingReady'> {
+  const out: { peerOwnerDisplayName?: string | null; fundingReady?: boolean } = {}
 
-function readOptionalPeerOwnerDisplayName(value: Record<string, unknown>): string | null | undefined {
-  if (!Object.hasOwn(value, 'peerOwnerDisplayName') || value.peerOwnerDisplayName === undefined) {
-    return undefined
+  if (Object.hasOwn(value, 'peerOwnerDisplayName') && value.peerOwnerDisplayName !== undefined) {
+    if (value.peerOwnerDisplayName === null) {
+      out.peerOwnerDisplayName = null
+    } else if (typeof value.peerOwnerDisplayName === 'string' && value.peerOwnerDisplayName.trim().length > 0) {
+      out.peerOwnerDisplayName = value.peerOwnerDisplayName
+    }
   }
 
-  if (value.peerOwnerDisplayName === null) {
-    return null
+  if (typeof value.fundingReady === 'boolean') {
+    out.fundingReady = value.fundingReady
   }
 
-  return typeof value.peerOwnerDisplayName === 'string' && value.peerOwnerDisplayName.trim().length > 0
-    ? value.peerOwnerDisplayName
-    : undefined
-}
-
-function readOptionalFundingReady(value: Record<string, unknown>): boolean | undefined {
-  return typeof value.fundingReady === 'boolean' ? value.fundingReady : undefined
-}
-
-function isPeerBotRole(value: unknown): value is PeerBotRole {
-  return value === 'initiator' || value === 'peer'
-}
-
-function isPeerBotRoomState(value: unknown): value is PeerBotRoomState {
-  return value === 'pending_peer' || value === 'active' || value === 'revoked'
-}
-
-function isPeerBotSideState(value: unknown): value is PeerBotSideState {
-  return value === 'pending' || value === 'active' || value === 'revoked'
-}
-
-function isNullableTimestamp(value: unknown): value is string | null {
-  return value === null || (typeof value === 'string' && value.trim().length > 0)
+  return out
 }
 
 export function isValidPeerBotAssistantId(value: unknown): value is string {
-  return typeof value === 'string' && UUID_RE.test(value)
+  return zUuid.safeParse(value).success
 }
 
 /**
@@ -173,12 +169,7 @@ export function isValidPeerBotAssistantId(value: unknown): value is string {
  * Rejects path separators (`/`, `\`), `..` segments, whitespace, and commas.
  */
 export function isValidPeerBotRoomId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    utf8ByteLength(value) <= ROOM_ID_MAX_BYTES &&
-    ROOM_ID_RE.test(value) &&
-    !value.includes('..')
-  )
+  return zRoomId.safeParse(value).success
 }
 
 /** Strictly percent-encodes a validated `!room:host` into a single URL path segment. */
@@ -194,16 +185,11 @@ export function isValidPeerBotHumanMxid(
   value: unknown,
   options?: { ownerMxid?: string }
 ): value is string {
-  if (
-    typeof value !== 'string' ||
-    utf8ByteLength(value) > MXID_MAX_BYTES ||
-    !MXID_RE.test(value) ||
-    RESERVED_BOT_PREFIX_RE.test(value)
-  ) {
+  if (!zWireMxid.safeParse(value).success || RESERVED_BOT_PREFIX_RE.test(value as string)) {
     return false
   }
 
-  if (options?.ownerMxid && value.toLowerCase() === options.ownerMxid.toLowerCase()) {
+  if (options?.ownerMxid && (value as string).toLowerCase() === options.ownerMxid.toLowerCase()) {
     return false
   }
 
@@ -215,23 +201,15 @@ export function isValidPeerBotAgentMxid(value: unknown): value is string {
 }
 
 export function isValidPeerBotRequestId(value: unknown): value is string {
-  return typeof value === 'string' && PEER_BOT_REQUEST_ID_RE.test(value)
+  return zRequestId.safeParse(value).success
 }
 
 export function isValidPeerBotDailyTurns(value: unknown): value is number {
-  return (
-    Number.isSafeInteger(value) &&
-    (value as number) >= PEER_BOT_DAILY_TURNS_MIN &&
-    (value as number) <= PEER_BOT_DAILY_TURNS_MAX
-  )
+  return zDailyTurns.safeParse(value).success
 }
 
 export function isValidPeerBotMaxDepth(value: unknown): value is number {
-  return (
-    Number.isSafeInteger(value) &&
-    (value as number) >= PEER_BOT_MAX_DEPTH_MIN &&
-    (value as number) <= PEER_BOT_MAX_DEPTH_MAX
-  )
+  return zMaxDepth.safeParse(value).success
 }
 
 /** Normalizes optional private `scope` (undefined/null/blank -> null; >2000 trimmed chars -> invalid). */
@@ -255,102 +233,75 @@ export function normalizePeerBotScope(
   return { ok: true, value: trimmed.length > 0 ? trimmed : null }
 }
 
-function isValidWireScope(value: unknown): value is string | null {
-  if (value === null) {
-    return true
-  }
+const PeerBotListItemSchema = z.object({
+  room: zRoomId,
+  role: zRole,
+  state: zRoomState,
+  myState: zSideState,
+  peerState: zSideState,
+  myDailyTurns: zDailyTurns,
+  maxDepth: zMaxDepth,
+  myScope: zWireScope,
+  peerOwnerMxid: zWireMxid,
+  peerAgentMxid: zNullablePeerAgentMxid,
+  revision: zRevision,
+  createdAt: zNullableTimestamp,
+  activatedAt: zNullableTimestamp,
+  revokedAt: zNullableTimestamp
+})
 
-  return typeof value === 'string' && value.length <= PEER_BOT_SCOPE_MAX
-}
+const PeerBotListEnvelopeSchema = z.object({ rooms: z.array(z.unknown()) })
 
-function isValidWirePeerOwnerMxid(value: unknown): value is string {
-  return typeof value === 'string' && utf8ByteLength(value) <= MXID_MAX_BYTES && MXID_RE.test(value)
-}
+const PeerBotMutationSchema = z.object({
+  room: zRoomId,
+  state: zRoomState,
+  revision: zRevision,
+  dailyTurns: zDailyTurns,
+  maxDepth: zMaxDepth,
+  myState: zSideState,
+  peerState: zSideState,
+  peerOwnerMxid: zWireMxid,
+  peerAgentMxid: zNullablePeerAgentMxid,
+  myScope: zWireScope
+})
 
-const LIST_ITEM_KEYS = [
-  'room',
-  'role',
-  'state',
-  'myState',
-  'peerState',
-  'myDailyTurns',
-  'maxDepth',
-  'myScope',
-  'peerOwnerMxid',
-  'peerAgentMxid',
-  'revision',
-  'createdAt',
-  'activatedAt',
-  'revokedAt'
-] as const
-
-const MUTATION_KEYS = [
-  'room',
-  'state',
-  'revision',
-  'dailyTurns',
-  'maxDepth',
-  'myState',
-  'peerState',
-  'peerOwnerMxid',
-  'peerAgentMxid',
-  'myScope'
-] as const
-
-const REVOKE_KEYS = ['room', 'state', 'revision', 'myState', 'peerState'] as const
+const PeerBotRevokeSchema = z.object({
+  room: zRoomId,
+  state: z.literal('revoked'),
+  revision: zRevision,
+  myState: z.literal('revoked'),
+  peerState: zSideState
+})
 
 function decodePeerBotListItem(value: unknown): MatrixPeerBotRoom | null {
-  if (!isPlainObject(value) || Object.hasOwn(value, 'peerScope') || !hasRequiredKeys(value, LIST_ITEM_KEYS)) {
+  if (hasForbiddenPeerScope(value)) {
     return null
   }
 
-  const peerAgentMxid =
-    value.peerAgentMxid === null
-      ? null
-      : isValidPeerBotAgentMxid(value.peerAgentMxid)
-        ? value.peerAgentMxid
-        : undefined
+  const parsed = PeerBotListItemSchema.safeParse(value)
 
-  if (
-    !isValidPeerBotRoomId(value.room) ||
-    !isPeerBotRole(value.role) ||
-    !isPeerBotRoomState(value.state) ||
-    !isPeerBotSideState(value.myState) ||
-    !isPeerBotSideState(value.peerState) ||
-    !isValidPeerBotDailyTurns(value.myDailyTurns) ||
-    !isValidPeerBotMaxDepth(value.maxDepth) ||
-    !isValidWireScope(value.myScope) ||
-    !isValidWirePeerOwnerMxid(value.peerOwnerMxid) ||
-    peerAgentMxid === undefined ||
-    !Number.isSafeInteger(value.revision) ||
-    (value.revision as number) < 1 ||
-    !isNullableTimestamp(value.createdAt) ||
-    !isNullableTimestamp(value.activatedAt) ||
-    !isNullableTimestamp(value.revokedAt)
-  ) {
+  if (!parsed.success) {
     return null
   }
 
-  const peerOwnerDisplayName = readOptionalPeerOwnerDisplayName(value)
-  const fundingReady = readOptionalFundingReady(value)
+  const row = parsed.data
 
   return {
-    room: value.room,
-    role: value.role,
-    state: value.state,
-    myState: value.myState,
-    peerState: value.peerState,
-    myDailyTurns: value.myDailyTurns,
-    maxDepth: value.maxDepth,
-    myScope: value.myScope,
-    peerOwnerMxid: value.peerOwnerMxid,
-    ...(peerOwnerDisplayName !== undefined ? { peerOwnerDisplayName } : {}),
-    peerAgentMxid,
-    ...(fundingReady !== undefined ? { fundingReady } : {}),
-    revision: value.revision as number,
-    createdAt: value.createdAt,
-    activatedAt: value.activatedAt,
-    revokedAt: value.revokedAt
+    room: row.room,
+    role: row.role,
+    state: row.state,
+    myState: row.myState,
+    peerState: row.peerState,
+    myDailyTurns: row.myDailyTurns,
+    maxDepth: row.maxDepth,
+    myScope: row.myScope,
+    peerOwnerMxid: row.peerOwnerMxid,
+    peerAgentMxid: row.peerAgentMxid,
+    revision: row.revision,
+    createdAt: row.createdAt,
+    activatedAt: row.activatedAt,
+    revokedAt: row.revokedAt,
+    ...readOptionalAdditiveFields(value as Record<string, unknown>)
   }
 }
 
@@ -360,13 +311,15 @@ function decodePeerBotListItem(value: unknown): MatrixPeerBotRoom | null {
  * unknown additive keys, and strictly rejects `peerScope` (S4).
  */
 export function decodePeerBotListResponse(value: unknown): readonly MatrixPeerBotRoom[] | null {
-  if (!isPlainObject(value) || !hasRequiredKeys(value, ['rooms']) || !Array.isArray(value.rooms)) {
+  const parsed = PeerBotListEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
   const decoded: MatrixPeerBotRoom[] = []
 
-  for (const item of value.rooms) {
+  for (const item of parsed.data.rooms) {
     const room = decodePeerBotListItem(item)
 
     if (!room) {
@@ -389,80 +342,46 @@ export function decodePeerBotMutationResponse(
   value: unknown,
   role: PeerBotRole
 ): MatrixPeerBotRoom | null {
-  if (!isPlainObject(value) || Object.hasOwn(value, 'peerScope') || !hasRequiredKeys(value, MUTATION_KEYS)) {
+  if (hasForbiddenPeerScope(value)) {
     return null
   }
 
-  const peerAgentMxid =
-    value.peerAgentMxid === null
-      ? null
-      : isValidPeerBotAgentMxid(value.peerAgentMxid)
-        ? value.peerAgentMxid
-        : undefined
+  const parsed = PeerBotMutationSchema.safeParse(value)
 
-  if (
-    !isValidPeerBotRoomId(value.room) ||
-    !isPeerBotRoomState(value.state) ||
-    !isPeerBotSideState(value.myState) ||
-    !isPeerBotSideState(value.peerState) ||
-    !isValidPeerBotDailyTurns(value.dailyTurns) ||
-    !isValidPeerBotMaxDepth(value.maxDepth) ||
-    !isValidWireScope(value.myScope) ||
-    !isValidWirePeerOwnerMxid(value.peerOwnerMxid) ||
-    peerAgentMxid === undefined ||
-    !Number.isSafeInteger(value.revision) ||
-    (value.revision as number) < 1
-  ) {
+  if (!parsed.success) {
     return null
   }
 
-  const peerOwnerDisplayName = readOptionalPeerOwnerDisplayName(value)
-  const fundingReady = readOptionalFundingReady(value)
+  const row = parsed.data
 
   return {
-    room: value.room,
+    room: row.room,
     role,
-    state: value.state,
-    myState: value.myState,
-    peerState: value.peerState,
-    myDailyTurns: value.dailyTurns,
-    maxDepth: value.maxDepth,
-    myScope: value.myScope,
-    peerOwnerMxid: value.peerOwnerMxid,
-    ...(peerOwnerDisplayName !== undefined ? { peerOwnerDisplayName } : {}),
-    peerAgentMxid,
-    ...(fundingReady !== undefined ? { fundingReady } : {}),
-    revision: value.revision as number,
+    state: row.state,
+    myState: row.myState,
+    peerState: row.peerState,
+    myDailyTurns: row.dailyTurns,
+    maxDepth: row.maxDepth,
+    myScope: row.myScope,
+    peerOwnerMxid: row.peerOwnerMxid,
+    peerAgentMxid: row.peerAgentMxid,
+    revision: row.revision,
     createdAt: null,
     activatedAt: null,
-    revokedAt: null
+    revokedAt: null,
+    ...readOptionalAdditiveFields(value as Record<string, unknown>)
   }
 }
 
 /** Forward-compatible decoder for `POST .../peer-bots/[roomId]/revoke`. */
 export function decodePeerBotRevokeResponse(value: unknown): MatrixPeerBotRevokeSummary | null {
-  if (!isPlainObject(value) || Object.hasOwn(value, 'peerScope') || !hasRequiredKeys(value, REVOKE_KEYS)) {
+  if (hasForbiddenPeerScope(value)) {
     return null
   }
 
-  if (
-    !isValidPeerBotRoomId(value.room) ||
-    value.state !== 'revoked' ||
-    value.myState !== 'revoked' ||
-    !isPeerBotSideState(value.peerState) ||
-    !Number.isSafeInteger(value.revision) ||
-    (value.revision as number) < 1
-  ) {
-    return null
-  }
+  const parsed = PeerBotRevokeSchema.safeParse(value)
 
-  return {
-    room: value.room,
-    state: 'revoked',
-    revision: value.revision as number,
-    myState: 'revoked',
-    peerState: value.peerState
-  }
+  return parsed.success ? (parsed.data as MatrixPeerBotRevokeSummary) : null
 }
 
 /** Groups peer-bot rooms into the 4 UI sections without dropping or mutating entries. */

@@ -395,6 +395,7 @@ function identity(
   } = {}
 ) {
   const directory = options.directory ?? mkdtempSync(path.join(tmpdir(), 'atum-device-identity-'))
+
   if (!options.directory) { directories.push(directory) }
   const da = registry()
   const signer = options.signer ?? new SoftwareDeviceSigner()
@@ -541,6 +542,7 @@ describe("this Mac's device service", () => {
       deviceId: 'MACBOOK',
       fingerprint: 'aI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho'
     }))
+
     const { subject } = identity({ helper: null, owner })
 
     expect(await subject.activate()).toEqual({ state: 'unavailable' })
@@ -553,20 +555,24 @@ describe("this Mac's device service", () => {
       deviceId: 'FIRSTMAC',
       fingerprint: 'aI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho'
     }
+
     const second = {
       userId: '@second-owner:test',
       deviceId: 'SECONDMAC',
       fingerprint: 'bI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho'
     }
+
     let owner = first
     const keyDirs: string[] = []
     const signers = new Map<string, SoftwareDeviceSigner>()
+
     const { subject, da, directory } = identity({
       owner: async () => owner,
       signerFor: keyDir => {
         keyDirs.push(keyDir)
         const signer = signers.get(keyDir) ?? new SoftwareDeviceSigner()
         signers.set(keyDir, signer)
+
         return signer
       }
     })
@@ -713,6 +719,7 @@ describe("this Mac's device service", () => {
         refuse = false
         throw new DeviceRegistryError(403, 'policy')
       }
+
       return registryCall(request)
     })
     await expect(refused.subject.enroll(signal())).rejects.toThrow('device_enrollment_refused:policy')
@@ -964,6 +971,7 @@ describe("the owner side of an agent's cloud enrollment", () => {
 
   it('refuses a create response for another agent before its ID can become rollback authority', async () => {
     const other = '00000000-0000-4000-8000-e0c547f20e1d'
+
     const call = vi.fn(async (resource: S1Resource) => {
       if (resource.kind === 'cloud-enrollments') {
         return { enrollments: [] }
@@ -2078,5 +2086,72 @@ describe('createCoalescedS1Call in-flight read coalescing (Wave 1C)', () => {
     controller.abort(new Error('user_cancelled'))
     await expect(waiting).rejects.toThrow('user_cancelled')
     expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  it('passes a bounded AbortSignal.timeout(20_000) to handoff cloud-enrollments refresh', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+
+    try {
+      const seenSignals: AbortSignal[] = []
+
+      const enrollmentRow = {
+        enrollmentId: '00000000-0000-4000-8000-576f188244b5',
+        kind: 'cloud' as const,
+        executorId: '00000000-0000-4000-8000-576f188244b6',
+        deviceId: 'CLOUDDEV1',
+        state: 'awaiting_trust' as const,
+        trust: 'pending' as const,
+        disclosureVersion: 1,
+        agentPrincipal: AGENT_1,
+        ownerDevice: 'MACDEV1',
+        handoffUntil: Date.now() + 60_000,
+        createdAt: 1,
+        updatedAt: 1
+      }
+
+      const call = vi.fn(async (resource: S1Resource, sig: AbortSignal) => {
+        if (resource.kind === 'cloud-enrollments') {
+          if (resource.fresh) {
+            seenSignals.push(sig)
+          }
+
+          return { enrollments: [enrollmentRow] }
+        }
+
+        if (resource.kind === 'cloud-handoff') {
+          return { enrollment: enrollmentRow }
+        }
+
+        throw new Error(`unexpected ${resource.kind}`)
+      })
+
+      const enrollments = new CloudAgentEnrollment({
+        call,
+        ownerDevice: () => 'MACDEV1',
+        roster: async () => [],
+        receive: async () => [
+          {
+            sender: '@agent-1:test',
+            type: 'com.atum.cloud.handoff.request',
+            content: {
+              enrollmentId: enrollmentRow.enrollmentId,
+              ownerDevice: 'MACDEV1',
+              cloudDevice: 'CLOUDDEV1'
+            }
+          }
+        ],
+        send: async () => {},
+        recoveryKey: async () => null,
+        log: () => {},
+        pumpMs: 60_000
+      })
+
+      await enrollments.begin(AGENT_1, new AbortController().signal)
+      await vi.waitFor(() => expect(seenSignals.length).toBeGreaterThanOrEqual(1))
+      expect(timeoutSpy).toHaveBeenCalledWith(20_000)
+      enrollments.stop()
+    } finally {
+      timeoutSpy.mockRestore()
+    }
   })
 })
