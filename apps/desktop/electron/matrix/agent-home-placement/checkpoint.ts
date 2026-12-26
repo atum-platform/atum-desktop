@@ -45,7 +45,7 @@ import path from 'node:path'
 
 import { sealFile } from './archive-seal'
 import { type HomeArchiveStore, type HomeSealKeySource, sha256File } from './archive-store'
-import type { CheckpointCommitOutcome, CheckpointReason, CheckpointReserveOutcome, HomeOperation, HomePlacement, HomeSignedAction, ExecutorSignedMeta } from './contract'
+import type { CheckpointCommitOutcome, CheckpointReason, CheckpointReserveOutcome, ExecutorSignedMeta, HomeOperation, HomePlacement, HomeSignedAction } from './contract'
 import type { MacExecutorAuth } from './executor-auth'
 import type { LeaseFacts } from './fence'
 import { type HomeTool, HomeToolError, type PortableCaptureSummary, type PortableSnapshotSummary, readArchiveHeader } from './home-tool'

@@ -3036,6 +3036,8 @@ export class MatrixAccount {
     grant?: DomainGrant
     generation?: number
     owner?: AccountRecord
+    /** May start local withdrawal. Run once after grant resolution, immediately before sending. */
+    atDispatch?: () => boolean
     current?: () => boolean
     allowNonJson?: boolean
     requireOk?: boolean
@@ -3056,6 +3058,10 @@ export class MatrixAccount {
 
     if (options.current?.() === false) {
       throw (options.onStale ?? (() => new AppSurfaceError('app_surface_cancelled')))()
+    }
+
+    if (options.atDispatch?.() === false) {
+      throw new AppSurfaceError('app_surface_cancelled')
     }
 
     const hasBody = options.body !== undefined
@@ -3166,12 +3172,9 @@ export class MatrixAccount {
       ['launch', 'history', 'connect', 'confirm', 'disconnect'].includes(resource.action ?? '')
     const catalog = !resource.app
 
-    if (options?.current?.() === false) {
-      throw new AppSurfaceError('app_surface_cancelled')
-    }
-
     const { response, value } = await this.s1JsonFetch({
       route,
+      atDispatch: options?.current,
       method: mutation ? 'POST' : 'GET',
       headers: {
         ...(catalog
@@ -3808,11 +3811,10 @@ export class MatrixAccount {
       abortError?: () => Error
       missingScopeError?: () => Error
       cancelled: () => Error
-      checkOwner?: boolean
       checkScope?: boolean
       isAuthentication?: (error: unknown) => boolean
     },
-    send: (resource: string, grant: DomainGrant, owner: AccountRecord | undefined, live: () => void) => Promise<T>
+    send: (resource: string, grant: DomainGrant, owner: AccountRecord, live: () => void) => Promise<T>
   ): Promise<T> {
     if (options.abortError) {
       if (signal.aborted) {
@@ -3824,7 +3826,6 @@ export class MatrixAccount {
 
     const generation = this.generation
     const checkScope = options.checkScope !== false
-    const checkOwner = options.checkOwner !== false
     const scope = this.appScope()
     const resource = this.config.domain?.resource
 
@@ -3832,23 +3833,22 @@ export class MatrixAccount {
       throw (options.missingScopeError ?? (() => new Error('matrix_domain_connection_required')))()
     }
 
-    let owner: AccountRecord | undefined
+    let owner: AccountRecord
 
-    if (checkOwner) {
-      try {
-        owner = this.domainOwner()
-      } catch (error) {
-        throw options.missingScopeError ? options.missingScopeError() : error
-      }
-
-      if (
-        options.expectedIdentity &&
-        (owner.userId !== options.expectedIdentity.userId || owner.deviceId !== options.expectedIdentity.deviceId)
-      ) {
-        throw (options.missingScopeError ?? (() => new Error('matrix_domain_connection_required')))()
-      }
+    try {
+      owner = this.domainOwner()
+    } catch (error) {
+      throw options.missingScopeError ? options.missingScopeError() : error
     }
 
+    if (
+      options.expectedIdentity &&
+      (owner.userId !== options.expectedIdentity.userId || owner.deviceId !== options.expectedIdentity.deviceId)
+    ) {
+      throw (options.missingScopeError ?? (() => new Error('matrix_domain_connection_required')))()
+    }
+
+    const sessionId = this.domainGrant(owner)?.sessionId
     let grant = await this.agentGrant()
 
     const live = () => {
@@ -3872,23 +3872,22 @@ export class MatrixAccount {
         }
       }
 
-      if (checkOwner && owner) {
-        let currentOwner: AccountRecord
+      let currentOwner: AccountRecord
 
-        try {
-          currentOwner = this.domainOwner()
-        } catch {
-          throw options.cancelled()
-        }
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        throw options.cancelled()
+      }
 
-        if (
-          currentOwner.userId !== owner.userId ||
-          currentOwner.deviceId !== owner.deviceId ||
-          currentOwner.storageKey !== owner.storageKey ||
-          this.domainGrant(currentOwner)?.sessionId !== grant.sessionId
-        ) {
-          throw options.cancelled()
-        }
+      if (
+        currentOwner.userId !== owner.userId ||
+        currentOwner.deviceId !== owner.deviceId ||
+        currentOwner.storageKey !== owner.storageKey ||
+        grant.sessionId !== sessionId ||
+        this.domainGrant(currentOwner)?.sessionId !== sessionId
+      ) {
+        throw options.cancelled()
       }
     }
 
@@ -3945,7 +3944,7 @@ export class MatrixAccount {
           isAuthentication: options.retryOnAuth ? isAuthSentinel : undefined
         },
         async (resource, grant, owner) => {
-          const result = await send(resource, grant, owner!)
+          const result = await send(resource, grant, owner)
 
           if (options.retryOnAuth && options.isAuthResult(result)) {
             throw authSentinel
@@ -3989,7 +3988,6 @@ export class MatrixAccount {
     return this.runDomainCall(
       signal,
       {
-        checkOwner: false,
         missingScopeError: () => new Error('matrix_store_unavailable'),
         cancelled: () => new Error('matrix_store_cancelled'),
         isAuthentication: error => error instanceof Error && error.message === 'matrix_store_authentication'
@@ -4015,7 +4013,6 @@ export class MatrixAccount {
         this.runDomainCall(
           deadline,
           {
-            checkOwner: false,
             cancelled: () => new Error('matrix_s1_cancelled'),
             isAuthentication: error => error instanceof Error && error.message === 'matrix_s1_authentication'
           },
@@ -4151,7 +4148,7 @@ export class MatrixAccount {
         cancelled: errors.cancelled,
         isAuthentication: errors.isAuthentication
       },
-      (resource, grant, owner) => send(resource, grant, owner!)
+      send
     )
   }
 
@@ -4989,6 +4986,7 @@ export class MatrixAccount {
       throw error
     })
 
+    const sessionId = grant.sessionId
     const assertLive = (checkAbort: boolean) => {
       if (checkAbort) {
         signal.throwIfAborted()
@@ -4996,7 +4994,10 @@ export class MatrixAccount {
 
       const current = this.appScope()
 
-      if (generation !== this.generation || !current || (scope && current.accountKey !== scope.accountKey) || !this.config.domain) {
+      if (
+        generation !== this.generation || !current || (scope && current.accountKey !== scope.accountKey) ||
+        grant.sessionId !== sessionId || this.domainGrant(this.domainOwner())?.sessionId !== sessionId
+      ) {
         throw new Error('matrix_pet_cancelled')
       }
     }
@@ -5014,6 +5015,7 @@ export class MatrixAccount {
       assertLive(false)
       const current = this.requireDomainGrant()
       grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      assertLive(true)
       result = await send(this.config.domain!.resource, grant)
     }
 

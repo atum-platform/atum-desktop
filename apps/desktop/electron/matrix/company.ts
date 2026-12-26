@@ -15,7 +15,6 @@ import type {
   MatrixCompanyLeave11,
   MatrixCompanyMember11,
   MatrixCompanyMutation,
-  MatrixCompanyProject11,
   MatrixCompanyProjectReaderGapCode,
   MatrixCompanyProjectReaderSource,
   MatrixCompanyProjectReaderStatus,
