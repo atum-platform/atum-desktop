@@ -219,6 +219,12 @@ it('stops asking an engine that has stopped answering, so a device turn is never
     void f.drive.manifestFor(names).then(result => void (settled = result))
 
     for (let step = 0; step < 200 && settled === undefined; step += 1) {
+      // Let real fs.promises (lstat/realpath) settle before advancing fake Date/setTimeout.
+      for (let ioTick = 0; ioTick < 5_000 && settled === undefined && vi.getTimerCount() === 0; ioTick += 1) {
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+
+      if (settled !== undefined) { break }
       await vi.advanceTimersByTimeAsync(1_000)
     }
 
