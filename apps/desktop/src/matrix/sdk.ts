@@ -1415,6 +1415,24 @@ export async function startMatrixSdk(
     return previewHistoryReachesStart(target.getEvents(), target.getPaginationToken(Direction.Backward), previewExhausted.has(target))
   }
 
+  const hasRoomCreateState = (target: Room): boolean =>
+    Boolean(target.currentState.getStateEvents(EventType.RoomCreate, ''))
+
+  const canRecoverRoomHistory = (target: Room, timeline: EventTimeline, extraReady = false): boolean =>
+    !historyStartProven(timeline) &&
+    (matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward) !== null ||
+      Boolean(rememberedPreviews.get(target.roomId)?.summary) ||
+      hasRoomCreateState(target) ||
+      extraReady)
+
+  async function fetchDecryptedRoomEvent(room: Room, eventId: string): Promise<{ event: MatrixEvent; plain: boolean } | null> {
+    const event = new MatrixEvent(await client.fetchRoomEvent(room.roomId, eventId))
+    const plain = !event.isEncrypted() && (await confirmedPlainRoom(client, room))
+    if (!plain) { await client.decryptEventIfNeeded(event) }
+    if ((!plain && !event.isEncrypted()) || event.isDecryptionFailure() || event.isRedacted()) { return null }
+    return { event, plain }
+  }
+
   function snapshot() {
     if (stopped || appBotMode) { return false }
 
@@ -1423,7 +1441,7 @@ export async function startMatrixSdk(
     const captureRoomId = captureRoomAccountDataId(client)
     let room = roomId ? client.getRoom(roomId) : null
 
-    const selectedExplicitMembership = room?.currentState.getStateEvents(EventType.RoomMember, configuration.userId)?.getContent().membership
+    const selectedExplicitMembership = room?.getMember(configuration.userId)?.membership
     const selectedLeftOrBanned = Boolean(
       room && (room.getMyMembership() === 'leave' || room.getMyMembership() === 'ban') &&
       (liveSynced || selectedExplicitMembership === 'leave' || selectedExplicitMembership === 'ban')
@@ -1490,14 +1508,28 @@ export async function startMatrixSdk(
     // Moon's and Andy's chats: the roster draws each inside its bot's row, once.
     const appBots = appBotDmRooms(client, { rooms: madeAppBotRooms, making: makingAppBotRooms })
     const replaced = replacedRoomIds(client)
+    const allRooms = client.getRooms()
     const hiddenCaptureRoomIds = new Set<string>(captureRoomId ? [captureRoomId] : [])
-    for (const candidate of client.getRooms()) {
-      if (isCaptureRoom(client, candidate, captureRoomId)) { hiddenCaptureRoomIds.add(candidate.roomId) }
+    const visibleRooms: Room[] = []
+
+    for (const candidate of allRooms) {
+      if (isCaptureRoom(client, candidate, captureRoomId)) {
+        hiddenCaptureRoomIds.add(candidate.roomId)
+        continue
+      }
+
+      if (
+        ['join', 'invite'].includes(candidate.getMyMembership()) &&
+        (candidate.roomId === roomId || !replaced.has(candidate.roomId)) &&
+        !ignoredInvitation(client, candidate, ignored)
+      ) {
+        visibleRooms.push(candidate)
+      }
     }
 
     for (const [id, rec] of rememberedPreviews) {
       const knownRoom = client.getRoom(id)
-      const membership = knownRoom?.currentState.getStateEvents(EventType.RoomMember, configuration.userId)?.getContent().membership
+      const membership = knownRoom?.getMember(configuration.userId)?.membership
       if ((knownRoom?.getMyMembership() !== 'join' && ['leave', 'ban', 'invite', 'knock'].includes(String(membership))) ||
           replaced.has(id) || hiddenCaptureRoomIds.has(id)) {
         rememberPreview(id)
@@ -1513,11 +1545,6 @@ export async function startMatrixSdk(
       lastPushRulesRef = client.pushRules
       roomProjection.markAllDirty()
     }
-
-    const visibleRooms = client
-      .getRooms()
-      .filter(r => ['join', 'invite'].includes(r.getMyMembership()) && (r.roomId === roomId || !replaced.has(r.roomId)))
-      .filter(r => !ignoredInvitation(client, r, ignored) && !hiddenCaptureRoomIds.has(r.roomId))
 
     const activeRoomIds = new Set<string>()
     const readyForDecrypt = state === 'ready' && !degraded
@@ -1584,12 +1611,9 @@ export async function startMatrixSdk(
       }
 
       const canBackfillPreview = (r: Room, liveTimeline: EventTimeline, plainVerdict: boolean | 'asking' | undefined, hasEncryptionState: boolean) =>
-        !historyStartProven(liveTimeline) &&
         !previewBackfillTried.has(liveTimeline) &&
-        (matrixBackwardTimeline(liveTimeline).getPaginationToken(Direction.Backward) !== null ||
-          Boolean(rememberedPreviews.get(r.roomId)?.summary) ||
-          Boolean(r.currentState.getStateEvents(EventType.RoomCreate, ''))) &&
-        (plainVerdict === true || hasEncryptionState || plainVerdict === false || plainVerdict === 'asking')
+        canRecoverRoomHistory(r, liveTimeline) &&
+        (plainVerdict !== undefined || hasEncryptionState)
 
       const reusable = roomProjection.getReusable(r.roomId, guard, () => (joined ? typingIn(r, ignored) : undefined))
       if (reusable) {
@@ -1866,11 +1890,8 @@ export async function startMatrixSdk(
     })
 
     if (room && history && readyForDecrypt && !focus && !hasVisibleMessages && !selectedPreviewUnreadable &&
-        room.getMyMembership() === 'join' && !historyStartProven(history.timeline) &&
-        (matrixBackwardTimeline(history.timeline).getPaginationToken(Direction.Backward) !== null ||
-          Boolean(rememberedPreviews.get(room.roomId)?.summary) ||
-          Boolean(room.currentState.getStateEvents(EventType.RoomCreate, '')) ||
-          retainedSelectedMessages?.roomId === room.roomId) &&
+        room.getMyMembership() === 'join' &&
+        canRecoverRoomHistory(room, history.timeline, retainedSelectedMessages?.roomId === room.roomId) &&
         (room.hasEncryptionStateEvent() || plainConfirmed(room) || plainVerdicts.get(room.roomId) === false) &&
         emptyTimelineRecovered.get(history.timeline) !== selectionRevision &&
         !emptyTimelineInFlightRooms.has(room.roomId) && !previewBackfillInFlight.has(room.roomId)) {
@@ -2730,15 +2751,15 @@ export async function startMatrixSdk(
   async function reconcileLateAssistantInvite(room: Room): Promise<void> {
     if (!isReady() || room.getMyMembership() !== 'invite') { return }
     const now = Date.now()
+    const creation = room.currentState.getStateEvents(EventType.RoomCreate, '')
+    const ownerMember = room.getMember(configuration.userId)
+    const memberCount = room.currentState.getMembers().length
     for (const [agentId, pending] of lateAssistantReconciliations) {
       if (pending.expiresAt < now) { lateAssistantReconciliations.delete(agentId); continue }
-      const creation = room.currentState.getStateEvents(EventType.RoomCreate, '')
-      const members = room.currentState.getStateEvents(EventType.RoomMember)
-      const ownerInvite = members.find(e => e.getStateKey() === configuration.userId)
-      const agentMember = members.find(e => e.getStateKey() === agentId)
+      const agentMember = room.getMember(agentId)
       if (creation?.getContent().type !== MATRIX_ASSISTANT_ROOM_TYPE || creation.getSender() !== agentId ||
-          members.length !== 2 || ownerInvite?.getContent().membership !== 'invite' ||
-          ownerInvite.getSender() !== agentId || agentMember?.getContent().membership !== 'join') {
+          memberCount !== 2 || ownerMember?.membership !== 'invite' ||
+          ownerMember.events.member?.getSender() !== agentId || agentMember?.membership !== 'join') {
         continue
       }
       lateAssistantReconciliations.delete(agentId)
@@ -4420,7 +4441,7 @@ export async function startMatrixSdk(
         const sourceBinding = createBinding(sourceRoom)
         const targetBinding = createBinding(targetRoom)
         await memberLoader.complete(targetRoom, { force: true })
-        const members = targetRoom.getMembers().filter(m => ['join', 'invite'].includes(m.membership ?? ''))
+        const members = [...targetRoom.getMembersWithMembership('join'), ...targetRoom.getMembersWithMembership('invite')]
         const ownAssistant = matrixMembersComplete(targetRoom) && targetRoom.getType() === MATRIX_ASSISTANT_ROOM_TYPE &&
           members.length === 2 && members.some(m => m.userId === configuration.userId && m.membership === 'join')
         if (sourceBinding && sourceBinding.companyId !== targetBinding?.companyId && !ownAssistant) {
@@ -4565,17 +4586,14 @@ export async function startMatrixSdk(
         }
       }
       case 'download': {
-        const room = joinedRoom(cmd.roomId)
-        const event = new MatrixEvent(await client.fetchRoomEvent(cmd.roomId, cmd.eventId))
-        const plain = !event.isEncrypted() && (await confirmedPlainRoom(client, room))
-        if (!plain) { await client.decryptEventIfNeeded(event) }
-        if ((!plain && !event.isEncrypted()) || event.isDecryptionFailure() || event.isRedacted()) { throw new Error('matrix_file_unavailable') }
-        const content = event.getContent()
-        const media = matrixRichMedia(event.getType(), content)
+        const fetched = await fetchDecryptedRoomEvent(joinedRoom(cmd.roomId), cmd.eventId)
+        if (!fetched) { throw new Error('matrix_file_unavailable') }
+        const content = fetched.event.getContent()
+        const media = matrixRichMedia(fetched.event.getType(), content)
         if (cmd.inline && (Object.hasOwn(content, MATRIX_COMPANY_FILE) || !['voice', 'sticker', 'image', 'video'].includes(media?.kind ?? ''))) {
           throw new Error('matrix_file_unavailable')
         }
-        return downloadMatrixAttachment(client, media?.kind === 'sticker' ? { ...content, msgtype: MsgType.Image } : content, { plain })
+        return downloadMatrixAttachment(client, media?.kind === 'sticker' ? { ...content, msgtype: MsgType.Image } : content, { plain: fetched.plain })
       }
       case 'roomShared': {
         requireReady('matrix_room_shared_unavailable')
@@ -4583,12 +4601,9 @@ export async function startMatrixSdk(
         return readMatrixRoomShared(client, { ...cmd, encrypted: !(await confirmedPlainRoom(client, room)) }, isReady)
       }
       case 'roomSharedThumbnail': {
-        const room = joinedRoom(cmd.roomId)
-        const event = new MatrixEvent(await client.fetchRoomEvent(cmd.roomId, cmd.eventId))
-        const plain = !event.isEncrypted() && (await confirmedPlainRoom(client, room))
-        if (!plain) { await client.decryptEventIfNeeded(event) }
-        if ((!plain && !event.isEncrypted()) || event.isDecryptionFailure() || event.isRedacted()) { return null }
-        return readMatrixRoomSharedThumbnail(client, event.getContent(), plain, { thumbnailOnly: cmd.thumbnailOnly === true })
+        const fetched = await fetchDecryptedRoomEvent(joinedRoom(cmd.roomId), cmd.eventId)
+        if (!fetched) { return null }
+        return readMatrixRoomSharedThumbnail(client, fetched.event.getContent(), fetched.plain, { thumbnailOnly: cmd.thumbnailOnly === true })
       }
       case 'devices': return devices(cmd.userId)
       case 'verify': {

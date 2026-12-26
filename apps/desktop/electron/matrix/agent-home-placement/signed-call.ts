@@ -11,7 +11,14 @@
  *
  * Nothing here decides what a failure means for the caller; it returns the platform's own closed answer.
  */
-import type { HomeAuthorityFence, HomeLeaseFence, HomeOperation, HomePlacement } from './contract'
+import type {
+  ExecutorSignedMeta,
+  HomeAuthorityFence,
+  HomeLeaseFence,
+  HomeOperation,
+  HomePlacement,
+  HomeSignedAction
+} from './contract'
 import { ExecutorAuthError, type MacExecutorAuth } from './executor-auth'
 import { fenceFromLease, type LeaseFacts, withOperation } from './fence'
 import type { HomePlatformFailure } from './platform-client'
@@ -102,6 +109,27 @@ export async function signedCall<T>(
   }
 
   return { ok: false, failure: last! }
+}
+
+/** Sign an executor action body fresh on each attempt and send it via `signedCall`. */
+export function signedActionCall<T, B extends { meta: ExecutorSignedMeta }>(
+  deps: SignedCallDeps,
+  agent: string,
+  operation: HomeOperation | null,
+  allowed: (standing: Standing) => boolean,
+  action: HomeSignedAction,
+  bodyFor: (input: SignedInput, meta: Omit<ExecutorSignedMeta, 'signature'>) => Omit<B, 'meta'> & { meta: Omit<ExecutorSignedMeta, 'signature'> },
+  send: (body: B) => Promise<{ ok: true; value: T } | HomePlatformFailure>,
+  signal: AbortSignal
+): Promise<SignedResult<T>> {
+  return signedCall<T>(
+    deps,
+    agent,
+    operation,
+    allowed,
+    input => deps.auth.sign(action, meta => bodyFor(input, meta)).then(body => send(body as B)),
+    signal
+  )
 }
 
 /** The closed word for why a call failed, for logs and the status line (never a path, a name or a body). */

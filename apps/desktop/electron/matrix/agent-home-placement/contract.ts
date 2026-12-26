@@ -7,12 +7,10 @@
  * and writing of that contract and nothing else: strict parsers for what the platform answers
  * (never repaired, anything else is `null`), the signed bytes of what this Mac says, and the
  * portable path grammar that decides what a checkpoint may carry.
- *
- * The parsers are hand-written in the house style (`parseCloudHomeManifest`), not a schema
- * library; `contract.test.ts` runs every fixture of the vendored pack that this Mac consumes or
- * produces through them, so a drift from the frozen bytes fails there.
  */
 import { createHash } from 'node:crypto'
+
+import { z } from 'zod'
 
 import { canonicalJson } from '../device/canonical'
 
@@ -38,43 +36,30 @@ export const isUuid = (value: unknown): value is string => typeof value === 'str
 export const isSha256 = (value: unknown): value is string => typeof value === 'string' && SHA256.test(value)
 export const isKeyId = (value: unknown): value is string => typeof value === 'string' && B64U_SHA256.test(value)
 
-const safeInteger = (value: unknown, min: number): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= min
+const zUuid = z.string().regex(UUID)
+const zSha256 = z.string().regex(SHA256)
+const zKeyId = z.string().regex(B64U_SHA256)
+const zSignature = z.string().regex(B64U_SIGNATURE)
+const zMatrixUser = z.string().min(4).max(1024).regex(MATRIX_USER)
+const zPositive = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zNonnegative = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 
-const positive = (value: unknown): value is number => safeInteger(value, 1)
-const nonnegative = (value: unknown): value is number => safeInteger(value, 0)
+const parseWith = <T>(schema: z.ZodType<T>, value: unknown): T | null => {
+  const result = schema.safeParse(value)
 
-const matrixUser = (value: unknown): value is string =>
-  typeof value === 'string' && value.length >= 4 && value.length <= 1024 && MATRIX_USER.test(value)
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
-
-/** The row has exactly these keys (the contract's schemas are all `.strict()`). */
-function exactly(row: Record<string, unknown>, keys: readonly string[]): boolean {
-  const have = Object.keys(row).sort()
-
-  return have.length === keys.length && [...keys].sort().every((key, index) => have[index] === key)
+  return result.success ? result.data : null
 }
 
 // --------------------------------------------------------------------------------- placement
 
 export type HomeLocation = { kind: 'cloud' } | { kind: 'mac'; deviceServiceId: string }
 
-export function parseLocation(value: unknown): HomeLocation | null {
-  const row = record(value)
+const HomeLocationSchema: z.ZodType<HomeLocation> = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('cloud') }),
+  z.strictObject({ kind: z.literal('mac'), deviceServiceId: zUuid })
+])
 
-  if (row?.kind === 'cloud' && exactly(row, ['kind'])) {
-    return { kind: 'cloud' }
-  }
-
-  if (row?.kind === 'mac' && exactly(row, ['kind', 'deviceServiceId']) && isUuid(row.deviceServiceId)) {
-    return { kind: 'mac', deviceServiceId: row.deviceServiceId }
-  }
-
-  return null
-}
+export const parseLocation = (value: unknown): HomeLocation | null => parseWith(HomeLocationSchema, value)
 
 export function sameLocation(left: HomeLocation, right: HomeLocation): boolean {
   return (
@@ -87,16 +72,8 @@ export function sameLocation(left: HomeLocation, right: HomeLocation): boolean {
 export type MoveIntent = 'manual' | 'automatic_failover' | 'sleep_handoff' | 'go_home_when_idle'
 export type MoveStatus = 'requested' | 'draining' | 'ready_to_commit' | 'committed' | 'aborted' | 'superseded'
 
-const INTENTS: readonly string[] = ['manual', 'automatic_failover', 'sleep_handoff', 'go_home_when_idle']
-
-const STATUSES: readonly string[] = [
-  'requested',
-  'draining',
-  'ready_to_commit',
-  'committed',
-  'aborted',
-  'superseded'
-]
+const MoveIntentSchema = z.enum(['manual', 'automatic_failover', 'sleep_handoff', 'go_home_when_idle'])
+const MoveStatusSchema = z.enum(['requested', 'draining', 'ready_to_commit', 'committed', 'aborted', 'superseded'])
 
 export interface HomeMove {
   moveId: string
@@ -110,54 +87,21 @@ export interface HomeMove {
   requestedAtPlatform: number
 }
 
-export function parseMove(value: unknown): HomeMove | null {
-  const row = record(value)
+const HomeMoveSchema: z.ZodType<HomeMove> = z
+  .strictObject({
+    moveId: zUuid,
+    idempotencyKey: zUuid,
+    intent: MoveIntentSchema,
+    status: MoveStatusSchema,
+    source: HomeLocationSchema,
+    target: HomeLocationSchema,
+    expectedHomeEpoch: zPositive,
+    expectedPlacementRevision: zPositive,
+    requestedAtPlatform: zNonnegative
+  })
+  .refine(row => !sameLocation(row.source, row.target))
 
-  if (
-    !row ||
-    !exactly(row, [
-      'moveId',
-      'idempotencyKey',
-      'intent',
-      'status',
-      'source',
-      'target',
-      'expectedHomeEpoch',
-      'expectedPlacementRevision',
-      'requestedAtPlatform'
-    ]) ||
-    !isUuid(row.moveId) ||
-    !isUuid(row.idempotencyKey) ||
-    typeof row.intent !== 'string' ||
-    !INTENTS.includes(row.intent) ||
-    typeof row.status !== 'string' ||
-    !STATUSES.includes(row.status) ||
-    !positive(row.expectedHomeEpoch) ||
-    !positive(row.expectedPlacementRevision) ||
-    !nonnegative(row.requestedAtPlatform)
-  ) {
-    return null
-  }
-
-  const source = parseLocation(row.source)
-  const target = parseLocation(row.target)
-
-  if (!source || !target || sameLocation(source, target)) {
-    return null
-  }
-
-  return {
-    moveId: row.moveId,
-    idempotencyKey: row.idempotencyKey,
-    intent: row.intent as MoveIntent,
-    status: row.status as MoveStatus,
-    source,
-    target,
-    expectedHomeEpoch: row.expectedHomeEpoch,
-    expectedPlacementRevision: row.expectedPlacementRevision,
-    requestedAtPlatform: row.requestedAtPlatform
-  }
-}
+export const parseMove = (value: unknown): HomeMove | null => parseWith(HomeMoveSchema, value)
 
 export interface HomePlacement {
   ownerUserId: string
@@ -172,57 +116,26 @@ export interface HomePlacement {
   policyRevision: number
 }
 
-export function parsePlacement(value: unknown): HomePlacement | null {
-  const row = record(value)
+const HomePlacementSchema: z.ZodType<HomePlacement> = z
+  .strictObject({
+    ownerUserId: zMatrixUser,
+    agentPrincipal: zUuid,
+    homeId: zUuid,
+    location: HomeLocationSchema,
+    homeEpoch: zPositive,
+    placementRevision: zPositive,
+    selectedGeneration: zPositive,
+    rollbackFloorGeneration: zPositive,
+    activeMove: HomeMoveSchema.nullable(),
+    policyRevision: zPositive
+  })
+  .refine(
+    row =>
+      row.selectedGeneration >= row.rollbackFloorGeneration &&
+      (row.activeMove === null || row.activeMove.status !== 'committed')
+  ) as z.ZodType<HomePlacement>
 
-  if (
-    !row ||
-    !exactly(row, [
-      'ownerUserId',
-      'agentPrincipal',
-      'homeId',
-      'location',
-      'homeEpoch',
-      'placementRevision',
-      'selectedGeneration',
-      'rollbackFloorGeneration',
-      'activeMove',
-      'policyRevision'
-    ]) ||
-    !matrixUser(row.ownerUserId) ||
-    !isUuid(row.agentPrincipal) ||
-    !isUuid(row.homeId) ||
-    !positive(row.homeEpoch) ||
-    !positive(row.placementRevision) ||
-    !positive(row.selectedGeneration) ||
-    !positive(row.rollbackFloorGeneration) ||
-    row.selectedGeneration < row.rollbackFloorGeneration ||
-    !positive(row.policyRevision)
-  ) {
-    return null
-  }
-
-  const location = parseLocation(row.location)
-  const activeMove = row.activeMove === null ? null : parseMove(row.activeMove)
-
-  // A committed move clears `activeMove`: the record never shows one.
-  if (!location || (row.activeMove !== null && (!activeMove || activeMove.status === 'committed'))) {
-    return null
-  }
-
-  return {
-    ownerUserId: row.ownerUserId,
-    agentPrincipal: row.agentPrincipal,
-    homeId: row.homeId,
-    location,
-    homeEpoch: row.homeEpoch,
-    placementRevision: row.placementRevision,
-    selectedGeneration: row.selectedGeneration,
-    rollbackFloorGeneration: row.rollbackFloorGeneration,
-    activeMove,
-    policyRevision: row.policyRevision
-  }
-}
+export const parsePlacement = (value: unknown): HomePlacement | null => parseWith(HomePlacementSchema, value)
 
 // --------------------------------------------------------------------------------- the fence
 
@@ -244,45 +157,27 @@ export interface HomeAuthorityFence extends HomeLeaseFence {
   operation: HomeOperation
 }
 
-export function validLeaseFence(value: unknown): value is HomeLeaseFence {
-  const row = record(value)
-
-  return Boolean(
-    row &&
-    exactly(row, [
-      'ownerUserId',
-      'agentPrincipal',
-      'homeId',
-      'homeEpoch',
-      'executorTerm',
-      'leaseId',
-      'leaseExpiresAtPlatform'
-    ]) &&
-    matrixUser(row.ownerUserId) &&
-    isUuid(row.agentPrincipal) &&
-    isUuid(row.homeId) &&
-    positive(row.homeEpoch) &&
-    positive(row.executorTerm) &&
-    isUuid(row.leaseId) &&
-    nonnegative(row.leaseExpiresAtPlatform)
-  )
+const leaseFenceShape = {
+  ownerUserId: zMatrixUser,
+  agentPrincipal: zUuid,
+  homeId: zUuid,
+  homeEpoch: zPositive,
+  executorTerm: zPositive,
+  leaseId: zUuid,
+  leaseExpiresAtPlatform: zNonnegative
 }
 
-export function validAuthorityFence(value: unknown): value is HomeAuthorityFence {
-  const row = record(value)
+const HomeLeaseFenceSchema: z.ZodType<HomeLeaseFence> = z.strictObject(leaseFenceShape)
 
-  if (!row) {
-    return false
-  }
+const HomeAuthorityFenceSchema: z.ZodType<HomeAuthorityFence> = z.strictObject({
+  ...leaseFenceShape,
+  operation: z.strictObject({ kind: z.enum(['invocation', 'job']), id: zUuid })
+})
 
-  const { operation, ...lease } = row
-  const op = record(operation)
+export const validLeaseFence = (value: unknown): value is HomeLeaseFence => HomeLeaseFenceSchema.safeParse(value).success
 
-  return (
-    validLeaseFence(lease) &&
-    Boolean(op && exactly(op, ['kind', 'id']) && (op.kind === 'invocation' || op.kind === 'job') && isUuid(op.id))
-  )
-}
+export const validAuthorityFence = (value: unknown): value is HomeAuthorityFence =>
+  HomeAuthorityFenceSchema.safeParse(value).success
 
 // ---------------------------------------------------------------------------- the signed frame
 
@@ -316,41 +211,24 @@ export interface ExecutorSignedMeta {
   signature: string
 }
 
-const META_KEYS = [
-  'requestId',
-  'commandId',
-  'signer',
-  'signerKeyId',
-  'deviceServiceId',
-  'sequence',
-  'issuedAt',
-  'expiresAt',
-  'nonce',
-  'signature'
-] as const
+const ExecutorMetaSchema: z.ZodType<ExecutorSignedMeta> = z
+  .strictObject({
+    requestId: zUuid,
+    commandId: zUuid,
+    signer: z.enum(['mac_executor', 'cloud_workload']),
+    signerKeyId: zKeyId,
+    deviceServiceId: zUuid,
+    sequence: zPositive,
+    issuedAt: zNonnegative,
+    expiresAt: zNonnegative,
+    nonce: zKeyId,
+    signature: zSignature
+  })
+  .refine(row => row.expiresAt > row.issuedAt && row.expiresAt <= row.issuedAt + SIGNED_MESSAGE_MAX_MS)
 
 /** A well-formed executor frame header: ES256 sizes, a positive window of at most two hours. */
-export function validExecutorMeta(value: unknown): value is ExecutorSignedMeta {
-  const row = record(value)
-
-  return Boolean(
-    row &&
-    exactly(row, META_KEYS) &&
-    isUuid(row.requestId) &&
-    isUuid(row.commandId) &&
-    (row.signer === 'mac_executor' || row.signer === 'cloud_workload') &&
-    isKeyId(row.signerKeyId) &&
-    isUuid(row.deviceServiceId) &&
-    positive(row.sequence) &&
-    nonnegative(row.issuedAt) &&
-    nonnegative(row.expiresAt) &&
-    row.expiresAt > row.issuedAt &&
-    row.expiresAt <= row.issuedAt + SIGNED_MESSAGE_MAX_MS &&
-    isKeyId(row.nonce) &&
-    typeof row.signature === 'string' &&
-    B64U_SIGNATURE.test(row.signature)
-  )
-}
+export const validExecutorMeta = (value: unknown): value is ExecutorSignedMeta =>
+  ExecutorMetaSchema.safeParse(value).success
 
 /**
  * What a Mac executor signs: the domain, the action (so a drain can never be replayed as a
@@ -370,15 +248,15 @@ export function agentHomeSignedBytes<T extends { meta: Omit<ExecutorSignedMeta, 
 
 // ------------------------------------------------------------ the portable path grammar (§ checkpointPolicy)
 
-export type PortableCategory = 'memory' | 'skills' | 'non_secret_config' | 'routine_definitions' | 'portable_app_data'
-
-export const PORTABLE_CATEGORIES: readonly PortableCategory[] = [
+export const PORTABLE_CATEGORIES = [
   'memory',
   'skills',
   'non_secret_config',
   'routine_definitions',
   'portable_app_data'
-]
+] as const
+
+export type PortableCategory = (typeof PORTABLE_CATEGORIES)[number]
 
 export const PORTABLE_PATH_ROOTS: Record<PortableCategory, string> = {
   memory: 'memory/',
@@ -388,18 +266,7 @@ export const PORTABLE_PATH_ROOTS: Record<PortableCategory, string> = {
   portable_app_data: 'apps/portable/'
 }
 
-export type PortableSkipReason =
-  | 'invalid_relative_path'
-  | 'outside_category'
-  | 'credential_or_key_material'
-  | 'browser_profile'
-  | 'database_or_sidecar'
-  | 'package_tree'
-  | 'machine_workspace'
-  | 'non_regular_file'
-  | 'symlink_escape'
-
-export const PORTABLE_SKIP_REASONS: readonly PortableSkipReason[] = [
+export const PORTABLE_SKIP_REASONS = [
   'invalid_relative_path',
   'outside_category',
   'credential_or_key_material',
@@ -409,7 +276,9 @@ export const PORTABLE_SKIP_REASONS: readonly PortableSkipReason[] = [
   'machine_workspace',
   'non_regular_file',
   'symlink_escape'
-]
+] as const
+
+export type PortableSkipReason = (typeof PORTABLE_SKIP_REASONS)[number]
 
 const CONTROL_CHARACTERS = new RegExp(
   `[${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}-${String.fromCharCode(0x9f)}]`,
@@ -565,112 +434,75 @@ export interface PortableManifest {
 }
 
 const MAX_MANIFEST_ENTRIES = 100_000
+const PortableCategorySchema = z.enum(PORTABLE_CATEGORIES)
+const PortableSkipReasonSchema = z.enum(PORTABLE_SKIP_REASONS)
 
-function parseManifestEntry(value: unknown): PortableManifestEntry | null {
-  const row = record(value)
+const PortableManifestEntrySchema: z.ZodType<PortableManifestEntry> = z
+  .strictObject({
+    category: PortableCategorySchema,
+    path: z.string().min(1).max(4096),
+    sha256: zSha256,
+    bytes: zNonnegative,
+    stable: z.literal(true),
+    fileType: z.literal('regular_file'),
+    symlinkTraversal: z.literal('none')
+  })
+  .refine(entry => classifyPortablePath(entry.category, entry.path).outcome === 'included')
 
-  if (
-    !row ||
-    !exactly(row, ['category', 'path', 'sha256', 'bytes', 'stable', 'fileType', 'symlinkTraversal']) ||
-    typeof row.category !== 'string' ||
-    !(PORTABLE_CATEGORIES as readonly string[]).includes(row.category) ||
-    typeof row.path !== 'string' ||
-    row.path.length < 1 ||
-    row.path.length > 4096 ||
-    !isSha256(row.sha256) ||
-    !nonnegative(row.bytes) ||
-    row.stable !== true ||
-    row.fileType !== 'regular_file' ||
-    row.symlinkTraversal !== 'none' ||
-    classifyPortablePath(row.category as PortableCategory, row.path).outcome !== 'included'
-  ) {
-    return null
-  }
+const PortableEncryptionSchema = z.strictObject({
+  encrypted: z.literal(true),
+  keyScope: z.literal(PORTABLE_ENCRYPTION.keyScope),
+  credentialMaterialIncluded: z.literal(false)
+})
 
-  return {
-    category: row.category as PortableCategory,
-    path: row.path,
-    sha256: row.sha256,
-    bytes: row.bytes,
-    stable: true,
-    fileType: 'regular_file',
-    symlinkTraversal: 'none'
-  }
-}
+const PortableContentPolicySchema = z.strictObject({
+  memory: z.literal('included'),
+  skills: z.literal('included'),
+  nonSecretConfig: z.literal('included'),
+  routineDefinitions: z.literal('included'),
+  portableAppData: z.literal('included'),
+  sessionHistoryStateDb: z.literal('excluded'),
+  packages: z.literal('excluded'),
+  browserSessions: z.literal('excluded'),
+  machineWorkspace: z.literal('excluded'),
+  credentials: z.literal('excluded_all')
+})
+
+const PortableManifestSchema: z.ZodType<PortableManifest> = z
+  .strictObject({
+    homeId: zUuid,
+    generation: zPositive,
+    parentGeneration: zPositive,
+    producingHomeEpoch: zPositive,
+    manifestSha256: zSha256,
+    entries: z.array(PortableManifestEntrySchema).min(1).max(MAX_MANIFEST_ENTRIES),
+    encryption: PortableEncryptionSchema,
+    contentPolicy: PortableContentPolicySchema
+  })
+  .refine(row => {
+    if (row.parentGeneration >= row.generation) {
+      return false
+    }
+
+    const seen = new Set<string>()
+
+    for (const entry of row.entries) {
+      if (seen.has(entry.path)) {
+        return false
+      }
+
+      seen.add(entry.path)
+    }
+
+    return true
+  })
 
 /**
  * A manifest as the contract states it. A path outside the closed grammar, an unencrypted or
  * credential-bearing manifest, a parent that does not precede the generation, or any content
  * policy other than the frozen one is refused whole.
  */
-export function parsePortableManifest(value: unknown): PortableManifest | null {
-  const row = record(value)
-
-  if (
-    !row ||
-    !exactly(row, [
-      'homeId',
-      'generation',
-      'parentGeneration',
-      'producingHomeEpoch',
-      'manifestSha256',
-      'entries',
-      'encryption',
-      'contentPolicy'
-    ]) ||
-    !isUuid(row.homeId) ||
-    !positive(row.generation) ||
-    !positive(row.parentGeneration) ||
-    row.parentGeneration >= row.generation ||
-    !positive(row.producingHomeEpoch) ||
-    !isSha256(row.manifestSha256) ||
-    !Array.isArray(row.entries) ||
-    row.entries.length < 1 ||
-    row.entries.length > MAX_MANIFEST_ENTRIES
-  ) {
-    return null
-  }
-
-  const encryption = record(row.encryption)
-  const policy = record(row.contentPolicy)
-
-  if (
-    !encryption ||
-    !exactly(encryption, ['encrypted', 'keyScope', 'credentialMaterialIncluded']) ||
-    encryption.encrypted !== true ||
-    encryption.keyScope !== PORTABLE_ENCRYPTION.keyScope ||
-    encryption.credentialMaterialIncluded !== false ||
-    !policy ||
-    canonicalJson(policy) !== canonicalJson(PORTABLE_CONTENT_POLICY)
-  ) {
-    return null
-  }
-
-  const entries: PortableManifestEntry[] = []
-  const seen = new Set<string>()
-
-  for (const raw of row.entries) {
-    const entry = parseManifestEntry(raw)
-
-    if (!entry || seen.has(entry.path)) {
-      return null
-    }
-
-    seen.add(entry.path)
-    entries.push(entry)
-  }
-
-  return {
-    homeId: row.homeId,
-    generation: row.generation,
-    parentGeneration: row.parentGeneration,
-    producingHomeEpoch: row.producingHomeEpoch,
-    manifestSha256: row.manifestSha256,
-    entries,
-    encryption: PORTABLE_ENCRYPTION,
-    contentPolicy: PORTABLE_CONTENT_POLICY
-  }
-}
+export const parsePortableManifest = (value: unknown): PortableManifest | null => parseWith(PortableManifestSchema, value)
 
 /**
  * The digest a checkpoint commits as `manifestSha256`: SHA-256 of the canonical manifest with that
@@ -691,63 +523,22 @@ export interface CheckpointSkippedPath {
   pathSha256: string
 }
 
-export function parseSkippedPaths(value: unknown): CheckpointSkippedPath[] | null {
-  if (!Array.isArray(value) || value.length > MAX_MANIFEST_ENTRIES) {
-    return null
-  }
-
-  const out: CheckpointSkippedPath[] = []
-
-  for (const raw of value) {
-    const row = record(raw)
-
-    if (
-      !row ||
-      !exactly(row, ['category', 'reasonCode', 'count', 'pathSha256']) ||
-      typeof row.category !== 'string' ||
-      !(PORTABLE_CATEGORIES as readonly string[]).includes(row.category) ||
-      typeof row.reasonCode !== 'string' ||
-      !(PORTABLE_SKIP_REASONS as readonly string[]).includes(row.reasonCode) ||
-      !positive(row.count) ||
-      !isSha256(row.pathSha256)
-    ) {
-      return null
-    }
-
-    out.push({
-      category: row.category as PortableCategory,
-      reasonCode: row.reasonCode as PortableSkipReason,
-      count: row.count,
-      pathSha256: row.pathSha256
+const SkippedPathsSchema: z.ZodType<CheckpointSkippedPath[]> = z
+  .array(
+    z.strictObject({
+      category: PortableCategorySchema,
+      reasonCode: PortableSkipReasonSchema,
+      count: zPositive,
+      pathSha256: zSha256
     })
-  }
+  )
+  .max(MAX_MANIFEST_ENTRIES)
 
-  return out
-}
+export const parseSkippedPaths = (value: unknown): CheckpointSkippedPath[] | null => parseWith(SkippedPathsSchema, value)
 
 // ----------------------------------------------------------------------- what the platform answers
 
-/** Why an authority check refused (`AuthorityRefusedSchema`), plus the readiness route's own word. */
-export type HomeRefusalReason =
-  | 'wrong_owner'
-  | 'wrong_agent'
-  | 'wrong_home'
-  | 'stale_home_epoch'
-  | 'stale_executor_term'
-  | 'wrong_operation'
-  | 'wrong_lease'
-  | 'lease_expired'
-  | 'wrong_signer_location'
-  | 'unpinned_signer_key'
-  | 'bad_signature'
-  | 'signature_expired'
-  | 'stale_authority'
-  /** The final platform's own words beyond the frozen enum: a nonce, command id or sequence used twice. */
-  | 'replayed'
-  /** A move is draining or ready: work, connector and device effects wait for it to end. */
-  | 'move_in_progress'
-
-const REFUSAL_REASONS: readonly string[] = [
+const REFUSAL_REASONS = [
   'wrong_owner',
   'wrong_agent',
   'wrong_home',
@@ -763,19 +554,24 @@ const REFUSAL_REASONS: readonly string[] = [
   'stale_authority',
   'replayed',
   'move_in_progress'
-]
+] as const
 
-export function parseRefusal(value: unknown): { outcome: 'refused'; reason: HomeRefusalReason } | null {
-  const row = record(value)
+/** Why an authority check refused (`AuthorityRefusedSchema`), plus the readiness route's own word. */
+export type HomeRefusalReason = (typeof REFUSAL_REASONS)[number]
 
-  return row &&
-    exactly(row, ['outcome', 'reason']) &&
-    row.outcome === 'refused' &&
-    typeof row.reason === 'string' &&
-    REFUSAL_REASONS.includes(row.reason)
-    ? { outcome: 'refused', reason: row.reason as HomeRefusalReason }
-    : null
-}
+const RefusalSchema = z.strictObject({
+  outcome: z.literal('refused'),
+  reason: z.enum(REFUSAL_REASONS)
+})
+
+export const parseRefusal = (value: unknown): { outcome: 'refused'; reason: HomeRefusalReason } | null =>
+  parseWith(RefusalSchema, value)
+
+const POWER_STATES = ['awake', 'asleep_wakeable', 'asleep_not_wakeable', 'unknown'] as const
+
+export type HomePowerState = (typeof POWER_STATES)[number]
+
+const PowerStateSchema = z.enum(POWER_STATES)
 
 export interface HomeReadinessObservation {
   ownerUserId: string
@@ -785,56 +581,30 @@ export interface HomeReadinessObservation {
   receivedAtPlatform: number
   lastReadyAtPlatform: number | null
   reachable: boolean
-  powerState: 'awake' | 'asleep_wakeable' | 'asleep_not_wakeable' | 'unknown'
+  powerState: HomePowerState
 }
 
-const POWER_STATES = ['awake', 'asleep_wakeable', 'asleep_not_wakeable', 'unknown'] as const
+const ReadinessObservationSchema = z
+  .strictObject({
+    ownerUserId: zMatrixUser,
+    agentPrincipal: zUuid,
+    homeId: zUuid,
+    homeEpoch: zPositive,
+    receivedAtPlatform: zNonnegative,
+    lastReadyAtPlatform: zNonnegative.nullable(),
+    reachable: z.boolean(),
+    powerState: PowerStateSchema,
+    basis: z.literal('authenticated_agent_service_readiness')
+  })
+  .refine(
+    row =>
+      (row.lastReadyAtPlatform === null || row.lastReadyAtPlatform <= row.receivedAtPlatform) &&
+      !(row.reachable && row.powerState === 'asleep_not_wakeable')
+  )
+  .transform(({ basis: _basis, ...rest }): HomeReadinessObservation => rest as HomeReadinessObservation)
 
-export type HomePowerState = (typeof POWER_STATES)[number]
-
-export function parseReadinessObservation(value: unknown): HomeReadinessObservation | null {
-  const row = record(value)
-
-  if (
-    !row ||
-    !exactly(row, [
-      'ownerUserId',
-      'agentPrincipal',
-      'homeId',
-      'homeEpoch',
-      'receivedAtPlatform',
-      'lastReadyAtPlatform',
-      'reachable',
-      'powerState',
-      'basis'
-    ]) ||
-    !matrixUser(row.ownerUserId) ||
-    !isUuid(row.agentPrincipal) ||
-    !isUuid(row.homeId) ||
-    !positive(row.homeEpoch) ||
-    !nonnegative(row.receivedAtPlatform) ||
-    !(row.lastReadyAtPlatform === null || nonnegative(row.lastReadyAtPlatform)) ||
-    typeof row.reachable !== 'boolean' ||
-    typeof row.powerState !== 'string' ||
-    !(POWER_STATES as readonly string[]).includes(row.powerState) ||
-    row.basis !== 'authenticated_agent_service_readiness' ||
-    (row.lastReadyAtPlatform !== null && (row.lastReadyAtPlatform as number) > row.receivedAtPlatform) ||
-    (row.reachable === true && row.powerState === 'asleep_not_wakeable')
-  ) {
-    return null
-  }
-
-  return {
-    ownerUserId: row.ownerUserId,
-    agentPrincipal: row.agentPrincipal,
-    homeId: row.homeId,
-    homeEpoch: row.homeEpoch,
-    receivedAtPlatform: row.receivedAtPlatform,
-    lastReadyAtPlatform: row.lastReadyAtPlatform as number | null,
-    reachable: row.reachable,
-    powerState: row.powerState as HomePowerState
-  }
-}
+export const parseReadinessObservation = (value: unknown): HomeReadinessObservation | null =>
+  parseWith(ReadinessObservationSchema, value)
 
 export interface HomeReadinessReport {
   meta: ExecutorSignedMeta
@@ -844,26 +614,21 @@ export interface HomeReadinessReport {
   checks: { homeAccessible: boolean; runtimeUsable: boolean; matrixIntakeWorking: boolean }
 }
 
-/** What this Mac sends to `…/home/readiness`: the agent service's three facts, never device-hub presence. */
-export function validReadinessReport(value: unknown): value is HomeReadinessReport {
-  const row = record(value)
-  const checks = record(row?.checks)
+const ReadinessReportSchema: z.ZodType<HomeReadinessReport> = z.strictObject({
+  meta: ExecutorMetaSchema,
+  fence: HomeLeaseFenceSchema,
+  reportedAtLocal: zNonnegative,
+  powerState: PowerStateSchema,
+  checks: z.strictObject({
+    homeAccessible: z.boolean(),
+    runtimeUsable: z.boolean(),
+    matrixIntakeWorking: z.boolean()
+  })
+})
 
-  return Boolean(
-    row &&
-    exactly(row, ['meta', 'fence', 'reportedAtLocal', 'powerState', 'checks']) &&
-    validExecutorMeta(row.meta) &&
-    validLeaseFence(row.fence) &&
-    nonnegative(row.reportedAtLocal) &&
-    typeof row.powerState === 'string' &&
-    (POWER_STATES as readonly string[]).includes(row.powerState) &&
-    checks &&
-    exactly(checks, ['homeAccessible', 'runtimeUsable', 'matrixIntakeWorking']) &&
-    typeof checks.homeAccessible === 'boolean' &&
-    typeof checks.runtimeUsable === 'boolean' &&
-    typeof checks.matrixIntakeWorking === 'boolean'
-  )
-}
+/** What this Mac sends to `…/home/readiness`: the agent service's three facts, never device-hub presence. */
+export const validReadinessReport = (value: unknown): value is HomeReadinessReport =>
+  ReadinessReportSchema.safeParse(value).success
 
 export type CheckpointReason = 'cadence_dirty' | 'idle' | 'manual' | 'move_drain'
 
@@ -881,70 +646,50 @@ export interface CheckpointCapture {
   consistency: { writersQuiesced: true; sqliteMethod: 'sqlite_backup'; stableFilesStaged: true }
 }
 
+const CheckpointCaptureSchema: z.ZodType<CheckpointCapture> = z
+  .strictObject({
+    meta: ExecutorMetaSchema,
+    fence: HomeAuthorityFenceSchema,
+    expectedPlacementRevision: zPositive,
+    generation: zPositive,
+    parentGeneration: zPositive,
+    dirty: z.literal(true),
+    reason: z.enum(['cadence_dirty', 'idle', 'manual', 'move_drain']),
+    manifestSha256: zSha256,
+    includedFiles: zPositive,
+    skipped: SkippedPathsSchema,
+    consistency: z.strictObject({
+      writersQuiesced: z.literal(true),
+      sqliteMethod: z.literal('sqlite_backup'),
+      stableFilesStaged: z.literal(true)
+    })
+  })
+  .refine(row => row.parentGeneration < row.generation)
+
 /**
  * The capture record (`home.checkpoint.capture`): what one capture included and what it skipped,
  * by category, reason, count and path digest only. The platform's routes of this slice do not take
  * it, so a capture keeps it beside the sealed archive and in the local journal.
  */
-export function validCheckpointCapture(value: unknown): value is CheckpointCapture {
-  const row = record(value)
-  const consistency = record(row?.consistency)
+export const validCheckpointCapture = (value: unknown): value is CheckpointCapture =>
+  CheckpointCaptureSchema.safeParse(value).success
 
-  return Boolean(
-    row &&
-    exactly(row, [
-      'meta',
-      'fence',
-      'expectedPlacementRevision',
-      'generation',
-      'parentGeneration',
-      'dirty',
-      'reason',
-      'manifestSha256',
-      'includedFiles',
-      'skipped',
-      'consistency'
-    ]) &&
-    validExecutorMeta(row.meta) &&
-    validAuthorityFence(row.fence) &&
-    positive(row.expectedPlacementRevision) &&
-    positive(row.generation) &&
-    positive(row.parentGeneration) &&
-    row.parentGeneration < row.generation &&
-    row.dirty === true &&
-    typeof row.reason === 'string' &&
-    ['cadence_dirty', 'idle', 'manual', 'move_drain'].includes(row.reason) &&
-    isSha256(row.manifestSha256) &&
-    positive(row.includedFiles) &&
-    parseSkippedPaths(row.skipped) !== null &&
-    consistency &&
-    exactly(consistency, ['writersQuiesced', 'sqliteMethod', 'stableFilesStaged']) &&
-    consistency.writersQuiesced === true &&
-    consistency.sqliteMethod === 'sqlite_backup' &&
-    consistency.stableFilesStaged === true
-  )
+export type MoveRequestOutcome = {
+  outcome: 'requested' | 'replay' | 'superseded_previous'
+  move: HomeMove
+  placement: HomePlacement
 }
 
-export type MoveRequestOutcome =
-  | { outcome: 'requested' | 'replay' | 'superseded_previous'; move: HomeMove; placement: HomePlacement }
+const MoveRequestOutcomeSchema: z.ZodType<MoveRequestOutcome> = z.strictObject({
+  outcome: z.enum(['requested', 'replay', 'superseded_previous']),
+  move: HomeMoveSchema,
+  placement: HomePlacementSchema
+})
 
 export function parseMoveRequestResult(value: unknown, agent: string): MoveRequestOutcome | null {
-  const row = record(value)
+  const parsed = parseWith(MoveRequestOutcomeSchema, value)
 
-  if (
-    !row ||
-    !exactly(row, ['outcome', 'move', 'placement']) ||
-    !(row.outcome === 'requested' || row.outcome === 'replay' || row.outcome === 'superseded_previous')
-  ) {
-    return null
-  }
-
-  const move = parseMove(row.move)
-  const placement = parsePlacement(row.placement)
-
-  return move && placement && placement.agentPrincipal === agent
-    ? { outcome: row.outcome as MoveRequestOutcome['outcome'], move, placement }
-    : null
+  return parsed && parsed.placement.agentPrincipal === agent ? parsed : null
 }
 
 export type MoveCommitOutcome =
@@ -959,91 +704,47 @@ export type MoveCommitOutcome =
     }
   | { outcome: 'already_committed'; homeEpoch: number; placementRevision: number; committedAtPlatform: number }
 
+const MoveCommitOutcomeSchema: z.ZodType<MoveCommitOutcome> = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('already_committed'),
+    homeEpoch: zPositive,
+    placementRevision: zPositive,
+    committedAtPlatform: zNonnegative
+  }),
+  z.strictObject({
+    outcome: z.literal('committed'),
+    homeEpoch: zPositive,
+    placementRevision: zPositive,
+    selectedGeneration: zPositive,
+    rollbackFloorGeneration: zPositive,
+    committedAtPlatform: zNonnegative,
+    placement: HomePlacementSchema
+  })
+])
+
 export function parseMoveCommitResult(value: unknown, agent: string): MoveCommitOutcome | null {
-  const row = record(value)
+  const parsed = parseWith(MoveCommitOutcomeSchema, value)
 
-  if (!row) {
-    return null
-  }
-
-  if (
-    row.outcome === 'already_committed' &&
-    exactly(row, ['outcome', 'homeEpoch', 'placementRevision', 'committedAtPlatform']) &&
-    positive(row.homeEpoch) &&
-    positive(row.placementRevision) &&
-    nonnegative(row.committedAtPlatform)
-  ) {
-    return {
-      outcome: 'already_committed',
-      homeEpoch: row.homeEpoch,
-      placementRevision: row.placementRevision,
-      committedAtPlatform: row.committedAtPlatform
-    }
-  }
-
-  if (
-    row.outcome === 'committed' &&
-    exactly(row, [
-      'outcome',
-      'homeEpoch',
-      'placementRevision',
-      'selectedGeneration',
-      'rollbackFloorGeneration',
-      'committedAtPlatform',
-      'placement'
-    ]) &&
-    positive(row.homeEpoch) &&
-    positive(row.placementRevision) &&
-    positive(row.selectedGeneration) &&
-    positive(row.rollbackFloorGeneration) &&
-    nonnegative(row.committedAtPlatform)
-  ) {
-    const placement = parsePlacement(row.placement)
-
-    return placement && placement.agentPrincipal === agent
-      ? {
-          outcome: 'committed',
-          homeEpoch: row.homeEpoch,
-          placementRevision: row.placementRevision,
-          selectedGeneration: row.selectedGeneration,
-          rollbackFloorGeneration: row.rollbackFloorGeneration,
-          committedAtPlatform: row.committedAtPlatform,
-          placement
-        }
-      : null
-  }
-
-  return null
+  return parsed && (parsed.outcome === 'already_committed' || parsed.placement.agentPrincipal === agent) ? parsed : null
 }
 
 export type MoveAbortOutcome = 'aborted' | 'already_aborted' | 'stale_cas' | 'committed_epoch_preserved'
 
-export function parseMoveAbortResult(value: unknown): MoveAbortOutcome | null {
-  const row = record(value)
+const MoveAbortOutcomeSchema = z.strictObject({
+  outcome: z.enum(['aborted', 'already_aborted', 'stale_cas', 'committed_epoch_preserved'])
+})
 
-  return row &&
-    exactly(row, ['outcome']) &&
-    (row.outcome === 'aborted' ||
-      row.outcome === 'already_aborted' ||
-      row.outcome === 'stale_cas' ||
-      row.outcome === 'committed_epoch_preserved')
-    ? (row.outcome as MoveAbortOutcome)
-    : null
-}
+export const parseMoveAbortResult = (value: unknown): MoveAbortOutcome | null =>
+  parseWith(MoveAbortOutcomeSchema, value)?.outcome ?? null
 
 export type DrainAckOutcome = { outcome: 'draining' | 'replay' | 'aborted'; move: HomeMove }
 
-export function parseDrainAckResult(value: unknown): DrainAckOutcome | null {
-  const row = record(value)
+const DrainAckOutcomeSchema: z.ZodType<DrainAckOutcome> = z.strictObject({
+  outcome: z.enum(['draining', 'replay', 'aborted']),
+  move: HomeMoveSchema
+})
 
-  if (!row || !exactly(row, ['outcome', 'move']) || !(row.outcome === 'draining' || row.outcome === 'replay' || row.outcome === 'aborted')) {
-    return null
-  }
-
-  const move = parseMove(row.move)
-
-  return move ? { outcome: row.outcome as DrainAckOutcome['outcome'], move } : null
-}
+export const parseDrainAckResult = (value: unknown): DrainAckOutcome | null => parseWith(DrainAckOutcomeSchema, value)
 
 export type CheckpointReserveOutcome =
   | {
@@ -1057,49 +758,23 @@ export type CheckpointReserveOutcome =
     }
   | { outcome: 'stale_revision'; placementRevision: number }
 
-export function parseCheckpointReserveResult(value: unknown): CheckpointReserveOutcome | null {
-  const row = record(value)
+const CheckpointReserveOutcomeSchema: z.ZodType<CheckpointReserveOutcome> = z.discriminatedUnion('outcome', [
+  z.strictObject({ outcome: z.literal('stale_revision'), placementRevision: zPositive }),
+  z
+    .strictObject({
+      outcome: z.literal('reserved'),
+      replayed: z.boolean(),
+      checkpointId: zUuid,
+      generation: zPositive,
+      parentGeneration: zPositive,
+      homeEpoch: zPositive,
+      placementRevision: zPositive
+    })
+    .refine(row => row.parentGeneration < row.generation)
+])
 
-  if (!row) {
-    return null
-  }
-
-  if (row.outcome === 'stale_revision' && exactly(row, ['outcome', 'placementRevision']) && positive(row.placementRevision)) {
-    return { outcome: 'stale_revision', placementRevision: row.placementRevision }
-  }
-
-  if (
-    row.outcome === 'reserved' &&
-    exactly(row, [
-      'outcome',
-      'replayed',
-      'checkpointId',
-      'generation',
-      'parentGeneration',
-      'homeEpoch',
-      'placementRevision'
-    ]) &&
-    typeof row.replayed === 'boolean' &&
-    isUuid(row.checkpointId) &&
-    positive(row.generation) &&
-    positive(row.parentGeneration) &&
-    row.parentGeneration < row.generation &&
-    positive(row.homeEpoch) &&
-    positive(row.placementRevision)
-  ) {
-    return {
-      outcome: 'reserved',
-      replayed: row.replayed,
-      checkpointId: row.checkpointId,
-      generation: row.generation,
-      parentGeneration: row.parentGeneration,
-      homeEpoch: row.homeEpoch,
-      placementRevision: row.placementRevision
-    }
-  }
-
-  return null
-}
+export const parseCheckpointReserveResult = (value: unknown): CheckpointReserveOutcome | null =>
+  parseWith(CheckpointReserveOutcomeSchema, value)
 
 export type CheckpointCommitOutcome =
   | {
@@ -1117,44 +792,21 @@ export type CheckpointCommitOutcome =
       placementRevision: number
     }
 
-export function parseCheckpointCommitResult(value: unknown): CheckpointCommitOutcome | null {
-  const row = record(value)
+const CheckpointCommitOutcomeSchema: z.ZodType<CheckpointCommitOutcome> = z.union([
+  z.strictObject({
+    outcome: z.enum(['stale_cas', 'verification_failed', 'reservation_expired']),
+    selectedGeneration: zPositive,
+    placementRevision: zPositive
+  }),
+  z.strictObject({
+    outcome: z.enum(['committed', 'already_committed']),
+    checkpointId: zUuid,
+    generation: zPositive,
+    selectedGeneration: zPositive,
+    placementRevision: zPositive,
+    manifestSha256: zSha256
+  })
+])
 
-  if (!row) {
-    return null
-  }
-
-  if (
-    (row.outcome === 'stale_cas' || row.outcome === 'verification_failed' || row.outcome === 'reservation_expired') &&
-    exactly(row, ['outcome', 'selectedGeneration', 'placementRevision']) &&
-    positive(row.selectedGeneration) &&
-    positive(row.placementRevision)
-  ) {
-    return {
-      outcome: row.outcome,
-      selectedGeneration: row.selectedGeneration,
-      placementRevision: row.placementRevision
-    }
-  }
-
-  if (
-    (row.outcome === 'committed' || row.outcome === 'already_committed') &&
-    exactly(row, ['outcome', 'checkpointId', 'generation', 'selectedGeneration', 'placementRevision', 'manifestSha256']) &&
-    isUuid(row.checkpointId) &&
-    positive(row.generation) &&
-    positive(row.selectedGeneration) &&
-    positive(row.placementRevision) &&
-    isSha256(row.manifestSha256)
-  ) {
-    return {
-      outcome: row.outcome,
-      checkpointId: row.checkpointId,
-      generation: row.generation,
-      selectedGeneration: row.selectedGeneration,
-      placementRevision: row.placementRevision,
-      manifestSha256: row.manifestSha256
-    }
-  }
-
-  return null
-}
+export const parseCheckpointCommitResult = (value: unknown): CheckpointCommitOutcome | null =>
+  parseWith(CheckpointCommitOutcomeSchema, value)

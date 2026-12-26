@@ -333,15 +333,19 @@ describe('selected-agent provider authority', () => {
     expect(catalogWrites(f)).toHaveLength(0)
   })
 
-  it('confirms credential writes using only native catalog membership', async () => {
+  it('refuses removed API-key, custom-endpoint and PKCE submit routes', async () => {
     const f = fixture()
-    await expect(
-      f.scope.request(request('key', { provider: 'openrouter', value: 'synthetic-key' }, 'PUT'))
-    ).resolves.toEqual({ status: 'applied' })
-    expect(f.confirm).toHaveBeenCalledWith({ kind: 'provider-key', provider: 'openrouter' })
-    expect(catalogWrites(f)).toEqual([
-      [{ path: '/api/env?profile=default', method: 'PUT', body: { key: 'OPENROUTER_API_KEY', value: 'synthetic-key' } }]
-    ])
+
+    for (const value of [
+      request('key', { provider: 'openrouter', value: 'synthetic-key' }, 'PUT'),
+      request('endpoint', { name: 'Local model', baseUrl: 'http://[::1]:11434/v1', model: 'local-model', apiKey: '' }),
+      request('oauth/submit', { session: 'anything', code: 'synthetic-code' })
+    ]) {
+      await expect(f.scope.request(value)).rejects.toThrow('matrix_pages_request_forbidden')
+    }
+
+    expect(f.confirm).not.toHaveBeenCalled()
+    expect(catalogWrites(f)).toHaveLength(0)
   })
 
   it('cancels declined writes and fences pending approvals on retirement', async () => {
@@ -384,59 +388,6 @@ describe('selected-agent provider authority', () => {
     )
     expect(catalogWrites(f)).toHaveLength(0)
     expect(f.selected).not.toHaveBeenCalled()
-  })
-
-  it('adds local HTTP/IPv6 endpoints without making them default or exposing credentials', async () => {
-    const f = fixture()
-
-    const result = await f.scope.request(
-      request('endpoint', { name: 'Local model', baseUrl: 'http://[::1]:11434/v1', model: 'local-model', apiKey: '' })
-    )
-
-    expect(result).toEqual({ status: 'applied' })
-    expect(f.confirm).toHaveBeenCalledWith({
-      kind: 'provider-endpoint',
-      name: 'Local model',
-      baseUrl: 'http://[::1]:11434/v1',
-      model: 'local-model'
-    })
-    expect(catalogWrites(f)[0][0].body).toMatchObject({
-      name: 'Local model',
-      api_key: '',
-      discover_models: false,
-      make_default: false
-    })
-    expect(f.selected).not.toHaveBeenCalled()
-    expect(f.info.provider).toBe('openrouter')
-  })
-
-  it.each([
-    'not a URL',
-    'file:///tmp/private',
-    'https://user:key@host/v1',
-    'https://host/v1?api_key=key',
-    'https://host/v1#secret'
-  ])('refuses unsafe endpoint URLs %s', async baseUrl => {
-    const f = fixture()
-    await expect(
-      f.scope.request(request('endpoint', { name: 'Local', baseUrl, model: 'model', apiKey: '' }))
-    ).rejects.toThrow('matrix_pages_request_forbidden')
-    expect(f.confirm).not.toHaveBeenCalled()
-  })
-
-  it('checks duplicate endpoint names before and after approval', async () => {
-    const f = fixture()
-    f.confirm.mockImplementation(async () => {
-      f.endpoints.push({ id: 'existing', name: 'Local', models: ['model'] })
-
-      return true
-    })
-    await expect(
-      f.scope.request(
-        request('endpoint', { name: 'Local', baseUrl: 'http://localhost:1234/v1', model: 'model', apiKey: '' })
-      )
-    ).rejects.toThrow('matrix_provider_name_exists')
-    expect(catalogWrites(f)).toHaveLength(0)
   })
 
   it('keeps upstream OAuth ID and URL native while binding opaque continuation to one scope', async () => {
@@ -831,16 +782,6 @@ describe('selected-agent provider authority', () => {
     expect(anthropic.keyAvailable).toBe(true)
   })
 
-  it("writes a curated provider's API key, never its subscription token", async () => {
-    const f = fixture()
-    await expect(
-      f.scope.request(request('key', { provider: 'anthropic', value: 'synthetic-key' }, 'PUT'))
-    ).resolves.toEqual({ status: 'applied' })
-    expect(catalogWrites(f)).toEqual([
-      [{ path: '/api/env?profile=default', method: 'PUT', body: { key: 'ANTHROPIC_API_KEY', value: 'synthetic-key' } }]
-    ])
-  })
-
   it('lets main forget what it holds for a disconnected ChatGPT plan', async () => {
     const f = fixture()
     f.oauth.find(each => each.id === 'openai-codex')!.status = { logged_in: true }
@@ -907,7 +848,7 @@ describe('selected-agent provider authority', () => {
     const active = fixture()
     const approval = deferred<boolean>()
     active.confirm.mockReturnValueOnce(approval.promise)
-    const pending = active.scope.request(request('key', { provider: 'openrouter', value: 'synthetic-key' }, 'PUT'))
+    const pending = active.scope.request(request('select', { provider: 'anthropic', model: 'claude-next' }))
     await vi.waitFor(() => expect(active.confirm).toHaveBeenCalled())
     await expect(
       active.scope.request(request('select', { provider: 'anthropic', model: 'claude-next' }))
@@ -957,7 +898,7 @@ describe('selected-agent provider authority', () => {
       openExternal: () => {}
     })
 
-    await scoped.request(request('key', { provider: 'openrouter', value: 'synthetic-key' }, 'PUT'))
+    await scoped.request(request('select', { provider: 'anthropic', model: 'claude-next' }))
     expect(
       paths
         .filter(path => path !== '/api/profiles')
@@ -966,7 +907,7 @@ describe('selected-agent provider authority', () => {
   })
 })
 
-it('offers the OpenCode Go subscription key and writes only its env name', async () => {
+it('projects OpenCode Go snapshot availability without exposing its env name or secret', async () => {
   const f = fixture()
 
   const snapshot = (await f.scope.request(request('snapshot', undefined, 'GET'))) as {
@@ -978,18 +919,6 @@ it('offers the OpenCode Go subscription key and writes only its env name', async
     keySet: false
   })
   expect(JSON.stringify(snapshot)).not.toMatch(/OPENCODE_GO|secret-opencode/)
-
-  await expect(
-    f.scope.request(request('key', { provider: 'opencode-go', value: 'synthetic-opencode-key' }, 'PUT'))
-  ).resolves.toEqual({ status: 'applied' })
-  expect(f.confirm).toHaveBeenCalledWith({ kind: 'provider-key', provider: 'opencode-go' })
-  expect(catalogWrites(f)).toContainEqual([
-    {
-      path: '/api/env?profile=default',
-      method: 'PUT',
-      body: { key: 'OPENCODE_GO_API_KEY', value: 'synthetic-opencode-key' }
-    }
-  ])
 })
 
 it('reserves malformed routes in only the provider settings namespace', () => {
@@ -1162,7 +1091,7 @@ describe('native catalog policy admission', () => {
     }
   )
 
-  it('curated inventory cannot advertise a new plan start but keeps disconnect and API-key management', async () => {
+  it('curated inventory cannot advertise a new plan start but keeps disconnect', async () => {
     const f = fixture({ surface: 'advanced', acknowledgment: null })
     f.oauth.find(row => row.id === 'openai-codex')!.status.logged_in = true
 
@@ -1177,9 +1106,6 @@ describe('native catalog policy admission', () => {
     await expect(f.scope.request(request('oauth/disconnect', { provider: 'openai-codex' }))).resolves.toEqual({
       status: 'applied'
     })
-    await expect(
-      f.scope.request(request('key', { provider: 'anthropic', value: 'synthetic-key' }, 'PUT'))
-    ).resolves.toEqual({ status: 'applied' })
   })
 })
 

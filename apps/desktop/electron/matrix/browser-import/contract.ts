@@ -3,22 +3,13 @@
  *
  * VENDORED from `@atum/protocol` 0.7.36 (`packages/protocol/src/browser-import.ts`, atum-platform PR #654
  * `feat/browser-import-contract` at commit b849d062; packs `atum.cloud-execution/2.1` sha256 ece15ff7…2211c and
- * `atum.device-service/3` sha256 3b91faa1…bd513). atum-app does not consume `@atum/protocol` as a package yet
- * (`packages/device-protocol` is the existing vendored mirror), so this is the one module that knows the wire.
- *
- * TODO(platform #654, merged): when atum-app can import `@atum/protocol`, replace the bodies
- * below with re-exports. `contract.test.ts` runs every helper against the pack's own fixtures (copied
- * byte-for-byte into `__fixtures__/contract-v2.1`), so the swap is covered by the same tests. Never change the
- * bytes a helper produces: they are the cross-repo contract (RFC 8785 JCS, digests, signature input).
- *
- * Deliberate differences from the platform mirror:
- * - no zod: shapes are checked by small hand validators with the same strictness (unknown keys are refused);
- * - only what the Mac does (build, seal and sign an import; read and trust a recipient key). The cloud's
- *   admission, restore, erase and removal deciders stay on the platform side.
+ * `atum.device-service/3` sha256 3b91faa1…bd513). Never change the bytes a helper produces: they are the
+ * cross-repo contract (RFC 8785 JCS, digests, signature input).
  */
 import { createHash } from 'node:crypto'
 
 import { getDomain } from 'tldts'
+import { z } from 'zod'
 
 import { canonicalJson } from '../device/canonical'
 
@@ -169,91 +160,67 @@ const fail = (path: string, message: string): never => {
   throw new BrowserImportContractError(path, message)
 }
 
-type Dict = Record<string, unknown>
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const USER_ID = /^@[!-9;-~]+:[!-~]+$/u
 const SHA256_HEX = /^[0-9a-f]{64}$/u
 const KEY_ID = /^[A-Za-z0-9_-]{43}$/u
 const SIGNATURE = /^[A-Za-z0-9_-]{86}$/u
 const BASE64URL = /^[A-Za-z0-9_-]+$/u
-
 const REGISTRABLE_DOMAIN =
   /^(?![0-9]+(?:[.][0-9]+){3}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u
 
-const isDict = (value: unknown): value is Dict => typeof value === 'object' && value !== null && !Array.isArray(value)
+function formatIssuePath(root: string, segments: readonly PropertyKey[]): string {
+  let out = root
 
-function strictObject(value: unknown, path: string, keys: readonly string[]): Dict {
-  if (!isDict(value)) {
-    return fail(path, 'expected an object')
+  for (const segment of segments) {
+    out += typeof segment === 'number' ? `[${segment}]` : `.${String(segment)}`
   }
 
-  for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) {
-      fail(`${path}.${key}`, 'unknown key')
-    }
+  return out
+}
+
+function parseContract<T>(schema: z.ZodType<T>, value: unknown, rootPath: string): T {
+  const result = schema.safeParse(value)
+
+  if (!result.success) {
+    const issue = result.error.issues[0]
+    const isUnknownKey = issue?.code === 'unrecognized_keys' && issue.keys.length > 0
+    const path = formatIssuePath(rootPath, [...(issue?.path ?? []), ...(isUnknownKey ? [issue.keys[0]!] : [])])
+
+    fail(path, isUnknownKey ? 'unknown key' : (issue?.message ?? 'invalid contract value'))
   }
 
-  for (const key of keys) {
-    if (!(key in value)) {
-      fail(`${path}.${key}`, 'missing')
-    }
-  }
-
-  return value
+  return result.data
 }
 
-function text(value: unknown, path: string, pattern?: RegExp, min = 0, max = Number.MAX_SAFE_INTEGER): string {
-  if (typeof value !== 'string' || value.length < min || value.length > max || (pattern && !pattern.test(value))) {
-    return fail(path, 'invalid string')
-  }
+const zUuid = z.string().regex(UUID)
+const zUserId = z.string().min(4).max(1_024).regex(USER_ID)
+const zSha256Hex = z.string().regex(SHA256_HEX)
+const zKeyId = z.string().regex(KEY_ID)
+const zSignature = z.string().regex(SIGNATURE)
+const zEpoch = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zTimestamp = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 
-  return value
-}
+const zBase64url = (length?: number) =>
+  z
+    .string()
+    .min(2)
+    .regex(BASE64URL)
+    .refine(v => v.length % 4 !== 1 && (length === undefined || v.length === length), 'invalid base64url')
 
-function integer(value: unknown, path: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    return fail(path, 'invalid integer')
-  }
-
-  return value
-}
-
-function exactly<T extends string | boolean>(value: unknown, path: string, expected: T): T {
-  return value === expected ? expected : fail(path, `expected ${String(expected)}`)
-}
-
-function oneOf<T extends string>(value: unknown, path: string, options: readonly T[]): T {
-  return typeof value === 'string' && (options as readonly string[]).includes(value)
-    ? (value as T)
-    : fail(path, `expected one of ${options.join(', ')}`)
-}
-
-const uuid = (value: unknown, path: string) => text(value, path, UUID)
-const userId = (value: unknown, path: string) => text(value, path, USER_ID, 4, 1_024)
-const keyId = (value: unknown, path: string) => text(value, path, KEY_ID)
-const epoch = (value: unknown, path: string) => integer(value, path, 1)
-const timestamp = (value: unknown, path: string) => integer(value, path, 0)
-
-function base64urlText(value: unknown, path: string, length?: number): string {
-  const result = text(value, path, BASE64URL, 2)
-
-  if (result.length % 4 === 1 || (length !== undefined && result.length !== length)) {
-    return fail(path, 'invalid base64url')
-  }
-
-  return result
-}
+const zSiteDomain = z
+  .string()
+  .min(3)
+  .max(253)
+  .regex(REGISTRABLE_DOMAIN)
+  .refine(
+    v => getDomain(v, { allowPrivateDomains: true }) === v,
+    'site must be a Public Suffix List registrable domain, not a public suffix'
+  )
 
 /** A Public Suffix List registrable domain (eTLD+1), lowercase DNS: never a public suffix, IP or localhost. */
 export function siteDomain(value: unknown, path = 'site'): string {
-  const result = text(value, path, REGISTRABLE_DOMAIN, 3, 253)
-
-  if (getDomain(result, { allowPrivateDomains: true }) !== result) {
-    return fail(path, 'site must be a Public Suffix List registrable domain, not a public suffix')
-  }
-
-  return result
+  return parseContract(zSiteDomain, value, path)
 }
 
 /** Chrome's `host_key` shape: lowercase DNS under a registrable suffix, a leading dot for domain cookies. */
@@ -297,215 +264,150 @@ export function cookieViolation(cookie: BrowserCookie): string | null {
   return null
 }
 
-function parseCookie(value: unknown, path: string): BrowserCookie {
-  const o = strictObject(value, path, ['name', 'value', 'domain', 'path', 'expires', 'httpOnly', 'secure', 'sameSite'])
+const CookieSchema: z.ZodType<BrowserCookie> = z
+  .strictObject({
+    name: z.string().min(1).max(4_096),
+    value: z.string(),
+    domain: z.string().min(3).max(254),
+    path: z.string().min(1).max(4_096),
+    expires: z.number().int().min(-1).max(253_402_300_799),
+    httpOnly: z.boolean(),
+    secure: z.boolean(),
+    sameSite: z.enum(['Strict', 'Lax', 'None'])
+  })
+  .superRefine((cookie, ctx) => {
+    const violation = cookieViolation(cookie)
 
-  const cookie: BrowserCookie = {
-    name: text(o.name, `${path}.name`, undefined, 1, 4_096),
-    value: text(o.value, `${path}.value`),
-    domain: text(o.domain, `${path}.domain`, undefined, 3, 254),
-    path: text(o.path, `${path}.path`, undefined, 1, 4_096),
-    expires: integer(o.expires, `${path}.expires`, -1, 253_402_300_799),
-    httpOnly: typeof o.httpOnly === 'boolean' ? o.httpOnly : fail(`${path}.httpOnly`, 'expected boolean'),
-    secure: typeof o.secure === 'boolean' ? o.secure : fail(`${path}.secure`, 'expected boolean'),
-    sameSite: oneOf(o.sameSite, `${path}.sameSite`, ['Strict', 'Lax', 'None'] as const)
-  }
-
-  const violation = cookieViolation(cookie)
-
-  if (violation) {
-    fail(`${path}.${violation}`, 'the contract refuses this cookie')
-  }
-
-  return cookie
-}
-
-export function parseSiteSelection(value: unknown, path = 'siteSelection'): BrowserImportSiteSelection {
-  const o = strictObject(value, path, ['domain', 'category', 'disposition', 'ownerOverride'])
-  const domain = siteDomain(o.domain, `${path}.domain`)
-
-  const disposition = oneOf(o.disposition, `${path}.disposition`, [
-    'included',
-    'skipped_default',
-    'included_owner_override'
-  ] as const)
-
-  if (disposition === 'included') {
-    exactly(o.category, `${path}.category`, 'standard')
-    exactly(o.ownerOverride, `${path}.ownerOverride`, false)
-
-    return { domain, category: 'standard', disposition, ownerOverride: false }
-  }
-
-  const category = oneOf(o.category, `${path}.category`, BROWSER_IMPORT_DEFAULT_SKIP_CATEGORIES)
-
-  if (disposition === 'skipped_default') {
-    exactly(o.ownerOverride, `${path}.ownerOverride`, false)
-
-    return { domain, category, disposition, ownerOverride: false }
-  }
-
-  exactly(o.ownerOverride, `${path}.ownerOverride`, true)
-
-  return { domain, category, disposition, ownerOverride: true }
-}
-
-function parseSiteSelections(value: unknown, path: string): BrowserImportSiteSelection[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > BROWSER_IMPORT_MAX_SITES) {
-    return fail(path, `expected 1 to ${BROWSER_IMPORT_MAX_SITES} site selections`)
-  }
-
-  const selections = value.map((entry, index) => parseSiteSelection(entry, `${path}[${index}]`))
-
-  if (new Set(selections.map(({ domain }) => domain)).size !== selections.length) {
-    fail(path, 'sites must be unique by domain')
-  }
-
-  return selections
-}
-
-export function parseBundle(value: unknown): BrowserStorageStateBundle {
-  const o = strictObject(value, 'bundle', ['siteSelections', 'cookies', 'origins'])
-
-  if (!Array.isArray(o.cookies) || o.cookies.length > BROWSER_IMPORT_MAX_COOKIES) {
-    fail('bundle.cookies', `expected at most ${BROWSER_IMPORT_MAX_COOKIES} cookies`)
-  }
-
-  if (!Array.isArray(o.origins) || o.origins.length !== 0) {
-    fail('bundle.origins', 'origins and localStorage are not imported')
-  }
-
-  return {
-    siteSelections: parseSiteSelections(o.siteSelections, 'bundle.siteSelections'),
-    cookies: (o.cookies as unknown[]).map((cookie, index) => parseCookie(cookie, `bundle.cookies[${index}]`)),
-    origins: []
-  }
-}
-
-function parseAgents(value: unknown, path: string): BrowserImportAgent[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 32) {
-    return fail(path, 'expected 1 to 32 agents')
-  }
-
-  const agents = value.map((entry, index) => {
-    const o = strictObject(entry, `${path}[${index}]`, ['agentPrincipal', 'profileIsolation'])
-
-    return {
-      agentPrincipal: uuid(o.agentPrincipal, `${path}[${index}].agentPrincipal`),
-      profileIsolation: exactly(o.profileIsolation, `${path}[${index}].profileIsolation`, 'separate')
+    if (violation) {
+      ctx.addIssue({ code: 'custom', path: [violation], message: 'the contract refuses this cookie' })
     }
   })
 
-  if (new Set(agents.map(({ agentPrincipal }) => agentPrincipal)).size !== agents.length) {
-    fail(path, 'agents must be unique')
-  }
+const SkipCategorySchema = z.enum(BROWSER_IMPORT_DEFAULT_SKIP_CATEGORIES)
 
-  return agents
+const SiteSelectionSchema: z.ZodType<BrowserImportSiteSelection> = z.discriminatedUnion('disposition', [
+  z.strictObject({
+    domain: zSiteDomain,
+    category: z.literal('standard'),
+    disposition: z.literal('included'),
+    ownerOverride: z.literal(false)
+  }),
+  z.strictObject({
+    domain: zSiteDomain,
+    category: SkipCategorySchema,
+    disposition: z.literal('skipped_default'),
+    ownerOverride: z.literal(false)
+  }),
+  z.strictObject({
+    domain: zSiteDomain,
+    category: SkipCategorySchema,
+    disposition: z.literal('included_owner_override'),
+    ownerOverride: z.literal(true)
+  })
+])
+
+const SiteSelectionsSchema = z
+  .array(SiteSelectionSchema)
+  .min(1)
+  .max(BROWSER_IMPORT_MAX_SITES)
+  .refine(rows => new Set(rows.map(({ domain }) => domain)).size === rows.length, 'sites must be unique by domain')
+
+export function parseSiteSelection(value: unknown, path = 'siteSelection'): BrowserImportSiteSelection {
+  return parseContract(SiteSelectionSchema, value, path)
 }
+
+const BundleSchema: z.ZodType<BrowserStorageStateBundle> = z.strictObject({
+  siteSelections: SiteSelectionsSchema,
+  cookies: z.array(CookieSchema).max(BROWSER_IMPORT_MAX_COOKIES),
+  origins: z.array(z.never()).length(0, 'origins and localStorage are not imported')
+})
+
+export function parseBundle(value: unknown): BrowserStorageStateBundle {
+  return parseContract(BundleSchema, value, 'bundle')
+}
+
+const AgentsSchema = z
+  .array(z.strictObject({ agentPrincipal: zUuid, profileIsolation: z.literal('separate') }))
+  .min(1)
+  .max(32)
+  .refine(rows => new Set(rows.map(({ agentPrincipal }) => agentPrincipal)).size === rows.length, 'agents must be unique')
+
+const RecipientBasisSchema = z.enum(['primary_default', 'owner_shared'])
+const RecipientSchema = z.strictObject({ computerId: zUuid, attachmentEpoch: zEpoch })
+
+const AuthenticatedDataSchema: z.ZodType<BrowserImportAuthenticatedData> = z
+  .strictObject({
+    ownerUserId: zUserId,
+    selectedAgents: AgentsSchema,
+    recipientBasis: RecipientBasisSchema,
+    computerId: zUuid,
+    attachmentEpoch: zEpoch,
+    sitesDigest: zKeyId,
+    siteCount: z.number().int().min(1).max(BROWSER_IMPORT_MAX_SITES),
+    importId: zUuid,
+    expiresAt: zTimestamp,
+    createdAt: zTimestamp,
+    hpkeKeyId: zKeyId,
+    contentType: z.literal('playwright_storage_state_cookies_only'),
+    plaintextEncoding: z.literal('RFC8785_JCS_UTF8')
+  })
+  .superRefine((data, ctx) => {
+    if (data.recipientBasis === 'primary_default' && data.selectedAgents.length !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['selectedAgents'],
+        message: 'primary_default addresses exactly the primary agent'
+      })
+    }
+  })
 
 export function parseAuthenticatedData(value: unknown): BrowserImportAuthenticatedData {
-  const path = 'authenticatedData'
-
-  const o = strictObject(value, path, [
-    'ownerUserId',
-    'selectedAgents',
-    'recipientBasis',
-    'computerId',
-    'attachmentEpoch',
-    'sitesDigest',
-    'siteCount',
-    'importId',
-    'expiresAt',
-    'createdAt',
-    'hpkeKeyId',
-    'contentType',
-    'plaintextEncoding'
-  ])
-
-  const data: BrowserImportAuthenticatedData = {
-    ownerUserId: userId(o.ownerUserId, `${path}.ownerUserId`),
-    selectedAgents: parseAgents(o.selectedAgents, `${path}.selectedAgents`),
-    recipientBasis: oneOf(o.recipientBasis, `${path}.recipientBasis`, ['primary_default', 'owner_shared'] as const),
-    computerId: uuid(o.computerId, `${path}.computerId`),
-    attachmentEpoch: epoch(o.attachmentEpoch, `${path}.attachmentEpoch`),
-    sitesDigest: keyId(o.sitesDigest, `${path}.sitesDigest`),
-    siteCount: integer(o.siteCount, `${path}.siteCount`, 1, BROWSER_IMPORT_MAX_SITES),
-    importId: uuid(o.importId, `${path}.importId`),
-    expiresAt: timestamp(o.expiresAt, `${path}.expiresAt`),
-    createdAt: timestamp(o.createdAt, `${path}.createdAt`),
-    hpkeKeyId: keyId(o.hpkeKeyId, `${path}.hpkeKeyId`),
-    contentType: exactly(o.contentType, `${path}.contentType`, 'playwright_storage_state_cookies_only'),
-    plaintextEncoding: exactly(o.plaintextEncoding, `${path}.plaintextEncoding`, 'RFC8785_JCS_UTF8')
-  }
-
-  if (data.recipientBasis === 'primary_default' && data.selectedAgents.length !== 1) {
-    fail(`${path}.selectedAgents`, 'primary_default addresses exactly the primary agent')
-  }
-
-  return data
+  return parseContract(AuthenticatedDataSchema, value, 'authenticatedData')
 }
 
+const AdmissionSchema: z.ZodType<BrowserImportAdmission> = z
+  .strictObject({
+    importId: zUuid,
+    ownerUserId: zUserId,
+    approvedBy: zUserId,
+    approvedAt: zTimestamp,
+    source: z.strictObject({
+      browser: z.enum(['chrome', 'arc', 'brave', 'edge', 'safari']),
+      profileOrdinal: z.number().int().min(1).max(1_024)
+    }),
+    sitesDigest: zKeyId,
+    siteCount: z.number().int().min(1).max(BROWSER_IMPORT_MAX_SITES),
+    skippedSiteCount: z.number().int().min(0).max(BROWSER_IMPORT_MAX_SITES),
+    selectedAgents: AgentsSchema,
+    recipientBasis: RecipientBasisSchema,
+    recipient: RecipientSchema,
+    expiresAt: zTimestamp,
+    consent: z.literal('explicit_owner_approval')
+  })
+  .superRefine((admission, ctx) => {
+    if (admission.approvedBy !== admission.ownerUserId) {
+      ctx.addIssue({ code: 'custom', path: ['approvedBy'], message: 'only the owner may approve import' })
+    }
+
+    if (admission.expiresAt <= admission.approvedAt) {
+      ctx.addIssue({ code: 'custom', path: ['expiresAt'], message: 'consent expiry must follow approval' })
+    }
+
+    if (admission.skippedSiteCount > admission.siteCount) {
+      ctx.addIssue({ code: 'custom', path: ['skippedSiteCount'], message: 'skipped count cannot exceed site count' })
+    }
+
+    if (admission.recipientBasis === 'primary_default' && admission.selectedAgents.length !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['selectedAgents'],
+        message: 'primary_default addresses exactly the primary agent'
+      })
+    }
+  })
+
 export function parseAdmission(value: unknown): BrowserImportAdmission {
-  const path = 'admission'
-
-  const o = strictObject(value, path, [
-    'importId',
-    'ownerUserId',
-    'approvedBy',
-    'approvedAt',
-    'source',
-    'sitesDigest',
-    'siteCount',
-    'skippedSiteCount',
-    'selectedAgents',
-    'recipientBasis',
-    'recipient',
-    'expiresAt',
-    'consent'
-  ])
-
-  const source = strictObject(o.source, `${path}.source`, ['browser', 'profileOrdinal'])
-  const recipient = strictObject(o.recipient, `${path}.recipient`, ['computerId', 'attachmentEpoch'])
-
-  const admission: BrowserImportAdmission = {
-    importId: uuid(o.importId, `${path}.importId`),
-    ownerUserId: userId(o.ownerUserId, `${path}.ownerUserId`),
-    approvedBy: userId(o.approvedBy, `${path}.approvedBy`),
-    approvedAt: timestamp(o.approvedAt, `${path}.approvedAt`),
-    source: {
-      browser: oneOf(source.browser, `${path}.source.browser`, ['chrome', 'arc', 'brave', 'edge', 'safari'] as const),
-      profileOrdinal: integer(source.profileOrdinal, `${path}.source.profileOrdinal`, 1, 1_024)
-    },
-    sitesDigest: keyId(o.sitesDigest, `${path}.sitesDigest`),
-    siteCount: integer(o.siteCount, `${path}.siteCount`, 1, BROWSER_IMPORT_MAX_SITES),
-    skippedSiteCount: integer(o.skippedSiteCount, `${path}.skippedSiteCount`, 0, BROWSER_IMPORT_MAX_SITES),
-    selectedAgents: parseAgents(o.selectedAgents, `${path}.selectedAgents`),
-    recipientBasis: oneOf(o.recipientBasis, `${path}.recipientBasis`, ['primary_default', 'owner_shared'] as const),
-    recipient: {
-      computerId: uuid(recipient.computerId, `${path}.recipient.computerId`),
-      attachmentEpoch: epoch(recipient.attachmentEpoch, `${path}.recipient.attachmentEpoch`)
-    },
-    expiresAt: timestamp(o.expiresAt, `${path}.expiresAt`),
-    consent: exactly(o.consent, `${path}.consent`, 'explicit_owner_approval')
-  }
-
-  if (admission.approvedBy !== admission.ownerUserId) {
-    fail(`${path}.approvedBy`, 'only the owner may approve import')
-  }
-
-  if (admission.expiresAt <= admission.approvedAt) {
-    fail(`${path}.expiresAt`, 'consent expiry must follow approval')
-  }
-
-  if (admission.skippedSiteCount > admission.siteCount) {
-    fail(`${path}.skippedSiteCount`, 'skipped count cannot exceed site count')
-  }
-
-  if (admission.recipientBasis === 'primary_default' && admission.selectedAgents.length !== 1) {
-    fail(`${path}.selectedAgents`, 'primary_default addresses exactly the primary agent')
-  }
-
-  return admission
+  return parseContract(AdmissionSchema, value, 'admission')
 }
 
 /** Lowercase hex SHA-256 of the bytes a base64url string decodes to. */
@@ -513,150 +415,108 @@ function ciphertextDigestOf(ciphertext: string): string {
   return createHash('sha256').update(Buffer.from(ciphertext, 'base64url')).digest('hex')
 }
 
+const EnvelopeSchema: z.ZodType<BrowserImportEnvelope> = z
+  .strictObject({
+    authenticatedData: AuthenticatedDataSchema,
+    admissionDigest: zSha256Hex,
+    ciphertextDigest: zSha256Hex,
+    recipient: RecipientSchema,
+    signer: z.strictObject({ deviceServiceId: zUuid, approvalKeyId: zKeyId }),
+    signatureAlgorithm: z.literal('ECDSA_P256_SHA256_P1363'),
+    signature: zSignature,
+    hpke: z.strictObject({
+      mode: z.literal('base'),
+      info: z.literal(BROWSER_IMPORT_HPKE_INFO),
+      aadEncoding: z.literal('RFC8785_JCS_UTF8'),
+      kem: z.literal('DHKEM_X25519_HKDF_SHA256'),
+      kdf: z.literal('HKDF_SHA256'),
+      aead: z.literal('AES_256_GCM'),
+      encapsulatedKey: zBase64url(43),
+      ciphertext: zBase64url().refine(
+        v => Math.floor((v.length * 3) / 4) <= BROWSER_IMPORT_MAX_CIPHERTEXT_BYTES,
+        'ciphertext exceeds 128 MiB'
+      )
+    }),
+    relayAccess: z.literal('ciphertext_only')
+  })
+  .superRefine((envelope, ctx) => {
+    const aad = envelope.authenticatedData
+
+    if (aad.expiresAt <= aad.createdAt) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['authenticatedData', 'expiresAt'],
+        message: 'import expiry must follow creation'
+      })
+    }
+
+    if (aad.expiresAt > aad.createdAt + BROWSER_IMPORT_MAX_TTL_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['authenticatedData', 'expiresAt'],
+        message: 'import lifetime exceeds limit'
+      })
+    }
+
+    if (envelope.recipient.computerId !== aad.computerId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['recipient', 'computerId'],
+        message: 'recipient computer must be bound in authenticated data'
+      })
+    }
+
+    if (envelope.recipient.attachmentEpoch !== aad.attachmentEpoch) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['recipient', 'attachmentEpoch'],
+        message: 'recipient epoch must be bound in authenticated data'
+      })
+    }
+
+    if (ciphertextDigestOf(envelope.hpke.ciphertext) !== envelope.ciphertextDigest) {
+      ctx.addIssue({ code: 'custom', path: ['ciphertextDigest'], message: 'ciphertext digest mismatch' })
+    }
+  })
+
 export function parseEnvelope(value: unknown): BrowserImportEnvelope {
-  const path = 'envelope'
-
-  const o = strictObject(value, path, [
-    'authenticatedData',
-    'admissionDigest',
-    'ciphertextDigest',
-    'recipient',
-    'signer',
-    'signatureAlgorithm',
-    'signature',
-    'hpke',
-    'relayAccess'
-  ])
-
-  const recipient = strictObject(o.recipient, `${path}.recipient`, ['computerId', 'attachmentEpoch'])
-  const signer = strictObject(o.signer, `${path}.signer`, ['deviceServiceId', 'approvalKeyId'])
-
-  const h = strictObject(o.hpke, `${path}.hpke`, [
-    'mode',
-    'info',
-    'aadEncoding',
-    'kem',
-    'kdf',
-    'aead',
-    'encapsulatedKey',
-    'ciphertext'
-  ])
-
-  const ciphertext = base64urlText(h.ciphertext, `${path}.hpke.ciphertext`)
-
-  if (Math.floor((ciphertext.length * 3) / 4) > BROWSER_IMPORT_MAX_CIPHERTEXT_BYTES) {
-    fail(`${path}.hpke.ciphertext`, 'ciphertext exceeds 128 MiB')
-  }
-
-  const envelope: BrowserImportEnvelope = {
-    authenticatedData: parseAuthenticatedData(o.authenticatedData),
-    admissionDigest: text(o.admissionDigest, `${path}.admissionDigest`, SHA256_HEX),
-    ciphertextDigest: text(o.ciphertextDigest, `${path}.ciphertextDigest`, SHA256_HEX),
-    recipient: {
-      computerId: uuid(recipient.computerId, `${path}.recipient.computerId`),
-      attachmentEpoch: epoch(recipient.attachmentEpoch, `${path}.recipient.attachmentEpoch`)
-    },
-    signer: {
-      deviceServiceId: uuid(signer.deviceServiceId, `${path}.signer.deviceServiceId`),
-      approvalKeyId: keyId(signer.approvalKeyId, `${path}.signer.approvalKeyId`)
-    },
-    signatureAlgorithm: exactly(o.signatureAlgorithm, `${path}.signatureAlgorithm`, 'ECDSA_P256_SHA256_P1363'),
-    signature: text(o.signature, `${path}.signature`, SIGNATURE),
-    hpke: {
-      mode: exactly(h.mode, `${path}.hpke.mode`, 'base'),
-      info: exactly(h.info, `${path}.hpke.info`, BROWSER_IMPORT_HPKE_INFO),
-      aadEncoding: exactly(h.aadEncoding, `${path}.hpke.aadEncoding`, 'RFC8785_JCS_UTF8'),
-      kem: exactly(h.kem, `${path}.hpke.kem`, 'DHKEM_X25519_HKDF_SHA256'),
-      kdf: exactly(h.kdf, `${path}.hpke.kdf`, 'HKDF_SHA256'),
-      aead: exactly(h.aead, `${path}.hpke.aead`, 'AES_256_GCM'),
-      encapsulatedKey: base64urlText(h.encapsulatedKey, `${path}.hpke.encapsulatedKey`, 43),
-      ciphertext
-    },
-    relayAccess: exactly(o.relayAccess, `${path}.relayAccess`, 'ciphertext_only')
-  }
-
-  const aad = envelope.authenticatedData
-
-  if (aad.expiresAt <= aad.createdAt) {
-    fail(`${path}.authenticatedData.expiresAt`, 'import expiry must follow creation')
-  }
-
-  if (aad.expiresAt > aad.createdAt + BROWSER_IMPORT_MAX_TTL_MS) {
-    fail(`${path}.authenticatedData.expiresAt`, 'import lifetime exceeds limit')
-  }
-
-  if (envelope.recipient.computerId !== aad.computerId) {
-    fail(`${path}.recipient.computerId`, 'recipient computer must be bound in authenticated data')
-  }
-
-  if (envelope.recipient.attachmentEpoch !== aad.attachmentEpoch) {
-    fail(`${path}.recipient.attachmentEpoch`, 'recipient epoch must be bound in authenticated data')
-  }
-
-  if (ciphertextDigestOf(ciphertext) !== envelope.ciphertextDigest) {
-    fail(`${path}.ciphertextDigest`, 'ciphertext digest mismatch')
-  }
-
-  return envelope
+  return parseContract(EnvelopeSchema, value, 'envelope')
 }
 
-function parseSignedMeta<Signer extends string>(value: unknown, path: string, signer: Signer): SignedMeta<Signer> {
-  const o = strictObject(value, path, [
-    'requestId',
-    'commandId',
-    'signer',
-    'signerKeyId',
-    'sequence',
-    'issuedAt',
-    'expiresAt',
-    'nonce',
-    'signature'
-  ])
+const signedMetaSchema = <Signer extends string>(signer: Signer): z.ZodType<SignedMeta<Signer>> =>
+  z.strictObject({
+    requestId: zUuid,
+    commandId: zUuid,
+    signer: z.literal(signer),
+    signerKeyId: zKeyId,
+    sequence: zEpoch,
+    issuedAt: zTimestamp,
+    expiresAt: zTimestamp,
+    nonce: zKeyId,
+    signature: zSignature
+  })
 
-  return {
-    requestId: uuid(o.requestId, `${path}.requestId`),
-    commandId: uuid(o.commandId, `${path}.commandId`),
-    signer: exactly(o.signer, `${path}.signer`, signer),
-    signerKeyId: keyId(o.signerKeyId, `${path}.signerKeyId`),
-    sequence: integer(o.sequence, `${path}.sequence`, 1),
-    issuedAt: timestamp(o.issuedAt, `${path}.issuedAt`),
-    expiresAt: timestamp(o.expiresAt, `${path}.expiresAt`),
-    nonce: keyId(o.nonce, `${path}.nonce`),
-    signature: text(o.signature, `${path}.signature`, SIGNATURE)
-  }
-}
+const RecipientKeyRecordSchema: z.ZodType<BrowserImportRecipientKeyRecord> = z.strictObject({
+  meta: signedMetaSchema('platform_controller'),
+  binding: z.strictObject({ ownerUserId: zUserId, agentPrincipal: zUuid, computerId: zUuid }),
+  attachmentEpoch: zEpoch,
+  hpkeKeyId: zKeyId,
+  hpkePublicKey: zBase64url(43),
+  kem: z.literal('DHKEM_X25519_HKDF_SHA256'),
+  publishedAt: zTimestamp,
+  pinning: z.literal('computer_attachment_epoch')
+})
+
+const RecipientKeyReadRequestSchema: z.ZodType<BrowserImportRecipientKeyReadRequest> = z.strictObject({
+  meta: signedMetaSchema('owner_client'),
+  ownerUserId: zUserId,
+  computerId: zUuid,
+  attachmentEpoch: zEpoch
+})
 
 /** Shape only: `decideBrowserImportRecipientKey` applies the key-id rule in the contract's own order. */
 export function parseRecipientKeyRecordShape(value: unknown): BrowserImportRecipientKeyRecord {
-  const path = 'recipientKey'
-
-  const o = strictObject(value, path, [
-    'meta',
-    'binding',
-    'attachmentEpoch',
-    'hpkeKeyId',
-    'hpkePublicKey',
-    'kem',
-    'publishedAt',
-    'pinning'
-  ])
-
-  const binding = strictObject(o.binding, `${path}.binding`, ['ownerUserId', 'agentPrincipal', 'computerId'])
-
-  return {
-    meta: parseSignedMeta(o.meta, `${path}.meta`, 'platform_controller'),
-    binding: {
-      ownerUserId: userId(binding.ownerUserId, `${path}.binding.ownerUserId`),
-      agentPrincipal: uuid(binding.agentPrincipal, `${path}.binding.agentPrincipal`),
-      computerId: uuid(binding.computerId, `${path}.binding.computerId`)
-    },
-    attachmentEpoch: epoch(o.attachmentEpoch, `${path}.attachmentEpoch`),
-    hpkeKeyId: keyId(o.hpkeKeyId, `${path}.hpkeKeyId`),
-    hpkePublicKey: base64urlText(o.hpkePublicKey, `${path}.hpkePublicKey`, 43),
-    kem: exactly(o.kem, `${path}.kem`, 'DHKEM_X25519_HKDF_SHA256'),
-    publishedAt: timestamp(o.publishedAt, `${path}.publishedAt`),
-    pinning: exactly(o.pinning, `${path}.pinning`, 'computer_attachment_epoch')
-  }
+  return parseContract(RecipientKeyRecordSchema, value, 'recipientKey')
 }
 
 /** Shape plus the rule that the key id hashes the raw public key. */
@@ -671,15 +531,7 @@ export function parseRecipientKeyRecord(value: unknown): BrowserImportRecipientK
 }
 
 export function parseRecipientKeyReadRequest(value: unknown): BrowserImportRecipientKeyReadRequest {
-  const path = 'recipientKeyRead'
-  const o = strictObject(value, path, ['meta', 'ownerUserId', 'computerId', 'attachmentEpoch'])
-
-  return {
-    meta: parseSignedMeta(o.meta, `${path}.meta`, 'owner_client'),
-    ownerUserId: userId(o.ownerUserId, `${path}.ownerUserId`),
-    computerId: uuid(o.computerId, `${path}.computerId`),
-    attachmentEpoch: epoch(o.attachmentEpoch, `${path}.attachmentEpoch`)
-  }
+  return parseContract(RecipientKeyReadRequestSchema, value, 'recipientKeyRead')
 }
 
 // ------------------------------------------------------------------ canonical bytes
@@ -755,7 +607,7 @@ export function browserImportAdmissionDigest(admission: BrowserImportAdmission):
 
 /** SHA-256 over JCS [{site,decision}] sorted by site, as unpadded base64url. */
 export function browserImportSitesDigest(siteSelections: readonly BrowserImportSiteSelection[]): string {
-  const selections = parseSiteSelections(siteSelections, 'siteSelections')
+  const selections = parseContract(SiteSelectionsSchema, siteSelections, 'siteSelections')
 
   const rows = selections
     .map(({ domain, disposition }) => ({ site: domain, decision: disposition }))
@@ -771,7 +623,9 @@ export function browserImportBundleBytes(bundle: BrowserStorageStateBundle): Uin
 
 /** base64url(SHA-256(raw X25519 public key)). */
 export function browserImportHpkeKeyId(hpkePublicKey: string): string {
-  return sha256(Buffer.from(base64urlText(hpkePublicKey, 'hpkePublicKey', 43), 'base64url')).toString('base64url')
+  return sha256(Buffer.from(parseContract(zBase64url(43), hpkePublicKey, 'hpkePublicKey'), 'base64url')).toString(
+    'base64url'
+  )
 }
 
 /**
@@ -787,8 +641,8 @@ export function browserImportSignatureBytes(parts: {
     utf8(`${BROWSER_IMPORT_HPKE_INFO}\0`),
     browserImportAadBytes(parts.authenticatedData),
     Uint8Array.of(0),
-    Buffer.from(text(parts.admissionDigest, 'admissionDigest', SHA256_HEX), 'hex'),
-    Buffer.from(text(parts.ciphertextDigest, 'ciphertextDigest', SHA256_HEX), 'hex')
+    Buffer.from(parseContract(zSha256Hex, parts.admissionDigest, 'admissionDigest'), 'hex'),
+    Buffer.from(parseContract(zSha256Hex, parts.ciphertextDigest, 'ciphertextDigest'), 'hex')
   ])
 }
 
@@ -917,7 +771,7 @@ export function isBrowserCookieDomainAllowed(cookieDomain: string, sites: Browse
 
 /** The verified include/skip set the Mac derives from its own selections (the cloud recomputes it after decrypt). */
 export function verifiedSitesOf(siteSelections: readonly BrowserImportSiteSelection[]): BrowserImportVerifiedSites {
-  const selections = parseSiteSelections(siteSelections, 'siteSelections')
+  const selections = parseContract(SiteSelectionsSchema, siteSelections, 'siteSelections')
   const skipped = selections.filter(({ disposition }) => disposition === 'skipped_default')
 
   return {

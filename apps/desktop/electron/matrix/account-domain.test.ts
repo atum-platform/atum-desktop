@@ -158,6 +158,29 @@ it('keeps normal S1 budgets short but gives host Stop its 40-second deadline', a
   } finally { timeout.mockRestore() }
 })
 
+it.each(['s1', 'store', 'pet'] as const)('cancels the %s request when the domain session changes', async kind => {
+  const { account, read, store } = fixture()
+  const replace = () => {
+    const record = read()
+    record.domain = { ...record.domain, sessionId: 'replacement', accessToken: 'new-access' }
+    store.setItem('matrix-account', JSON.stringify(record))
+  }
+  const send = vi.fn(async () => {
+    replace()
+    throw new Error('matrix_s1_authentication')
+  })
+  const fetcher = vi.fn(async () => {
+    replace()
+    return kind === 'pet' ? Response.json({ pets: [] }) : new Response(null, { status: 401 })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const signal = AbortSignal.timeout(2000)
+  const result = kind === 's1' ? account.s1Request(send, signal)
+    : kind === 'pet' ? account.personalPets(signal) : account.storeRequest('purchases', signal, {})
+  await expect(result).rejects.toThrow(`matrix_${kind}_cancelled`)
+  expect(kind === 's1' ? send : fetcher).toHaveBeenCalledOnce()
+})
+
 const riverApp = {
   slug: 'river',
   appId: '00000000-0000-4000-8000-11e594f48195',
@@ -965,6 +988,24 @@ describe('Matrix app resource authority', () => {
     await rejected
     expect(fetcher).not.toHaveBeenCalled()
   })
+  it('checks the disconnect binding only at dispatch, after the domain read', async () => {
+    const { account } = fixture()
+    const read = deferred<typeof identity>()
+    vi.mocked(readDomainIdentity).mockReturnValueOnce(read.promise)
+    const fetcher = vi.fn(async () => Response.json({}))
+    vi.stubGlobal('fetch', fetcher)
+    let active = true
+    const current = vi.fn(() => active)
+    const pending = account.appRequest({ app: 'river', action: 'disconnect' }, {}, { current })
+    active = false
+    read.resolve(identity)
+
+    await expect(pending).rejects.toMatchObject({ code: 'app_surface_cancelled' })
+    expect(current).toHaveBeenCalledExactlyOnceWith()
+    expect(current).toHaveReturnedWith(false)
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
   it.each(['json', 'text'])('rejects late replies and keeps Hermes usable after an app-local %s 401', async format => {
     const { account } = fixture()
     const result = deferred<Response>()

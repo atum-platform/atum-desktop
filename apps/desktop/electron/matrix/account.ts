@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import * as oidc from 'openid-client'
+import { z } from 'zod'
 
 import type {
   MatrixAgentRoutine,
@@ -496,55 +497,193 @@ const COMPANY_FILE_ROOM = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
 const COMPANY_FILE_EVENT = /^\$[!-~]{1,511}$/u
 const COMPANY_FILE_TYPE = /^[A-Za-z0-9!#$&^_.+-]{1,64}\/[A-Za-z0-9!#$&^_.+-]{1,63}$/u
 const COMPANY_FILE_HASH = /^[a-f0-9]{64}$/u
-const COMPANY_FILE_PHASES = new Set<MatrixCompanyFilePending['phase']>([
-  'reserved', 'writing', 'unknown', 'ready', 'published', 'cancelled'
-])
 
-function companyFileRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
+const CompanyFilePendingSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    phase: z.enum(['reserved', 'writing', 'unknown', 'ready', 'published', 'cancelled']),
+    requestId: z.string().regex(COMPANY_FILE_UUID),
+    companyId: z.string().regex(COMPANY_FILE_UUID),
+    channelId: z.string().regex(COMPANY_FILE_UUID),
+    roomId: z.string().regex(COMPANY_FILE_ROOM),
+    name: z
+      .string()
+      .refine(
+        v =>
+          v.trim().length > 0 &&
+          [...v].length <= 255 &&
+          [...v].every(ch => ch.codePointAt(0)! > 31 && ch.codePointAt(0) !== 127)
+      ),
+    contentType: z.string().regex(COMPANY_FILE_TYPE),
+    size: z.number().int().min(0).max(20 * 1024 * 1024),
+    sha256: z.string().regex(COMPANY_FILE_HASH),
+    transactionId: z.string(),
+    fileId: z.string().regex(COMPANY_FILE_UUID).optional(),
+    revision: z.literal(1).optional(),
+    eventId: z.string().regex(COMPANY_FILE_EVENT).optional(),
+    threadRootId: z.string().regex(COMPANY_FILE_EVENT).optional(),
+    replyTo: z.string().regex(COMPANY_FILE_EVENT).optional()
+  })
+  .refine(row => {
+    const hasFile = row.fileId !== undefined
+    const hasRevision = row.revision !== undefined
+    const hasEvent = row.eventId !== undefined
+    const hasThreadRoot = row.threadRootId !== undefined
+    const hasReply = row.replyTo !== undefined
 
-function exactCompanyFileKeys(value: Record<string, unknown>, names: readonly string[]): boolean {
-  return Object.keys(value).sort().join(',') === [...names].sort().join(',')
-}
+    return (
+      row.transactionId === `atum-cf-${row.requestId}` &&
+      hasFile === hasRevision &&
+      hasThreadRoot === hasReply &&
+      !((row.phase === 'ready' || row.phase === 'published') && !hasFile) &&
+      (row.phase === 'published') === hasEvent
+    )
+  })
 
 /** Strict journal parser: it deliberately excludes bytes, paths, grants, URLs and provider state. */
 export function parseMatrixCompanyFilePending(value: unknown): MatrixCompanyFilePending {
-  if (!companyFileRecord(value)) {
-    throw new MatrixCompanyFileError('invalid')
-  }
-  const optional = ['fileId', 'revision', 'eventId', 'threadRootId', 'replyTo'].filter(key => Object.hasOwn(value, key))
-  const names = ['schemaVersion', 'phase', 'requestId', 'companyId', 'channelId', 'roomId', 'name', 'contentType', 'size', 'sha256', 'transactionId', ...optional]
-  const name = (candidate: unknown) => typeof candidate === 'string' && candidate.trim().length > 0 && [...candidate].length <= 255 &&
-    [...candidate].every(character => character.codePointAt(0)! > 31 && character.codePointAt(0) !== 127)
-  const event = (candidate: unknown) => typeof candidate === 'string' && COMPANY_FILE_EVENT.test(candidate)
-  const hasFile = Object.hasOwn(value, 'fileId')
-  const hasRevision = Object.hasOwn(value, 'revision')
-  const hasEvent = Object.hasOwn(value, 'eventId')
-  const hasThreadRoot = Object.hasOwn(value, 'threadRootId')
-  const hasReply = Object.hasOwn(value, 'replyTo')
+  const parsed = CompanyFilePendingSchema.safeParse(value)
 
-  if (!exactCompanyFileKeys(value, names) || value.schemaVersion !== 1 || typeof value.phase !== 'string' ||
-    !COMPANY_FILE_PHASES.has(value.phase as MatrixCompanyFilePending['phase']) || typeof value.requestId !== 'string' ||
-    !COMPANY_FILE_UUID.test(value.requestId) || typeof value.companyId !== 'string' || !COMPANY_FILE_UUID.test(value.companyId) ||
-    typeof value.channelId !== 'string' || !COMPANY_FILE_UUID.test(value.channelId) || typeof value.roomId !== 'string' ||
-    !COMPANY_FILE_ROOM.test(value.roomId) || !name(value.name) || typeof value.contentType !== 'string' ||
-    !COMPANY_FILE_TYPE.test(value.contentType) || typeof value.size !== 'number' || !Number.isSafeInteger(value.size) || value.size < 0 || value.size > 20 * 1024 * 1024 ||
-    typeof value.sha256 !== 'string' || !COMPANY_FILE_HASH.test(value.sha256) || typeof value.transactionId !== 'string' ||
-    value.transactionId !== `atum-cf-${value.requestId}` ||
-    (hasFile && (typeof value.fileId !== 'string' || !COMPANY_FILE_UUID.test(value.fileId))) ||
-    (hasRevision && value.revision !== 1) ||
-    (hasEvent && !event(value.eventId)) ||
-    (hasThreadRoot && !event(value.threadRootId)) ||
-    (hasReply && !event(value.replyTo)) ||
-    hasFile !== hasRevision || hasThreadRoot !== hasReply ||
-    ((value.phase === 'ready' || value.phase === 'published') && !hasFile) ||
-    (value.phase === 'published' && !hasEvent) ||
-    (value.phase !== 'published' && hasEvent)) {
+  if (!parsed.success) {
     throw new MatrixCompanyFileError('invalid')
   }
 
-  return value as unknown as MatrixCompanyFilePending
+  return parsed.data as MatrixCompanyFilePending
+}
+
+const VersionedJournalRecordSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  input: z.unknown()
+})
+
+const NativeJournalRecordSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  key: z.string(),
+  value: z.string()
+})
+
+/** Account-scoped durable intent journal backed by encrypted store with strict validation. */
+class ScopedIntentJournal<T> {
+  constructor(
+    private readonly store: EncryptedStore,
+    private readonly keyFor: () => string,
+    private readonly decode: (raw: unknown, key: string) => T,
+    private readonly encode: (value: T, key: string) => unknown,
+    private readonly unavailable: () => Error
+  ) {}
+
+  read(): T | null {
+    const key = this.keyFor()
+    const raw = this.store.getItem(key)
+
+    if (this.store.failureCode()) {
+      throw this.unavailable()
+    }
+
+    if (raw === null) {
+      return null
+    }
+
+    try {
+      return this.decode(JSON.parse(raw), key)
+    } catch {
+      throw this.unavailable()
+    }
+  }
+
+  write(value: T): void {
+    const key = this.keyFor()
+    this.store.setItem(key, JSON.stringify(this.encode(value, key)))
+
+    if (this.store.failureCode()) {
+      throw this.unavailable()
+    }
+  }
+
+  admit(value: T, conflict: () => Error): void {
+    const key = this.keyFor()
+    const pending = this.read()
+
+    if (pending !== null && JSON.stringify(pending) !== JSON.stringify(value)) {
+      throw conflict()
+    }
+
+    this.store.setItem(key, JSON.stringify(this.encode(value, key)))
+  }
+
+  clear(): void {
+    this.store.removeItem(this.keyFor())
+
+    if (this.store.failureCode()) {
+      throw this.unavailable()
+    }
+  }
+
+  clearIfMatch(expected: T): void {
+    if (this.store.failureCode()) {
+      return
+    }
+
+    const key = this.keyFor()
+    const raw = this.store.getItem(key)
+
+    if (raw !== null && JSON.stringify(this.decode(JSON.parse(raw), key)) === JSON.stringify(expected)) {
+      this.store.removeItem(key)
+    }
+  }
+}
+
+const OwnerLocationSchema = z.strictObject({
+  enabled: z.boolean(),
+  city: z.string().optional(),
+  region: z.string().optional(),
+  country: z.string().optional()
+})
+
+const CloudFileStatusSchema = z
+  .strictObject({
+    agents: z
+      .array(
+        z.strictObject({
+          agentPrincipal: z.string().regex(COMPANY_FILE_UUID),
+          available: z.boolean()
+        })
+      )
+      .max(128)
+  })
+  .refine(row => new Set(row.agents.map(a => a.agentPrincipal)).size === row.agents.length)
+
+const CloudFileGrantResponseSchema = z.strictObject({
+  grantId: z.string().regex(COMPANY_FILE_UUID),
+  mode: z.string(),
+  expiresAt: z.number().int()
+})
+
+const OwnerReaderVerificationSchema = z.strictObject({
+  verification: z
+    .strictObject({
+      flowId: z.string().regex(/^[!-~]{1,255}$/),
+      ownerDevice: z.string(),
+      deviceId: z.string().regex(/^ATUM_COMPANION_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
+      decimal: z.tuple([
+        z.number().int().min(1000).max(9191),
+        z.number().int().min(1000).max(9191),
+        z.number().int().min(1000).max(9191)
+      ]),
+      expiresAt: z.number().int(),
+      state: z.enum(['pending', 'confirmed', 'cancelled', 'expired'])
+    })
+    .nullable()
+})
+
+type CodedErrorCtor = new (code: 'authentication' | 'cancelled') => Error & { readonly code: string }
+
+function codedDomainErrors(Ctor: CodedErrorCtor) {
+  return {
+    authentication: () => new Ctor('authentication'),
+    cancelled: () => new Ctor('cancelled'),
+    isAuthentication: (error: unknown) => error instanceof Ctor && error.code === 'authentication'
+  }
 }
 
 /** What main lends the account beyond its vault and browser (all optional). */
@@ -2885,6 +3024,102 @@ export class MatrixAccount {
     return this.ownerLocationRequest('PUT', { enabled }, signal)
   }
 
+  private async s1JsonFetch(options: {
+    route: string
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+    headers?: Record<string, string>
+    body?: unknown
+    contentType?: string
+    timeoutMs?: number
+    signal?: AbortSignal
+    maxBytes?: number
+    grant?: DomainGrant
+    generation?: number
+    owner?: AccountRecord
+    /** May start local withdrawal. Run once after grant resolution, immediately before sending. */
+    atDispatch?: () => boolean
+    current?: () => boolean
+    allowNonJson?: boolean
+    requireOk?: boolean
+    on401?: () => Error
+    onNonJson?: (status: number) => Error
+    onStale?: () => Error
+  }): Promise<{ response: Response; value: unknown }> {
+    let grant = options.grant
+    let generation = options.generation
+
+    if (!grant) {
+      await this.readDomain(false)
+      generation = this.generation
+      grant = this.requireDomainGrant()
+    }
+
+    const gen = generation ?? this.generation
+
+    if (options.current?.() === false) {
+      throw (options.onStale ?? (() => new AppSurfaceError('app_surface_cancelled')))()
+    }
+
+    if (options.atDispatch?.() === false) {
+      throw new AppSurfaceError('app_surface_cancelled')
+    }
+
+    const hasBody = options.body !== undefined
+    const response = await fetch(`${this.config.domain!.resource}${options.route}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        Authorization: `Bearer ${grant.accessToken}`,
+        ...options.headers,
+        ...(hasBody ? { 'Content-Type': options.contentType ?? 'application/json' } : {})
+      },
+      ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 15_000)
+    })
+
+    if (response.status === 401 && options.on401) {
+      await response.body?.cancel()
+      throw options.on401()
+    }
+
+    if (options.requireOk && !response.ok) {
+      await response.body?.cancel()
+      throw (options.onNonJson ?? (() => new Error('matrix_app_unavailable')))(response.status)
+    }
+
+    const isJson = Boolean(response.headers.get('content-type')?.startsWith('application/json'))
+    let value: unknown
+
+    if (!isJson) {
+      await response.body?.cancel()
+
+      if (!options.allowNonJson) {
+        throw (options.onNonJson ?? (() => new Error('matrix_app_unavailable')))(response.status)
+      }
+    } else if (options.allowNonJson) {
+      value = await readDomainJson(response, options.maxBytes ?? 64 * 1024).catch(() => undefined)
+    } else {
+      value = await readDomainJson(response, options.maxBytes ?? 64 * 1024)
+    }
+
+    const current = this.domainOwner()
+    const staleOwner =
+      options.owner && (current.userId !== options.owner.userId || current.deviceId !== options.owner.deviceId)
+
+    if (
+      options.current?.() === false ||
+      gen !== this.generation ||
+      this.domainGrant(current)?.sessionId !== grant.sessionId ||
+      staleOwner
+    ) {
+      throw (options.onStale ?? (() => new Error('matrix_app_cancelled')))()
+    }
+
+    return { response, value }
+  }
+
   private async ownerLocationRequest(
     method: 'GET' | 'PUT',
     body: { enabled: boolean } | undefined,
@@ -2903,22 +3138,13 @@ export class MatrixAccount {
       cache: 'no-store',
       credentials: 'omit'
     })
-    const value = response.ok ? ((await response.json().catch(() => null)) as unknown) : null
+    const parsed = OwnerLocationSchema.safeParse(response.ok ? await response.json().catch(() => null) : null)
 
-    if (
-      !value ||
-      typeof value !== 'object' ||
-      Array.isArray(value) ||
-      typeof (value as { enabled?: unknown }).enabled !== 'boolean' ||
-      !Object.keys(value).every(key => ['enabled', 'city', 'region', 'country'].includes(key)) ||
-      ['city', 'region', 'country'].some(
-        key => (value as Record<string, unknown>)[key] !== undefined && typeof (value as Record<string, unknown>)[key] !== 'string'
-      )
-    ) {
+    if (!parsed.success) {
       throw new Error('matrix_owner_location_unavailable')
     }
 
-    return value as MatrixOwnerLocationView
+    return parsed.data as MatrixOwnerLocationView
   }
 
   /** The account's local identity (its sign-in server and subject), never its bearer. */
@@ -2935,30 +3161,22 @@ export class MatrixAccount {
     body?: Record<string, unknown>,
     options?: { nativeIntake?: true; current?: () => boolean }
   ): Promise<unknown> {
-    if (resource.app !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(resource.app)) {
+    if ((resource.app !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(resource.app)) || Boolean(resource.app) !== Boolean(resource.action)) {
       throw new Error('matrix_app_invalid')
     }
 
-    if (Boolean(resource.app) !== Boolean(resource.action)) {
-      throw new Error('matrix_app_invalid')
-    }
-
-    await this.readDomain(false)
-    const generation = this.generation
-    const ownerGrant = this.requireDomainGrant()
     const action = resource.action === 'confirm' ? 'connect/confirm' : resource.action
     const route = resource.app ? `/apps/${resource.app}/${action}` : '/apps'
-    const mutation = (resource.action === 'panel-link' && body !== undefined) || ['launch', 'history', 'connect', 'confirm', 'disconnect'].includes(resource.action ?? '')
+    const mutation =
+      (resource.action === 'panel-link' && body !== undefined) ||
+      ['launch', 'history', 'connect', 'confirm', 'disconnect'].includes(resource.action ?? '')
     const catalog = !resource.app
 
-    if (options?.current?.() === false) {
-      throw new AppSurfaceError('app_surface_cancelled')
-    }
-
-    const response = await fetch(`${this.config.domain!.resource}${route}`, {
+    const { response, value } = await this.s1JsonFetch({
+      route,
+      atDispatch: options?.current,
       method: mutation ? 'POST' : 'GET',
       headers: {
-        Authorization: `Bearer ${ownerGrant.accessToken}`,
         ...(catalog
           ? {
               Accept: 'application/json',
@@ -2972,7 +3190,6 @@ export class MatrixAccount {
         ...(resource.action === 'manifest'
           ? {
               [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE,
-              // An older Shell ignores it: the manifest and its pages stay exactly as before.
               [APP_MANAGE_NEGOTIATION_HEADER]: APP_MANAGE_PROFILE,
               [APP_CHIPS_NEGOTIATION_HEADER]: APP_CHIPS_NEGOTIATION_VALUE,
               [APP_PANEL_CONTEXT_NEGOTIATION_HEADER]: APP_PANEL_CONTEXT_PROFILE,
@@ -2981,32 +3198,14 @@ export class MatrixAccount {
           : {}),
         ...(resource.action === 'manifest' && options?.nativeIntake
           ? { [APP_INTAKE_NEGOTIATION_HEADER]: APP_INTAKE_DIRECT_PROFILE }
-          : {}),
-        ...(mutation ? { 'Content-Type': 'application/json' } : {})
+          : {})
       },
-      ...(mutation ? { body: JSON.stringify(body ?? {}) } : {}),
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000)
+      ...(mutation ? { body: body ?? {} } : {}),
+      maxBytes: 1024 * 1024,
+      on401: () => new AppSurfaceError('account_unavailable'),
+      onNonJson: () => new Error('matrix_app_unavailable'),
+      onStale: () => new Error('matrix_app_cancelled')
     })
-
-    if (response.status === 401) {
-      await response.body?.cancel()
-      // App-local refusal, not evidence that the shared Hermes domain grant is
-      // revoked. A later /me read owns refresh/revocation; never replay this call.
-      throw new AppSurfaceError('account_unavailable')
-    }
-
-    if (!response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-      throw new Error('matrix_app_unavailable')
-    }
-
-    const value = await readDomainJson(response, 1024 * 1024)
-    const current = this.domainOwner()
-
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
-      throw new Error('matrix_app_cancelled')
-    }
 
     if (!response.ok) {
       const code = (value as { details?: { launch_error?: unknown } } | null)?.details?.launch_error
@@ -3031,41 +3230,21 @@ export class MatrixAccount {
 
   /** Optional L1 look gallery. A 404 is capability absence until that slice deploys. */
   async lookGalleryRequest(): Promise<unknown | null> {
-    await this.readDomain(false)
-    const generation = this.generation
-    const ownerGrant = this.requireDomainGrant()
-    const response = await fetch(`${this.config.domain!.resource}/looks/gallery`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${ownerGrant.accessToken}`,
-        Accept: 'application/json',
-        [LOOK_PACK_NEGOTIATION_HEADER]: LOOK_PACK_NEGOTIATION_VALUE
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000)
+    const { response, value } = await this.s1JsonFetch({
+      route: '/looks/gallery',
+      headers: { Accept: 'application/json', [LOOK_PACK_NEGOTIATION_HEADER]: LOOK_PACK_NEGOTIATION_VALUE },
+      maxBytes: 1024 * 1024,
+      allowNonJson: true,
+      on401: () => new AppSurfaceError('account_unavailable'),
+      onStale: () => new Error('matrix_app_cancelled')
     })
 
     if (response.status === 404) {
-      await response.body?.cancel()
-
       return null
     }
 
-    if (response.status === 401) {
-      await response.body?.cancel()
-      throw new AppSurfaceError('account_unavailable')
-    }
-
-    if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
+    if (!response.ok || value === undefined) {
       throw new Error('matrix_look_gallery_unavailable')
-    }
-
-    const value = await readDomainJson(response, 1024 * 1024)
-    const current = this.domainOwner()
-
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
-      throw new Error('matrix_app_cancelled')
     }
 
     return value
@@ -3084,38 +3263,33 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const ownerGrant = this.requireDomainGrant()
+    const grant = this.requireDomainGrant()
 
-    // The caller's precondition, checked last before the request leaves this Mac (as appRequest).
     if (options?.current?.() === false) {
       throw new AppSurfaceError('app_surface_cancelled')
     }
+
     const suffix = action === 'read' ? 'bot' : action === 'outcome' ? 'bot/outcome' : 'bot/consent'
-    const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/${suffix}`, {
+    const { response, value } = await this.s1JsonFetch({
+      route: `/apps/${slug}/${suffix}`,
       method: action === 'read' ? 'GET' : action === 'revoke' ? 'DELETE' : 'POST',
-      headers: { Authorization: `Bearer ${ownerGrant.accessToken}`, ...(action === 'read' || action === 'revoke' ? {} : { 'Content-Type': 'application/json' }) },
-      ...(action === 'consent' || action === 'outcome' ? { body: JSON.stringify(body ?? {}) } : {}),
-      redirect: 'error', signal: AbortSignal.timeout(15_000)
+      ...(action === 'consent' || action === 'outcome' ? { body: body ?? {} } : {}),
+      grant,
+      generation,
+      maxBytes: 64 * 1024,
+      onNonJson: () => new Error('matrix_app_bot_unavailable'),
+      onStale: () => new Error('matrix_app_bot_unavailable')
     })
 
-    if (!response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
+    if (!response.ok) {
       throw new Error('matrix_app_bot_unavailable')
     }
-    const value = await readDomainJson(response, 64 * 1024)
-    const current = this.domainOwner()
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId || !response.ok) {
-      throw new Error('matrix_app_bot_unavailable')
-    }
+
     return value
   }
 
   /**
-   * `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with an app bot
-   * (`GET /apps/{slug}/bot/chips?room_id=`, `POST /apps/{slug}/bot/chips/dismiss`). Authority is
-   * revisioned Shell state behind the domain bearer: nothing here writes Matrix room state. The
-   * renderer chooses no origin, path or credential, and receives only parsed values. A dismiss is
-   * never replayed here; `expected_revision` makes a caller's retry safe.
+   * `atum.chat-chips/1` composer nudge chips for this owner's canonical DM with an app bot.
    */
   async appBotChips(
     slug: string,
@@ -3135,45 +3309,21 @@ export class MatrixAccount {
       throw new Error('matrix_app_invalid')
     }
 
-    await this.readDomain(false)
-    const generation = this.generation
-    const ownerGrant = this.requireDomainGrant()
     const dismiss = request.kind === 'dismiss'
-    const path = dismiss
-      ? `/apps/${slug}/bot/chips/dismiss`
-      : `/apps/${slug}/bot/chips?room_id=${encodeURIComponent(request.roomId)}`
-
-    const response = await fetch(`${this.config.domain!.resource}${path}`, {
+    const { response, value } = await this.s1JsonFetch({
+      route: dismiss
+        ? `/apps/${slug}/bot/chips/dismiss`
+        : `/apps/${slug}/bot/chips?room_id=${encodeURIComponent(request.roomId)}`,
       method: dismiss ? 'POST' : 'GET',
-      headers: {
-        Authorization: `Bearer ${ownerGrant.accessToken}`,
-        Accept: 'application/json',
-        ...(dismiss ? { 'Content-Type': 'application/json' } : {})
-      },
+      headers: { Accept: 'application/json' },
       ...(dismiss
-        ? {
-            body: JSON.stringify({
-              room_id: request.roomId,
-              instance_id: request.instanceId,
-              expected_revision: request.expectedRevision
-            })
-          }
+        ? { body: { room_id: request.roomId, instance_id: request.instanceId, expected_revision: request.expectedRevision } }
         : {}),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000)
+      timeoutMs: 10_000,
+      maxBytes: 16 * 1024,
+      onNonJson: () => new Error('matrix_app_bot_chips_unavailable'),
+      onStale: () => new Error('matrix_app_cancelled')
     })
-
-    if (!response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-      throw new Error('matrix_app_bot_chips_unavailable')
-    }
-
-    const value = await readDomainJson(response, 16 * 1024)
-    const current = this.domainOwner()
-
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
-      throw new Error('matrix_app_cancelled')
-    }
 
     if (dismiss && response.status === 409) {
       const body = value as { error?: unknown; revision?: unknown } | null
@@ -3212,13 +3362,7 @@ export class MatrixAccount {
   }
 
   /**
-   * `POST /apps/{slug}/bot/start` (spec/canonical-room/v1.1): the platform names the room that is an
-   * app bot's one chat with the owner, so devices that start at once end in the same room. The body is
-   * only the attempt's id, this app's version as a hint, and the room this device offers; the owner
-   * comes from the bearer and the app and bot from the catalog, never from here. Answers the status and
-   * the JSON body as read, for the caller to read (a body that is not JSON, or is too large, is
-   * absent). Nothing is replayed here: the route is idempotent on `requestId`, so a retry is the
-   * caller's, with the same body. The renderer chooses no origin, path or credential.
+   * `POST /apps/{slug}/bot/start` (spec/canonical-room/v1.1).
    */
   async appBotStart(
     slug: string,
@@ -3236,39 +3380,26 @@ export class MatrixAccount {
 
     await this.readDomain(false)
     const generation = this.generation
-    const ownerGrant = this.requireDomainGrant()
+    const grant = this.requireDomainGrant()
 
     if (stillCurrent?.() === false) {
       throw new Error('matrix_not_ready')
     }
 
-    const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/bot/start`, {
+    const { response, value } = await this.s1JsonFetch({
+      route: `/apps/${slug}/bot/start`,
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${ownerGrant.accessToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(request),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000)
+      headers: { Accept: 'application/json' },
+      body: request,
+      grant,
+      generation,
+      timeoutMs: 10_000,
+      maxBytes: 16 * 1024,
+      allowNonJson: true,
+      onStale: () => new Error('matrix_not_ready')
     })
 
-    let body: unknown
-
-    if (response.headers.get('content-type')?.startsWith('application/json')) {
-      body = await readDomainJson(response, 16 * 1024).catch(() => undefined)
-    } else {
-      await response.body?.cancel()
-    }
-
-    const current = this.domainOwner()
-
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
-      throw new Error('matrix_not_ready')
-    }
-
-    return { status: response.status, ...(body === undefined ? {} : { body }) }
+    return { status: response.status, ...(value === undefined ? {} : { body: value }) }
   }
 
   /** Authenticated Atum side of direct intake. Only setup metadata and receipts enter this route. */
@@ -3282,43 +3413,21 @@ export class MatrixAccount {
       throw new AppSurfaceError('app_surface_unavailable')
     }
 
-    await this.readDomain(false)
-    const ownerGrant = this.requireDomainGrant()
-    const generation = this.generation
-    if (!current()) {
-      throw new AppSurfaceError('app_surface_cancelled')
-    }
-
-    const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/bot/intake/${action}`, {
+    const { response, value } = await this.s1JsonFetch({
+      route: `/apps/${slug}/bot/intake/${action}`,
       method: action === 'setup' ? 'GET' : 'POST',
-      headers: {
-        Authorization: `Bearer ${ownerGrant.accessToken}`,
-        Accept: 'application/json',
-        ...(action === 'setup' ? {} : { 'Content-Type': 'application/json' })
-      },
-      ...(action === 'setup' ? {} : { body: JSON.stringify(body) }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000)
+      headers: { Accept: 'application/json' },
+      ...(action === 'setup' ? {} : { body }),
+      current,
+      maxBytes: 128 * 1024,
+      onNonJson: () => new AppSurfaceError('app_surface_unavailable'),
+      onStale: () => new AppSurfaceError('app_surface_cancelled')
     })
-
-    if (!response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-      throw new AppSurfaceError('app_surface_unavailable')
-    }
-
-    const value = await readDomainJson(response, 128 * 1024)
-    if (!current() || generation !== this.generation ||
-        this.domainGrant(this.domainOwner())?.sessionId !== ownerGrant.sessionId) {
-      throw new AppSurfaceError('app_surface_cancelled')
-    }
 
     return { status: response.status, body: value }
   }
 
-  /** Fixed MAS-authenticated intake route used by an official bot's
-   * canonical Matrix DM. The renderer chooses only the catalog app and field
-   * values; it never supplies an origin, path or credential. Mutations are not
-   * replayed after an ambiguous response. */
+  /** Fixed MAS-authenticated intake route used by an official bot's canonical Matrix DM. */
   async appIntakeRequest(
     slug: string,
     action: 'read' | 'submit',
@@ -3336,32 +3445,16 @@ export class MatrixAccount {
         throw new AppSurfaceError('intake_values_invalid', 400)
       }
 
-      const entries: Array<[string, unknown]> = []
+      const entries = Object.entries(values as Record<string, unknown>)
 
-      for (const name in values) {
-        if (!Object.prototype.hasOwnProperty.call(values, name)) {
-          continue
-        }
-
-        if (entries.length >= APP_INTAKE_MAX_FIELDS) {
-          throw new AppSurfaceError('intake_values_invalid', 400)
-        }
-
-        entries.push([name, (values as Record<string, unknown>)[name]])
-      }
-
-      if (entries.length === 0) {
+      if (entries.length === 0 || entries.length > APP_INTAKE_MAX_FIELDS) {
         throw new AppSurfaceError('intake_values_invalid', 400)
       }
 
       payload = {}
 
       for (const [name, value] of entries) {
-        if (
-          !APP_INTAKE_FIELD_NAME.test(name) ||
-          typeof value !== 'string' ||
-          value.length > APP_INTAKE_MAX_VALUE_LENGTH
-        ) {
+        if (!APP_INTAKE_FIELD_NAME.test(name) || typeof value !== 'string' || value.length > APP_INTAKE_MAX_VALUE_LENGTH) {
           throw new AppSurfaceError('intake_values_invalid', 400)
         }
 
@@ -3372,9 +3465,8 @@ export class MatrixAccount {
     await this.readDomain(false)
     const generation = this.generation
     const ownerGrant = this.requireDomainGrant()
+
     if (action === 'submit') {
-      // Recheck the authenticated catalog after any domain refresh and before the only
-      // answer-bearing dispatch. A stale renderer or local catalog cannot opt out of direct intake.
       if (!draft?.current()) {
         throw new AppSurfaceError('app_surface_cancelled')
       }
@@ -3382,55 +3474,37 @@ export class MatrixAccount {
       const catalog = parseAppCatalog(await this.appRequest({}, undefined, { current: draft.current }))
       const active = catalog.apps.find(app => app.app_id === draft.appId && app.app === slug)
 
-      if (!active || active.availability !== 'available' || active.app_version_id !== draft.appVersionId ||
-          active.intake_profile !== undefined ||
-          !draft.current() || generation !== this.generation ||
-          this.domainGrant(this.domainOwner())?.sessionId !== ownerGrant.sessionId) {
+      if (
+        !active ||
+        active.availability !== 'available' ||
+        active.app_version_id !== draft.appVersionId ||
+        active.intake_profile !== undefined ||
+        !draft.current() ||
+        generation !== this.generation ||
+        this.domainGrant(this.domainOwner())?.sessionId !== ownerGrant.sessionId
+      ) {
         throw new AppSurfaceError('app_surface_cancelled')
       }
     } else if (draft?.current() === false) {
       throw new AppSurfaceError('app_surface_cancelled')
     }
 
-    const response = await fetch(
-      `${this.config.domain!.resource}/apps/${encodeURIComponent(slug)}/bot/intake`,
-      {
-        method: action === 'submit' ? 'POST' : 'GET',
-        headers: {
-          Authorization: `Bearer ${ownerGrant.accessToken}`,
-          Accept: 'application/json',
-          ...(action === 'submit' ? { 'Content-Type': 'application/json; charset=utf-8' } : {})
-        },
-        ...(action === 'submit' ? { body: JSON.stringify(payload) } : {}),
-        redirect: 'error',
-        signal: AbortSignal.timeout(15_000)
-      }
-    )
-
-    if (response.status === 401) {
-      await response.body?.cancel()
-      throw new AppSurfaceError('account_unavailable', 401)
-    }
-
-    if (!response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-      throw new AppSurfaceError('app_surface_unavailable', response.status)
-    }
-
-    const value = await readDomainJson(response, 64 * 1024)
-    const current = this.domainOwner()
-
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId) {
-      throw new AppSurfaceError('app_surface_cancelled')
-    }
+    const { response, value } = await this.s1JsonFetch({
+      route: `/apps/${encodeURIComponent(slug)}/bot/intake`,
+      method: action === 'submit' ? 'POST' : 'GET',
+      headers: { Accept: 'application/json' },
+      ...(action === 'submit' ? { body: payload, contentType: 'application/json; charset=utf-8' } : {}),
+      grant: ownerGrant,
+      generation,
+      maxBytes: 64 * 1024,
+      on401: () => new AppSurfaceError('account_unavailable', 401),
+      onNonJson: status => new AppSurfaceError('app_surface_unavailable', status),
+      onStale: () => new AppSurfaceError('app_surface_cancelled')
+    })
 
     if (!response.ok) {
-      const body = value !== null && typeof value === 'object' && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : null
-      const field = typeof body?.field === 'string' && APP_INTAKE_FIELD_NAME.test(body.field)
-        ? body.field
-        : null
+      const body = value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+      const field = typeof body?.field === 'string' && APP_INTAKE_FIELD_NAME.test(body.field) ? body.field : null
 
       throw new AppSurfaceError(
         response.status === 404 ? 'app_surface_absent' : 'app_surface_request_failed',
@@ -3449,9 +3523,7 @@ export class MatrixAccount {
   }
 
   /**
-   * Same read, plus whether any owner_reader enrollment is still provisioning or
-   * awaiting trust. `pending` is what keeps the desktop's trust poll fast; an
-   * account with no such enrollment (or a shell that refuses the read) backs off.
+   * Same read, plus whether any owner_reader enrollment is still provisioning or awaiting trust.
    */
   async ownerReaderTrustState(
     executorId?: string,
@@ -3463,49 +3535,61 @@ export class MatrixAccount {
     const ownerGrant = this.requireDomainGrant(owner)
     const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
-    if (executorId !== undefined && !uuid.test(executorId)) {throw new Error('matrix_owner_reader_invalid')}
-
-    const read = async (route: string, body?: { ownerDevice: string }): Promise<any> => {
-      const response = await fetch(`${this.config.domain!.resource}/cloud/${route}`, {
-        method: body ? 'POST' : 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit',
-        headers: { Authorization: `Bearer ${ownerGrant.accessToken}`, ...(body ? { 'Content-Type':'application/json' } : {}) },
-        ...(body ? {body:JSON.stringify(body)} : {}), signal:AbortSignal.timeout(5000)
-      })
-
-      if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-        await response.body?.cancel()
-        throw new Error('matrix_owner_reader_unavailable')
-      }
-
-      const result = await readDomainJson(response,65536)
-      const current = this.domainOwner()
-
-      if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId ||
-        current.userId !== owner.userId || current.deviceId !== owner.deviceId) {throw new Error('matrix_owner_reader_stale')}
-
-      return result
+    if (executorId !== undefined && !uuid.test(executorId)) {
+      throw new Error('matrix_owner_reader_invalid')
     }
+
+    const read = async (route: string, body?: { ownerDevice: string }): Promise<any> =>
+      (
+        await this.s1JsonFetch({
+          route: `/cloud/${route}`,
+          method: body ? 'POST' : 'GET',
+          ...(body ? { body } : {}),
+          grant: ownerGrant,
+          generation,
+          owner,
+          timeoutMs: 5_000,
+          maxBytes: 65_536,
+          requireOk: true,
+          onNonJson: () => new Error('matrix_owner_reader_unavailable'),
+          onStale: () => new Error('matrix_owner_reader_stale')
+        })
+      ).value
 
     const response = await read('enrollments')
 
-    if (!response || Object.keys(response).join(',') !== 'enrollments' || !Array.isArray(response.enrollments) ||
-      response.enrollments.length > 64) {throw new Error('matrix_owner_reader_invalid')}
+    if (!response || Object.keys(response).join(',') !== 'enrollments' || !Array.isArray(response.enrollments) || response.enrollments.length > 64) {
+      throw new Error('matrix_owner_reader_invalid')
+    }
 
-    let row = response.enrollments.find((value:any) => value?.kind === 'owner_reader' &&
-      ['provisioning','awaiting_trust'].includes(value.state) &&
-      (executorId === undefined || value.executorId === executorId))
+    let row = response.enrollments.find(
+      (value: any) =>
+        value?.kind === 'owner_reader' &&
+        ['provisioning', 'awaiting_trust'].includes(value.state) &&
+        (executorId === undefined || value.executorId === executorId)
+    )
 
-    if (!row) {return {pending:false,enrollment:null}}
+    if (!row) {
+      return { pending: false, enrollment: null }
+    }
 
-    const valid = (v:any) => v && v.kind === 'owner_reader' && v.agentPrincipal === undefined && v.agentUserId === undefined && uuid.test(v.executorId) &&
-      uuid.test(v.enrollmentId) && v.deviceId === 'ATUM_COMPANION_'+v.executorId &&
-      ['provisioning','awaiting_trust'].includes(v.state) && v.trust === 'pending' &&
-      Number.isSafeInteger(v.disclosureVersion) && v.disclosureVersion >= 1
+    const valid = (v: any) =>
+      v &&
+      v.kind === 'owner_reader' &&
+      v.agentPrincipal === undefined &&
+      v.agentUserId === undefined &&
+      uuid.test(v.executorId) &&
+      uuid.test(v.enrollmentId) &&
+      v.deviceId === 'ATUM_COMPANION_' + v.executorId &&
+      ['provisioning', 'awaiting_trust'].includes(v.state) &&
+      v.trust === 'pending' &&
+      Number.isSafeInteger(v.disclosureVersion) &&
+      v.disclosureVersion >= 1
 
-    if (!valid(row)) {throw new Error('matrix_owner_reader_invalid')}
+    if (!valid(row)) {
+      throw new Error('matrix_owner_reader_invalid')
+    }
 
-    // Initial handoff is an existing owner-authorized enrollment transition,
-    // not enrollment or disclosure acceptance. A reread never renews its window.
     if (executorId === undefined && (row.ownerDevice !== owner.deviceId || !Number.isSafeInteger(row.handoffUntil) || row.handoffUntil <= Date.now())) {
       onEnrollmentMutation?.()
       let result: any
@@ -3516,105 +3600,116 @@ export class MatrixAccount {
         onEnrollmentMutation?.()
       }
 
-      if (!valid(result?.enrollment) || result.enrollment.executorId !== row.executorId ||
-        result.enrollment.enrollmentId !== row.enrollmentId) {throw new Error('matrix_owner_reader_stale')}
+      if (!valid(result?.enrollment) || result.enrollment.executorId !== row.executorId || result.enrollment.enrollmentId !== row.enrollmentId) {
+        throw new Error('matrix_owner_reader_stale')
+      }
 
       row = result.enrollment
     }
 
-    if (row.state !== 'awaiting_trust' || row.ownerDevice !== owner.deviceId ||
-      !Number.isSafeInteger(row.handoffUntil) || row.handoffUntil <= Date.now()) {return {pending:true,enrollment:null}}
+    if (row.state !== 'awaiting_trust' || row.ownerDevice !== owner.deviceId || !Number.isSafeInteger(row.handoffUntil) || row.handoffUntil <= Date.now()) {
+      return { pending: true, enrollment: null }
+    }
 
-    return {pending:true,enrollment:{executorId:row.executorId,enrollmentId:row.enrollmentId,kind:'owner_reader',ownerPrincipal:identity.principal,
-      ownerUserId:owner.userId,deviceId:row.deviceId,enrollmentState:'awaiting_trust',trust:'pending',
-      disclosureVersion:row.disclosureVersion,ownerDevice:row.ownerDevice,handoffUntil:row.handoffUntil}}
+    return {
+      pending: true,
+      enrollment: {
+        executorId: row.executorId,
+        enrollmentId: row.enrollmentId,
+        kind: 'owner_reader',
+        ownerPrincipal: identity.principal,
+        ownerUserId: owner.userId,
+        deviceId: row.deviceId,
+        enrollmentState: 'awaiting_trust',
+        trust: 'pending',
+        disclosureVersion: row.disclosureVersion,
+        ownerDevice: row.ownerDevice,
+        handoffUntil: row.handoffUntil
+      }
+    }
   }
 
   async ownerReaderVerification(
     enrollmentId: string,
-    body?: {flowId:string;ownerDevice:string;decimal:[number,number,number]},
+    body?: { flowId: string; ownerDevice: string; decimal: [number, number, number] },
     onEnrollmentMutation?: () => void
   ): Promise<OwnerReaderVerification | null> {
     await this.readDomain(false)
-    const generation=this.generation, owner=this.domainOwner(), ownerGrant=this.requireDomainGrant(owner)
+    const generation = this.generation
+    const owner = this.domainOwner()
+    const ownerGrant = this.requireDomainGrant(owner)
 
-    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(enrollmentId) ||
-      body && (body.ownerDevice !== owner.deviceId || !/^[!-~]{1,255}$/.test(body.flowId) ||
-        !Array.isArray(body.decimal) || body.decimal.length!==3 || !body.decimal.every(n=>Number.isSafeInteger(n) && n>=1000 && n<=9191)))
-      {throw Error('matrix_owner_reader_invalid')}
+    if (
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(enrollmentId) ||
+      (body &&
+        (body.ownerDevice !== owner.deviceId ||
+          !/^[!-~]{1,255}$/.test(body.flowId) ||
+          !Array.isArray(body.decimal) ||
+          body.decimal.length !== 3 ||
+          !body.decimal.every(n => Number.isSafeInteger(n) && n >= 1000 && n <= 9191)))
+    ) {
+      throw Error('matrix_owner_reader_invalid')
+    }
 
     if (body) {
       onEnrollmentMutation?.()
     }
 
-    let response: Response
+    let result: unknown
 
     try {
-      response=await fetch(`${this.config.domain!.resource}/cloud/enrollments/${enrollmentId}/verification`,{
-        method:body ? 'POST' : 'GET',redirect:'error',cache:'no-store',credentials:'omit',
-        headers:{Authorization:`Bearer ${ownerGrant.accessToken}`,...(body ? {'Content-Type':'application/json'} : {})},
-        ...(body ? {body:JSON.stringify(body)} : {}),signal:AbortSignal.timeout(5000)
-      })
+      result = (
+        await this.s1JsonFetch({
+          route: `/cloud/enrollments/${enrollmentId}/verification`,
+          method: body ? 'POST' : 'GET',
+          ...(body ? { body } : {}),
+          grant: ownerGrant,
+          generation,
+          owner,
+          timeoutMs: 5_000,
+          maxBytes: 8_192,
+          requireOk: true,
+          onNonJson: () => Error('matrix_owner_reader_unavailable'),
+          onStale: () => Error('matrix_owner_reader_stale')
+        })
+      ).value
     } finally {
       if (body) {
         onEnrollmentMutation?.()
       }
     }
 
-    if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-      throw Error('matrix_owner_reader_unavailable')
+    const parsed = OwnerReaderVerificationSchema.safeParse(result)
+
+    if (!parsed.success) {
+      throw Error('matrix_owner_reader_invalid')
     }
 
-    const result=await readDomainJson(response,8192) as Record<string,any>
-    const current=this.domainOwner()
+    const v = parsed.data.verification
 
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId ||
-      current.userId !== owner.userId || current.deviceId !== owner.deviceId) {throw Error('matrix_owner_reader_stale')}
+    if (v === null) {
+      return null
+    }
 
-    if (!result || Object.keys(result).join(',') !== 'verification') {throw Error('matrix_owner_reader_invalid')}
-    const v=result.verification
+    if (v.ownerDevice !== owner.deviceId || v.expiresAt > Date.now() + 120_001 || (v.state !== 'expired' && v.expiresAt <= Date.now())) {
+      throw Error('matrix_owner_reader_invalid')
+    }
 
-    if (v===null) {return null}
-
-    if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).sort().join(',') !== 'decimal,deviceId,expiresAt,flowId,ownerDevice,state' ||
-      typeof v.flowId !== 'string' || !/^[!-~]{1,255}$/.test(v.flowId) || v.ownerDevice !== owner.deviceId ||
-      typeof v.deviceId !== 'string' || !/^ATUM_COMPANION_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v.deviceId) ||
-      !Array.isArray(v.decimal) || v.decimal.length!==3 || !v.decimal.every((n:unknown)=>Number.isSafeInteger(n) && Number(n)>=1000 && Number(n)<=9191) ||
-      !Number.isSafeInteger(v.expiresAt) || v.expiresAt>Date.now()+120001 ||
-      !['pending','confirmed','cancelled','expired'].includes(v.state) || v.state !== 'expired' && v.expiresAt<=Date.now()) {throw Error('matrix_owner_reader_invalid')}
-
-    return v
+    return v as OwnerReaderVerification
   }
 
   private async cloudFileRequest(kind: 'status' | 'grant', input?: NativeCloudFileGrant): Promise<unknown> {
-    await this.readDomain(false)
-    const generation = this.generation
-    const ownerGrant = this.requireDomainGrant()
+    const { response, value } = await this.s1JsonFetch({
+      route: `/cloud/${kind === 'status' ? 'file-status' : 'file-grants'}`,
+      method: kind === 'status' ? 'GET' : 'POST',
+      ...(kind === 'grant' ? { body: input } : {}),
+      timeoutMs: 5_000,
+      maxBytes: 32_768,
+      onNonJson: () => new Error('matrix_drive_task_unavailable'),
+      onStale: () => new Error('matrix_drive_task_unavailable')
+    })
 
-    const response = await fetch(
-      `${this.config.domain!.resource}/cloud/${kind === 'status' ? 'file-status' : 'file-grants'}`,
-      {
-        method: kind === 'status' ? 'GET' : 'POST',
-        headers: {
-          Authorization: `Bearer ${ownerGrant.accessToken}`,
-          ...(kind === 'grant' ? { 'Content-Type': 'application/json' } : {})
-        },
-        ...(kind === 'grant' ? { body: JSON.stringify(input) } : {}),
-        redirect: 'error',
-        signal: AbortSignal.timeout(5_000)
-      }
-    )
-
-    if (!response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-      throw new Error('matrix_drive_task_unavailable')
-    }
-
-    const value = await readDomainJson(response, 32_768)
-    const current = this.domainOwner()
-
-    if (generation !== this.generation || this.domainGrant(current)?.sessionId !== ownerGrant.sessionId || !response.ok) {
+    if (!response.ok) {
       throw new Error('matrix_drive_task_unavailable')
     }
 
@@ -3622,62 +3717,19 @@ export class MatrixAccount {
   }
 
   async cloudFileAvailable(agentPrincipal: string): Promise<boolean> {
-    const value = await this.cloudFileRequest('status')
-    const row = value as { agents?: unknown } | null
+    const parsed = CloudFileStatusSchema.safeParse(await this.cloudFileRequest('status'))
 
-    if (
-      !row ||
-      typeof row !== 'object' ||
-      Array.isArray(row) ||
-      Object.keys(row).join(',') !== 'agents' ||
-      !Array.isArray(row.agents) ||
-      row.agents.length > 128
-    ) {
+    if (!parsed.success) {
       throw new Error('matrix_drive_task_unavailable')
     }
 
-    const seen = new Set<string>()
-    let available = false
-
-    for (const item of row.agents) {
-      if (
-        !item ||
-        typeof item !== 'object' ||
-        Array.isArray(item) ||
-        Object.keys(item).sort().join(',') !== 'agentPrincipal,available' ||
-        typeof item.agentPrincipal !== 'string' ||
-        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(item.agentPrincipal) ||
-        typeof item.available !== 'boolean' ||
-        seen.has(item.agentPrincipal)
-      ) {
-        throw new Error('matrix_drive_task_unavailable')
-      }
-
-      seen.add(item.agentPrincipal)
-
-      if (item.agentPrincipal === agentPrincipal) {
-        available = item.available
-      }
-    }
-
-    return available
+    return parsed.data.agents.find(item => item.agentPrincipal === agentPrincipal)?.available ?? false
   }
 
   async issueCloudFileGrant(input: NativeCloudFileGrant): Promise<void> {
-    const value = await this.cloudFileRequest('grant', input)
-    const grant = value as { grantId?: unknown; mode?: unknown; expiresAt?: unknown } | null
+    const parsed = CloudFileGrantResponseSchema.safeParse(await this.cloudFileRequest('grant', input))
 
-    if (
-      !grant ||
-      typeof grant !== 'object' ||
-      Array.isArray(grant) ||
-      Object.keys(grant).sort().join(',') !== 'expiresAt,grantId,mode' ||
-      typeof grant.grantId !== 'string' ||
-      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(grant.grantId) ||
-      grant.mode !== input.mode ||
-      !Number.isSafeInteger(grant.expiresAt) ||
-      Number(grant.expiresAt) <= Date.now()
-    ) {
+    if (!parsed.success || parsed.data.mode !== input.mode || parsed.data.expiresAt <= Date.now()) {
       throw new Error('matrix_drive_task_unavailable')
     }
   }
@@ -3749,6 +3801,167 @@ export class MatrixAccount {
     this.write(setParticipant(current, { ...still, state: 'withdrawn' }, selector))
   }
 
+  /**
+   * Unified account/generation/owner/sessionId-fenced S1 domain call with optional single 401 refresh retry.
+   */
+  private async runDomainCall<T>(
+    signal: AbortSignal,
+    options: {
+      expectedIdentity?: MatrixIdentity
+      abortError?: () => Error
+      missingScopeError?: () => Error
+      cancelled: () => Error
+      checkScope?: boolean
+      isAuthentication?: (error: unknown) => boolean
+    },
+    send: (resource: string, grant: DomainGrant, owner: AccountRecord, live: () => void) => Promise<T>
+  ): Promise<T> {
+    if (options.abortError) {
+      if (signal.aborted) {
+        throw options.abortError()
+      }
+    } else {
+      signal.throwIfAborted()
+    }
+
+    const generation = this.generation
+    const checkScope = options.checkScope !== false
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if ((checkScope && !scope) || !resource) {
+      throw (options.missingScopeError ?? (() => new Error('matrix_domain_connection_required')))()
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch (error) {
+      throw options.missingScopeError ? options.missingScopeError() : error
+    }
+
+    if (
+      options.expectedIdentity &&
+      (owner.userId !== options.expectedIdentity.userId || owner.deviceId !== options.expectedIdentity.deviceId)
+    ) {
+      throw (options.missingScopeError ?? (() => new Error('matrix_domain_connection_required')))()
+    }
+
+    const sessionId = this.domainGrant(owner)?.sessionId
+    let grant = await this.agentGrant()
+
+    const live = () => {
+      if (options.abortError) {
+        if (signal.aborted) {
+          throw options.abortError()
+        }
+      } else {
+        signal.throwIfAborted()
+      }
+
+      if (generation !== this.generation) {
+        throw options.cancelled()
+      }
+
+      if (checkScope) {
+        const currentScope = this.appScope()
+
+        if (!currentScope || currentScope.accountKey !== scope!.accountKey || currentScope.generation !== scope!.generation) {
+          throw options.cancelled()
+        }
+      }
+
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        throw options.cancelled()
+      }
+
+      if (
+        currentOwner.userId !== owner.userId ||
+        currentOwner.deviceId !== owner.deviceId ||
+        currentOwner.storageKey !== owner.storageKey ||
+        grant.sessionId !== sessionId ||
+        this.domainGrant(currentOwner)?.sessionId !== sessionId
+      ) {
+        throw options.cancelled()
+      }
+    }
+
+    live()
+    let result: T
+
+    try {
+      result = await send(resource, grant, owner, live)
+    } catch (error) {
+      if (!options.isAuthentication?.(error)) {
+        throw error
+      }
+
+      live()
+      const current = this.requireDomainGrant()
+      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      live()
+      result = await send(resource, grant, owner, live)
+    }
+
+    live()
+
+    return result
+  }
+
+  /** Result-union wrapper built on `runDomainCall` for non-throwing domain endpoints (`contacts`, `chatMemory`, `companyPeopleRoles*`, `companyBot*`, `companyBaseMac*`). */
+  private async runDomainResult<T>(
+    signal: AbortSignal,
+    expectedIdentity: MatrixIdentity | undefined,
+    options: {
+      retryOnAuth: boolean
+      isAuthResult: (result: T) => boolean
+      onAborted?: () => T
+      onAuthFailure: () => T
+      onUnavailable: () => T
+    },
+    send: (resource: string, grant: NativeGrant, owner: AccountRecord) => Promise<T>
+  ): Promise<T> {
+    if (signal.aborted) {
+      return (options.onAborted ?? options.onUnavailable)()
+    }
+
+    const authSentinel = new MatrixCompanyError('authentication')
+    const isAuthSentinel = (error: unknown) => error === authSentinel
+
+    try {
+      return await this.runDomainCall(
+        signal,
+        {
+          expectedIdentity,
+          abortError: () => new MatrixCompanyError('cancelled'),
+          missingScopeError: () => authSentinel,
+          cancelled: () => new MatrixCompanyError('cancelled'),
+          isAuthentication: options.retryOnAuth ? isAuthSentinel : undefined
+        },
+        async (resource, grant, owner) => {
+          const result = await send(resource, grant, owner)
+
+          if (options.retryOnAuth && options.isAuthResult(result)) {
+            throw authSentinel
+          }
+
+          return result
+        }
+      )
+    } catch (error) {
+      if (isAuthSentinel(error) || (error instanceof Error && error.message === 'matrix_domain_signed_out')) {
+        return options.onAuthFailure()
+      }
+
+      return options.onUnavailable()
+    }
+  }
+
   /** The person's ledger reads: main-only, fenced by account and domain session. */
   async wallet(signal: AbortSignal): Promise<MatrixWalletView> {
     return this.walletRead('wallet', signal) as Promise<MatrixWalletView>
@@ -3758,362 +3971,185 @@ export class MatrixAccount {
     return this.walletRead('history', signal, before) as Promise<MatrixWalletHistory>
   }
 
-  private async walletRead(kind: 'wallet' | 'history', signal: AbortSignal, before?: string) {
-    signal.throwIfAborted()
-    const generation = this.generation
-    const owner = this.domainOwner()
-    let grant = await this.agentGrant()
-
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.domainOwner()
-
-      if (
-        generation !== this.generation ||
-        current.storageKey !== owner.storageKey ||
-        this.domainGrant(current)?.sessionId !== grant.sessionId
-      ) {
-        throw new Error('matrix_wallet_cancelled')
-      }
-    }
-
-    live()
-    const request = () => readMatrixWallet(this.config.domain!.resource, grant, kind, signal, before)
-    let result: MatrixWalletView | MatrixWalletHistory
-
-    try {
-      result = await request()
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'matrix_wallet_authentication') {
-        throw error
-      }
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-      result = await request()
-    }
-
-    live()
-
-    return result
+  private walletRead(kind: 'wallet' | 'history', signal: AbortSignal, before?: string) {
+    return this.runDomainCall(
+      signal,
+      {
+        checkScope: false,
+        cancelled: () => new Error('matrix_wallet_cancelled'),
+        isAuthentication: error => error instanceof Error && error.message === 'matrix_wallet_authentication'
+      },
+      (resource, grant) => readMatrixWallet(resource, grant, kind, signal, before)
+    )
   }
 
   /** Store requests retain their exact intent through a confirmed authentication renewal. */
   async storeRequest(endpoint: StoreResource, signal: AbortSignal, input?: unknown): Promise<unknown> {
-    const owner = this.appScope()
-
-    if (!owner || !this.config.domain) {
-      throw new Error('matrix_store_unavailable')
-    }
-
-    let grant = await this.agentGrant()
-
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.appScope()
-
-      if (!current || current.accountKey !== owner.accountKey || current.generation !== owner.generation) {
-        throw new Error('matrix_store_cancelled')
-      }
-    }
-
-    live()
-
-    const send = () =>
-      requestMatrixStore(
-        this.config.domain!.resource,
-        grant.accessToken,
-        endpoint,
-        signal,
-        input,
-        this.hooks.desktopVersion
-      )
-
-    let result: unknown
-
-    try {
-      result = await send()
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'matrix_store_authentication') {
-        throw error
-      }
-
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-      result = await send()
-    }
-
-    live()
-
-    return result
+    return this.runDomainCall(
+      signal,
+      {
+        missingScopeError: () => new Error('matrix_store_unavailable'),
+        cancelled: () => new Error('matrix_store_cancelled'),
+        isAuthentication: error => error instanceof Error && error.message === 'matrix_store_authentication'
+      },
+      (resource, grant) => requestMatrixStore(resource, grant.accessToken, endpoint, signal, input, this.hooks.desktopVersion)
+    )
   }
 
   /**
-   * S1 (one agent everywhere) owner routes: the device-service registry, answering mode and the
-   * cloud enrollment (`device/cloud-agent.ts` names each one; never a renderer-selected URL).
-   * `send` gets the native bearer and the domain resource; one refresh after a 401
-   * (`matrix_s1_authentication`), as for the store. A lost answer is never repeated here.
+   * S1 (one agent everywhere) owner routes. One refresh after a 401 (`matrix_s1_authentication`).
    */
-  async s1Request<T>(send: (accessToken: string, resource: string, requestSignal: AbortSignal) => Promise<T>, signal: AbortSignal, options: { timeoutMs?: number } = {}): Promise<T> {
+  async s1Request<T>(
+    send: (accessToken: string, resource: string, requestSignal: AbortSignal) => Promise<T>,
+    signal: AbortSignal,
+    options: { timeoutMs?: number } = {}
+  ): Promise<T> {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? 15_000)])
     deadline.throwIfAborted()
     let aborted: (() => void) | undefined
-    try {
-      return await Promise.race([this.s1RequestWithin(send, deadline), new Promise<never>((_resolve, reject) => {
-        aborted = () => reject(deadline.reason)
-        deadline.addEventListener('abort', aborted, { once: true })
-      })])
-    } finally { if (aborted) {deadline.removeEventListener('abort', aborted)} }
-  }
-
-  private async s1RequestWithin<T>(send: (accessToken: string, resource: string, requestSignal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
-    const owner = this.appScope()
-
-    if (!owner || !this.config.domain) {
-      throw new Error('matrix_domain_connection_required')
-    }
-
-    let grant = await this.agentGrant()
-
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.appScope()
-
-      if (!current || current.accountKey !== owner.accountKey || current.generation !== owner.generation) {
-        throw new Error('matrix_s1_cancelled')
-      }
-    }
-
-    live()
 
     try {
-      const result = await send(grant.accessToken, this.config.domain.resource, signal)
-      live()
-      return result
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'matrix_s1_authentication') {
-        throw error
+      return await Promise.race([
+        this.runDomainCall(
+          deadline,
+          {
+            cancelled: () => new Error('matrix_s1_cancelled'),
+            isAuthentication: error => error instanceof Error && error.message === 'matrix_s1_authentication'
+          },
+          (resource, grant) => send(grant.accessToken, resource, deadline)
+        ),
+        new Promise<never>((_resolve, reject) => {
+          aborted = () => reject(deadline.reason)
+          deadline.addEventListener('abort', aborted, { once: true })
+        })
+      ])
+    } finally {
+      if (aborted) {
+        deadline.removeEventListener('abort', aborted)
       }
-
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-
-      const result = await send(grant.accessToken, this.config.domain.resource, signal)
-      live()
-      return result
     }
   }
 
-  private aliasJournalKey(): string {
+  private scopedKey(prefix: string): string {
     const scope = this.appScope()
-    if (!scope) { throw new Error('matrix_domain_signed_out') }
-    return `matrix-alias-pending:${scope.accountKey}`
+
+    if (!scope) {
+      throw new Error('matrix_domain_signed_out')
+    }
+
+    return `${prefix}:${scope.accountKey}`
+  }
+
+  private aliasJournal(): ScopedIntentJournal<MatrixAliasChange> {
+    return new ScopedIntentJournal(
+      this.store,
+      () => this.scopedKey('matrix-alias-pending'),
+      raw => {
+        const record = VersionedJournalRecordSchema.parse(raw)
+        const input = parseMatrixAliasRequest(record.input)
+
+        if (input.action !== 'claim' && input.action !== 'rename') {
+          throw new Error('invalid')
+        }
+
+        return input
+      },
+      input => ({ schemaVersion: 1, input }),
+      () => new MatrixAliasError('unavailable')
+    )
   }
 
   /** Unknown claims and renames retain the same encrypted intent across renderer loss/restart. */
   aliasPending(): MatrixAliasChange | null {
-    const raw = this.store.getItem(this.aliasJournalKey())
-    if (this.store.failureCode()) { throw new MatrixAliasError('unavailable') }
-    if (raw === null) { return null }
-    try {
-      const record = JSON.parse(raw)
-      if (!record || record.schemaVersion !== 1 || Object.keys(record).length !== 2) { throw new Error('invalid') }
-      const input = parseMatrixAliasRequest(record.input)
-      if (input.action !== 'claim' && input.action !== 'rename') { throw new Error('invalid') }
-      return input
-    } catch { throw new MatrixAliasError('unavailable') }
+    return this.aliasJournal().read()
   }
 
   async alias(value: MatrixAliasRequest, signal: AbortSignal) {
     const input = parseMatrixAliasRequest(value)
     signal.throwIfAborted()
-    const scope = this.appScope()
-    const owner = this.domainOwner()
-    if (!scope) { throw new MatrixAliasError('authentication') }
-    const journalKey = this.aliasJournalKey()
+
+    if (!this.appScope()) {
+      throw new MatrixAliasError('authentication')
+    }
+
+    const journal = this.aliasJournal()
     const change = input.action === 'claim' || input.action === 'rename'
+
     if (change) {
-      const pending = this.aliasPending()
-      if (pending && JSON.stringify(pending) !== JSON.stringify(input)) { throw new MatrixAliasError('conflict') }
-      // Synchronous admission precedes the first await, so different concurrent
-      // intents cannot both issue. A failed durable write must not send a change.
-      this.store.setItem(journalKey, JSON.stringify({ schemaVersion: 1, input }))
+      journal.admit(input, () => new MatrixAliasError('conflict'))
     }
-    let grant = await this.agentGrant()
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.appScope()
-      if (!current || current.accountKey !== scope.accountKey || current.generation !== scope.generation ||
-        this.domainOwner().storageKey !== owner.storageKey || this.domainGrant(this.domainOwner())?.sessionId !== grant.sessionId) { throw new MatrixAliasError('cancelled') }
-    }
-    const clear = () => {
-      if (change && JSON.stringify(this.aliasPending()) === JSON.stringify(input)) { this.store.removeItem(journalKey) }
-    }
+
+    let checkLive: (() => void) | undefined
+
     try {
-      live()
-      const send = () => requestMatrixAlias(this.config.domain!.resource, grant, input, signal)
-      let result
-      try { result = await send() }
-      catch (error) {
-        if (!(error instanceof MatrixAliasError) || error.code !== 'authentication') { throw error }
-        live()
-        const current = this.requireDomainGrant()
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-        live()
-        result = await send()
+      const result = await this.runDomainCall(
+        signal,
+        {
+          missingScopeError: () => new MatrixAliasError('authentication'),
+          cancelled: () => new MatrixAliasError('cancelled'),
+          isAuthentication: error => error instanceof MatrixAliasError && error.code === 'authentication'
+        },
+        (resource, grant, _owner, live) => {
+          checkLive = live
+
+          return requestMatrixAlias(resource, grant, input, signal)
+        }
+      )
+
+      if (change) {
+        journal.clearIfMatch(input)
       }
-      live()
-      clear()
+
       return result
     } catch (error) {
-      // Confirmed refusals end the intent; a rename's 429 is its 30-day wait, as definite as a 409.
-      if (error instanceof MatrixAliasError && (['invalid', 'denied', 'closed', 'missing', 'conflict'].includes(error.code) ||
-        (input.action === 'rename' && error.code === 'limit'))) { live(); clear() }
+      if (
+        error instanceof MatrixAliasError &&
+        (['invalid', 'denied', 'closed', 'missing', 'conflict'].includes(error.code) ||
+          (input.action === 'rename' && error.code === 'limit'))
+      ) {
+        checkLive?.()
+
+        if (change) {
+          journal.clearIfMatch(input)
+        }
+      }
+
       throw error
     }
   }
 
-  /**
-   * The platform's official accounts (spec/official-accounts/v1): main-only, fenced by account
-   * and domain session, with one domain refresh on a refused token, as the alias reads have.
-   */
+  /** The platform's official accounts (spec/official-accounts/v1). */
   async officialAccounts(signal: AbortSignal): Promise<MatrixOfficialAccounts> {
-    signal.throwIfAborted()
-    const generation = this.generation
-    const owner = this.domainOwner()
-    let grant = await this.agentGrant()
-
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.domainOwner()
-
-      if (
-        generation !== this.generation ||
-        current.storageKey !== owner.storageKey ||
-        this.domainGrant(current)?.sessionId !== grant.sessionId
-      ) {
-        throw new MatrixOfficialAccountsError('cancelled')
-      }
-    }
-
-    live()
-    const send = () => requestMatrixOfficialAccounts(this.config.domain!.resource, grant, signal)
-    let result: MatrixOfficialAccounts
-
-    try {
-      result = await send()
-    } catch (error) {
-      if (!(error instanceof MatrixOfficialAccountsError) || error.code !== 'authentication') {
-        throw error
-      }
-
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-      result = await send()
-    }
-
-    live()
-
-    return result
+    return this.runDomainCall(
+      signal,
+      {
+        checkScope: false,
+        cancelled: () => new MatrixOfficialAccountsError('cancelled'),
+        isAuthentication: error => error instanceof MatrixOfficialAccountsError && error.code === 'authentication'
+      },
+      (resource, grant) => requestMatrixOfficialAccounts(resource, grant, signal)
+    )
   }
 
-  /**
-   * Account-generation, `userId`+`deviceId`, `storageKey`, and domain-session fenced
-   * native domain call with a single 401 refresh retry. Stale callers or switched accounts
-   * fail closed before issuing a request and discard any in-flight answer on arrival.
-   */
-  private async runBotCommsDomain<T>(
+  private runBotCommsDomain<T>(
     signal: AbortSignal,
     expectedIdentity: MatrixIdentity | undefined,
-    errors: {
-      authentication: () => Error
-      cancelled: () => Error
-      isAuthentication: (error: unknown) => boolean
-    },
+    Ctor: CodedErrorCtor,
     send: (resource: string, grant: NativeGrant, owner: AccountRecord) => Promise<T>
   ): Promise<T> {
-    if (signal.aborted) {
-      throw errors.cancelled()
-    }
+    const errors = codedDomainErrors(Ctor)
 
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      throw errors.authentication()
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      throw errors.authentication()
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      throw errors.authentication()
-    }
-
-    let grant = await this.agentGrant()
-
-    const live = () => {
-      if (signal.aborted) {
-        throw errors.cancelled()
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        throw errors.cancelled()
-      }
-
-      if (
-        !currentScope ||
-        currentScope.accountKey !== scope.accountKey ||
-        currentScope.generation !== scope.generation ||
-        currentOwner.userId !== owner.userId ||
-        currentOwner.deviceId !== owner.deviceId ||
-        currentOwner.storageKey !== owner.storageKey ||
-        this.domainGrant(currentOwner)?.sessionId !== grant.sessionId
-      ) {
-        throw errors.cancelled()
-      }
-    }
-
-    live()
-    let result: T
-
-    try {
-      result = await send(resource, grant, owner)
-    } catch (error) {
-      if (!errors.isAuthentication(error)) {
-        throw error
-      }
-
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-      result = await send(resource, grant, owner)
-    }
-
-    live()
-
-    return result
+    return this.runDomainCall(
+      signal,
+      {
+        expectedIdentity,
+        abortError: errors.cancelled,
+        missingScopeError: errors.authentication,
+        cancelled: errors.cancelled,
+        isAuthentication: errors.isAuthentication
+      },
+      send
+    )
   }
 
   /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup (`<= 20` MXIDs). */
@@ -4122,15 +4158,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<Readonly<Record<string, MatrixVerifiedAgentAttribution>>> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new MatrixAgentAttributionError('authentication'),
-        cancelled: () => new MatrixAgentAttributionError('cancelled'),
-        isAuthentication: error => error instanceof MatrixAgentAttributionError && error.code === 'authentication'
-      },
-      (resource, grant) => requestMatrixAgentAttribution(resource, grant, mxids, signal)
+    return this.runBotCommsDomain(signal, expectedIdentity, MatrixAgentAttributionError, (resource, grant) =>
+      requestMatrixAgentAttribution(resource, grant, mxids, signal)
     )
   }
 
@@ -4140,15 +4169,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<readonly MatrixGuestContact[]> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new MatrixGuestIntroError('authentication'),
-        cancelled: () => new MatrixGuestIntroError('cancelled'),
-        isAuthentication: error => error instanceof MatrixGuestIntroError && error.code === 'authentication'
-      },
-      (resource, grant) => requestMatrixGuestList(resource, grant, assistantId, signal)
+    return this.runBotCommsDomain(signal, expectedIdentity, MatrixGuestIntroError, (resource, grant) =>
+      requestMatrixGuestList(resource, grant, assistantId, signal)
     )
   }
 
@@ -4158,16 +4180,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<{ contact: MatrixGuestContact; room: string; introEventId: string }> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new MatrixGuestIntroError('authentication'),
-        cancelled: () => new MatrixGuestIntroError('cancelled'),
-        isAuthentication: error => error instanceof MatrixGuestIntroError && error.code === 'authentication'
-      },
-      (resource, grant, owner) =>
-        requestMatrixGuestIntro(resource, grant, input, signal, { ownerMxid: owner.userId })
+    return this.runBotCommsDomain(signal, expectedIdentity, MatrixGuestIntroError, (resource, grant, owner) =>
+      requestMatrixGuestIntro(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 
@@ -4177,16 +4191,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixGuestContact> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new MatrixGuestIntroError('authentication'),
-        cancelled: () => new MatrixGuestIntroError('cancelled'),
-        isAuthentication: error => error instanceof MatrixGuestIntroError && error.code === 'authentication'
-      },
-      (resource, grant, owner) =>
-        requestMatrixGuestSet(resource, grant, input, signal, { ownerMxid: owner.userId })
+    return this.runBotCommsDomain(signal, expectedIdentity, MatrixGuestIntroError, (resource, grant, owner) =>
+      requestMatrixGuestSet(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 
@@ -4196,15 +4202,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<AssistantReachPolicy> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new AssistantReachError('authentication'),
-        cancelled: () => new AssistantReachError('cancelled'),
-        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
-      },
-      (resource, grant) => requestAssistantReachRead(resource, grant, assistantId, signal)
+    return this.runBotCommsDomain(signal, expectedIdentity, AssistantReachError, (resource, grant) =>
+      requestAssistantReachRead(resource, grant, assistantId, signal)
     )
   }
 
@@ -4214,15 +4213,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<AssistantReachPolicy> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new AssistantReachError('authentication'),
-        cancelled: () => new AssistantReachError('cancelled'),
-        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
-      },
-      (resource, grant) => requestAssistantReachUpdate(resource, grant, input, signal)
+    return this.runBotCommsDomain(signal, expectedIdentity, AssistantReachError, (resource, grant) =>
+      requestAssistantReachUpdate(resource, grant, input, signal)
     )
   }
 
@@ -4232,15 +4224,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<AssistantReachBlockReceipt> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new AssistantReachError('authentication'),
-        cancelled: () => new AssistantReachError('cancelled'),
-        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
-      },
-      (resource, grant, owner) => requestAssistantContactBlock(resource, grant, input, signal, { ownerMxid: owner.userId })
+    return this.runBotCommsDomain(signal, expectedIdentity, AssistantReachError, (resource, grant, owner) =>
+      requestAssistantContactBlock(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 
@@ -4250,15 +4235,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<AssistantReachBlocksResponse> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new AssistantReachError('authentication'),
-        cancelled: () => new AssistantReachError('cancelled'),
-        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
-      },
-      (resource, grant) => requestAssistantContactBlocks(resource, grant, assistantId, signal)
+    return this.runBotCommsDomain(signal, expectedIdentity, AssistantReachError, (resource, grant) =>
+      requestAssistantContactBlocks(resource, grant, assistantId, signal)
     )
   }
 
@@ -4268,15 +4246,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<AssistantReachUnblockResponse> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new AssistantReachError('authentication'),
-        cancelled: () => new AssistantReachError('cancelled'),
-        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
-      },
-      (resource, grant, owner) => requestAssistantContactUnblock(resource, grant, input, signal, { ownerMxid: owner.userId })
+    return this.runBotCommsDomain(signal, expectedIdentity, AssistantReachError, (resource, grant, owner) =>
+      requestAssistantContactUnblock(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 
@@ -4286,15 +4257,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<ContactAssistantStart> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new AssistantReachError('authentication'),
-        cancelled: () => new AssistantReachError('cancelled'),
-        isAuthentication: error => error instanceof AssistantReachError && error.code === 'authentication'
-      },
-      (resource, grant, owner) => requestContactAssistantStart(resource, grant, input, signal, { ownerMxid: owner.userId })
+    return this.runBotCommsDomain(signal, expectedIdentity, AssistantReachError, (resource, grant, owner) =>
+      requestContactAssistantStart(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 
@@ -4304,16 +4268,8 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixPeerBotValue> {
-    return this.runBotCommsDomain(
-      signal,
-      expectedIdentity,
-      {
-        authentication: () => new MatrixPeerBotError('authentication'),
-        cancelled: () => new MatrixPeerBotError('cancelled'),
-        isAuthentication: error => error instanceof MatrixPeerBotError && error.code === 'authentication'
-      },
-      (resource, grant, owner) =>
-        requestMatrixPeerBots(resource, grant, input, signal, { ownerMxid: owner.userId })
+    return this.runBotCommsDomain(signal, expectedIdentity, MatrixPeerBotError, (resource, grant, owner) =>
+      requestMatrixPeerBots(resource, grant, input, signal, { ownerMxid: owner.userId })
     )
   }
 
@@ -4323,100 +4279,17 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixContactsResult> {
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out' ? 'unauthenticated' : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    let result = await requestPersonalContacts(resource, grant, action, signal)
-
-    // Only idempotent GET reads may refresh and retry once on 401; never silently
-    // re-issue POST/PATCH/DELETE mutations behind the store's retry & conflict fence.
-    const isRead = action.op === 'list' || action.op === 'read'
-
-    if (result.outcome === 'unauthenticated' && isRead) {
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-
-      try {
-        const current = this.requireDomainGrant()
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      } catch (error) {
-        return {
-          outcome:
-            error instanceof Error && error.message === 'matrix_domain_signed_out' ? 'unauthenticated' : 'unavailable'
-        }
-      }
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-
-      result = await requestPersonalContacts(resource, grant, action, signal)
-    }
-
-    return isLive() ? result : { outcome: 'unavailable' }
+    return this.runDomainResult<MatrixContactsResult>(
+      signal,
+      expectedIdentity,
+      {
+        retryOnAuth: action.op === 'list' || action.op === 'read',
+        isAuthResult: result => result.outcome === 'unauthenticated',
+        onAuthFailure: () => ({ outcome: 'unauthenticated' }),
+        onUnavailable: () => ({ outcome: 'unavailable' })
+      },
+      (resource, grant) => requestPersonalContacts(resource, grant, action, signal)
+    )
   }
 
   /** REQ-AGENT-INCOGNITO-01 (`atum.chat-memory/1`): account-fenced per-chat memory operations. */
@@ -4425,267 +4298,113 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixChatMemoryResult> {
-    if (signal.aborted) {
-      return { outcome: 'unknown', reason: 'timeout' }
-    }
-
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthorized' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthorized' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthorized' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return error instanceof Error && error.message === 'matrix_domain_signed_out'
-        ? { outcome: 'unauthorized' }
-        : { outcome: 'unknown', reason: 'unavailable' }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unknown', reason: 'unavailable' }
-    }
-
-    let result = await requestChatMemory(resource, grant, action, signal)
-
-    // Only idempotent GET reads may refresh and retry once on 401; never silently
-    // re-issue PUT toggles behind the renderer store's retry & conflict fence.
-    const isRead = action.op === 'list' || action.op === 'readRoom'
-
-    if (result.outcome === 'unauthorized' && isRead) {
-      if (!isLive()) {
-        return { outcome: 'unknown', reason: 'unavailable' }
-      }
-
-      try {
-        const current = this.requireDomainGrant()
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      } catch (error) {
-        return error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? { outcome: 'unauthorized' }
-          : { outcome: 'unknown', reason: 'unavailable' }
-      }
-
-      if (!isLive()) {
-        return { outcome: 'unknown', reason: 'unavailable' }
-      }
-
-      result = await requestChatMemory(resource, grant, action, signal)
-    }
-
-    return isLive() ? result : { outcome: 'unknown', reason: 'unavailable' }
+    return this.runDomainResult<MatrixChatMemoryResult>(
+      signal,
+      expectedIdentity,
+      {
+        retryOnAuth: action.op === 'list' || action.op === 'readRoom',
+        isAuthResult: result => result.outcome === 'unauthorized',
+        onAborted: () => ({ outcome: 'unknown', reason: 'timeout' }),
+        onAuthFailure: () => ({ outcome: 'unauthorized' }),
+        onUnavailable: () => ({ outcome: 'unknown', reason: 'unavailable' })
+      },
+      (resource, grant) => requestChatMemory(resource, grant, action, signal)
+    )
   }
 
-  private companyJournalKey(): string {
-    const scope = this.appScope()
+  private companyJournal(): ScopedIntentJournal<MatrixCompanyMutation> {
+    return new ScopedIntentJournal(
+      this.store,
+      () => this.scopedKey('matrix-company-pending'),
+      raw => {
+        const record = VersionedJournalRecordSchema.parse(raw)
+        const input = parseMatrixCompanyRequest(record.input)
 
-    if (!scope) {
-      throw new Error('matrix_domain_signed_out')
-    }
+        if (!isMatrixCompanyMutation(input)) {
+          throw new Error('invalid')
+        }
 
-    return `matrix-company-pending:${scope.accountKey}`
+        return input
+      },
+      input => ({ schemaVersion: 1, input }),
+      () => new MatrixCompanyError('unavailable')
+    )
   }
 
   /** Account-owned encrypted intent: a lost renderer/restart never creates a new request UUID. */
   companyPending(): MatrixCompanyMutation | null {
-    const raw = this.store.getItem(this.companyJournalKey())
-
-    if (this.store.failureCode()) {
-      throw new MatrixCompanyError('unavailable')
-    }
-
-    if (raw === null) {
-      return null
-    }
-
-    try {
-      const record = JSON.parse(raw)
-
-      if (!record || record.schemaVersion !== 1 || Object.keys(record).length !== 2) {
-        throw new Error('invalid')
-      }
-      const input = parseMatrixCompanyRequest(record.input)
-
-      if (!isMatrixCompanyMutation(input)) {
-        throw new Error('invalid')
-      }
-
-      return input
-    } catch {
-      throw new MatrixCompanyError('unavailable')
-    }
+    return this.companyJournal().read()
   }
 
   async company(input: MatrixCompanyRequest, signal: AbortSignal) {
     signal.throwIfAborted()
-    const generation = this.generation
     const owner = this.domainOwner()
     input = parseMatrixCompanyRequest(input, companyBotHomeserver(owner))
-    const mutation = isMatrixCompanyMutation(input)
-    const journalKey = this.companyJournalKey()
+    const mutation = isMatrixCompanyMutation(input) ? input : null
+    const journal = this.companyJournal()
 
-    // Admission is synchronous, before the first await: simultaneous different
-    // IPC intents cannot both pass an empty journal and issue separate creates.
     if (mutation) {
-      const pending = this.companyPending()
-
-      if (pending && JSON.stringify(pending) !== JSON.stringify(input)) {
-        throw new MatrixCompanyError('conflict')
-      }
-      this.store.setItem(journalKey, JSON.stringify({ schemaVersion: 1, input }))
+      journal.admit(mutation, () => new MatrixCompanyError('conflict'))
     }
 
-    let grant = await this.agentGrant()
-
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.domainOwner()
-
-      if (
-        generation !== this.generation ||
-        current.storageKey !== owner.storageKey ||
-        this.domainGrant(current)?.sessionId !== grant.sessionId
-      ) {
-        throw new MatrixCompanyError('cancelled')
-      }
-    }
-
-    const clear = () => {
-      if (mutation && JSON.stringify(this.companyPending()) === JSON.stringify(input)) {
-        this.store.removeItem(journalKey)
-      }
-    }
+    let checkLive: (() => void) | undefined
 
     try {
-      live()
-      const request = () => requestMatrixCompany(this.config.domain!.resource, grant, input, signal)
-      let result
+      const result = await this.runDomainCall(
+        signal,
+        {
+          checkScope: false,
+          cancelled: () => new MatrixCompanyError('cancelled'),
+          isAuthentication: error => error instanceof MatrixCompanyError && error.code === 'authentication'
+        },
+        (resource, grant, _owner, live) => {
+          checkLive = live
 
-      try {
-        result = await request()
-      } catch (error) {
-        if (!(error instanceof MatrixCompanyError) || error.code !== 'authentication') {
-          throw error
+          return requestMatrixCompany(resource, grant, input, signal)
         }
-        live()
-        const current = this.requireDomainGrant()
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-        live()
-        result = await request()
-      }
+      )
 
-      live()
-      // A leave acknowledgement is kept until revocation is witnessed: a lost
-      // answer or a restart replays the same requestId and reaches `removed`.
       const leaveStillRevoking = input.action === 'leave' && 'state' in result && result.state === 'revoking'
 
-      if (!leaveStillRevoking) { clear() }
+      if (mutation && !leaveStillRevoking) {
+        journal.clearIfMatch(mutation)
+      }
 
       return result
     } catch (error) {
-      // A definitive refusal releases the journal: the platform's answer is final, or (a typed add/email-invite 429) it
-      // recorded nothing, so the next action is a fresh request. A lost answer or a 5xx keeps it for an exact replay.
       if (error instanceof MatrixCompanyError && isDefinitiveCompanyRefusal(input.action, error.code, error.reason)) {
-        live()
-        clear()
+        checkLive?.()
+
+        if (mutation) {
+          journal.clearIfMatch(mutation)
+        }
       }
 
       throw error
     }
   }
 
-  private companyNativeJournalKey(family: MatrixCompanyNativeFamily | 'private-cos' | 'team-space', companyId: string): string {
-    const scope = this.appScope()
-
-    if (!scope) {
-      throw new Error('matrix_domain_signed_out')
-    }
-
-    return `matrix-company-${family}-pending:${scope.accountKey}:${companyId}`
-  }
-
   private companyNativeJournal(key: string): MatrixCompanyIntentJournal {
-    const store = this.store
-    const decode = (raw: string): string => {
-      const record = JSON.parse(raw)
+    const journal = new ScopedIntentJournal<string>(
+      this.store,
+      () => key,
+      raw => {
+        const record = NativeJournalRecordSchema.parse(raw)
 
-      if (!record || record.schemaVersion !== 1 || record.key !== key || typeof record.value !== 'string') {
-        throw new MatrixCompanyNativeError('unavailable')
-      }
+        if (record.key !== key) {
+          throw new Error('invalid')
+        }
 
-      return record.value
-    }
+        return record.value
+      },
+      value => ({ schemaVersion: 1, key, value }),
+      () => new MatrixCompanyNativeError('unavailable')
+    )
 
     return {
-      read: () => {
-        if (store.failureCode()) {
-          throw new MatrixCompanyNativeError('unavailable')
-        }
-        const raw = store.getItem(key)
-
-        return raw === null ? null : decode(raw)
-      },
-      write: (_scope, value) => {
-        store.setItem(key, JSON.stringify({ schemaVersion: 1, key, value }))
-
-        if (store.failureCode()) {
-          throw new MatrixCompanyNativeError('unavailable')
-        }
-      },
-      clear: (_scope, value) => {
-        if (store.failureCode()) {
-          return
-        }
-        const raw = store.getItem(key)
-
-        if (raw !== null && decode(raw) === value) {
-          store.removeItem(key)
-        }
-      }
+      read: () => journal.read(),
+      write: (_scope, value) => journal.write(value),
+      clear: (_scope, value) => journal.clearIfMatch(value)
     }
   }
 
@@ -4696,63 +4415,35 @@ export class MatrixAccount {
     signal: AbortSignal
   ): Promise<T> {
     signal.throwIfAborted()
-    const generation = this.generation
-    const owner = this.domainOwner()
     const accountScope = this.appScope()
 
     if (!accountScope) {
       throw new Error('matrix_domain_signed_out')
     }
 
-    const journal = this.companyNativeJournal(this.companyNativeJournalKey(family, companyId))
+    const journal = this.companyNativeJournal(`${this.scopedKey(`matrix-company-${family}-pending`)}:${companyId}`)
     const scope = `${accountScope.accountKey}\u0000${companyId}`
-    let grant = await this.agentGrant()
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.domainOwner()
 
-      if (
-        generation !== this.generation ||
-        current.storageKey !== owner.storageKey ||
-        this.domainGrant(current)?.sessionId !== grant.sessionId
-      ) {
-        throw new MatrixCompanyNativeError('cancelled')
-      }
-    }
-    const make = (): MatrixCompanyNativeContext => ({
-      resource: this.config.domain!.resource,
-      accessToken: grant.accessToken,
+    return this.runDomainCall(
       signal,
-      scope,
-      journal,
-      assertCurrent: live
-    })
-
-    try {
-      live()
-
-      return await run(make())
-    } catch (error) {
-      if (!(error instanceof MatrixCompanyNativeError) || error.code !== 'authentication') {
-        throw error
-      }
-      live()
-      const current = this.requireDomainGrant()
-
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-
-      return run(make())
-    }
+      {
+        checkScope: false,
+        cancelled: () => new MatrixCompanyNativeError('cancelled'),
+        isAuthentication: error => error instanceof MatrixCompanyNativeError && error.code === 'authentication'
+      },
+      (resource, grant, _owner, live) =>
+        run({ resource, accessToken: grant.accessToken, signal, scope, journal, assertCurrent: live })
+    )
   }
 
-  /**
-   * One Team Space Wave 2 call (wire 1.13) on the domain grant, renewed once on 401 like the other native
-   * families. Message search also carries this session's Matrix access token, for the same user.
-   */
+  /** One Team Space Wave 2 call (wire 1.13) on the domain grant, renewed once on 401. */
   async teamSpaceWave2(companyId: string, route: TeamSpaceWave2Route, signal: AbortSignal): Promise<unknown> {
-    return this.companyNative('team-space', companyId, context =>
-      requestTeamSpaceWave2(context, route, route.matrix ? this.sdkConfiguration().accessToken : undefined), signal)
+    return this.companyNative(
+      'team-space',
+      companyId,
+      context => requestTeamSpaceWave2(context, route, route.matrix ? this.sdkConfiguration().accessToken : undefined),
+      signal
+    )
   }
 
   /** One Teamspace Wave A board command (REQ-TEAMSPACE-ARCH-01) on the domain grant, renewed once on 401. */
@@ -4795,11 +4486,7 @@ export class MatrixAccount {
     return this.companyNative('project-brain', parsed.companyId, context => requestMatrixCompanyBrain(context, parsed), signal)
   }
 
-  /**
-   * Team Space People & Roles v1 read (`GET /api/matrix/v1/companies/{companyId}/people-roles`).
-   * Fenced by account generation, `userId`+`deviceId`, `storageKey`, and domain session.
-   * Performs a single 401 token refresh + retry because GET is idempotent.
-   */
+  /** Team Space People & Roles v1 read (`GET /api/matrix/v1/companies/{companyId}/people-roles`). */
   async companyPeopleRolesRead(
     companyId: string,
     signal: AbortSignal,
@@ -4809,112 +4496,12 @@ export class MatrixAccount {
       return { outcome: 'invalid' }
     }
 
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const generation = this.generation
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? 'unauthenticated'
-          : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted || generation !== this.generation) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    let result = await requestCompanyPeopleRoles(resource, grant, companyId, signal)
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    if (result.outcome === 'unauthenticated') {
-      try {
-        const current = this.requireDomainGrant()
-
-        grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      } catch (error) {
-        return {
-          outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-            ? 'unauthenticated'
-            : 'unavailable'
-        }
-      }
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-
-      result = await requestCompanyPeopleRoles(resource, grant, companyId, signal)
-
-      if (!isLive()) {
-        return { outcome: 'unavailable' }
-      }
-    }
-
-    return result
+    return this.companyOutcomeRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyPeopleRoles(resource, grant, companyId, signal)
+    )
   }
 
-  /**
-   * Team Space People & Roles v1 descriptive update (`PATCH .../people/{memberRef}/description`).
-   * Fenced by account generation, `userId`+`deviceId`, `storageKey`, and domain session.
-   * Never refreshes or retries on 401 — returns `{ outcome: 'unauthenticated' }` directly.
-   */
+  /** Team Space People & Roles v1 descriptive update (`PATCH .../people/{memberRef}/description`). */
   async companyPeopleRolesUpdateDescription(
     input: MatrixCompanyMemberDescriptionUpdateInput,
     signal: AbortSignal,
@@ -4926,109 +4513,29 @@ export class MatrixAccount {
       return { outcome: 'invalid' }
     }
 
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const generation = this.generation
-    const scope = this.appScope()
-    const resource = this.config.domain?.resource
-
-    if (!scope || !resource) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let owner: AccountRecord
-
-    try {
-      owner = this.domainOwner()
-    } catch {
-      return { outcome: 'unauthenticated' }
-    }
-
-    if (
-      expectedIdentity &&
-      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
-    ) {
-      return { outcome: 'unauthenticated' }
-    }
-
-    let grant: DomainGrant
-
-    try {
-      grant = await this.agentGrant()
-    } catch (error) {
-      return {
-        outcome: error instanceof Error && error.message === 'matrix_domain_signed_out'
-          ? 'unauthenticated'
-          : 'unavailable'
-      }
-    }
-
-    const isLive = (): boolean => {
-      if (signal.aborted || generation !== this.generation) {
-        return false
-      }
-
-      const currentScope = this.appScope()
-      let currentOwner: AccountRecord
-
-      try {
-        currentOwner = this.domainOwner()
-      } catch {
-        return false
-      }
-
-      return Boolean(
-        currentScope &&
-          currentScope.accountKey === scope.accountKey &&
-          currentScope.generation === scope.generation &&
-          currentOwner.userId === owner.userId &&
-          currentOwner.deviceId === owner.deviceId &&
-          currentOwner.storageKey === owner.storageKey &&
-          this.domainGrant(currentOwner)?.sessionId === grant.sessionId
-      )
-    }
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    const result = await requestCompanyMemberDescriptionPatch(resource, grant, parsed, signal)
-
-    if (!isLive()) {
-      return { outcome: 'unavailable' }
-    }
-
-    return result
+    return this.companyOutcomeRequest(signal, expectedIdentity, false, (resource, grant) =>
+      requestCompanyMemberDescriptionPatch(resource, grant, parsed, signal)
+    )
   }
 
   /** Reuse the account/device/session fences. Only reads may refresh and replay on 401. */
-  private async companyBotRequest<T extends { outcome: string }>(
+  private companyOutcomeRequest<T extends { outcome: string }>(
     signal: AbortSignal,
     expectedIdentity: MatrixIdentity | undefined,
     read: boolean,
     send: (resource: string, grant: NativeGrant, owner: AccountRecord) => Promise<T>
   ): Promise<T | { outcome: 'unauthenticated' | 'unavailable' }> {
-    const authentication = () => new MatrixCompanyError('authentication')
-    const isAuthentication = (error: unknown) => error instanceof MatrixCompanyError && error.code === 'authentication'
-
-    try {
-      return await this.runBotCommsDomain(signal, expectedIdentity, {
-        authentication,
-        cancelled: () => new MatrixCompanyError('cancelled'),
-        isAuthentication
-      }, async (resource, grant, owner) => {
-        const result = await send(resource, grant, owner)
-
-        if (read && result.outcome === 'unauthenticated') {throw authentication()}
-
-        return result
-      })
-    } catch (error) {
-      return { outcome: isAuthentication(error) || (error instanceof Error && error.message === 'matrix_domain_signed_out')
-        ? 'unauthenticated' : 'unavailable' }
-    }
+    return this.runDomainResult<T | { outcome: 'unauthenticated' | 'unavailable' }>(
+      signal,
+      expectedIdentity,
+      {
+        retryOnAuth: read,
+        isAuthResult: result => result.outcome === 'unauthenticated',
+        onAuthFailure: () => ({ outcome: 'unauthenticated' }),
+        onUnavailable: () => ({ outcome: 'unavailable' })
+      },
+      send
+    )
   }
 
   async companyBotProfileRead(
@@ -5036,10 +4543,13 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixCompanyBotProfileReadResult> {
-    if (!isValidCompanyBotUuid(companyId)) {return { outcome: 'invalid' }}
+    if (!isValidCompanyBotUuid(companyId)) {
+      return { outcome: 'invalid' }
+    }
 
-    return this.companyBotRequest(signal, expectedIdentity, true, (resource, grant) =>
-      requestCompanyBotProfileRead(resource, grant, companyId, signal))
+    return this.companyOutcomeRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyBotProfileRead(resource, grant, companyId, signal)
+    )
   }
 
   async companyBotProfileUpdate(
@@ -5053,8 +4563,9 @@ export class MatrixAccount {
       return { outcome: 'invalid' }
     }
 
-    return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant, owner) =>
-      requestCompanyBotProfileWrite(resource, grant, parsed, signal, { homeserverName: companyBotHomeserver(owner) }))
+    return this.companyOutcomeRequest(signal, expectedIdentity, false, (resource, grant, owner) =>
+      requestCompanyBotProfileWrite(resource, grant, parsed, signal, { homeserverName: companyBotHomeserver(owner) })
+    )
   }
 
   async companyBotHandleCheck(
@@ -5063,10 +4574,13 @@ export class MatrixAccount {
     signal: AbortSignal,
     expectedIdentity?: MatrixIdentity
   ): Promise<MatrixCompanyBotHandleCheckResult> {
-    if (!isValidCompanyBotUuid(companyId) || !isValidCompanyBotHandleCheckQuery(handle)) {return { outcome: 'invalid' }}
+    if (!isValidCompanyBotUuid(companyId) || !isValidCompanyBotHandleCheckQuery(handle)) {
+      return { outcome: 'invalid' }
+    }
 
-    return this.companyBotRequest(signal, expectedIdentity, true, (resource, grant) =>
-      requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal))
+    return this.companyOutcomeRequest(signal, expectedIdentity, true, (resource, grant) =>
+      requestCompanyBotHandleCheck(resource, grant, companyId, handle, signal)
+    )
   }
 
   async companyBotHandleSet(
@@ -5076,45 +4590,33 @@ export class MatrixAccount {
   ): Promise<MatrixCompanyBotHandleSetResult> {
     const parsed = parseMatrixCompanyBotHandleSetInput(input)
 
-    if (!parsed) {return { outcome: 'invalid' }}
+    if (!parsed) {
+      return { outcome: 'invalid' }
+    }
 
-    return this.companyBotRequest(signal, expectedIdentity, false, (resource, grant) =>
-      requestCompanyBotHandleSet(resource, grant, parsed, signal))
+    return this.companyOutcomeRequest(signal, expectedIdentity, false, (resource, grant) =>
+      requestCompanyBotHandleSet(resource, grant, parsed, signal)
+    )
   }
 
-  /** Reuse account/device/session fences for `atum.company-base-mac/1`. Only GET retries on 401. */
-  private async companyBaseMacRequest<T extends { readonly ok: boolean; readonly error?: string }>(
+  /** Reuse account/device/session fences for `ok`-shaped endpoints (`companyBaseMac*`, `companyOnboarding*`). Only GET retries on 401. */
+  private companyBaseMacRequest<T extends { readonly ok: boolean; readonly error?: string }>(
     signal: AbortSignal,
     expectedIdentity: MatrixIdentity | undefined,
     read: boolean,
     send: (resource: string, grant: NativeGrant) => Promise<T>
   ): Promise<T | { readonly ok: false; readonly error: 'unauthenticated' | 'unavailable' }> {
-    const authentication = () => new MatrixCompanyError('authentication')
-    const isAuthentication = (error: unknown) => error instanceof MatrixCompanyError && error.code === 'authentication'
-
-    try {
-      return await this.runBotCommsDomain(signal, expectedIdentity, {
-        authentication,
-        cancelled: () => new MatrixCompanyError('cancelled'),
-        isAuthentication
-      }, async (resource, grant) => {
-        const result = await send(resource, grant)
-
-        if (read && !result.ok && result.error === 'unauthenticated') {
-          throw authentication()
-        }
-
-        return result
-      })
-    } catch (error) {
-      return {
-        ok: false,
-        error:
-          isAuthentication(error) || (error instanceof Error && error.message === 'matrix_domain_signed_out')
-            ? 'unauthenticated'
-            : 'unavailable'
-      }
-    }
+    return this.runDomainResult<T | { readonly ok: false; readonly error: 'unauthenticated' | 'unavailable' }>(
+      signal,
+      expectedIdentity,
+      {
+        retryOnAuth: read,
+        isAuthResult: result => !result.ok && result.error === 'unauthenticated',
+        onAuthFailure: () => ({ ok: false, error: 'unauthenticated' }),
+        onUnavailable: () => ({ ok: false, error: 'unavailable' })
+      },
+      (resource, grant) => send(resource, grant)
+    )
   }
 
   async companyBaseMacGet(
@@ -5128,7 +4630,8 @@ export class MatrixAccount {
     }
 
     return this.companyBaseMacRequest(signal, expectedIdentity, true, (resource, grant) =>
-      getCompanyBaseMacStatus(resource, grant, companyId, { signal, localProvider }))
+      getCompanyBaseMacStatus(resource, grant, companyId, { signal, localProvider })
+    )
   }
 
   async companyBaseMacSet(
@@ -5144,7 +4647,8 @@ export class MatrixAccount {
     }
 
     return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
-      setCompanyBaseMac(resource, grant, parsed, { signal, localProvider }))
+      setCompanyBaseMac(resource, grant, parsed, { signal, localProvider })
+    )
   }
 
   async companyBaseMacClear(
@@ -5160,7 +4664,8 @@ export class MatrixAccount {
     }
 
     return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
-      clearCompanyBaseMac(resource, grant, parsed, { signal, localProvider }))
+      clearCompanyBaseMac(resource, grant, parsed, { signal, localProvider })
+    )
   }
 
   /** Reuse account/device/session fences for `atum.company-s4-onboarding/1`. Only GET retries on 401. */
@@ -5174,7 +4679,8 @@ export class MatrixAccount {
     }
 
     return this.companyBaseMacRequest(signal, expectedIdentity, true, (resource, grant) =>
-      getCompanyOnboardingStatus(resource, grant, companyId, { signal }))
+      getCompanyOnboardingStatus(resource, grant, companyId, { signal })
+    )
   }
 
   async companyOnboardingRetry(
@@ -5189,134 +4695,61 @@ export class MatrixAccount {
     }
 
     return this.companyBaseMacRequest(signal, expectedIdentity, false, (resource, grant) =>
-      retryCompanyOnboarding(resource, grant, parsed, { signal }))
+      retryCompanyOnboarding(resource, grant, parsed, { signal })
+    )
   }
 
-  private companyFileJournalKey(): string {
-    const scope = this.appScope()
-
-    if (!scope) {
-      throw new Error('matrix_domain_signed_out')
-    }
-
-    return `matrix-company-file-pending:${scope.accountKey}`
+  private companyFileJournal(): ScopedIntentJournal<MatrixCompanyFilePending> {
+    return new ScopedIntentJournal(
+      this.store,
+      () => this.scopedKey('matrix-company-file-pending'),
+      raw => parseMatrixCompanyFilePending(raw),
+      value => value,
+      () => new MatrixCompanyFileError('unavailable')
+    )
   }
 
-  /**
-   * An account-owned, encrypted recovery record. The caller owns lifecycle
-   * transitions; this seam only accepts the frozen public metadata and refuses
-   * a corrupt/foreign record rather than treating it as an empty journal.
-   */
+  /** An account-owned, encrypted recovery record for company files. */
   companyFilePending(): MatrixCompanyFilePending | null {
-    const raw = this.store.getItem(this.companyFileJournalKey())
-
-    if (this.store.failureCode()) {
-      throw new MatrixCompanyFileError('unavailable')
-    }
-
-    if (raw === null) {
-      return null
-    }
-
-    try {
-      return parseMatrixCompanyFilePending(JSON.parse(raw))
-    } catch {
-      throw new MatrixCompanyFileError('unavailable')
-    }
+    return this.companyFileJournal().read()
   }
 
   writeCompanyFilePending(value: MatrixCompanyFilePending): void {
-    const pending = parseMatrixCompanyFilePending(value)
-    this.store.setItem(this.companyFileJournalKey(), JSON.stringify(pending))
-    if (this.store.failureCode()) {
-      throw new MatrixCompanyFileError('unavailable')
-    }
+    this.companyFileJournal().write(parseMatrixCompanyFilePending(value))
   }
 
   clearCompanyFilePending(): void {
-    this.store.removeItem(this.companyFileJournalKey())
-    if (this.store.failureCode()) {
-      throw new MatrixCompanyFileError('unavailable')
-    }
+    this.companyFileJournal().clear()
   }
 
   /** A separate native-only platform call: it never widens MatrixCompanyRequest/IPC. */
   async companyFile(input: MatrixCompanyFileRequest, signal: AbortSignal): Promise<MatrixCompanyFileValue> {
-    input = parseMatrixCompanyFileRequest(input)
-    signal.throwIfAborted()
-    const generation = this.generation
-    const owner = this.domainOwner()
-    let grant = await this.agentGrant()
+    const parsed = parseMatrixCompanyFileRequest(input)
 
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.domainOwner()
-
-      if (
-        generation !== this.generation ||
-        current.storageKey !== owner.storageKey ||
-        this.domainGrant(current)?.sessionId !== grant.sessionId
-      ) {
-        throw new MatrixCompanyFileError('cancelled')
-      }
-    }
-
-    const request = () => requestMatrixCompanyFile(this.config.domain!.resource, grant, input, signal)
-    live()
-    let result: MatrixCompanyFileValue
-
-    try {
-      result = await request()
-    } catch (error) {
-      if (!(error instanceof MatrixCompanyFileError) || error.code !== 'authentication') {
-        throw error
-      }
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-      result = await request()
-    }
-
-    live()
-    return result
+    return this.runDomainCall(
+      signal,
+      {
+        checkScope: false,
+        cancelled: () => new MatrixCompanyFileError('cancelled'),
+        isAuthentication: error => error instanceof MatrixCompanyFileError && error.code === 'authentication'
+      },
+      (resource, grant) => requestMatrixCompanyFile(resource, grant, parsed, signal)
+    )
   }
 
   /** The additive 1.2 audience-scoped family. A 404 is an explicit unsupported capability, never a media fallback. */
   async companyFileV2(input: MatrixCompanyFileRequestV2, signal: AbortSignal): Promise<MatrixCompanyFileValueV2> {
-    input = parseMatrixCompanyFileRequestV2(input)
-    signal.throwIfAborted()
-    const generation = this.generation
-    const owner = this.domainOwner()
-    let grant = await this.agentGrant()
+    const parsed = parseMatrixCompanyFileRequestV2(input)
 
-    const live = () => {
-      signal.throwIfAborted()
-      const current = this.domainOwner()
-      if (generation !== this.generation || current.storageKey !== owner.storageKey ||
-          this.domainGrant(current)?.sessionId !== grant.sessionId) {
-        throw new MatrixCompanyFileError('cancelled')
-      }
-    }
-
-    const request = () => requestMatrixCompanyFileV2(this.config.domain!.resource, grant, input, signal)
-    live()
-    try {
-      const result = await request()
-      live()
-      return result
-    } catch (error) {
-      if (!(error instanceof MatrixCompanyFileError) || error.code !== 'authentication') {
-        throw error
-      }
-      live()
-      const current = this.requireDomainGrant()
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      live()
-      const result = await request()
-      live()
-      return result
-    }
+    return this.runDomainCall(
+      signal,
+      {
+        checkScope: false,
+        cancelled: () => new MatrixCompanyFileError('cancelled'),
+        isAuthentication: error => error instanceof MatrixCompanyFileError && error.code === 'authentication'
+      },
+      (resource, grant) => requestMatrixCompanyFileV2(resource, grant, parsed, signal)
+    )
   }
 
   /** The person's agents (roster, 0146): main-only, with the current domain grant. It is also
@@ -5538,21 +4971,64 @@ export class MatrixAccount {
     return retireMatrixAgent(this.config.domain!.resource, await this.agentGrant(), assistantId, signal)
   }
 
-  /** Existing owner account flag, with the same native account/generation fence. */
-  async petRoaming(owner: string, signal: AbortSignal): Promise<boolean> {
+  private async runPetDomain<T>(
+    signal: AbortSignal,
+    options: { mapUnavailable?: boolean; retryPetChatAuth?: boolean; checkAbort?: boolean },
+    send: (resource: string, grant: DomainGrant) => Promise<T>
+  ): Promise<T> {
     const generation = this.generation
     const scope = this.appScope()
-    const grant = await this.agentGrant()
-    signal.throwIfAborted()
-    if (!scope || generation !== this.generation || this.appScope()?.accountKey !== scope.accountKey) {
-      throw new Error('matrix_pet_cancelled')
+    let grant = await this.agentGrant().catch(error => {
+      if (options.mapUnavailable && error instanceof Error && error.message === 'matrix_domain_unavailable') {
+        throw new MatrixAgentDefinitionError('unavailable')
+      }
+
+      throw error
+    })
+
+    const sessionId = grant.sessionId
+    const assertLive = (checkAbort: boolean) => {
+      if (checkAbort) {
+        signal.throwIfAborted()
+      }
+
+      const current = this.appScope()
+
+      if (
+        generation !== this.generation || !current || (scope && current.accountKey !== scope.accountKey) ||
+        grant.sessionId !== sessionId || this.domainGrant(this.domainOwner())?.sessionId !== sessionId
+      ) {
+        throw new Error('matrix_pet_cancelled')
+      }
     }
-    const result = await readMatrixPetRoaming(this.config.domain!.resource, grant, owner, signal)
-    signal.throwIfAborted()
-    if (generation !== this.generation || this.appScope()?.accountKey !== scope.accountKey) {
-      throw new Error('matrix_pet_cancelled')
+
+    assertLive(options.checkAbort !== false)
+    let result: T
+
+    try {
+      result = await send(this.config.domain!.resource, grant)
+    } catch (error) {
+      if (!options.retryPetChatAuth || !(error instanceof MatrixPetChatAuthenticationError)) {
+        throw error
+      }
+
+      assertLive(false)
+      const current = this.requireDomainGrant()
+      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      assertLive(true)
+      result = await send(this.config.domain!.resource, grant)
     }
+
+    assertLive(options.checkAbort === true)
+
     return result
+  }
+
+  /** Existing owner account flag, with the same native account/generation fence. */
+  async petRoaming(owner: string, signal: AbortSignal): Promise<boolean> {
+    return this.runPetDomain(signal, { checkAbort: true }, (resource, grant) =>
+      readMatrixPetRoaming(resource, grant, owner, signal)
+    )
   }
 
   /** Portable pet choice, with no local executor enrollment or runtime needed. */
@@ -5562,34 +5038,9 @@ export class MatrixAccount {
     signal: AbortSignal,
     write?: { revision: number; pet: AtumPetBinding }
   ) {
-    const generation = this.generation
-
-    const grant = await this.agentGrant().catch(error => {
-      if (error instanceof Error && error.message === 'matrix_domain_unavailable') {
-        throw new MatrixAgentDefinitionError('unavailable')
-      }
-      throw error
-    })
-
-    signal.throwIfAborted()
-
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    const result = await requestMatrixAgentPet(
-      this.config.domain!.resource,
-      grant,
-      assistantId,
-      expected,
-      signal,
-      write
+    return this.runPetDomain(signal, { mapUnavailable: true }, (resource, grant) =>
+      requestMatrixAgentPet(resource, grant, assistantId, expected, signal, write)
     )
-
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    return result
   }
 
   /** The signed-in account's pet shelf for one Matrix assistant. */
@@ -5598,155 +5049,43 @@ export class MatrixAccount {
     expected: { owner: string; agent: string },
     signal: AbortSignal
   ): Promise<MatrixPetCatalog> {
-    const generation = this.generation
-    const grant = await this.agentGrant().catch(error => {
-      if (error instanceof Error && error.message === 'matrix_domain_unavailable') {
-        throw new MatrixAgentDefinitionError('unavailable')
-      }
-      throw error
-    })
-
-    signal.throwIfAborted()
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    const result = await requestMatrixAgentPetCatalog(
-      this.config.domain!.resource,
-      grant,
-      assistantId,
-      expected,
-      signal
+    return this.runPetDomain(signal, { mapUnavailable: true }, (resource, grant) =>
+      requestMatrixAgentPetCatalog(resource, grant, assistantId, expected, signal)
     )
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    return result
   }
 
-  /** First visual read of the creation-default agent starts Gigi's server
-   * visit. It is idempotent and intentionally has no local-clock fallback. */
+  /** First visual read of the creation-default agent starts Gigi's server visit. */
   async beginAgentPetVisit(assistantId: string, signal: AbortSignal): Promise<void> {
-    const generation = this.generation
-    const grant = await this.agentGrant().catch(error => {
-      if (error instanceof Error && error.message === 'matrix_domain_unavailable') {
-        throw new MatrixAgentDefinitionError('unavailable')
-      }
-      throw error
-    })
-
-    signal.throwIfAborted()
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    await requestMatrixAgentPetVisit(this.config.domain!.resource, grant, assistantId, signal)
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
+    return this.runPetDomain(signal, { mapUnavailable: true }, (resource, grant) =>
+      requestMatrixAgentPetVisit(resource, grant, assistantId, signal)
+    )
   }
 
-  /** The owner's companion chat. Pet-scoped and account-bearer only: no
-   * assistant, room or agent credential is read or sent. */
+  /** The owner's companion chat. Pet-scoped and account-bearer only. */
   async petChat(input: AtumPetChatRequest, signal: AbortSignal): Promise<AtumPetChatReply> {
-    const generation = this.generation
-    let grant = await this.agentGrant()
-    signal.throwIfAborted()
-
-    if (generation !== this.generation || !this.appScope() || !this.config.domain) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    const send = () => requestMatrixPetChat(this.config.domain!.resource, grant, input, signal)
-    let result: AtumPetChatReply
-
-    try {
-      result = await send()
-    } catch (error) {
-      if (!(error instanceof MatrixPetChatAuthenticationError)) {
-        throw error
-      }
-
-      if (generation !== this.generation || !this.appScope() || !this.config.domain) {
-        throw new Error('matrix_pet_cancelled')
-      }
-
-      const current = this.requireDomainGrant()
-
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      result = await send()
-    }
-
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    return result
+    return this.runPetDomain(signal, { retryPetChatAuth: true }, (resource, grant) =>
+      requestMatrixPetChat(resource, grant, input, signal)
+    )
   }
 
   /** The companion's own personality, summary and last turns. No model call. */
   async petChatHistory(ref: AtumPetChatRef, signal: AbortSignal): Promise<AtumPetChatHistory> {
-    const generation = this.generation
-    let grant = await this.agentGrant()
-    signal.throwIfAborted()
-
-    if (generation !== this.generation || !this.appScope() || !this.config.domain) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    const send = () => requestMatrixPetChatHistory(this.config.domain!.resource, grant, ref, signal)
-    let result: AtumPetChatHistory
-
-    try {
-      result = await send()
-    } catch (error) {
-      if (!(error instanceof MatrixPetChatAuthenticationError)) {
-        throw error
-      }
-
-      if (generation !== this.generation || !this.appScope() || !this.config.domain) {
-        throw new Error('matrix_pet_cancelled')
-      }
-
-      const current = this.requireDomainGrant()
-
-      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
-      result = await send()
-    }
-
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    return result
+    return this.runPetDomain(signal, { retryPetChatAuth: true }, (resource, grant) =>
+      requestMatrixPetChatHistory(resource, grant, ref, signal)
+    )
   }
 
   /** Private personal-pet metadata and content, kept in main only. */
   async personalPets(signal: AbortSignal): Promise<AtumPersonalPet[]> {
-    const generation = this.generation
-    const grant = await this.agentGrant()
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    const result = await listMatrixPersonalPets(this.config.domain!.resource, grant, signal)
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    return result
+    return this.runPetDomain(signal, { checkAbort: false }, (resource, grant) =>
+      listMatrixPersonalPets(resource, grant, signal)
+    )
   }
 
   async personalPetContent(sha256: string, signal: AbortSignal): Promise<AtumSkillBundle> {
-    const generation = this.generation
-    const grant = await this.agentGrant()
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    const result = await getMatrixPersonalPetContent(this.config.domain!.resource, grant, sha256, signal)
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-
-    return result
+    return this.runPetDomain(signal, { checkAbort: false }, (resource, grant) =>
+      getMatrixPersonalPetContent(resource, grant, sha256, signal)
+    )
   }
 
   /** Main-process-only delivery of a Store-credit-backed personal pet. */
@@ -5760,16 +5099,9 @@ export class MatrixAccount {
     },
     signal: AbortSignal
   ): Promise<AtumPersonalPet> {
-    const generation = this.generation
-    const grant = await this.agentGrant()
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    const result = await publishMatrixPersonalPet(this.config.domain!.resource, grant, input, signal)
-    if (generation !== this.generation || !this.appScope()) {
-      throw new Error('matrix_pet_cancelled')
-    }
-    return result
+    return this.runPetDomain(signal, { checkAbort: false }, (resource, grant) =>
+      publishMatrixPersonalPet(resource, grant, input, signal)
+    )
   }
 
   /** The domain grant for roster calls, renewed only near expiry, as the lease does. */

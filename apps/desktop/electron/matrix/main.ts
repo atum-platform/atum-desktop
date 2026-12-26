@@ -2574,10 +2574,7 @@ function homeMigrationForOwner() {
           return options.cancelId
         }
 
-        const result =
-          ui && !ui.isDestroyed()
-            ? await dialog.showMessageBox(ui, { ...options, type: 'question' })
-            : await dialog.showMessageBox({ ...options, type: 'question' })
+        const result = await showMessageBoxWithWindow({ ...options, type: 'question' })
 
         return agent.current() ? result.response : options.cancelId
       })
@@ -4069,8 +4066,7 @@ function moveAgentToCloud(agentRuntime: MatrixAgentRuntime): Promise<MigrationOu
           detail: copy.detail
         }
 
-        const { response } =
-          ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, options) : await dialog.showMessageBox(options)
+        const { response } = await showMessageBoxWithWindow(options)
 
         return response === 0
       },
@@ -4291,8 +4287,7 @@ async function cloudAgentRequest(request: {
         detail: copy.detail
       }
 
-      const { response } =
-        ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, options) : await dialog.showMessageBox(options)
+      const { response } = await showMessageBoxWithWindow(options)
 
       if (response !== 0 || account.identity()?.userId !== owner.userId) {
         return { status: 'cancelled' as const }
@@ -5334,6 +5329,26 @@ function oneDialogAtATime<T>(show: () => Promise<T>): Promise<T> {
   dialogs = shown.catch(() => {})
 
   return shown
+}
+
+function showMessageBoxWithWindow(options: Electron.MessageBoxOptions) {
+  return ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, options) : dialog.showMessageBox(options)
+}
+
+function confirmWithWindow(
+  options: Electron.MessageBoxOptions,
+  guard: () => boolean = () => !closing,
+  confirmResponse = 1
+): Promise<boolean> {
+  return oneDialogAtATime(async () => {
+    if (!guard() || !ui || ui.isDestroyed()) {
+      return false
+    }
+
+    const result = await dialog.showMessageBox(ui, options)
+
+    return result.response === confirmResponse && guard()
+  })
 }
 
 /** Any operation in progress, the account's or any agent's. What waited on the one global
@@ -12086,8 +12101,7 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
     cancelId: answer.buttons.length - 1
   }
 
-  const choice =
-    ui && !ui.isDestroyed() ? await dialog.showMessageBox(ui, options) : await dialog.showMessageBox(options)
+  const choice = await showMessageBoxWithWindow(options)
 
   const version = status.update.version ?? undefined
 
@@ -12096,7 +12110,7 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
     const after = services.status()
     const refusedAnswer = matrixRestartRefusedMessage({ locale, refusal: after.restartRefusal, openWork: after.restartOpenWork })
     const refused = { type: 'info' as const, message: refusedAnswer.message, buttons: refusedAnswer.buttons, defaultId: 0, cancelId: refusedAnswer.buttons.length - 1 }
-    const second = await (ui && !ui.isDestroyed() ? dialog.showMessageBox(ui, refused) : dialog.showMessageBox(refused))
+    const second = await showMessageBoxWithWindow(refused)
 
     // Restart anyway for open work; Try again after a sign-in or security write, which is never overridden.
     if ((refusedAnswer.anyway || refusedAnswer.retry) && second.response === 0 && !closing) {
@@ -13770,23 +13784,19 @@ async function start() {
         ui.show()
       }
 
-      const result = await oneDialogAtATime(() =>
-        dialog.showMessageBox(ui!, {
-          type: 'question',
-          title: 'Atum',
-          message: copy.message[preview.action],
-          detail: preview.detail,
-          buttons: [copy.cancel, copy.confirm[preview.action]],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          signal: preview.signal
-            ? AbortSignal.any([preview.signal, AbortSignal.timeout(90_000)])
-            : AbortSignal.timeout(90_000)
-        })
-      )
-
-      return result.response === 1
+      return confirmWithWindow({
+        type: 'question',
+        title: 'Atum',
+        message: copy.message[preview.action],
+        detail: preview.detail,
+        buttons: [copy.cancel, copy.confirm[preview.action]],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal: preview.signal
+          ? AbortSignal.any([preview.signal, AbortSignal.timeout(90_000)])
+          : AbortSignal.timeout(90_000)
+      }, () => true)
     },
     writeLabels: () => matrixGoogleWriteCopy(state.displayPreferences?.language?.value).labels,
     changed: () => publish(state)
@@ -15956,6 +15966,45 @@ async function start() {
         ...(requireDomain ? {} : { available: () => Boolean(state.identity && account.appScope()) })
       })
 
+      const isHumanHostCurrent = (
+        host: Host | undefined,
+        options?: { ready?: boolean; identity?: MatrixIdentity }
+      ): boolean =>
+        !closing &&
+        Boolean(host) &&
+        hosts.get('human') === host &&
+        (options?.ready === false || state.state === 'ready') &&
+        (!options?.identity ||
+          (state.identity?.userId === options.identity.userId && state.identity?.deviceId === options.identity.deviceId))
+
+      const withHumanHost = <T,>(
+        run: (host: Host) => T,
+        options?: { ready?: boolean; errorCode?: string }
+      ): T => {
+        const host = hosts.get('human')
+
+        if (!isHumanHostCurrent(host, options)) {
+          throw new Error(options?.errorCode ?? 'matrix_not_ready')
+        }
+
+        return run(host!)
+      }
+
+      const confirmUiDialog = (
+        options: Electron.MessageBoxOptions,
+        guard: () => boolean = () => !closing,
+        confirmResponse = 1
+      ): Promise<boolean> =>
+        oneDialogAtATime(async () => {
+          if (!guard() || !ui || ui.isDestroyed()) {
+            return false
+          }
+
+          const result = await dialog.showMessageBox(ui, options)
+
+          return result.response === confirmResponse && guard()
+        })
+
       if (request?.kind === 'alias-pending') {
         return handleMatrixAliasPending({
           ...domainContext(),
@@ -16053,22 +16102,14 @@ async function start() {
 
       if (request?.kind === 'founder-contact') {
         return handleMatrixFounderContact({
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
+          ...domainContext(),
           contact: () => (state.identity ? founderChat?.contact() : undefined)
         })
       }
 
       if (request?.kind === 'company-pending') {
         return handleMatrixCompanyPending({
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          available: () => Boolean(state.identity && account.appScope()),
+          ...companyContext(false),
           pending: () => account.companyPending()
         })
       }
@@ -16130,16 +16171,11 @@ async function start() {
 
       if (request?.kind === 'company') {
         return handleMatrixCompanyCommand(request.companyRequest, {
+          ...companyContext(false),
           homeserverName: companyBotHomeserver(state.identity),
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
           fundingEnabled: config.companyFunding === true,
           projectSourcesEnabled: config.companyProjectSources === true,
           projectReaderEnabled: config.companyProjectReader === true,
-          available: () => Boolean(state.identity && account.appScope()),
           request: input => account.company(input, AbortSignal.timeout(15_000))
         })
       }
@@ -16148,12 +16184,7 @@ async function start() {
         return handleMatrixCompanyNativeCommand(
           { family: request.companyNativeFamily, request: request.companyNativeRequest },
           {
-            event,
-            ui: ui?.webContents,
-            uiUrl: UI_URL,
-            enabled: config.companyWorkspace === true,
-            closing,
-            available: () => Boolean(state.identity && account.appScope()),
+            ...companyContext(false),
             request: (family, value) =>
               family === 'ai'
                 ? account.companyAI(value, AbortSignal.timeout(15_000))
@@ -16314,12 +16345,7 @@ async function start() {
 
       if (request?.kind === 'company-desktop') {
         return handleMatrixCompanyDesktop(request.companyDesktop, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          available: () => Boolean(state.identity && account.appScope()),
+          ...companyContext(false),
           board: value => account.companyBoard(value, AbortSignal.timeout(15_000)),
           ai: value => account.companyAI(value, AbortSignal.timeout(15_000)),
           privateCos: requestCompanyPrivateCos,
@@ -16328,10 +16354,10 @@ async function start() {
           channels: companyId => readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
           sdk: value => command(value, 30_000),
           openBoardAttachment: async (companyId, file) => {
-            const owner = hosts.get('human')
+            const owner = withHumanHost(host => host, { errorCode: 'matrix_company_file_unavailable' })
             const companyFiles = config.companyDriveFiles === true && config.companyWorkspace === true && Boolean(config.domain)
 
-            if (!owner || !companyFiles || state.state !== 'ready' || file.company_id !== companyId) {
+            if (!companyFiles || file.company_id !== companyId) {
               throw new Error('matrix_company_file_unavailable')
             }
 
@@ -16339,7 +16365,7 @@ async function start() {
               try {
                 const identity = account.identity()
 
-                return !closing && hosts.get('human') === owner && state.state === 'ready' &&
+                return isHumanHostCurrent(owner) &&
                   identity?.userId === owner.identity.userId && identity?.deviceId === owner.identity.deviceId
               } catch {
                 return false
@@ -16366,8 +16392,6 @@ async function start() {
             }, AbortSignal.timeout(10 * 60_000))
           },
           openExternal: async url => {
-            // The renderer and the platform body are both untrusted for this side effect: re-run
-            // the one shared PayOS rule at the shell boundary, never the caller's own check.
             if (!isTrustedPayOSUrl(url)) {
               throw new Error('matrix_company_funding_checkout_url_invalid')
             }
@@ -16379,12 +16403,7 @@ async function start() {
 
       if (request?.kind === 'company-scheduled') {
         return handleTeamSpaceScheduled(request.companyScheduled, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          available: () => Boolean(state.identity && account.appScope()),
+          ...companyContext(false),
           capabilities: () => teamSpaceWave2.get(),
           targets: async (companyId: string) => matrixCompanySearchTargets(
             await readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
@@ -16396,24 +16415,14 @@ async function start() {
 
       if (request?.kind === 'company-board-wave-a') {
         return handleTeamSpaceBoardWaveA(request.companyBoardWaveA, {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          available: () => Boolean(state.identity && account.appScope()),
+          ...companyContext(false),
           call: (companyId, command) => account.teamSpaceBoardWaveA(companyId, command, AbortSignal.timeout(15_000))
         })
       }
 
       if (request?.kind === 'company-search' || request?.kind === 'company-search-open') {
         const context = {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          enabled: config.companyWorkspace === true,
-          closing,
-          available: () => Boolean(state.identity && account.appScope()),
+          ...companyContext(false),
           channels: async (companyId: string) => readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
           conversations: async (companyId: string) => account.company(
             { action: 'conversations', companyId }, AbortSignal.timeout(15_000)
@@ -16424,8 +16433,6 @@ async function start() {
 
               return result.kind === 'lookup' && result.state === 'assigned' ? result.matrixUser : null
             } catch {
-              // Public handles are an accuracy rung, not a new search dependency. The SDK may
-              // still resolve a visible Matrix member name; unresolved results are labelled loaded history.
               return null
             }
           },
@@ -16445,10 +16452,7 @@ async function start() {
 
       if (request?.kind === 'people-search' || request?.kind === 'people-privacy') {
         const context = {
-          event,
-          ui: ui?.webContents,
-          uiUrl: UI_URL,
-          closing,
+          ...domainContext(),
           available: () => Boolean(state.identity && account.appScope() && matrixHumanSdkReady(state.state, hosts.get('human'))),
           alias: (input: Parameters<typeof account.alias>[0]) => account.alias(input, AbortSignal.timeout(15_000)),
           sdk: (value: MatrixSdkCommand) => command(value, 30_000)
@@ -16518,12 +16522,7 @@ async function start() {
           throw Error('matrix_awareness_unavailable')
         }
 
-        const live = () =>
-          !closing &&
-          state.state === 'ready' &&
-          hosts.get('human') === human &&
-          state.identity?.userId === identity.userId &&
-          state.identity?.deviceId === identity.deviceId
+        const live = () => isHumanHostCurrent(human, { identity })
 
         if (request.kind === 'awarenessChange') {
           const own = request.identity as Partial<MatrixIdentity> | null
@@ -17302,18 +17301,17 @@ async function start() {
               throw new Error('matrix_command_invalid')
             }
 
-            const human = hosts.get('human')
+            const human = withHumanHost(host => host)
             const mediaScope = account.appScope()
 
-            if (!human || !mediaScope || state.state !== 'ready') {
+            if (!mediaScope) {
               throw new Error('matrix_not_ready')
             }
 
             const stillCurrent = () => {
               const current = account.appScope()
 
-              return !closing &&
-                hosts.get('human') === human &&
+              return isHumanHostCurrent(human, { ready: false }) &&
                 current?.accountKey === mediaScope.accountKey &&
                 current?.generation === mediaScope.generation
             }
@@ -17515,7 +17513,7 @@ async function start() {
 
           try {
             // One line per open in main.log (app-bots/open-chat.ts).
-            const current = () => !closing && hosts.get('human') === human && state.state === 'ready'
+            const current = () => isHumanHostCurrent(human)
             // Opening ends by waiting for the room to reach the SDK's store, which has its own time
             // on top of the ordinary one (`matrixSdkCommandTimeout`).
             const sdk = (command: unknown) => human.queue.command(command, matrixSdkCommandTimeout(command))
@@ -17658,7 +17656,7 @@ async function start() {
               descriptor: () => matrixApps!.participant(id),
               account,
               human,
-              active: () => !closing && hosts.get('human') === human && state.state === 'ready',
+              active: () => isHumanHostCurrent(human),
               start: async slug => {
                 await startHost(`app:${slug}`)
                 const host = hosts.get(`app:${slug}`)
@@ -19014,7 +19012,7 @@ async function start() {
               const prepared = selected.filePaths[0]
               const payload = await readMatrixProfileImport(runtime, prepared)
 
-              if (closing || hosts.get('human') !== owner || state.state !== 'ready') {
+              if (!isHumanHostCurrent(owner)) {
                 throw new Error('matrix_not_ready')
               }
 
@@ -19860,12 +19858,8 @@ async function start() {
             const name = state.members?.find(member => member.userId === input.userId)?.name ?? ''
             const identityLine = status === 'changed' ? copy.identityChanged(name) : copy.verificationRequired(name)
 
-            const approved = await oneDialogAtATime(async () => {
-              if (!current() || !ui || ui.isDestroyed()) {
-                return false
-              }
-
-              const result = await dialog.showMessageBox(ui, {
+            const approved = await confirmUiDialog(
+              {
                 type: 'question',
                 title: copy.review,
                 message: identityLine,
@@ -19877,10 +19871,9 @@ async function start() {
                 defaultId: 0,
                 cancelId: 0,
                 noLink: true
-              })
-
-              return result.response === 1 && current()
-            })
+              },
+              current
+            )
 
             if (!approved) {
               return null

@@ -40,19 +40,18 @@
  * retry of the same logical step, which the platform keeps idempotent by checkpoint id.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { mkdir, open, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { sealFile } from './archive-seal'
-import type { HomeArchiveStore, HomeSealKeySource } from './archive-store'
-import type { CheckpointCommitOutcome, CheckpointReason, CheckpointReserveOutcome, HomeOperation, HomePlacement } from './contract'
+import { type HomeArchiveStore, type HomeSealKeySource, sha256File } from './archive-store'
+import type { CheckpointCommitOutcome, CheckpointReason, CheckpointReserveOutcome, ExecutorSignedMeta, HomeOperation, HomePlacement, HomeSignedAction } from './contract'
 import type { MacExecutorAuth } from './executor-auth'
 import type { LeaseFacts } from './fence'
 import { type HomeTool, HomeToolError, type PortableCaptureSummary, type PortableSnapshotSummary, readArchiveHeader } from './home-tool'
 import type { AgentHomeJournal } from './journal'
 import type { CheckpointCommitBody, CheckpointReserveBody, HomePlatform, HomePlatformFailure } from './platform-client'
-import { failureWord, signedCall, type SignedFailure, type SignedInput } from './signed-call'
+import { failureWord, signedActionCall, type SignedFailure, type SignedInput } from './signed-call'
 import { removeOtherStaging } from './staging'
 import { type HomeStanding, mayCheckpoint } from './standing'
 
@@ -198,19 +197,6 @@ interface Prepared {
   local: { bytes: number; sha256: string }
 }
 
-/** The length and SHA-256 of a file, read as a stream (an archive can be up to the tool's cap). */
-async function digestOfFile(file: string): Promise<{ bytes: number; sha256: string }> {
-  const hash = createHash('sha256')
-  let bytes = 0
-
-  for await (const chunk of createReadStream(file)) {
-    hash.update(chunk as Buffer)
-    bytes += (chunk as Buffer).length
-  }
-
-  return { bytes, sha256: hash.digest('hex') }
-}
-
 /** Make a file's directory entry durable as well as its bytes (best effort: a platform that cannot sync a directory goes on). */
 async function syncDirectory(directory: string): Promise<void> {
   try {
@@ -238,10 +224,12 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
     throw new Stop({ state: 'failed', reason, ...(detail ? { detail } : {}), selectedGeneration })
   }
 
-  const call = async <T>(
-    build: (input: SignedInput) => Promise<{ ok: true; value: T } | HomePlatformFailure>
+  const callAction = async <T, B extends { meta: ExecutorSignedMeta }>(
+    action: HomeSignedAction,
+    bodyFor: (input: SignedInput, meta: Omit<ExecutorSignedMeta, 'signature'>) => Omit<B, 'meta'> & { meta: Omit<ExecutorSignedMeta, 'signature'> },
+    send: (body: B) => Promise<{ ok: true; value: T } | HomePlatformFailure>
   ): Promise<{ ok: true; value: T; placement: HomePlacement }> => {
-    const result = await signedCall<T>(deps, agent, operation, mayCheckpoint, build, signal)
+    const result = await signedActionCall<T, B>(deps, agent, operation, mayCheckpoint, action, bodyFor, send, signal)
 
     if (result.ok === false) {
       return fail(checkpointFailureOf(result.failure), failureWord(result.failure))
@@ -252,22 +240,59 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
     return result
   }
 
+  const finishCommitted = (input: {
+    generation: number
+    selectedGeneration: number
+    placementRevision: number
+    manifestSha256: string
+    contentSha256: string | undefined
+    fingerprintSha256: string | undefined
+    included: number
+    skipped: number
+    emitPhase?: boolean
+  }): CheckpointOutcome => {
+    deps.journal.update(agent, entry => {
+      entry.checkpoint = undefined
+      entry.lastGeneration = input.generation
+      entry.lastContentSha256 = input.contentSha256
+      entry.lastFingerprint = input.fingerprintSha256
+      entry.lastCommittedAt = now()
+    })
+
+    if (input.emitPhase) {
+      deps.phase?.('committed')
+    }
+
+    deps.standing.invalidate(agent)
+
+    return {
+      state: 'committed',
+      generation: input.generation,
+      selectedGeneration: input.selectedGeneration,
+      placementRevision: input.placementRevision,
+      manifestSha256: input.manifestSha256,
+      contentSha256: input.contentSha256 ?? '0'.repeat(64),
+      included: input.included,
+      skipped: input.skipped
+    }
+  }
+
   const commitCall = (reserved: Reserved, manifestSha256: string, uploadVerified: boolean) =>
-    call<CheckpointCommitOutcome>(({ fence, placement }) =>
-      deps.auth
-        .sign('CheckpointCommit', meta => ({
-          operation: 'commit' as const,
-          meta,
-          checkpointId: reserved.checkpointId,
-          generation: reserved.generation,
-          parentGeneration: reserved.parentGeneration,
-          expectedHomeEpoch: placement.homeEpoch,
-          expectedPlacementRevision: placement.placementRevision,
-          manifestSha256,
-          uploadVerified,
-          fence: fence!
-        }))
-        .then(body => deps.platform.commitCheckpoint(agent, body as CheckpointCommitBody, signal))
+    callAction<CheckpointCommitOutcome, CheckpointCommitBody>(
+      'CheckpointCommit',
+      ({ fence, placement }, meta) => ({
+        operation: 'commit' as const,
+        meta,
+        checkpointId: reserved.checkpointId,
+        generation: reserved.generation,
+        parentGeneration: reserved.parentGeneration,
+        expectedHomeEpoch: placement.homeEpoch,
+        expectedPlacementRevision: placement.placementRevision,
+        manifestSha256,
+        uploadVerified,
+        fence: fence!
+      }),
+      body => deps.platform.commitCheckpoint(agent, body, signal)
     )
 
   /** Fail the reservation now where the platform can be reached, and report why. Never throws. */
@@ -352,25 +377,16 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
         // The platform has that checkpoint: nothing of it is wanted any more, and the archive the dead process staged goes.
         await rm(path.join(deps.workDir, agent, resumed.checkpointId), { recursive: true, force: true })
 
-        deps.journal.update(agent, entry => {
-          entry.checkpoint = undefined
-          entry.lastGeneration = resumed.generation
-          entry.lastContentSha256 = resumed.contentSha256
-          entry.lastFingerprint = resumed.fingerprintSha256
-          entry.lastCommittedAt = now()
-        })
-        deps.standing.invalidate(agent)
-
-        return {
-          state: 'committed',
-          generation: resumed.generation!,
+        return finishCommitted({
+          generation: resumed.generation,
           selectedGeneration: read.value.selectedGeneration,
           placementRevision: read.value.placementRevision,
           manifestSha256: resumed.manifestSha256,
-          contentSha256: resumed.contentSha256 ?? '0'.repeat(64),
+          contentSha256: resumed.contentSha256,
+          fingerprintSha256: resumed.fingerprintSha256,
           included: 0,
           skipped: 0
-        }
+        })
       }
     }
 
@@ -381,16 +397,16 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
         entry.checkpoint = { checkpointId, reason: request.reason, phase: 'reserved', startedAt: now() }
       })
 
-      return call<CheckpointReserveOutcome>(({ fence, placement }) =>
-        deps.auth
-          .sign('CheckpointReserve', meta => ({
-            operation: 'reserve' as const,
-            meta,
-            checkpointId,
-            expectedPlacementRevision: placement.placementRevision,
-            fence: fence!
-          }))
-          .then(body => deps.platform.reserveCheckpoint(agent, body as CheckpointReserveBody, signal))
+      return callAction<CheckpointReserveOutcome, CheckpointReserveBody>(
+        'CheckpointReserve',
+        ({ fence, placement }, meta) => ({
+          operation: 'reserve' as const,
+          meta,
+          checkpointId,
+          expectedPlacementRevision: placement.placementRevision,
+          fence: fence!
+        }),
+        body => deps.platform.reserveCheckpoint(agent, body, signal)
       )
     }
 
@@ -443,26 +459,15 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
     ) {
       const committed = await commitReserved(reserved, resumed.manifestSha256)
 
-      deps.journal.update(agent, entry => {
-        entry.checkpoint = undefined
-        entry.lastGeneration = committed.generation
-        entry.lastContentSha256 = resumed.contentSha256
-        entry.lastFingerprint = resumed.fingerprintSha256
-        entry.lastCommittedAt = now()
-      })
-      deps.phase?.('committed')
-      deps.standing.invalidate(agent)
-
-      return {
-        state: 'committed',
-        generation: committed.generation,
-        selectedGeneration: committed.selectedGeneration,
-        placementRevision: committed.placementRevision,
+      return finishCommitted({
+        ...committed,
         manifestSha256: resumed.manifestSha256,
-        contentSha256: resumed.contentSha256 ?? '0'.repeat(64),
+        contentSha256: resumed.contentSha256,
+        fingerprintSha256: resumed.fingerprintSha256,
         included: 0,
-        skipped: 0
-      }
+        skipped: 0,
+        emitPhase: true
+      })
     }
 
     // --------------------------------------------------------------------- 3-4: capture and seal, or the archive already staged
@@ -638,7 +643,7 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
     let prepared: Prepared
 
     if (staged) {
-      const found = await digestOfFile(sealed).catch(() => null)
+      const found = await sha256File(sealed).catch(() => null)
 
       if (staged.sealed.path !== sealed || !found || found.bytes !== staged.sealed.bytes || found.sha256 !== staged.sealed.sha256) {
         // Not the bytes that were sealed: nothing of them can be vouched for, and the platform may hold the real ones.
@@ -699,26 +704,15 @@ export async function takeCheckpoint(deps: CheckpointDeps, request: CheckpointRe
 
     const committed = await commitReserved(reserved, prepared.manifestSha256)
 
-    deps.journal.update(agent, entry => {
-      entry.checkpoint = undefined
-      entry.lastGeneration = committed.generation
-      entry.lastContentSha256 = prepared.contentSha256
-      entry.lastFingerprint = prepared.fingerprintSha256
-      entry.lastCommittedAt = now()
-    })
-    deps.phase?.('committed')
-    deps.standing.invalidate(agent)
-
-    return {
-      state: 'committed',
-      generation: committed.generation,
-      selectedGeneration: committed.selectedGeneration,
-      placementRevision: committed.placementRevision,
+    return finishCommitted({
+      ...committed,
       manifestSha256: prepared.manifestSha256,
       contentSha256: prepared.contentSha256,
+      fingerprintSha256: prepared.fingerprintSha256,
       included: prepared.includedFiles,
-      skipped: prepared.skippedPaths
-    }
+      skipped: prepared.skippedPaths,
+      emitPhase: true
+    })
   } catch (error) {
     if (error instanceof Stop) {
       if (error.outcome.state === 'failed') {
