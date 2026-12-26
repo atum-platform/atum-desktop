@@ -1,3 +1,4 @@
+import { constants as osConstants } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import type { AccountConnectionsView } from '../../../shared/account-connections'
@@ -36,6 +37,7 @@ import {
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
+import { safeReasonCode } from '../session/redact'
 import type { OpenOwnerView } from '../session/session'
 import type { WorkAccess, WorkSettingsRouteOptions, WorkSettingsRouting } from '../sidecar/host'
 import type { WorkIncarnation } from '../sidecar/process'
@@ -122,7 +124,6 @@ const PREWARM_CHECK_MS = 2_000
 const HEADLESS_RETRY_BASE_MS = 15_000
 const HEADLESS_RETRY_MAX_MS = 300_000
 const COLD_START_RETRY_MS = 250
-const SAFE_ERROR_CODE = /^[a-z0-9_:-]{1,64}$/i
 const COLD_START_RETRY_ERRORS = new Set([
   'work_start_failed', 'work_desktop_control_unavailable', 'work_listener_unavailable'
 ])
@@ -285,10 +286,8 @@ export class WorkSurface {
   }
 
   private startHeadless(parts: WorkSurfaceParts, generation: number): void {
-    if (!parts.startHeadless || this.headlessStarted || this.view || this.opening) {return}
+    if (!parts.startHeadless || this.headlessStarted || this.view || this.opening || this.headlessRetryTimer !== undefined) {return}
 
-    clearTimeout(this.headlessRetryTimer)
-    this.headlessRetryTimer = undefined
     this.headlessStarted = true
 
     void parts.startHeadless().then(
@@ -298,7 +297,7 @@ export class WorkSurface {
         }
       },
       (error: unknown) => {
-        if (generation !== this.generation) {return}
+        if (generation !== this.generation || this.phase !== 'idle') {return}
 
         this.headlessStarted = false
         this.options.log?.(`[work-surface] headless_start_failed ${headlessFailureCode(error)}`)
@@ -1002,6 +1001,8 @@ export class WorkSurface {
     }
 
     if (!on) {
+      // Invalidate in-flight startup even if Work is re-enabled before it settles.
+      this.generation++
       this.beginNavigation()
       clearTimeout(this.prewarmTimer)
       this.cancelHeadlessRetry()
@@ -1290,15 +1291,13 @@ export class WorkSurface {
 }
 
 function headlessFailureCode(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const { code } = error as { code?: unknown }
-
-    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) {
-      return code
-    }
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string') {
+    if (Object.hasOwn(osConstants.errno, code)) {return code}
+    if (code.startsWith('work_') && safeReasonCode(code)) {return code}
   }
 
-  if (error instanceof Error && SAFE_ERROR_CODE.test(error.message)) {
+  if (error instanceof Error && error.message.startsWith('work_') && safeReasonCode(error.message)) {
     return error.message
   }
 

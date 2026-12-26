@@ -1969,7 +1969,10 @@ describe('WorkSurface headless startup retry and error logging', () => {
         new Error('work_start_failed'),
         new Error('Failed http://127.0.0.1:4321/pair#token=SECRETTOKEN123'),
         new Error('/tmp/example/secret.key'),
-        new Error('a'.repeat(80))
+        new Error('a'.repeat(80)),
+        new Error('opaque-private-value'),
+        Object.assign(new Error('unavailable'), { code: 'token:opaque' }),
+        Object.assign(new Error('disk full'), { code: 'ENOSPC' })
       ]
       let index = 0
       const startHeadless = vi.fn(async () => {
@@ -1987,15 +1990,57 @@ describe('WorkSurface headless startup retry and error logging', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       await vi.advanceTimersByTimeAsync(120_000)
       await vi.advanceTimersByTimeAsync(240_000)
+      await vi.advanceTimersByTimeAsync(900_000)
 
       expect(log.mock.calls.map(([line]) => line)).toEqual([
         '[work-surface] headless_start_failed work_update_insufficient_space',
         '[work-surface] headless_start_failed work_start_failed',
         '[work-surface] headless_start_failed unknown',
         '[work-surface] headless_start_failed unknown',
-        '[work-surface] headless_start_failed unknown'
+        '[work-surface] headless_start_failed unknown',
+        '[work-surface] headless_start_failed unknown',
+        '[work-surface] headless_start_failed unknown',
+        '[work-surface] headless_start_failed ENOSPC'
       ])
       expect(log.mock.calls.map(([line]) => String(line)).join('\n')).not.toMatch(/SECRETTOKEN123|\/tmp\/|http:\/\//u)
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('ignores a late failure from before Work off, including after a new first-run start', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let fail!: (error: Error) => void
+      const startHeadless = vi.fn(async (): Promise<void> => undefined)
+        .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+      const { surface, parts, log } = harness({ startHeadless })
+      surface.attach(parts)
+      surface.startForFirstRun()
+      await surface.setWork(false)
+      await surface.setWork(true)
+      surface.startForFirstRun()
+      fail(new Error('work_start_failed'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(startHeadless).toHaveBeenCalledTimes(2)
+      expect(log).not.toHaveBeenCalled()
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('repeated first-run activation respects a failed headless start’s retry budget', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const startHeadless = vi.fn(async () => { throw new Error('work_start_failed') })
+      const { surface, parts } = harness({ startHeadless })
+      surface.attach(parts)
+      await vi.advanceTimersByTimeAsync(0)
+      surface.startForFirstRun()
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(startHeadless).toHaveBeenCalledTimes(2)
       surface.attach(undefined)
     } finally {vi.useRealTimers()}
   })

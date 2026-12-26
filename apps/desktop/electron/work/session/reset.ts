@@ -54,6 +54,10 @@ function defaultPidAlive(pid: number): boolean {
   }
 }
 
+async function assertHomeStopped(deps: ResetDeps): Promise<void> {
+  if (await deps.homeRunning()) {throw new WorkSessionError('work_reset_home_running')}
+}
+
 /**
  * The full auth reset on a STOPPED home (plan §8.4 steps 2 and 3).
  *
@@ -68,10 +72,9 @@ function defaultPidAlive(pid: number): boolean {
  * Every step is idempotent, so a crash at any point is finished by running it
  * again. The postcondition is read back; anything left live fails closed.
  */
-export async function resetAuth({ paths, cli, grants, homeRunning }: ResetDeps): Promise<ResetReport> {
-  if (await homeRunning()) {
-    throw new WorkSessionError('work_reset_home_running')
-  }
+export async function resetAuth(deps: ResetDeps): Promise<ResetReport> {
+  const { paths, cli, grants } = deps
+  await assertHomeStopped(deps)
 
   const signingKeyRemoved = existsSync(paths.signingKey)
   removeDurably(paths.signingKey)
@@ -128,6 +131,10 @@ export class ResetCoordinator {
     return this.markers.read()
   }
 
+  assertStopped(): Promise<void> {
+    return assertHomeStopped(this.deps)
+  }
+
   /** "Reset done, re-issue sessions" (S ↔ R ↔ G). Called after the marker is cleared. */
   onResetDone(listener: (report: ResetReport) => void): () => void {
     this.listeners.add(listener)
@@ -158,10 +165,6 @@ export class ResetCoordinator {
         return undefined
       }
 
-      if (marker.restore === 'pending' || marker.restore === 'started') {
-        throw new WorkSessionError('work_restore_unfinished')
-      }
-
       return this.finish()
     })
   }
@@ -173,6 +176,12 @@ export class ResetCoordinator {
 
   /** Reset the stopped home and clear the marker. Used inside serialised update steps too. */
   async finish(): Promise<ResetReport> {
+    const marker = this.markers.read()
+
+    if (marker?.restore === 'pending' || marker?.restore === 'started') {
+      throw new WorkSessionError('work_restore_unfinished')
+    }
+
     const report = await resetAuth(this.deps)
     this.markers.clear()
 

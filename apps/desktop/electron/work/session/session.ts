@@ -45,6 +45,8 @@ interface AccountState {
   coordinator: ResetCoordinator
   driver?: UpdateDriver
   views: Map<OwnerViewPort, () => void>
+  updating?: Promise<UpdateOutcome>
+  retiring?: boolean
   pairedIncarnation?: string
 }
 
@@ -71,10 +73,11 @@ export class WorkSession {
 
     // The marker is read from disk (`stateFor` only builds the account's paths): a restore or reset a crash left pending counts
     // before this run has touched the account at all.
-    return Boolean(account && (this.stateFor(account).coordinator.pending() || this.updating.has(account.root)))
-  }
+    if (!account) {return false}
+    const state = this.stateFor(account)
 
-  private readonly updating = new Set<string>()
+    return Boolean(state.coordinator.pending() || state.updating || state.retiring || this.starting.has(state.paths.home))
+  }
 
   private readonly starting = new Map<string, Promise<WorkIncarnation>>()
 
@@ -83,7 +86,11 @@ export class WorkSession {
     const key = state.paths.home
     const pending = this.starting.get(key)
 
+    if (state.retiring) {return Promise.reject(new WorkSessionError('work_account_changed'))}
+
     if (pending) {return pending}
+
+    if (state.updating) {return Promise.reject(new WorkSessionError('work_update_in_progress'))}
 
     const run = this.startAccount(state).finally(() => {
       if (this.starting.get(key) === run) {this.starting.delete(key)}
@@ -110,10 +117,7 @@ export class WorkSession {
       return updated
     }
 
-    const active = this.options.account()
-    if (active?.key !== state.account.key || active.generation !== state.account.generation || active.root !== state.account.root) {
-      throw new WorkSessionError('work_account_changed')
-    }
+    this.assertCurrent(state.account)
 
     const incarnation = await this.host.start({ continuation: Boolean(planned) || (this.options.continuation?.() ?? false) })
 
@@ -152,22 +156,6 @@ export class WorkSession {
 
     if (!semver.gt(shipped.version, known.pin)) {
       return undefined
-    }
-
-    // Run preflight (disk space, pin verification, in-progress) BEFORE clearing credentials so a refused
-    // shipped-pin update leaves credentials and the home untouched — matching `update()`.
-    let refusal = await driver.preflight(shipped)
-
-    if (refusal?.reason === 'insufficient_space') {
-      const reclaimed = await driver.reclaimTransientCaches()
-
-      if (reclaimed > 0) {
-        refusal = await driver.preflight(shipped)
-      }
-    }
-
-    if (refusal) {
-      throw new WorkSessionError(`work_update_${refusal.reason}`)
     }
 
     const outcome = await this.runUpdate(state, shipped, { closeViews: false, captureRecovery: false }, planned)
@@ -212,7 +200,10 @@ export class WorkSession {
     const state = this.state()
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const incarnation = this.host.current() ?? (await this.start())
+      const starting = this.starting.get(state.paths.home)
+
+      if (state.retiring || (!starting && state.updating)) {throw new WorkSessionError('work_update_in_progress')}
+      const incarnation = starting ? await starting : this.host.current() ?? (await this.start())
 
       signal?.throwIfAborted()
 
@@ -278,19 +269,35 @@ export class WorkSession {
   async retire(account: WorkSessionAccount, reason: 'switch' | 'sign-out' = 'switch'): Promise<ResetReport> {
     const state = this.stateFor(account)
     const starting = this.starting.get(state.paths.home)
-    this.closeViews(state)
-    await this.host.stop()
-    await starting?.catch(() => undefined)
-    await this.options.clearPartition(partitionFor(account.key), 'all')
-    assertWorkStateDirectory(state.paths.work)
-    this.options.clearViewStateRecovery?.(account, state.paths)
-    removeDurably(state.paths.port)
-    removeDurably(state.paths.viewStateImport)
-    removeDurably(state.paths.viewStateMirror)
-    const report = await state.coordinator.reset(reason)
-    this.accounts.delete(account.root)
+    const updating = state.updating
+    state.retiring = true
 
-    return report
+    try {
+      this.closeViews(state)
+      await this.host.stop()
+      await starting?.catch(() => undefined)
+      // A trial can commit on a different host while the old pin is stopping.
+      const outcome = await updating?.catch(() => undefined)
+
+      if (outcome && outcome.outcome !== 'refused' && outcome.host.current()?.home === state.paths.home) {
+        await outcome.host.stop()
+      }
+
+      await this.options.clearPartition(partitionFor(account.key), 'all')
+      assertWorkStateDirectory(state.paths.work)
+      this.options.clearViewStateRecovery?.(account, state.paths)
+      removeDurably(state.paths.port)
+      removeDurably(state.paths.viewStateImport)
+      removeDurably(state.paths.viewStateMirror)
+      // Join any update in the coordinator and finish its restore before sign-out can clear the marker.
+      await state.driver?.recover()
+      const report = await state.coordinator.reset(reason)
+      this.accounts.delete(account.root)
+
+      return report
+    } finally {
+      state.retiring = false
+    }
   }
 
   /** Main-owned update (§8.4, G5b). Closes every view first: the server restarts and the reset voids the cookie. */
@@ -301,23 +308,8 @@ export class WorkSession {
       throw new WorkSessionError('work_update_unavailable')
     }
 
-    await this.starting.get(state.paths.home)?.catch(() => undefined)
-
-    // A refusal that can be known up front (a stop owed above all) is answered before a view is closed, the partition cleared or
-    // anything restarted: the running home keeps serving exactly as it was.
-    let refusal = await state.driver.preflight(target)
-
-    if (refusal?.reason === 'insufficient_space') {
-      const reclaimed = await state.driver.reclaimTransientCaches()
-
-      if (reclaimed > 0) {
-        refusal = await state.driver.preflight(target)
-      }
-    }
-
-    if (refusal) {
-      return refusal
-    }
+    const starting = this.starting.get(state.paths.home)
+    if (starting) {await starting.catch(() => undefined)}
 
     return this.runUpdate(state, target, { closeViews: true, captureRecovery: true })
   }
@@ -330,36 +322,36 @@ export class WorkSession {
   ): Promise<UpdateOutcome> {
     const driver = state.driver as UpdateDriver
 
-    this.updating.add(state.account.root)
+    if (state.retiring || state.updating) {return { outcome: 'refused', reason: 'in_progress' }}
 
     try {
-      if (options.captureRecovery) {
-        await this.captureViewStateRecovery(state)
-      }
-
-      if (options.closeViews) {
-        this.closeViews(state)
-      }
-
-      // Always wipe credentials on both shipped-pin (`closeViews: false`) and live (`closeViews: true`) updates,
-      // strictly AFTER recovery capture so `localStorage` view state is preserved while IndexedDB/cookies/cache are cleared.
-      await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
-
-      const outcome = await driver.update(target, planned)
+      // The driver holds the same reservation through verification, cache cleanup and trial.
+      // A refusal never closes the view, clears the partition or restarts a competing update.
+      state.updating = driver.update(target, planned, async () => {
+        if (options.captureRecovery) {await this.captureViewStateRecovery(state)}
+        this.assertCurrent(state.account)
+        if (options.closeViews) {this.closeViews(state)}
+        await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
+        this.assertCurrent(state.account)
+      })
+      const outcome = await state.updating
 
       if (outcome.outcome !== 'refused') {
         this.host = outcome.host
         state.pairedIncarnation = undefined
-      } else if (options.closeViews) {
-        // Refused after the preflight (a race): the running pin is still up, but its owner view was closed above, so it will
-        // pair again from a fresh grant.
-        state.pairedIncarnation = undefined
-        await this.restart('pairing-failed')
       }
 
       return outcome
     } finally {
-      this.updating.delete(state.account.root)
+      state.updating = undefined
+    }
+  }
+
+  private assertCurrent(account: WorkSessionAccount): void {
+    const active = this.options.account()
+    if (this.accounts.get(account.root)?.retiring || active?.key !== account.key ||
+        active.generation !== account.generation || active.root !== account.root) {
+      throw new WorkSessionError('work_account_changed')
     }
   }
 
@@ -425,6 +417,11 @@ export class WorkSession {
             ...this.options.update,
             paths,
             coordinator,
+            hostFor: pin => {
+              // Snapshot I/O can span an account change. Never trial the old home's pin on the new account.
+              this.assertCurrent(account)
+              return this.options.update!.hostFor(pin)
+            },
             stopRunning: () => this.host.stop()
           })
         : undefined

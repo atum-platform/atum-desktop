@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -297,6 +298,71 @@ describe('main-owned update: a crash at any point is finished before the home se
     expect(home.sessionCount()).toBe(0)
   })
 
+  it('keeps the live files and the pending snapshot when a snapshot file is missing', async () => {
+    const { home, build } = await crashAt('update_snapshot_taken')
+    const { driver, coordinator } = build()
+    rmSync(join(home.paths.snapshot, 'statev2.sqlite-wal'))
+    writeFileSync(home.paths.database, 'live')
+    await expect(driver.recover()).rejects.toThrow('work_snapshot_corrupt')
+    expect(readFileSync(home.paths.database, 'utf8')).toBe('live')
+    expect(existsSync(`${home.paths.database}.restore`)).toBe(false)
+    expect(coordinator.pending()?.restore).toBe('started')
+    expect(existsSync(home.paths.snapshot)).toBe(true)
+  })
+
+  it('rejects an incomplete manifest before removing any live files', async () => {
+    const { home, build } = await crashAt('update_snapshot_taken')
+    const { driver } = build()
+    const path = join(home.paths.snapshot, 'manifest.json')
+    const manifest = JSON.parse(readFileSync(path, 'utf8'))
+    writeFileSync(path, JSON.stringify({ ...manifest, files: [] }))
+    writeFileSync(home.paths.database, 'live')
+    await expect(driver.recover()).rejects.toThrow('work_snapshot_corrupt')
+    expect(readFileSync(home.paths.database, 'utf8')).toBe('live')
+  })
+
+  it('removes a partial snapshot without advancing the marker if the next file cannot be copied', async () => {
+    const { driver, coordinator, home, hosts } = lab()
+    const wal = `${home.paths.database}-wal`
+    rmSync(wal)
+    mkdirSync(wal)
+    await expect(driver.update(V2)).rejects.toThrow('work_snapshot_failed')
+    expect(coordinator.pending()?.restore).toBe('none')
+    expect(existsSync(home.paths.snapshot)).toBe(false)
+    expect(existsSync(home.paths.database)).toBe(true)
+    expect(hosts[V2.version].starts).toBe(0)
+  })
+
+  it('does not restore over a trial that failed to stop', async () => {
+    const { driver, coordinator, home, hosts } = lab()
+    const trial = hosts[V2.version]
+    trial.migrate = h => {
+      writeFileSync(h.paths.database, 'trial')
+      throw new Error('failed')
+    }
+    vi.spyOn(trial, 'stop').mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('still_running'))
+    await expect(driver.update(V2)).rejects.toThrow('still_running')
+    expect(coordinator.pending()?.restore).toBe('pending')
+    await expect(driver.recover()).rejects.toThrow('work_reset_home_running')
+    expect(readFileSync(home.paths.database, 'utf8')).toBe('trial')
+    await trial.stop()
+    await expect(driver.recover()).resolves.toBe('restored')
+  })
+
+  it('retains a failed restore for recovery even if a reset or another update is requested', async () => {
+    const { home, build } = await crashAt('update_snapshot_taken')
+    const { driver, coordinator } = build()
+    const snapshot = join(home.paths.snapshot, 'statev2.sqlite')
+    const saved = readFileSync(snapshot)
+    writeFileSync(snapshot, 'damaged')
+    await expect(driver.recover()).rejects.toThrow('work_snapshot_corrupt')
+    await expect(coordinator.reset('sign-out')).rejects.toThrow('work_restore_unfinished')
+    expect(await driver.update(V2)).toEqual({ outcome: 'refused', reason: 'in_progress' })
+    expect(coordinator.pending()?.restore).toBe('started')
+    writeFileSync(snapshot, saved)
+    await expect(driver.recover()).resolves.toBe('restored')
+  })
+
   it('takes a crash after the commit was recorded as a commit, without restoring', async () => {
     const { home, hosts, driver, coordinator, build } = lab()
     hosts[V2.version].migrate = h => void h.issueSession()
@@ -362,6 +428,23 @@ describe('workPinSwapRefusal: Work release identity is separate from the shipped
 })
 
 describe('main-owned update: transient npm cache reclamation and streaming verification', () => {
+  it('does not create a missing Work directory during preflight', async () => {
+    const { home, driver } = lab({ freeBytes: undefined })
+    rmSync(home.paths.work, { recursive: true })
+    await driver.preflight(V2)
+    expect(existsSync(home.paths.work)).toBe(false)
+  })
+
+  it('rechecks space after removing empty directories and zero-length cache entries', async () => {
+    const cacheGone = () => !existsSync(empty)
+    const { home, driver } = lab({ freeBytes: () => cacheGone() ? 1e12 : 0 })
+    const empty = join(home.paths.home, 'caches', 'npm', 'empty')
+    mkdirSync(empty, { recursive: true })
+    writeFileSync(join(empty, 'zero'), '')
+    expect((await driver.update(V2)).outcome).toBe('committed')
+    expect(cacheGone()).toBe(true)
+  })
+
   it('keeps preflight() strictly read-only and never deletes caches/npm', async () => {
     const { home, driver, log } = lab({ freeBytes: () => 1024 })
     const npmDir = join(home.paths.home, 'caches', 'npm', '_cacache')
@@ -435,6 +518,42 @@ describe('main-owned update: transient npm cache reclamation and streaming verif
     expect(log).not.toContain('update_reclaimed_npm_cache')
   })
 
+  it.each(['server', 'caches'])('leaves a redirected %s directory untouched', async name => {
+    const { home, driver } = lab()
+    const caches = join(home.paths.home, 'caches')
+    const file = join(caches, 'npm', 'keep')
+    mkdirSync(join(caches, 'npm'), { recursive: true })
+    writeFileSync(file, 'keep')
+    const original = name === 'server' ? home.paths.home : caches
+    const moved = join(home.root, 'other')
+    renameSync(original, moved)
+    symlinkSync(moved, original)
+
+    expect(await driver.reclaimTransientCaches()).toBe(0)
+    expect(readFileSync(file, 'utf8')).toBe('keep')
+  })
+
+  it('skips special entries and leaves a locked cache alone on low space', async () => {
+    const { home, driver } = lab({ freeBytes: () => 0 })
+    const cache = join(home.paths.home, 'caches', 'npm')
+    const pipe = join(cache, 'pipe')
+    const locked = join(cache, 'locked')
+    const payload = join(locked, 'payload')
+    mkdirSync(locked, { recursive: true })
+    execFileSync('/usr/bin/mkfifo', [pipe])
+    writeFileSync(payload, 'keep')
+    chmodSync(locked, 0)
+
+    try {
+      expect(await driver.update(V2)).toEqual({ outcome: 'refused', reason: 'insufficient_space' })
+      expect(existsSync(pipe)).toBe(true)
+    } finally {
+      if (existsSync(locked)) {chmodSync(locked, 0o700)}
+    }
+
+    if (process.getuid?.() !== 0) {expect(readFileSync(payload, 'utf8')).toBe('keep')}
+  })
+
   it('verifyPinDigest validates binary digests via async streaming', async () => {
     const { home } = lab()
     const resources = join(home.root, 'resources')
@@ -450,5 +569,9 @@ describe('main-owned update: transient npm cache reclamation and streaming verif
     await expect(verifyPinDigest({ version: '0.1.53', resources, sha256: '0'.repeat(64) })).rejects.toMatchObject({
       code: 'work_pin_unverified'
     })
+    rmSync(binary)
+    await expect(verifyPinDigest({ version: '0.1.53', resources, sha256: expectedSha })).rejects.toThrow('work_pin_unverified')
+    mkdirSync(binary)
+    await expect(verifyPinDigest({ version: '0.1.53', resources, sha256: expectedSha })).rejects.toThrow('work_pin_unverified')
   })
 })

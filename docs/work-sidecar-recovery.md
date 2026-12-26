@@ -1,6 +1,18 @@
 # Work sidecar recovery
 
-State: built locally, not released. Owner request (2026-11-24): Work must recover from a dead local server without restarting Atum. Release/installed validation remains with the coordinating task.
+## Headless startup and low disk space (2026-12-26)
+
+Before the first successful launch, the Work surface retries after 15, 30, 60, 120 and 240 seconds, then every five minutes. Wake and network recovery can bring forward a pending retry. Repeated first-run activation respects the timer. Opening a view, switching accounts or turning Work off cancels the retry. An old startup result cannot restart Work after it is turned off and back on. The `headless_start_failed` log records a Work code, a system error name or `unknown`.
+
+Update preflight reads the existing volume without creating directories. The update driver reserves the account before checking the pin and disk space. On low disk space it runs the system's physical directory traversal from the verified npm cache directory, skips special files, and checks free space again. The `update_reclaimed_npm_cache` event reports a drop in cache disk usage. If the volume still lacks room, the driver leaves views, credentials and the running server alone.
+
+After stopping Work, the driver copies and syncs the SQLite files and streams their digests before publishing the manifest and advancing the recovery marker. Restore stages and verifies the complete file set before replacing live files. A failed restore retains the snapshot and marker for the next recovery attempt. Account retirement waits for the update, stops any host that committed during sign-out and finishes recovery before clearing the reset marker.
+
+Local verification used the Electron session, surface and Matrix lifecycle tests, including the pinned Work 0.1.53 binary in temporary homes. A synthetic 168 MiB database round trip through a failed trial preserved its digest. The Node event loop recorded a maximum delay of 22 ms in that run. This measurement covers local file I/O with a simulated trial. Installed-app recovery still needs release validation.
+
+## Sidecar recovery after launch (2026-11-24)
+
+The owner requested recovery from a dead local server without restarting Atum. At this checkpoint, the local build awaited release and installed-app validation.
 
 ## Diagnosis and existing mechanisms
 
