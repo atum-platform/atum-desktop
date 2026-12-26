@@ -7,7 +7,7 @@ What each group of verbs does:
 3. Hygiene streak: an atomic ``+1`` returning the new value; reset deletes the row; an empty key answers 1 (or does nothing) without a write.
 4. Handoffs (the ``handoff_*`` columns of the session row): request arms from no state, ``completed`` or ``failed``, and with ``require_settled`` refuses first, in the same write, while durable work owns the session (:class:`persistence.core.errors.HandoffUnsettled`); the watcher re-checks that condition before it repoints; claim moves ``pending`` to ``running`` once; fail stores the error cut to 500 characters, optionally only from ``only_states``; the stale-running reclaim fails every ``running`` row in one write and never raises.
 5. Delegation ledger (``async_delegations``): dispatch inserts a new ``running`` row with a ``pending`` delivery and refuses an existing ID ``admission_conflict``; the delivery claim admits one consumer, spends one attempt (with none left it drops the delivery), and is settled by complete, release (dropped once the budget is spent), defer (refunds the attempt) or drop; a claim on an id with no row is True with no write. The sweeps take the caller's owner probe and the copies it lost as data (``dead_owners``, ``lost_ids``) and offer nothing themselves: the helpers in agent/subagents/background.py offer the returned rows after the commit. The ledger also keeps the durable subagent records (``resumable_subagents``, :mod:`persistence.authority.subagents`); the boot recovery writes both in one transaction.
-6. Delivery obligations (``delivery_obligations``): record is an insert-or-replace of a ``pending`` row followed by the retention prune in the same write; the sweeps take the owner probe as data and claim each row guarded on its previous owner stamp.
+6. Delivery obligations (``delivery_obligations``): Matrix re-records retain the original row and other records replace it with a ``pending`` row followed by the retention prune in the same write; the sweeps take the owner probe as data and claim each row guarded on its previous owner stamp.
 """
 
 from __future__ import annotations
@@ -284,6 +284,7 @@ class OwnerStamp:
 
     pid: int
     started_at: Optional[int]
+    boot_epoch: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +293,7 @@ class RecordedOwner:
 
     pid: Optional[int]
     started_at: Optional[int]
+    boot_epoch: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,6 +452,7 @@ class ClaimedObligation:
     adopted: bool = False
     not_before: Optional[float] = None
     routing_metadata: Optional[str] = None
+    source_event_id: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,23 +623,23 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delivery obligations (gateway/delivery_ledger.py) ──
 
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp, routing_metadata: Optional[str] = None) -> None:
-        """Insert or replace a ``pending`` row with 0 attempts, stamped to ``owner`` (``adapter_profile`` stripped, ``'default'`` when unset), then the retention prune in the same write."""
+    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp, routing_metadata: Optional[str] = None, source_event_id: Optional[str] = None) -> Optional[tuple]:
+        """Keep existing Matrix rows, returning a cross-epoch ACK snapshot when eligible. Otherwise insert or replace a ``pending`` row with 0 attempts, stamped to ``owner`` (``adapter_profile`` stripped, ``'default'`` when unset), then the retention prune in the same write."""
         ...
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
+    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None, source_event_id: Optional[str] = None) -> None:
         """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
         ...
 
-    def mark_obligation_attempting(self, *, obligation_id: str) -> None:
+    def mark_obligation_attempting(self, *, obligation_id: str, owner: Optional[OwnerStamp] = None) -> bool:
         """State ``attempting``, ``updated_at`` now, error cleared."""
         ...
 
-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
+    def mark_obligation_delivered(self, *, obligation_id: str, owner: Optional[OwnerStamp] = None) -> bool:
         """State ``delivered``, ``updated_at`` now, error cleared."""
         ...
 
-    def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
+    def mark_obligation_failed(self, *, obligation_id: str, error: str = '', owner: Optional[OwnerStamp] = None) -> bool:
         """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
         ...
 

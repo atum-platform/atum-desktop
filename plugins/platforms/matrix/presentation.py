@@ -8,16 +8,20 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import ContextVar
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 import hashlib
+import inspect
 import json
 import logging
 import os
 import re
 from pathlib import Path
 import sqlite3
+import threading
 import time
+from types import SimpleNamespace
+from typing import Any, Awaitable, Callable, Optional
 import unicodedata
 import uuid
 
@@ -25,6 +29,91 @@ _final_delivery = ContextVar("matrix_presentation_final", default=False)
 _active = {}
 logger = logging.getLogger(__name__)
 _current = ContextVar("matrix_presentation_turn", default=None)
+_SETTLED_NOTICE_BODY = ' '
+_SESSION_STOP = re.compile(r'(\$\S+) atum-session-stop/1 ([0-9]{1,16})')
+
+_HOOK_LOCK = threading.RLock()
+_CONNECT_HOOKS: list[Callable[[Any], Awaitable[None]]] = []
+_NOTICE_PUBLISHERS: dict[str, tuple[Callable[[Any], bool], str]] = {}
+_TURN_HOOKS: list[Any] = []
+
+
+def register_presentation_connect_hook(fn: Callable[[Any], Awaitable[None]]) -> None:
+    """Register an async callback invoked when a Matrix presentation adapter connects."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _CONNECT_HOOKS:
+            _CONNECT_HOOKS.append(fn)
+
+
+def unregister_presentation_connect_hook(fn: Callable[[Any], Awaitable[None]]) -> None:
+    """Remove a previously registered presentation connect hook."""
+    with _HOOK_LOCK:
+        if fn in _CONNECT_HOOKS:
+            _CONNECT_HOOKS.remove(fn)
+
+
+def register_presentation_notice_publisher(
+    code: str,
+    validator: Callable[[Any], bool],
+    *,
+    owner_prefix: str,
+) -> None:
+    """Register a validated owner-private presentation notice code and outbox identity prefix."""
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("Presentation notice code must be a non-empty string")
+    if not callable(validator):
+        raise ValueError("Presentation notice validator must be callable")
+    if not isinstance(owner_prefix, str) or not owner_prefix.strip():
+        raise ValueError("Presentation notice owner_prefix must be a non-empty string")
+    with _HOOK_LOCK:
+        _NOTICE_PUBLISHERS[code] = (validator, owner_prefix)
+
+
+def unregister_presentation_notice_publisher(code: str) -> None:
+    """Remove a previously registered presentation notice publisher."""
+    with _HOOK_LOCK:
+        _NOTICE_PUBLISHERS.pop(code, None)
+
+
+def register_presentation_turn_hooks(
+    hook: Any = None,
+    *,
+    on_api_response: Optional[Callable[..., Any]] = None,
+    on_tool_result: Optional[Callable[..., Any]] = None,
+    on_final_delivered: Optional[Callable[..., Any]] = None,
+) -> Any:
+    """Register turn-lifecycle callbacks for Matrix presentation.
+
+    Accepts either a hook object with optional ``on_api_response``, ``on_tool_result``,
+    and ``on_final_delivered`` attributes, or keyword callbacks. Returns the registered
+    handle for :func:`unregister_presentation_turn_hooks`.
+    """
+    entry = hook if hook is not None else SimpleNamespace(
+        on_api_response=on_api_response,
+        on_tool_result=on_tool_result,
+        on_final_delivered=on_final_delivered,
+    )
+    with _HOOK_LOCK:
+        if entry not in _TURN_HOOKS:
+            _TURN_HOOKS.append(entry)
+    return entry
+
+
+def unregister_presentation_turn_hooks(handle: Any) -> None:
+    """Remove a previously registered presentation turn-hooks handle."""
+    with _HOOK_LOCK:
+        if handle in _TURN_HOOKS:
+            _TURN_HOOKS.remove(handle)
+
+
+def _is_progress_original(body: dict) -> bool:
+    return 'io.atum.progress' in body and 'm.new_content' not in body
+
+
+def _reply_source(body: dict):
+    return body.get('m.relates_to', {}).get('m.in_reply_to', {}).get('event_id')
 
 
 def transaction(source, kind, sequence=0):
@@ -113,6 +202,7 @@ class Outbox:
         self.db.execute('CREATE INDEX IF NOT EXISTS effects_target ON effects(target)')
         self.db.execute('CREATE TABLE IF NOT EXISTS stops (room TEXT, source TEXT, sender TEXT, PRIMARY KEY(room, source, sender))')
         self.db.commit()
+        self._boot_txns = frozenset(r[0] for r in self.db.execute('SELECT txn FROM effects'))
 
     def cancel(self, room, source, sender):
         with self.db:
@@ -169,51 +259,118 @@ class Outbox:
         return ({r[0] for r in self.db.execute("SELECT txn FROM effects")},
                 self.db.execute("SELECT room,source,event FROM roots").fetchall())
 
-    async def recover(self, port, snapshot=None, resolve=None):
+    async def _resolve_progress_receipt(self, txn, room, resolve):
+        created, boots, abandoned = self.db.execute(
+            'SELECT created,lookup_boots,abandoned FROM effects WHERE txn=?', (txn,)).fetchone()
+        if abandoned:
+            return
+        if time.time() - created >= 86400 or boots >= 3:
+            self.db.execute('UPDATE effects SET abandoned=1 WHERE txn=?', (txn,))
+            self.db.commit()
+            logger.warning('Matrix presentation receipt lookup abandoned for %s', txn)
+            return
+        self.db.execute('UPDATE effects SET lookup_boots=lookup_boots+1 WHERE txn=?', (txn,))
+        self.db.commit()
+        try:
+            event = await asyncio.wait_for(resolve(room, txn), timeout=45)
+        except Exception:
+            logger.warning('Matrix presentation receipt lookup deferred', exc_info=True)
+            return
+        if event:
+            self.db.execute('UPDATE effects SET event=? WHERE txn=?', (event, txn))
+            self.db.commit()
+
+    async def _redact_unredacted_progress(self, port, *, room=None, source=None, txns=None):
+        sql = ('SELECT e.txn,e.room,e.content,e.event FROM effects e WHERE e.target IS NULL AND e.event IS NOT NULL '
+               'AND NOT EXISTS (SELECT 1 FROM effects r WHERE r.target=e.event AND r.event IS NOT NULL)'
+               + (' AND e.room=?' if room is not None else ''))
+        for txn, row_room, content, event in self.db.execute(sql, (room,) if room is not None else ()).fetchall():
+            if txns is not None and txn not in txns:
+                continue
+            body = json.loads(content)
+            if not _is_progress_original(body):
+                continue
+            row_source = _reply_source(body)
+            if source is None or row_source == source:
+                await self.remove(port, row_room, row_source, event)
+
+    async def recover(self, port, snapshot=None, resolve=None, *,
+                      authorize_owner_notice=None, authorize_work_consent=None):
+        authorizer = authorize_owner_notice or authorize_work_consent
         txns, roots = self.snapshot() if snapshot is None else snapshot
+        self._boot_txns = frozenset(txns)
+        with _HOOK_LOCK:
+            publishers = dict(_NOTICE_PUBLISHERS)
+        post_turn = []
         # Boot cleanup must never publish stale messages/edits. A lost original
         # receipt can be resolved by reading Matrix's transaction metadata.
-        for txn, room, content, target in self.db.execute('SELECT txn,room,content,target FROM effects WHERE event IS NULL').fetchall():
+        for txn, room, content, target, identity in self.db.execute(
+                'SELECT txn,room,content,target,identity FROM effects WHERE event IS NULL').fetchall():
             if txn not in txns:
                 continue
             body = json.loads(content)
-            if body.get('io.atum.presentation', {}).get('code') == 'subscription_fallback':
-                await self.effect(port, room, body, txn)
+            code = body.get('io.atum.presentation', {}).get('code')
+            if ((identity and identity.startswith('settled-provider-recovery:'))
+                    or code == 'subscription_fallback'
+                    or code in publishers):
+                post_turn.append((txn, room, body, code, identity))
             elif target:
                 await self.effect(port, room, body, txn, target)
-            elif resolve is not None and 'io.atum.progress' in body and 'm.new_content' not in body:
-                created, boots, abandoned = self.db.execute(
-                    'SELECT created,lookup_boots,abandoned FROM effects WHERE txn=?', (txn,)).fetchone()
-                if abandoned:
-                    continue
-                if time.time() - created >= 86400 or boots >= 3:
-                    self.db.execute('UPDATE effects SET abandoned=1 WHERE txn=?', (txn,))
-                    self.db.commit()
-                    logger.warning('Matrix presentation receipt lookup abandoned for %s', txn)
-                    continue
-                self.db.execute('UPDATE effects SET lookup_boots=lookup_boots+1 WHERE txn=?', (txn,))
-                self.db.commit()
-                try:
-                    event = await asyncio.wait_for(resolve(room, txn), timeout=45)
-                except Exception:
-                    logger.warning('Matrix presentation receipt lookup deferred', exc_info=True)
-                    continue
-                if event:
-                    self.db.execute('UPDATE effects SET event=? WHERE txn=?', (event, txn))
-                    self.db.commit()
+            elif resolve is not None and _is_progress_original(body):
+                await self._resolve_progress_receipt(txn, room, resolve)
         for room, source, event in roots:
             await self.remove(port, room, source, event)
-        # Roots not yet recorded at the crash boundary are reconstructed from sent intents.
-        for txn, room, content, event in self.db.execute('''SELECT e.txn,e.room,e.content,e.event FROM effects e WHERE e.target IS NULL
-                AND e.event IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM effects r WHERE r.target=e.event AND r.event IS NOT NULL)''').fetchall():
-            body = json.loads(content)
-            if txn in txns and 'io.atum.progress' in body and 'm.new_content' not in body:
-                source = body.get('m.relates_to', {}).get('m.in_reply_to', {}).get('event_id')
-                await self.remove(port, room, source, event)
+        await self._redact_unredacted_progress(port, txns=txns)
+        for txn, room, body, code, identity in post_turn:
+            if identity and identity.startswith('settled-provider-recovery:'):
+                await self.effect(port, room, body, txn, identity=identity)
+            elif code == 'subscription_fallback':
+                await self.effect(port, room, body, txn)
+            elif code in publishers:
+                validator, prefix = publishers[code]
+                args = body['io.atum.presentation'].get('args')
+                owner = identity[len(prefix):] if isinstance(identity, str) and identity.startswith(prefix) else None
+                authorized = False
+                if owner and authorizer is not None:
+                    try:
+                        # A queued notice may predate the current descriptor contract.
+                        if isinstance(args, dict) and validator(args) is True:
+                            authorized = (await authorizer(room, owner)) is True
+                    except Exception:
+                        logger.warning('Matrix %s recovery authorization check failed for %s', code, txn, exc_info=True)
+                if not authorized:
+                    self.db.execute('DELETE FROM effects WHERE txn=?', (txn,))
+                    self.db.commit()
+                    logger.warning('Dropped unauthorized %s outbox entry %s for room %s', code, txn, room)
+                    continue
+                await self.effect(port, room, body, txn, identity=identity)
         self.collect()
 
+    async def _resolve_and_redact_room_progress(self, port, room, resolve, *, source=None, txns=None):
+        if resolve is not None:
+            for txn, row_room, content in self.db.execute(
+                    'SELECT txn,room,content FROM effects WHERE event IS NULL AND target IS NULL AND room=?',
+                    (room,)).fetchall():
+                if txns is not None and txn not in txns:
+                    continue
+                body = json.loads(content)
+                if _is_progress_original(body) and (source is None or _reply_source(body) == source):
+                    await self._resolve_progress_receipt(txn, row_room, resolve)
+        await self._redact_unredacted_progress(port, room=room, source=source, txns=txns)
+
     async def remove(self, port, room, source, event):
+        inflight = self.__dict__.setdefault('_removing', {})
+        if (existing := inflight.get(event)) is not None:
+            await existing
+            return
+        task = inflight[event] = asyncio.create_task(self._remove_once(port, room, source, event))
+        try:
+            await task
+        finally:
+            if inflight.get(event) is task:
+                inflight.pop(event, None)
+
+    async def _remove_once(self, port, room, source, event):
         await self.effect(port, room, {'reason': 'Turn ended'}, redaction_transaction(event), event)
         self.db.execute('DELETE FROM roots WHERE room=? AND source=? AND event=?', (room, source, event))
         self.db.commit()
@@ -221,14 +378,16 @@ class Outbox:
 
 class Turn:
     def __init__(self, box, port, room, source, sender, clock=time.monotonic, *,
-                 occurrence=None, authorize=None):
+                 occurrence=None, authorize=None, owner_private=False):
         self.box, self.port, self.room, self.source, self.sender = box, port, room, source, sender
         self.clock = clock
         self.loop = asyncio.get_running_loop()
         self.lock = asyncio.Lock()
         self.delivery_lock = asyncio.Lock()
         self.attempt = str(uuid.uuid4())
+        self.started_at = time.time()
         self.stopped = False
+        self._presentation_interrupted = False
         self.execution_finished = False
         self.admission_id = None
         self.root = None
@@ -237,6 +396,13 @@ class Turn:
         self.revision = -1
         self.last_progress = float('-inf')
         self.subscription_fallback = None
+        self.served = None
+        self.owner_private = owner_private
+        self.settled = False
+        self.cleaned = False
+        self.stop_confirmed = False
+        self.final_sending = False
+        self.final_sent = False
         self.ended = False
         self.frame = None
         # The last step before a wait: an answered wait returns the line to it (A8).
@@ -255,12 +421,23 @@ class Turn:
         self.trigger = 'cron' if current_cron_execution() is not None else None
         self.occurrence = occurrence
         self.authorize = authorize
+        self.extra_state: dict[str, Any] = {}
 
     def queue_pet(self, command):
         from agent.delegation_context import is_delegated_child_context
         if not self.pet_callback or self.stopped or self.ended or is_delegated_child_context():
             return {'ok': False, 'reason': 'no_active_pet_turn'}
         return self.pet_callback(command)
+
+    def record_work(self, *, served=None, **extra):
+        """Record turn-scoped provider facts confirmed for this owner-private turn."""
+        if self.stopped or self.ended or not self.owner_private:
+            return
+        if served is not None:
+            self.served = served
+        for key, value in extra.items():
+            if value is not None:
+                self.extra_state[key] = value
 
 
     async def progress(self, text='', *, kind='todo', phase='working', presentation=None):
@@ -363,7 +540,7 @@ class Turn:
             text, kind, phase, presentation = self.step or ('', 'todo', 'working', None)
             await self.progress(text, kind=kind, phase=phase, presentation=presentation)
 
-    async def end(self, answer=''):
+    async def end(self, answer='', *, wait=False):
         # Record settlement before waiting for an in-flight presentation receipt.
         # Its publisher owns the lock and applies cleanup when the event id arrives,
         # even if the final-delivery waiter has already been cancelled or returned.
@@ -372,35 +549,74 @@ class Turn:
             if task and task is not asyncio.current_task():
                 task.cancel()
         self.pending = None
-        if self.lock.locked():
-            return
+        if self.final_sending:
+            return True
+        if self.lock.locked() and not wait:
+            return False
         async with self.lock:
+            if self.final_sending:
+                return True
+            self.cleaned = True
+            cleaned = True
             targets = [self.root] if self.root else []
             for event in targets:
+                attempts = 3 if wait else 1
+                for attempt in range(attempts):
+                    try:
+                        await self.box.remove(self.port, self.room, self.source, event)
+                        break
+                    except Exception:
+                        if attempt + 1 < attempts:
+                            await asyncio.sleep(0.05 * (attempt + 1))
+                        else:
+                            cleaned = False
+                            # Outbox retains the stable intent for reconnect recovery.
+                            logger.warning('Matrix presentation cleanup deferred', exc_info=True)
+            if self.box is not None:
                 try:
-                    await self.box.remove(self.port, self.room, self.source, event)
+                    self.box.collect()
                 except Exception:
-                    # Outbox retains the stable intent for reconnect recovery.
-                    logger.warning('Matrix presentation cleanup deferred', exc_info=True)
-            try:
-                self.box.collect()
-            except Exception:
-                logger.warning('Matrix presentation collection deferred', exc_info=True)
+                    logger.warning('Matrix presentation collection deferred', exc_info=True)
+            return cleaned
 
 
 def adapter_class(base):
     class PresentationMatrixAdapter(base):
+        async def _wait_ready(self):
+            ready = getattr(self, '_presentation_ready', None)
+            if ready is not None:
+                await ready.wait()
+
+        def _turn_entry(self, event):
+            entry = self._presentation_turns.get((event.source.chat_id, event.message_id)) if (
+                event is not None and hasattr(self, '_presentation_turns')) else None
+            return entry, (entry[0] if entry else _current.get())
+
         async def connect(self, **kwargs):
             from hermes_constants import get_hermes_home
             self._presentation_ready = asyncio.Event()
             self._presentation_box = Outbox(Path(get_hermes_home()) / 'matrix' / 'presentation.sqlite3')
             self._presentation_turns = {}
             recovery = self._presentation_box.snapshot()
+            self._presentation_boot_txns = frozenset(recovery[0])
             self._presentation_ready.set()
             try:
                 result = await super().connect(**kwargs)
                 if result:
                     self._presentation_recovery_task = asyncio.create_task(self._recover_presentation(recovery))
+                    with _HOOK_LOCK:
+                        connect_hooks = tuple(_CONNECT_HOOKS)
+                    for hook in connect_hooks:
+                        try:
+                            res = hook(self)
+                            if inspect.isawaitable(res):
+                                await res
+                        except Exception as exc:
+                            logger.warning(
+                                'Matrix presentation connect hook failed (%s)',
+                                type(exc).__name__,
+                                exc_info=True,
+                            )
                 return result
             finally:
                 self._presentation_ready.set()
@@ -414,7 +630,9 @@ def adapter_class(base):
 
         async def _recover_presentation(self, recovery):
             try:
-                await self._presentation_box.recover(self._presentation_send, recovery, self._presentation_resolve)
+                await self._presentation_box.recover(
+                    self._presentation_send, recovery, self._presentation_resolve,
+                    authorize_owner_notice=self._scheduled_room_is_private)
             except Exception:
                 logger.warning('Matrix presentation recovery deferred', exc_info=True)
 
@@ -570,16 +788,151 @@ def adapter_class(base):
                 finally:
                     if not response and _current.get():
                         turn = _current.get()
-                        await turn.end()
+                        await turn.end(wait=True)
                         self._presentation_turns.pop((turn.room, turn.source), None)
+
+        async def _await_presentation_recovery(self):
+            task = getattr(self, '_presentation_recovery_task', None)
+            if task is not None and not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+
+        async def _redact_orphaned_roots(self, room, source):
+            await self._await_presentation_recovery()
+            box = getattr(self, '_presentation_box', None)
+            if box is None or not room:
+                return
+            resolve = getattr(self, '_presentation_resolve', None)
+            if callable(resolve) and (getattr(self, '_client', None) is not None or '_presentation_resolve' in self.__dict__):
+                boot_txns = getattr(self, '_presentation_boot_txns', None)
+                scope_txns = (
+                    None if source is not None
+                    else (boot_txns if boot_txns is not None else getattr(box, '_boot_txns', frozenset()))
+                )
+                try:
+                    await box._resolve_and_redact_room_progress(
+                        self._presentation_send, room, resolve, source=source, txns=scope_txns)
+                except Exception:
+                    logger.warning('Matrix presentation recovery before delivery deferred', exc_info=True)
+            if source:
+                for (root_event,) in box.db.execute(
+                        'SELECT event FROM roots WHERE room=? AND source=?', (room, source)).fetchall():
+                    try:
+                        await box.remove(self._presentation_send, room, source, root_event)
+                    except Exception:
+                        logger.warning('Matrix presentation cleanup deferred', exc_info=True)
+
+        async def publish_settled_provider_recovery(self, event, admission_id, status):
+            await self._wait_ready()
+            room = event.source.chat_id
+            _, turn = self._turn_entry(event)
+            matched = turn if (turn and turn.room == room and turn.source == event.message_id) else None
+            if matched is not None:
+                await matched.end(wait=True)
+            await self._redact_orphaned_roots(room, event.message_id)
+            content = {
+                'msgtype': 'm.notice',
+                'body': 'Request failed.' if status == 'failed' else 'Stopped.',
+                'io.atum.result': {'status': status},
+            }
+            self._apply_relation_metadata(
+                content, reply_to=event.message_id, metadata={'thread_id': event.source.thread_id})
+            if matched is not None:
+                async with matched.lock:
+                    matched.final_sending = True
+            try:
+                await self._presentation_box.effect(
+                    self._presentation_send, room, content,
+                    transaction(admission_id, 'settled-provider-recovery'),
+                    identity='settled-provider-recovery:' + admission_id,
+                )
+                if matched is not None:
+                    matched.final_sent = True
+            except Exception:
+                logger.warning('Matrix provider recovery status delivery deferred', exc_info=True)
+            finally:
+                if matched is not None:
+                    matched.final_sending = False
+
+        async def _send_presentation_notice(
+            self, box, port, room, code, args, txn, *,
+            owner=None, reply_to=None, owner_prefix=None, require_private=False, strict=False,
+        ):
+            identity = None
+            if require_private:
+                authorized = False
+                if (isinstance(owner, str) and owner) or strict:
+                    try:
+                        authorized = (await self._scheduled_room_is_private(room, owner)) is True
+                    except Exception:
+                        if strict:
+                            raise
+                        logger.warning('Matrix %s room privacy check failed for %s', code, room, exc_info=True)
+                if not authorized:
+                    if strict:
+                        raise PermissionError(f'{code} notice requires an authorized owner-private DM room')
+                    logger.warning('Skipped %s notice for non-private room %s', code, room)
+                    return
+                if isinstance(owner, str) and owner:
+                    prefix = owner_prefix
+                    if prefix is None:
+                        with _HOOK_LOCK:
+                            entry = _NOTICE_PUBLISHERS.get(code)
+                        prefix = entry[1] if entry is not None else f'{code}-owner:'
+                    identity = f'{prefix}{owner}'
+            content = {
+                'msgtype': 'm.notice',
+                'body': '',
+                'io.atum.presentation': descriptor(code, **args),
+                **({'m.relates_to': {'m.in_reply_to': {'event_id': reply_to}}} if reply_to else {}),
+            }
+            try:
+                await box.effect(port, room, content, txn, identity=identity)
+            except PermissionError as exc:
+                if strict:
+                    raise RuntimeError(f'{code} delivery failed during or after dispatch') from exc
+                logger.warning('Matrix %s notice delivery deferred', code)
+            except Exception:
+                if strict:
+                    raise
+                logger.warning('Matrix %s notice delivery deferred', code)
+
+        async def publish_presentation_notice(
+            self, room, code, args, transaction_id, *,
+            owner=None, reply_to=None, require_private=True, strict=True,
+        ):
+            await self._wait_ready()
+            with _HOOK_LOCK:
+                entry = _NOTICE_PUBLISHERS.get(code)
+            if entry is None:
+                raise ValueError(f'Unknown presentation notice code: {code!r}')
+            validator, owner_prefix = entry
+            if not isinstance(args, dict) or validator(args) is not True:
+                raise ValueError(f'Invalid {code} descriptor args')
+            valid_reply = reply_to if isinstance(reply_to, str) and reply_to.startswith('$') else None
+            await self._send_presentation_notice(
+                self._presentation_box, self._presentation_send, room, code, dict(args or {}),
+                transaction_id, owner=owner, reply_to=valid_reply, owner_prefix=owner_prefix,
+                require_private=require_private, strict=strict,
+            )
 
         @asynccontextmanager
         async def admission_presentation_scope(self, event, session_key, admission_id):
             # The native FIFO, including crash recovery, owns this lifetime.
             turn = None
             if event.source.chat_type == 'dm' and event.message_id and not event.get_command():
-                turn = Turn(self._presentation_box, self._presentation_send, event.source.chat_id,
-                            event.message_id, event.source.user_id)
+                turn = Turn(
+                    self._presentation_box, self._presentation_send, event.source.chat_id,
+                    event.message_id, event.source.user_id,
+                    owner_private=(
+                        getattr(self, '_allowed_user_ids', None) == {event.source.user_id}
+                        and not event.inherit_channel_pin and not getattr(event, 'internal', False)
+                    ),
+                )
                 turn.admission_id = admission_id
                 turn.pet_eligible = (not getattr(event, 'internal', False) and not event.inherit_channel_pin
                     and os.environ.get('ATUM_PET_INTENTS') == 'reply'
@@ -596,11 +949,8 @@ def adapter_class(base):
             from tools.pet_tool import bind_turn_callback, reset_turn_callback
             pet_token = bind_turn_callback(turn.queue_pet if turn and turn.pet_eligible else None)
             try:
-                # No status line at admission: the native read receipt and the typing
-                # indicator (BasePlatformAdapter._keep_typing, m.typing) say the agent is
-                # working. The transient line appears only for a real step: a tool
-                # category, the todo list or a wait.
-                yield
+                with _bind_work_facts(turn):
+                    yield
             finally:
                 if turn:
                     turn.execution_finished = True
@@ -614,32 +964,33 @@ def adapter_class(base):
 
         async def send_final_ledgered(self, *args, **kwargs):
             event = args[0] if args else kwargs.get('event')
-            entry = self._presentation_turns.get((event.source.chat_id, event.message_id)) if (
-                event is not None and hasattr(self, '_presentation_turns')) else None
-            turn = entry[0] if entry else _current.get()
+            entry, turn = self._turn_entry(event)
             token = _current.set(turn)
             final_token = _final_delivery.set(True)
             try:
                 result, delivery_adapter = await super().send_final_ledgered(*args, **kwargs)
-                if turn and turn.subscription_fallback and not turn.stopped and result.success and result.message_id:
-                    content = {
-                        'msgtype': 'm.notice', 'body': '',
-                        'm.relates_to': {'m.in_reply_to': {'event_id': result.message_id}},
-                        'io.atum.presentation': {'version': 1, 'code': 'subscription_fallback',
-                                                 'args': turn.subscription_fallback},
-                    }
-                    try:
-                        await turn.box.effect(turn.port, turn.room, content,
-                                              transaction(turn.source, 'subscription-fallback-' + result.message_id))
-                    except Exception:
-                        # Durable intent survives for native outbox recovery. The
-                        # final answer's acknowledged delivery remains successful.
-                        logger.warning('Matrix fallback notice delivery deferred')
+                if turn and not turn.stopped and result.success and result.message_id:
+                    if turn.subscription_fallback:
+                        await self._send_presentation_notice(
+                            turn.box, turn.port, turn.room, 'subscription_fallback',
+                            turn.subscription_fallback,
+                            transaction(turn.source, 'subscription-fallback-' + result.message_id),
+                            reply_to=result.message_id,
+                        )
+                    with _HOOK_LOCK:
+                        turn_hooks = tuple(_TURN_HOOKS)
+                    for hook in turn_hooks:
+                        on_final = getattr(hook, 'on_final_delivered', None)
+                        if callable(on_final):
+                            res = on_final(self, turn, result)
+                            if inspect.isawaitable(res):
+                                await res
                 return result, delivery_adapter
             finally:
                 try:
                     if turn:
-                        await turn.end()
+                        if not turn.final_sent:
+                            await turn.end(wait=True)
                         if entry and self._presentation_turns.get((turn.room, turn.source)) is entry:
                             self._presentation_turns.pop((turn.room, turn.source), None)
                 finally:
@@ -648,9 +999,10 @@ def adapter_class(base):
 
         async def send(self, chat_id, content, reply_to=None, metadata=None):
             turn = _current.get()
+            meta = metadata or {}
             if turn and chat_id == turn.room:
                 from gateway.platforms.base import SendResult
-                if (metadata or {}).get('_interim_send'):
+                if meta.get('_interim_send'):
                     from agent.redact import redact_for_egress
                     # Native commentary owns timing, formatting and delivery receipts.
                     # Keep remote egress redaction and the shared Stop boundary.
@@ -659,15 +1011,21 @@ def adapter_class(base):
                             return SendResult(success=True)
                         return await super().send(chat_id, redact_for_egress(content),
                                                   reply_to=reply_to, metadata=metadata)
-                if _final_delivery.get() or (metadata or {}).get('delivery_obligation_id'):
+                if _final_delivery.get() or meta.get('delivery_obligation_id'):
                     async with turn.delivery_lock:
                         if turn.stopped:
                             # Intentional suppression completes the native obligation so
                             # reconnect cannot redeliver an answer cancelled by Stop.
+                            await turn.end(wait=True)
                             return SendResult(success=True)
+                        await self._await_presentation_recovery()
                         result = await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
+                        if getattr(result, 'success', False):
+                            turn.final_sent = True
                     await turn.end(content)
                     return result
+            elif meta.get('delivery_obligation_id'):
+                await self._redact_orphaned_roots(chat_id, meta.get('source_event_id') or reply_to)
             return await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
 
         async def send_structured_delivery(self, room, content, transaction_id, *, revalidate, acknowledge):
@@ -740,10 +1098,12 @@ def adapter_class(base):
         def _prepare_final_content(self, chat_id, chunks, metadata):
             chunks = super()._prepare_final_content(chat_id, chunks, metadata)
             turn = _current.get()
+            meta = metadata or {}
             if (turn and chat_id == turn.room and not turn.stopped and _final_delivery.get()):
-                chunks = [{**chunk, 'io.atum.turn': turn.marker} for chunk in chunks]
-                if (chunks and turn.pet_eligible and not (metadata or {}).get('job_id')
-                        and not (metadata or {}).get('execution_id')
+                extra = {'io.atum.turn': turn.marker, **({'io.atum.served': turn.served} if turn.served else {})}
+                chunks = [{**chunk, **extra} for chunk in chunks]
+                if (chunks and turn.pet_eligible and not meta.get('job_id')
+                        and not meta.get('execution_id')
                         and os.environ.get('ATUM_PET_INTENTS') == 'reply'):
                     from tui_gateway.pet_intents import pet_intent_envelope
                     pet = pet_intent_envelope(turn.pet_intents)
@@ -839,6 +1199,15 @@ def _progress_turn():
     return turn
 
 
+def _bind_work_facts(turn):
+    if turn and turn.owner_private:
+        from providers import get_provider_profile
+        bind = getattr(get_provider_profile('atum-work'), 'bind_turn_facts', None)
+        if callable(bind):
+            return bind(turn.record_work)
+    return nullcontext()
+
+
 def register_hooks(ctx):
     def model_response(platform='', response=None, provider=None, model=None, **_):
         turn = _current.get()
@@ -866,6 +1235,12 @@ def register_hooks(ctx):
                  and value['plan'] in {'chatgpt', 'opencode_go'}
                  and value['reason'] == 'offline' and value['servedBy'] == 'nguyet-thuc')
         turn.subscription_fallback = dict(value) if valid else None
+        with _HOOK_LOCK:
+            turn_hooks = tuple(_TURN_HOOKS)
+        for hook in turn_hooks:
+            on_api = getattr(hook, 'on_api_response', None)
+            if callable(on_api):
+                on_api(turn, response, metadata if isinstance(metadata, dict) else {})
     ctx.register_hook('post_api_request', model_response)
 
     def begin_pet(platform='', turn_id='', parent_session_id='', **_):
@@ -899,6 +1274,13 @@ def register_hooks(ctx):
             asyncio.run_coroutine_threadsafe(turn.end(), turn.loop)
     def finished_tool(tool_name='', args=None, status=None, result=None, **_):
         turn = _progress_turn()
+        if turn and not turn.ended:
+            with _HOOK_LOCK:
+                turn_hooks = tuple(_TURN_HOOKS)
+            for hook in turn_hooks:
+                on_tool = getattr(hook, 'on_tool_result', None)
+                if callable(on_tool):
+                    on_tool(turn, tool_name, args, status, result)
         if turn and not turn.ended and video_consent_required(tool_name, result):
             # The host refused the video step for want of the owner's one-time consent. A code on
             # the line, never words: the owner's app shows its consent card (presentation only).

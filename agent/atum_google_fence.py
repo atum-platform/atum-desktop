@@ -43,8 +43,8 @@ MODEL_BASE_ENV = "ATUM_MODEL_BASE_URL"
 #: Set by Atum when the assistant's home already holds Google data (its latch).
 LATCHED_ENV = "ATUM_GOOGLE_LATCHED"
 
-#: Egress tools limited by the prompt-injection policy on a tainted turn.
-EGRESS_TOOLS = frozenset(
+#: Base egress tools limited by the prompt-injection policy on a tainted turn.
+_BASE_EGRESS_TOOLS = frozenset(
     {
         "web_search",
         "web_extract",
@@ -65,7 +65,100 @@ EGRESS_TOOLS = frozenset(
         "kanban_heartbeat",
     }
 )
+EGRESS_TOOLS = _BASE_EGRESS_TOOLS
 EGRESS_PREFIXES = ("browser_",)
+
+_HOOK_LOCK = threading.RLock()
+_EXTRA_EGRESS_TOOLS: set[str] = set()
+_PROTECTED_ROUTING_PREDICATES: list[Callable[[], bool]] = []
+_TAINT_LATCH_POLICIES: list[Callable[[], bool]] = []
+_EGRESS_REFUSAL_HOOKS: list[Callable[[str, Any, Any], Optional[str]]] = []
+
+
+def register_egress_tool_names(*names: str) -> None:
+    """Extend the gated egress tool set dynamically."""
+    global EGRESS_TOOLS
+    cleaned = [str(name).strip() for name in names if isinstance(name, str) and str(name).strip()]
+    if not cleaned:
+        return
+    with _HOOK_LOCK:
+        _EXTRA_EGRESS_TOOLS.update(cleaned)
+        EGRESS_TOOLS = _BASE_EGRESS_TOOLS | frozenset(_EXTRA_EGRESS_TOOLS)
+
+
+def unregister_egress_tool_names(*names: str) -> None:
+    """Remove dynamically registered egress tool names."""
+    global EGRESS_TOOLS
+    cleaned = [str(name).strip() for name in names if isinstance(name, str) and str(name).strip()]
+    if not cleaned:
+        return
+    with _HOOK_LOCK:
+        for name in cleaned:
+            _EXTRA_EGRESS_TOOLS.discard(name)
+        EGRESS_TOOLS = _BASE_EGRESS_TOOLS | frozenset(_EXTRA_EGRESS_TOOLS)
+
+
+def register_protected_routing_predicate(fn: Callable[[], bool]) -> None:
+    """Register an additional predicate evaluated by :func:`protected_routing_available`."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _PROTECTED_ROUTING_PREDICATES:
+            _PROTECTED_ROUTING_PREDICATES.append(fn)
+
+
+def unregister_protected_routing_predicate(fn: Callable[[], bool]) -> None:
+    """Remove a previously registered protected-routing predicate."""
+    with _HOOK_LOCK:
+        if fn in _PROTECTED_ROUTING_PREDICATES:
+            _PROTECTED_ROUTING_PREDICATES.remove(fn)
+
+
+def register_taint_latch_policy(fn: Optional[Callable[[], bool]]) -> None:
+    """Register a policy controlling whether the byte-level Google taint latch is active."""
+    if fn is None or not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _TAINT_LATCH_POLICIES:
+            _TAINT_LATCH_POLICIES.append(fn)
+
+
+def unregister_taint_latch_policy(fn: Optional[Callable[[], bool]]) -> None:
+    """Remove a previously registered taint-latch policy."""
+    if fn is None:
+        return
+    with _HOOK_LOCK:
+        if fn in _TAINT_LATCH_POLICIES:
+            _TAINT_LATCH_POLICIES.remove(fn)
+
+
+def register_egress_refusal_hook(
+    fn: Callable[[str, Any, Any], Optional[str]],
+) -> None:
+    """Register an additional refusal hook consulted at the end of :func:`egress_refusal`."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _EGRESS_REFUSAL_HOOKS:
+            _EGRESS_REFUSAL_HOOKS.append(fn)
+
+
+def unregister_egress_refusal_hook(
+    fn: Callable[[str, Any, Any], Optional[str]],
+) -> None:
+    """Remove a previously registered egress refusal hook."""
+    with _HOOK_LOCK:
+        if fn in _EGRESS_REFUSAL_HOOKS:
+            _EGRESS_REFUSAL_HOOKS.remove(fn)
+
+
+def _taint_latch_enabled() -> bool:
+    with _HOOK_LOCK:
+        policies = tuple(_TAINT_LATCH_POLICIES)
+    for policy in policies:
+        if policy() is False:
+            return False
+    return True
 
 _holding_lock = threading.Lock()
 _holding = False
@@ -240,6 +333,23 @@ def relay_latched() -> bool:
             and type(confirmation.get("revision")) is int and confirmation["revision"] >= 0)
 
 
+def protected_routing_available() -> bool:
+    """True only when a protected Google model route is actively enforced."""
+    try:
+        if fence_active():
+            return bool(fence_route())
+        if native_protected() or relay_latched():
+            return True
+        with _HOOK_LOCK:
+            predicates = tuple(_PROTECTED_ROUTING_PREDICATES)
+        for predicate in predicates:
+            if predicate() is True:
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def route_allowed(base_url: Any, api_mode: Optional[str] = None) -> bool:
     if native_protected():
         return str(base_url).rstrip("/") == "https://openrouter.ai/api/v1" and api_mode in (None, "", "chat_completions")
@@ -314,8 +424,23 @@ def memory_provider_allowed(name: str) -> bool:
     return not fence_active() or name in LOCAL_MEMORY_PROVIDERS
 
 
+def execution_google_latched() -> bool:
+    """True when the current execution is latched as holding Google data."""
+    if not _taint_latch_enabled():
+        return False
+    scoped = _execution_holding.get()
+    if scoped is not None:
+        return bool(scoped[0]() and scoped[1].is_set())
+    with _holding_lock:
+        if _holding:
+            return True
+    return os.environ.get(LATCHED_ENV, "").strip() == "1"
+
+
 def holding_google() -> bool:
     """This execution holds Google data, or its legacy process/home was latched."""
+    if not _taint_latch_enabled():
+        return False
     if not fence_active():
         return False
     if os.environ.get(LATCHED_ENV, "").strip() == "1":
@@ -329,6 +454,8 @@ def holding_google() -> bool:
 
 def mark_holding() -> None:
     """Fence the source execution, or retain legacy Desktop's sticky process latch."""
+    if not _taint_latch_enabled():
+        return
     scoped = _execution_holding.get()
     if scoped is not None:
         if scoped[0]():
@@ -366,6 +493,14 @@ def egress_refusal(tool_name: Any, args: Any = None, task_id: Any = None) -> Opt
     policy_name = "atum_chats" if source == "owner_chats" else tool_name
     if message := injection_refusal(policy_name, args, task_id):
         return message
+    with _HOOK_LOCK:
+        hooks = tuple(_EGRESS_REFUSAL_HOOKS)
+    for hook in hooks:
+        message = hook(str(tool_name or ""), args, task_id)
+        if message is not None and not isinstance(message, str):
+            raise TypeError("Invalid egress refusal decision")
+        if message:
+            return message
     return None
 
 
@@ -382,12 +517,22 @@ __all__ = [
     "broker_origin",
     "client_allowed",
     "egress_refusal",
+    "execution_google_latched",
     "fence_active",
     "fence_resolved_client",
     "fence_route",
     "holding_google",
     "mark_holding",
     "memory_provider_allowed",
+    "protected_routing_available",
+    "register_egress_refusal_hook",
+    "register_egress_tool_names",
+    "register_protected_routing_predicate",
+    "register_taint_latch_policy",
     "route_allowed",
     "scoped_source_holding",
+    "unregister_egress_refusal_hook",
+    "unregister_egress_tool_names",
+    "unregister_protected_routing_predicate",
+    "unregister_taint_latch_policy",
 ]

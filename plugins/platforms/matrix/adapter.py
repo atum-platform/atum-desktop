@@ -1933,16 +1933,16 @@ class MatrixAdapter(BasePlatformAdapter):
                         "mình sẽ trả lời ngay khi khắc phục xong.",
                     )
                     oid = compute_obligation_id(room, "intake-wedge:" + str(frontier), text)
-                    await asyncio.to_thread(
+                    rerecord = await asyncio.to_thread(
                         record_obligation, obligation_id=oid, session_key=room,
                         platform="matrix", chat_id=room, thread_id=None, content=text,
                         adapter_profile=getattr(self, "_owner_profile", None),
                     )
-                    if await asyncio.to_thread(get_delivery_state, oid) != "delivered":
+                    if await asyncio.to_thread(get_delivery_state, oid) not in ("delivered", "abandoned"):
                         result = await self.send(chat_id=room, content=text, metadata={"delivery_obligation_id": oid})
                         if result.success:
-                            await asyncio.to_thread(mark_delivered, oid)
-                    if await asyncio.to_thread(get_delivery_state, oid) == "delivered":
+                            await asyncio.to_thread(mark_delivered, oid, rerecord=rerecord)
+                    if await asyncio.to_thread(get_delivery_state, oid) in ("delivered", "abandoned"):
                         self._wedge_notice_sent = True
                         with self._intake.db:
                             self._intake._put(key, True)
@@ -2278,14 +2278,14 @@ class MatrixAdapter(BasePlatformAdapter):
             eid, room, store.state(eid),
         )
         try:
-            await asyncio.to_thread(
+            rerecord = await asyncio.to_thread(
                 record_obligation, obligation_id=oid, session_key=f"matrix:{room}",
                 platform="matrix", chat_id=room, thread_id=None, content=text,
                 adapter_profile=getattr(self, "_owner_profile", None),
             )
             result = await self.send(room, text, metadata={"delivery_obligation_id": oid})
             if result.success:
-                await asyncio.to_thread(mark_delivered, oid)
+                await asyncio.to_thread(mark_delivered, oid, rerecord=rerecord)
                 with store.db:
                     store.db.execute("UPDATE encrypted_pending SET notified=1 WHERE event_id=?", (eid,))
         except Exception:
@@ -2408,19 +2408,19 @@ class MatrixAdapter(BasePlatformAdapter):
                 )
                 text = "I was interrupted while handling that reply. Please send it again."
                 oid = compute_obligation_id(room_id, "control-failed:" + event_id, text)
-                await asyncio.to_thread(
+                rerecord = await asyncio.to_thread(
                     record_obligation, obligation_id=oid, session_key=room_id,
                     platform="matrix", chat_id=room_id, thread_id=None, content=text,
                     source_event_id=event_id, adapter_profile=getattr(self, "_owner_profile", None),
                 )
                 store.mark(event_id, "done", room_id=room_id)
-                if await asyncio.to_thread(get_delivery_state, oid) != "delivered":
+                if await asyncio.to_thread(get_delivery_state, oid) not in ("delivered", "abandoned"):
                     try:
                         result = await self.send(
                             chat_id=room_id, content=text, metadata={"delivery_obligation_id": oid}
                         )
                         if result.success:
-                            await asyncio.to_thread(mark_delivered, oid)
+                            await asyncio.to_thread(mark_delivered, oid, rerecord=rerecord)
                         else:
                             await asyncio.to_thread(mark_failed, oid, result.error or "send failed")
                     except Exception as exc:

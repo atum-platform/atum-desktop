@@ -37,7 +37,7 @@ def _send_media_via_adapter(
             errors.append(f"attachment dropped by media path policy: {raw_path}")
 
     route_platform = platform if platform is not None else getattr(adapter, "platform", None)
-    for media_path, _is_voice in media_files:
+    for media_index, (media_path, _is_voice) in enumerate(media_files):
         try:
             ext = Path(media_path).suffix.lower()
             if should_send_media_as_audio(route_platform, ext, is_voice=_is_voice):
@@ -52,8 +52,9 @@ def _send_media_via_adapter(
             # transcodes non-Opus only when it is set), matching the gateway dispatch
             # in BasePlatformAdapter._send_one.
             extra = {"is_voice": _is_voice} if method == "send_voice" else {}
+            item_metadata = {**(metadata or {}), "media_index": media_index}
             coro = getattr(adapter, method)(
-                chat_id=chat_id, metadata=metadata, **{path_kw: media_path}, **extra)
+                chat_id=chat_id, metadata=item_metadata, **{path_kw: media_path}, **extra)
             future = safe_schedule_threadsafe(coro, loop)
             if future is None:
                 _note_target_error(
@@ -71,13 +72,18 @@ def _send_media_via_adapter(
                 # would duplicate it); _live_send_media records the target as unverified.
                 job["_media_ack_lost"] = True
             elif result and not getattr(result, "success", True):
+                err_text = str(getattr(result, "error", "unknown"))
                 _note_target_error(
                     job_ref,
-                    f"media send failed for {media_path}: {getattr(result, 'error', 'unknown')}",
+                    f"media send failed for {media_path}: {err_text}",
                     errors,
                 )
+                if "delivery_refused" in err_text:
+                    break
         except Exception as e:
             # TimeoutError etc. have an empty str(); fall back to the class name.
             _note_target_error(
                 job_ref, f"failed to send media {media_path}: {str(e) or type(e).__name__}", errors)
+            if "delivery_refused" in str(e):
+                break
     return errors

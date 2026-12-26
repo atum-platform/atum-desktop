@@ -24,6 +24,7 @@ from persistence.authority.admissions import (
     TranscriptRewrite,
     TurnBoundary,
     UnheldMedia,
+    requeue_interrupted_input,
 )
 from persistence.authority.admissions import AdmissionWait
 from persistence.core.errors import PermanentStoreError
@@ -128,6 +129,13 @@ class SQLiteAdmissionRepository:
                 self._store.holder(), epoch=epoch, row=row,
                 checkpoint_key=checkpoint_key, checkpoint_raw=checkpoint_raw,
             )
+
+    def requeue_interrupted(self, *, epoch: int, row: Mapping[str, Any],
+                            transfers: Mapping[str, bool] | None = None) -> bool:
+        with refused():
+            return bool(requeue_interrupted_input(
+                self._store.holder(), epoch=epoch, row=row, _transfers=transfers,
+            ))
 
     def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
         with refused():

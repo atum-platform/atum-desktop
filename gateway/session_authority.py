@@ -284,6 +284,10 @@ class SessionAuthority:
         # Stop can land on the session's reusable cached agent after that turn's finalizer
         # cleared it; the next generation's adopt_agent drops it instead of starting interrupted.
         self.delivered_stops = {}
+        # session -> (generation, admission_id): the exact claim a requested Stop (``interrupt``)
+        # was accepted for. The gateway's own restart/shutdown stop never writes it, and
+        # ``execute_admission`` reads it to end a stopped turn's crash marker when nothing is owed.
+        self.stopped_claims = {}
         # session -> (generation, agent) its turn adopted. Until then the resident agent is the
         # previous turn's cached one, which pre-turn compression or a changed agent config
         # replaces, so a Stop that only reached it would let the rebuilt agent run the turn. After
@@ -896,15 +900,14 @@ class SessionAuthority:
                 if watcher_fut is not None and not watcher_fut.done():
                     watcher_fut.set_exception(exc)
         if pause_failed:
-            from persistence.core.errors import StoreReplaced
-            replaced_types = [StoreReplaced]
+            halted_types = [StoreReplaced, CorruptStoreError]
             try:
                 from hermes_state import StateDbReplacedError
-                replaced_types.append(StateDbReplacedError)
+                halted_types.append(StateDbReplacedError)
             except Exception:
                 pass
-            replaced_tuple = tuple(replaced_types)
-            db_halted = isinstance(exc, replaced_tuple) or isinstance(pause_exc, replaced_tuple)
+            halted_tuple = tuple(halted_types)
+            db_halted = isinstance(exc, halted_tuple) or isinstance(pause_exc, halted_tuple)
             if len(self.sessions) <= 1 or db_halted:
                 for aid in list(self.waiters):
                     self._fail_waiter(aid, exc)
@@ -1135,10 +1138,62 @@ class SessionAuthority:
             return
         self._schedule(ref)
 
+    def start_route_recovery(self):
+        from gateway.turn_recovery import adapters
+        if not any(hasattr(a, 'recover_routes') for a in adapters().values()):
+            return
+        task = getattr(self, '_route_recovery_task', None)
+        if task is None or task.done():
+            self._route_recovery_task = asyncio.create_task(self._recover_routes())
+
+    async def _recover_routes(self):
+        import logging
+        from gateway.turn_recovery import recover_routes, publish_continuations
+        while not self.runner._draining and not self.retiring:
+            try:
+                store = authority_persistence(self)
+                await asyncio.to_thread(recover_routes, store)
+                await publish_continuations(store, self.runner)
+            except Exception:
+                # A transient failure must not strand later continuations until restart.
+                logging.getLogger(__name__).warning('Native route recovery deferred', exc_info=True)
+            await asyncio.sleep(5)
+
+    async def _recover_native_row(self, row, available_source, adapter, target):
+        from gateway.turn_recovery import recover_unknown, reconcile_publication, publication_pending
+        from gateway.session_envelope import check_native_route, restore_native
+        from gateway.session_ingress import deliver_response
+        from gateway.session_results import admission_result
+        import logging
+        delay = 0.1
+        while not self.runner._draining and not self.retiring:
+            try:
+                store = authority_persistence(self)
+                _, route = await check_native_route(self.runner, row['payload'], target,
+                                                   available_source, adapter)
+                current = admission_row(store.admissions.get(admission_id=row['admission_id']))
+                if current['status'] == 'terminal' or await asyncio.to_thread(recover_unknown, store, row, self.epoch):
+                    await asyncio.to_thread(reconcile_publication, store, row)
+                    if not publication_pending(store, row):
+                        self._schedule(SessionRef(self.profile_id, row['target_session_id']))
+                        return
+                    result = admission_result(store, row['admission_id'])['result']
+                    event = restore_native(row['payload'], self.runner)
+                    await deliver_response(adapter, event, route, result['final_response'])
+                    await asyncio.to_thread(reconcile_publication, store, row)
+                    self._schedule(SessionRef(self.profile_id, row['target_session_id']))
+                    return
+            except Exception:
+                logging.getLogger(__name__).warning('Native recovery deferred for admission %s', row['admission_id'])
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5)
+
     async def recover_native_sessions(self, bindings):
         """Bind only server-observed native routes; unknown work that does not settle itself stays paused."""
         from collections import Counter
         from gateway.session_envelope import check_native_route
+        if hasattr(self, "start_route_recovery"):
+            self.start_route_recovery()
         bindings = list(bindings)
         counts = Counter(sid for sid, _, _ in bindings)
         results = {}
@@ -1146,7 +1201,8 @@ class SessionAuthority:
             try:
                 if counts[sid] != 1:
                     raise AuthorityRefusal('admission_conflict')
-                rows = [admission_row(row) for row in authority_persistence(self).admissions.list(
+                store = authority_persistence(self)
+                rows = [admission_row(row) for row in store.admissions.list(
                     session_id=sid, pending_only=False)]
                 native = [row for row in rows if 'native_text_v1' in row['payload']]
                 if not native:
@@ -1157,11 +1213,26 @@ class SessionAuthority:
                 for row in rows:
                     if row['status'] == 'unknown' and 'native_text_v1' in row['payload']:
                         await check_native_route(self.runner, row['payload'], target, available_source, adapter)
-                        from gateway.turn_recovery import recover_unknown
-                        await asyncio.to_thread(recover_unknown, authority_persistence(self), row, self.epoch)
-                rows = [admission_row(row) for row in authority_persistence(self).admissions.list(
+                        tasks = getattr(self, '_native_recovery_tasks', None)
+                        if tasks is None:
+                            tasks = self._native_recovery_tasks = {}
+                        aid = row['admission_id']
+                        if aid not in tasks or tasks[aid].done():
+                            tasks[aid] = asyncio.create_task(self._recover_native_row(
+                                row, available_source, adapter, target))
+                rows = [admission_row(row) for row in store.admissions.list(
                     session_id=sid, pending_only=False)]
                 for row in rows:
+                    if row['status'] == 'terminal':
+                        from gateway.turn_recovery import publication_pending
+                        if publication_pending(store, row):
+                            tasks = getattr(self, '_native_recovery_tasks', None)
+                            if tasks is None:
+                                tasks = self._native_recovery_tasks = {}
+                            aid = row['admission_id']
+                            if aid not in tasks or tasks[aid].done():
+                                tasks[aid] = asyncio.create_task(self._recover_native_row(
+                                    row, available_source, adapter, target))
                     if row['status'] != 'queued':
                         continue
                     if 'native_text_v1' in row['payload']:
@@ -1500,30 +1571,41 @@ class SessionAuthority:
     async def interrupt(self, actor, ref, generation):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
-        if handle.execution_generation != generation:
+        if type(generation) is not int or handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
+        if handle.execution_state != 'running':
+            return handle
         live, agent = self.sessions[ref.session_id], None
-        if handle.execution_state == 'running' and live.handed_off_generation == generation:
+        if live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
-        if handle.execution_state == 'running':
-            # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
-            # agent is called: an adoption racing the call consumes them. The agent is called outside it.
-            with live.event_stream.lock:
-                adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                if adopted_generation != generation:
-                    # Its execution returned and only the settlement is left: nothing to stop, and the route's
-                    # agent may already be the NEXT turn's (own-agent runs install it before their claim).
-                    returned = (live.event_stream.execution.get('execution_generation') == generation
-                                and self.executing.get(ref.session_id) != generation)
-                    agent = None if returned else self.agent(ref)
-                    if not returned and not self._runs_own_agent(ref):
-                        # Accepted for this exact claim before its turn adopted an agent: whatever agent
-                        # the turn adopts for this generation must not run the work as if no Stop arrived.
-                        self.pending_stops[ref.session_id] = generation
-                if agent is not None:
-                    self.delivered_stops[ref.session_id] = generation
-            from gateway.session_managed_worker import wait_for_hold_stop
-            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
+        # Read SQLite outside ``event_stream.lock`` (``persistence.core.io_guard`` forbids
+        # storage I/O under memory locks), then overlay ``live.settling`` / ``live.shown`` and
+        # record the stopped claim atomically under the same lock as ``adopt_agent``.
+        shown = shown_before_read(live)
+        raw_pending = [
+            admission_row(row) for row in authority_persistence(self).admissions.list(session_id=ref.session_id)
+        ]
+        with live.event_stream.lock:
+            started = next((r for r in masked_pending(live, raw_pending, shown)
+                            if r['status'] == 'started' and r['generation'] == generation), None)
+            if not started or not started.get('admission_id'):
+                raise AuthorityRefusal('stale_generation')
+            self.stopped_claims[ref.session_id] = (generation, started['admission_id'])
+            adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
+            if adopted_generation != generation:
+                # Its execution returned and only the settlement is left: nothing to stop, and the route's
+                # agent may already be the NEXT turn's (own-agent runs install it before their claim).
+                returned = (live.event_stream.execution.get('execution_generation') == generation
+                            and self.executing.get(ref.session_id) != generation)
+                agent = None if returned else self.agent(ref)
+                if not returned and not self._runs_own_agent(ref):
+                    # Accepted for this exact claim before its turn adopted an agent: whatever agent
+                    # the turn adopts for this generation must not run the work as if no Stop arrived.
+                    self.pending_stops[ref.session_id] = generation
+            if agent is not None:
+                self.delivered_stops[ref.session_id] = generation
+        from gateway.session_managed_worker import wait_for_hold_stop
+        await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
         # Stop hard-cancels this turn (aborts compression too). Background delegations are not the
         # turn: they keep running and report back; `/stop` and session close/reset end them.
         from agent.interrupt_compat import request_hard_interrupt
@@ -1531,6 +1613,23 @@ class SessionAuthority:
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        try:
+            from hermes_cli.plugins import invoke_hook as _invoke_hook
+
+            native = (started.get('payload') or {}).get('native_text_v1') or {}
+            _invoke_hook(
+                'agent_loop_stopped',
+                source_event_id=(native.get('event') or {}).get('message_id'),
+                admission_id=started['admission_id'],
+                execution_generation=generation,
+                session_key=live.route,
+                platform=(native.get('source') or {}).get('platform') or getattr(live.source.platform, 'value', ''),
+                reason='User requested stop',
+                invalidation_reason='stop',
+            )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).debug('agent_loop_stopped hook dispatch failed', exc_info=True)
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):
@@ -1788,6 +1887,9 @@ class SessionAuthority:
                 return 'classic_busy', first
             self._require_admission_open()
             row = await claim_ready(self, store, ref, live, prepared, batch)
+            if isinstance(row, dict) and 'reclaimed' not in row:
+                # Only the pre-claim FIFO head can tell us whether a generation existed.
+                row['reclaimed'] = bool(first is not None and first.get('generation') is not None)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.
             return (False if row is None and live.rescan else row), first
@@ -1964,6 +2066,9 @@ class SessionAuthority:
                 if resume is not None:
                     from gateway.session_managed_worker import resume_managed
                     return await resume_managed(self, ref, row, resume), 'completed'
+                from gateway.session_settlement_recovery import replay_of_suspended
+                if replay_of_suspended(self, live, row):
+                    return '', 'interrupted'
                 if review is not None and not review.request_done.is_set():
                     # A cold /refine's review shares the session id, as the resident agent's does:
                     # cancel it before the turn (its bounded wait runs off-loop). Inside the try: a
@@ -1979,11 +2084,13 @@ class SessionAuthority:
             return terminal.response, terminal.outcome
         except (NativeContinuationPending, ManagedExecutionUnknown) as exc:
             if isinstance(exc, NativeContinuationPending):
-                await authority_persistence(self).aio.admissions.mark_unknown(
+                await asyncio.to_thread(
+                    authority_persistence(self).admissions.mark_unknown,
                     epoch=self.epoch, admission_id=row['admission_id'], generation=row['generation'])
             with live.event_stream.lock:
                 live.event_stream.execution = {}
                 live.event_stream.turn_segments = None
+                self.stopped_claims.pop(ref.session_id, None)
             self.pending_stops.pop(ref.session_id, None)
             self.pending_stop_causes.pop(ref.session_id, None)
             self.pending_steers.pop(ref.session_id, None)
@@ -2004,6 +2111,16 @@ class SessionAuthority:
         live = self.sessions[ref.session_id]
         active_admission_id = None
         try:
+            # A restart can retain a terminal admission whose publication still owns
+            # the FIFO. Only those admissions install a barrier, never every claim.
+            from gateway.turn_recovery import adapters, pending_publications
+            store = authority_persistence(self)
+            pending = (await asyncio.to_thread(pending_publications, store, ref.session_id)
+                       if any(hasattr(a, 'pending_publications') and getattr(a, 'owns_session', lambda *_: False)(store, ref.session_id)
+                              for a in adapters().values()) else [])
+            for saved in pending:
+                if saved['status'] == 'terminal' and not await self._await_native_publication(ref, live, saved):
+                    return
             while True:
                 active_admission_id = None
                 claimed = await self._claim_with_retry(ref, live)
@@ -2043,6 +2160,17 @@ class SessionAuthority:
                 'Session %s drain failed unexpectedly', ref.session_id)
             self._fail_waiter_and_pause(ref, exc, admission_id=active_admission_id)
             raise
+
+    async def _await_native_publication(self, ref, live, row):
+        from gateway.turn_recovery import publication_pending, reconcile_publication
+        store = authority_persistence(self)
+        while publication_pending(store, row):
+            if self._drain_stopping(ref, live):
+                return False
+            await asyncio.to_thread(reconcile_publication, store, row)
+            if publication_pending(store, row):
+                await asyncio.sleep(_CLAIM_RETRY_MIN_S)
+        return True
 
     async def _run_claimed(self, ref, live, row, *, resume=None):
         """Execute and settle one claimed admission; False when the drain must stop after it."""
@@ -2169,4 +2297,5 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     epochs[store_key] = epoch
     from gateway.session_detached import watch_routes
     watch_routes(runner, store)
+    authority.start_route_recovery()
     return authority
