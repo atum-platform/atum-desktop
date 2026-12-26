@@ -3,8 +3,8 @@ import { type MacSourcesRequest, parseMacSourcesRequest } from '../../../../../p
 import {
   type BrowserHistoryReaderOptions,
   MacBrowserHistoryError,
-  readBrowserHistory,
-  sweepStaleChromeHistoryCopies
+  readBrowserHistoryAsync,
+  sweepStaleChromeHistoryCopiesAsync
 } from './browser-history'
 import {
   disabledResult,
@@ -57,8 +57,10 @@ function response(value: MacSourcesResult): string {
 }
 
 export class MacSourcesService {
+  readonly sweepReady: Promise<void>
+
   constructor(private readonly dependencies: MacSourcesServiceDependencies) {
-    sweepStaleChromeHistoryCopies(dependencies.browser.tmpDir?.())
+    this.sweepReady = sweepStaleChromeHistoryCopiesAsync(dependencies.browser.tmpDir?.())
   }
 
   async request(
@@ -112,7 +114,7 @@ export class MacSourcesService {
           return response(permissionResult('full_disk'))
         }
 
-        return response(readBrowserHistory(request, this.dependencies.browser))
+        return response(await readBrowserHistoryAsync(request, this.dependencies.browser))
       }
 
       return response(

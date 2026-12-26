@@ -1,7 +1,9 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { notify, notifyError } from '@/store/notifications'
+
+const IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000
 
 export function imageFilename(src?: string): string {
   if (!src) {
@@ -21,10 +23,13 @@ function isMissingIpcHandler(error: unknown): boolean {
   return message.includes("No handler registered for 'hermes:saveImageFromUrl'")
 }
 
-async function startBrowserDownload(src: string) {
-  const response = await fetch(src)
+async function startBrowserDownload(src: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(IMAGE_DOWNLOAD_TIMEOUT_MS)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const response = await fetch(src, { signal: combined })
 
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
     throw new Error(`Could not fetch image: ${response.status}`)
   }
 
@@ -45,12 +50,20 @@ export function useImageDownload(src?: string) {
   const { t } = useI18n()
   const copy = t.desktop
   const [saving, setSaving] = useState(false)
+  const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+  }, [])
 
   const download = useCallback(async () => {
     if (!src || saving) {
       return
     }
 
+    const controller = new AbortController()
+    abortRef.current = controller
     setSaving(true)
 
     try {
@@ -62,14 +75,20 @@ export function useImageDownload(src?: string) {
         return
       }
 
-      await startBrowserDownload(src)
+      await startBrowserDownload(src, controller.signal)
     } catch (error) {
+      if (controller.signal.aborted) {
+        return
+      }
+
       if (isMissingIpcHandler(error)) {
         try {
-          await startBrowserDownload(src)
+          await startBrowserDownload(src, controller.signal)
           notify({ kind: 'info', title: copy.downloadStarted, message: copy.restartToUseSaveImage })
         } catch (fallbackError) {
-          notifyError(fallbackError, copy.restartToSaveImages)
+          if (!controller.signal.aborted) {
+            notifyError(fallbackError, copy.restartToSaveImages)
+          }
         }
 
         return
@@ -77,6 +96,10 @@ export function useImageDownload(src?: string) {
 
       notifyError(error, copy.imageDownloadFailed)
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+      }
+
       setSaving(false)
     }
   }, [copy, saving, src])

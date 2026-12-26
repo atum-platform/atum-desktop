@@ -4,8 +4,8 @@ import { type ChildProcess, execFile, spawn as spawnChild } from 'node:child_pro
  * Neither account credentials nor arbitrary executable paths cross this boundary.
  */
 import { createHash } from 'node:crypto'
-import { constants, createReadStream, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { constants, createReadStream } from 'node:fs'
+import { lstat, mkdir, open, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -135,12 +135,12 @@ function assertAbsolute(value: string, code: string): string {
 }
 
 /** Reject symlinks so a signed bundle path cannot escape its resource root. */
-function assertPlainEntry(target: string, kind: 'file' | 'dir', code: string): void {
-  let stat: ReturnType<typeof lstatSync>
+async function assertPlainEntry(target: string, kind: 'file' | 'dir', code: string): Promise<void> {
+  let info: Awaited<ReturnType<typeof lstat>>
 
-  try { stat = lstatSync(target) } catch { throw codedError(code) }
+  try { info = await lstat(target) } catch { throw codedError(code) }
 
-  if (stat.isSymbolicLink() || (kind === 'file' ? !stat.isFile() : !stat.isDirectory())) {
+  if (info.isSymbolicLink() || (kind === 'file' ? !info.isFile() : !info.isDirectory())) {
     throw codedError(code)
   }
 }
@@ -152,14 +152,14 @@ function platformKey(): string {
   throw codedError('matrix_local_brain_platform_unsupported')
 }
 
-function readJsonFile(file: string, code: string): unknown {
-  assertPlainEntry(file, 'file', code)
+async function readJsonFile(file: string, code: string): Promise<unknown> {
+  await assertPlainEntry(file, 'file', code)
 
-  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { throw codedError(code) }
+  try { return JSON.parse(await readFile(file, 'utf8')) } catch { throw codedError(code) }
 }
 
-function readManifest(manifest: string): { bytes: number; sha256: string } {
-  const parsed = manifestSchema.safeParse(readJsonFile(manifest, 'matrix_local_brain_manifest_invalid'))
+async function readManifest(manifest: string): Promise<{ bytes: number; sha256: string }> {
+  const parsed = manifestSchema.safeParse(await readJsonFile(manifest, 'matrix_local_brain_manifest_invalid'))
 
   if (!parsed.success || parsed.data.platform !== platformKey()) {
     throw codedError('matrix_local_brain_manifest_invalid')
@@ -168,8 +168,8 @@ function readManifest(manifest: string): { bytes: number; sha256: string } {
   return { bytes: parsed.data.gbrain.bytes, sha256: parsed.data.gbrain.sha256.toLowerCase() }
 }
 
-function pinnedBinary(pin: string): { bytes: number; sha256: string } {
-  const raw = readJsonFile(pin, 'matrix_local_brain_pin_invalid')
+async function pinnedBinary(pin: string): Promise<{ bytes: number; sha256: string }> {
+  const raw = await readJsonFile(pin, 'matrix_local_brain_pin_invalid')
   const asset = raw && typeof raw === 'object'
     ? (raw as { gbrain?: { assets?: Record<string, unknown> } }).gbrain?.assets?.[platformKey()]
     : undefined
@@ -183,13 +183,13 @@ function pinnedBinary(pin: string): { bytes: number; sha256: string } {
   return { bytes: parsed.data.size, sha256: parsed.data.sha256.toLowerCase() }
 }
 
-function signedBinary(
+async function signedBinary(
   receipt: string,
   pin: string,
   expected: { bytes: number; sha256: string },
   pinned: { bytes: number; sha256: string }
-): { bytes: number; sha256: string } {
-  const parsed = receiptSchema.safeParse(readJsonFile(receipt, 'matrix_local_brain_receipt_invalid'))
+): Promise<{ bytes: number; sha256: string }> {
+  const parsed = receiptSchema.safeParse(await readJsonFile(receipt, 'matrix_local_brain_receipt_invalid'))
 
   if (!parsed.success || parsed.data.platform !== platformKey()) {
     throw codedError('matrix_local_brain_receipt_invalid')
@@ -199,7 +199,7 @@ function signedBinary(
   let pinDigest: string
 
   try {
-    const bytes = readFileSync(pin)
+    const bytes = await readFile(pin)
     pinBytes = bytes.length
     pinDigest = createHash('sha256').update(bytes).digest('hex')
   } catch {
@@ -231,16 +231,16 @@ function safeEnvironment(runAsNode: boolean): NodeJS.ProcessEnv {
   return env
 }
 
-function assertUnlinkedDirectoryPath(base: string, segments: string[]): void {
+async function assertUnlinkedDirectoryPath(base: string, segments: string[]): Promise<void> {
   let current = base
 
   for (const segment of ['', ...segments]) {
     if (segment) { current = path.join(current, segment) }
 
     try {
-      const stat = lstatSync(current)
+      const info = await lstat(current)
 
-      if (stat.isSymbolicLink() || !stat.isDirectory()) { throw codedError('matrix_local_brain_root_invalid') }
+      if (info.isSymbolicLink() || !info.isDirectory()) { throw codedError('matrix_local_brain_root_invalid') }
     } catch (error) {
       if (error instanceof Error && error.message === 'matrix_local_brain_root_invalid') { throw error }
 
@@ -255,7 +255,7 @@ async function hasLocalIngest(userData: string, owner: MatrixLocalBrainOwner): P
   const segments = [...accountBrainSegments(owner), 'ledger']
 
   try {
-    assertUnlinkedDirectoryPath(userData, segments)
+    await assertUnlinkedDirectoryPath(userData, segments)
     const file = await open(path.join(userData, ...segments, 'ledger.jsonl'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     let raw: string
 
@@ -427,20 +427,24 @@ export class MatrixLocalBrain {
   call(owner: MatrixLocalBrainOwner, method: string, params?: unknown): Promise<unknown> {
     this.validateOwner(owner)
 
+    return this.callValidated(owner, method, params)
+  }
+
+  private async callValidated(owner: MatrixLocalBrainOwner, method: string, params?: unknown): Promise<unknown> {
     if (!(MATRIX_LOCAL_BRAIN_METHODS as readonly string[]).includes(method)) {
-      return Promise.reject(codedError('matrix_local_brain_method_denied'))
+      throw codedError('matrix_local_brain_method_denied')
     }
 
     if (READONLY_BLOCKED_METHODS.has(method)) {
       const transition = path.join(this.userData, ...accountBrainSegments(owner), 'cloud-readonly.json')
 
       try {
-        lstatSync(transition)
+        await lstat(transition)
 
-        return Promise.reject(codedError('matrix_local_brain_readonly'))
+        throw codedError('matrix_local_brain_readonly')
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          return Promise.reject(codedError('matrix_local_brain_readonly'))
+          throw codedError('matrix_local_brain_readonly')
         }
       }
     }
@@ -544,16 +548,16 @@ export class MatrixLocalBrain {
     const receipt = at('SIGNED-BINARY.json')
 
     for (const dir of [this.resources, at('src'), at('contract'), at('contract', 'awareness-v1'), at('licenses'), at('bin')]) {
-      assertPlainEntry(dir, 'dir', 'matrix_local_brain_resources_invalid')
+      await assertPlainEntry(dir, 'dir', 'matrix_local_brain_resources_invalid')
     }
 
     for (const file of [cli, pin, binary]) {
-      assertPlainEntry(file, 'file', 'matrix_local_brain_resources_invalid')
+      await assertPlainEntry(file, 'file', 'matrix_local_brain_resources_invalid')
     }
 
-    if ((statSync(binary).mode & 0o111) === 0) { throw codedError('matrix_local_brain_binary_invalid') }
+    if (((await stat(binary)).mode & 0o111) === 0) { throw codedError('matrix_local_brain_binary_invalid') }
 
-    const signed = signedBinary(receipt, pin, readManifest(manifest), pinnedBinary(pin))
+    const signed = await signedBinary(receipt, pin, await readManifest(manifest), await pinnedBinary(pin))
     let actual: string
     let bytes = 0
 
@@ -576,9 +580,9 @@ export class MatrixLocalBrain {
 
     const segments = accountBrainSegments(owner)
     const root = path.join(this.userData, ...segments)
-    assertUnlinkedDirectoryPath(this.userData, segments)
-    mkdirSync(root, { recursive: true, mode: 0o700 })
-    assertUnlinkedDirectoryPath(this.userData, segments)
+    await assertUnlinkedDirectoryPath(this.userData, segments)
+    await mkdir(root, { recursive: true, mode: 0o700 })
+    await assertUnlinkedDirectoryPath(this.userData, segments)
 
     return { cli, binary, binarySha256: signed.sha256, root }
   }

@@ -12,9 +12,9 @@ import {
   type ChromeEnv,
   ChromeImportError,
   decryptCookieBytes,
-  deriveCookieKey,
-  discoverChromeProfiles,
-  listCookieHosts,
+  deriveCookieKeyAsync,
+  discoverChromeProfilesAsync,
+  listCookieHostsAsync,
   readChromeCookies,
   readSafeStoragePassword
 } from './chrome-cookies'
@@ -34,14 +34,14 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
   const lines: string[] = []
 
   try {
-    const profiles = discoverChromeProfiles(env)
+    const profiles = await discoverChromeProfilesAsync(env)
     const profile = chooseChromeProfile(profiles)
 
     if (!profile) {
       return { ok: false, lines: ['FAIL no Chrome profile with a cookie database was found'] }
     }
 
-    const hosts = listCookieHosts(profile, env)
+    const hosts = await listCookieHostsAsync(profile, env)
     const selection = selectSites(hosts)
     const left = selection.selections.filter(({ disposition }) => disposition === 'skipped_default').length
 
@@ -53,7 +53,7 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
     let key: Buffer
 
     try {
-      key = deriveCookieKey(password)
+      key = await deriveCookieKeyAsync(password)
     } finally {
       password.fill(0)
     }

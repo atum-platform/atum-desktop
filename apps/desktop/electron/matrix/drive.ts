@@ -2880,9 +2880,9 @@ export class MatrixDrive {
 
     try {
       const file = path.join(root, ...relativePath.split('/'))
-      const stat = lstatSync(file)
+      const stat = await lstat(file)
 
-      if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(file) !== file || !file.startsWith(root + path.sep)) {
+      if (!stat.isFile() || stat.isSymbolicLink() || (await realpath(file)) !== file || !file.startsWith(root + path.sep)) {
         return null
       }
 

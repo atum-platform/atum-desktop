@@ -1,5 +1,7 @@
+import { lazy, Suspense } from 'react'
+
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
-import { FirstRunConnections, type FirstRunPresentation } from '@/app/connections/first-run-connections'
+import type { FirstRunPresentation } from '@/app/connections/first-run-connections'
 import { useFirstRunGreetingPhase } from '@/app/connections/first-run-controller'
 import { firstRunConnectionsCopy } from '@/app/connections/first-run-copy'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
@@ -9,11 +11,15 @@ import { useI18n } from '@/i18n'
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
 
-import { accountUsesAtumFree } from './google-connection-settings'
+import { accountUsesAtumFree } from './google-account-free'
 import { MatrixLaunchNotice, matrixLaunchNoticeKind } from './launch-notice'
 import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import { primaryAgent } from './room-agent'
 import { TypingDots } from './typing-indicator'
+
+export const LazyFirstRunConnections = lazy(() =>
+  import('@/app/connections/first-run-connections').then(m => ({ default: m.FirstRunConnections }))
+)
 
 // Where the conversational first run belongs is one rule for the window and for main (which uses
 // it to know that the person's first words answer the welcome): shared/matrix-first-run-place.ts.
@@ -120,17 +126,19 @@ export function MatrixFirstRunCard({
             )}
           </div>
         )}
-        <FirstRunConnections
-          assistantName={name}
-          className="max-w-[32.5rem]"
-          googleAssistant={snapshot.googleAssistant}
-          // The welcome's own list admits first learning (a skipped welcome already said Not now).
-          learningOffered={!skipped}
-          presentation={firstRunPresentation(skipped)}
-          roomId={roomId}
-          trackOpen
-          usesAtumFree={accountUsesAtumFree(snapshot.agents)}
-        />
+        <Suspense fallback={null}>
+          <LazyFirstRunConnections
+            assistantName={name}
+            className="max-w-[32.5rem]"
+            googleAssistant={snapshot.googleAssistant}
+            // The welcome's own list admits first learning (a skipped welcome already said Not now).
+            learningOffered={!skipped}
+            presentation={firstRunPresentation(skipped)}
+            roomId={roomId}
+            trackOpen
+            usesAtumFree={accountUsesAtumFree(snapshot.agents)}
+          />
+        </Suspense>
       </div>
     </div>
   )

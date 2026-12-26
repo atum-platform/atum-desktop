@@ -26,7 +26,7 @@ import {
 } from './agent-desk-model'
 import { useAssistantCardCopy } from './assistant-card/copy'
 import { openMatrixYourMacs } from './connections-request'
-import { formatDriveSize } from './drive'
+import { formatDriveSize } from './drive-format'
 import { matrixMacRowLine, MatrixMacState, useMatrixReachMacs } from './mac-reach-rows'
 import { MatrixPersonAvatar } from './member-avatar'
 import { useMinuteNow } from './minute-clock'

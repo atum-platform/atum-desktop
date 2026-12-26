@@ -946,14 +946,24 @@ export function MatrixModelPicker({
     }
   }
 
-  const homeOptionByRoute = new Map(homeOptions.map(option => [homeRouteId(option), option]))
+  const homeOptionByRoute = new Map<string, (typeof homeOptions)[number]>()
+  const atumHomeOptionByModel = new Map<string, (typeof homeOptions)[number]>()
+
+  for (const option of homeOptions) {
+    homeOptionByRoute.set(homeRouteId(option), option)
+
+    if (option.source === 'atum' && !atumHomeOptionByModel.has(option.model)) {
+      atumHomeOptionByModel.set(option.model, option)
+    }
+  }
+
   const homeCurrentRouteId = currentHomeOption ? homeRouteId(currentHomeOption) : undefined
 
   // Atum's line-up is always listed where this Mac answers, also while the assistant uses its own
   // Preserve user-visible identity, state and recovery behavior across connection changes.
   // way back to Atum's AI, never a separate "switch back" step.
   const atumVisible = homeMode
-    ? homeOptions.some(option => option.source === 'atum') || currentDestination?.kind === 'cloud'
+    ? atumHomeOptionByModel.size > 0 || currentDestination?.kind === 'cloud'
     : managed
       ? !cloud || !macAnswers
       : macAnswers
@@ -961,7 +971,7 @@ export function MatrixModelPicker({
   const atumRoutes: PickerRoute[] = atumVisible
     ? MATRIX_MODEL_LINEUP.map(row => {
         const model = row.id
-        const homeOption = homeOptions.find(option => option.source === 'atum' && option.model === model)
+        const homeOption = atumHomeOptionByModel.get(model)
 
         const available = homeMode
           ? Boolean(homeOption?.available)

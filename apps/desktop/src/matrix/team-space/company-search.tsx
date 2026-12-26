@@ -1,3 +1,4 @@
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -17,6 +18,7 @@ import {
   parseMatrixCompanySearchQuery
 } from '../../../shared/matrix-company-search-query'
 import { MatrixFileGlyph } from '../file-glyph'
+import { virtualRowLayout } from '../virtual-row-layout'
 
 import { companyErrorText } from './outcome'
 import { forgetRecentSearch, readRecentSearches, rememberRecentSearch } from './recent-searches'
@@ -178,11 +180,18 @@ export function CompanySearch({ accountKey, admittedRoomIds, admittedTargetIds =
 
       if (!nextBatch && accountKey) {setRecent(rememberRecentSearch(accountKey, companyId, trimmed))}
 
-      setValue(current => nextBatch && current ? {
-        ...result.value,
-        results: [...current.results, ...result.value.results.filter(item =>
-          !current.results.some(existing => existing.eventId === item.eventId))]
-      } : result.value)
+      setValue(current => {
+        if (!nextBatch || !current) {
+          return result.value
+        }
+
+        const existingIds = new Set(current.results.map(existing => existing.eventId))
+
+        return {
+          ...result.value,
+          results: [...current.results, ...result.value.results.filter(item => !existingIds.has(item.eventId))]
+        }
+      })
     } catch {
       if (attemptRef.current === attempt) {setError('unavailable')}
     } finally {
@@ -442,26 +451,15 @@ export function CompanySearch({ accountKey, admittedRoomIds, admittedTargetIds =
           {shownValue.results.length === 0 ? (
             <p className="text-sm text-(--atum-ink-muted)">{tab === 'files' ? copy.searchNoFiles : copy.searchNoResults}</p>
           ) : (
-            <ul aria-label={tab === 'files' ? copy.searchFilesTab : copy.searchMessagesTab}
-              className={pane ? 'grid divide-y divide-(--atum-panel-line)' : 'grid gap-(--ak-s2)'}>
-              {shownValue.results.map(result => (
-                <li className={pane ? 'py-(--ak-s3)' : 'rounded-(--atum-r-control) border border-(--atum-line) p-(--ak-s3)'} key={result.eventId}>
-                  <Button aria-label={result.file ? copy.openFileResult(result.file.name, result.channelName) : undefined}
-                    className="h-auto w-full justify-start p-0 text-left" disabled={Boolean(opening)} onClick={() => void open(result)} variant="text">
-                    {result.file && <MatrixFileGlyph className="ak-icon ak-icon--lg shrink-0" name={result.file.name} />}
-                    <span className="grid min-w-0 gap-(--ak-s1)">
-                      {!result.file && <span className="sr-only">{copy.openSearchResult(result.channelName)}: </span>}
-                      <span className="text-xs text-(--atum-ink-muted)">
-                        # {result.channelName} · {result.sender} · {new Intl.DateTimeFormat(locale, {
-                          dateStyle: 'medium', timeStyle: 'short'
-                        }).format(new Date(result.at))}
-                      </span>
-                      <span className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-(--atum-ink)">{result.snippet}</span>
-                    </span>
-                  </Button>
-                </li>
-              ))}
-            </ul>
+            <CompanySearchResultList
+              copy={copy}
+              locale={locale}
+              onOpen={result => void open(result)}
+              opening={Boolean(opening)}
+              pane={Boolean(pane)}
+              results={shownValue.results}
+              tab={tab}
+            />
           )}
           {shownValue.nextBatch ? <Button disabled={loadingMore} onClick={() => void search(tab, selectedFileType, shownValue.nextBatch)}
             type="button" variant="secondary">{copy.searchLoadMore}</Button>
@@ -472,5 +470,101 @@ export function CompanySearch({ accountKey, admittedRoomIds, admittedTargetIds =
         <Files aria-hidden className="ak-icon ak-icon--sm" /><span className="text-xs">{copy.searchPlaceholder}</span>
       </div>}
     </section>
+  )
+}
+
+const VIRTUALIZE_RESULTS_THRESHOLD = 40
+
+function CompanySearchResultList({
+  copy,
+  locale,
+  onOpen,
+  opening,
+  pane,
+  results,
+  tab
+}: {
+  copy: MatrixCompanyCopy
+  locale: string
+  onOpen: (result: MatrixCompanyMessageSearchResult) => void
+  opening: boolean
+  pane: boolean
+  results: readonly MatrixCompanyMessageSearchResult[]
+  tab: MatrixCompanySearchTab
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const virtualized = results.length > VIRTUALIZE_RESULTS_THRESHOLD
+  const dateFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
+    [locale]
+  )
+  const virtualizer = useVirtualizer({
+    count: virtualized ? results.length : 0,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => (pane ? 72 : 84),
+    overscan: 6,
+    initialRect: { width: 640, height: 600 },
+    ...virtualRowLayout
+  })
+
+  const renderResult = (result: MatrixCompanyMessageSearchResult) => (
+    <Button aria-label={result.file ? copy.openFileResult(result.file.name, result.channelName) : undefined}
+      className="h-auto w-full justify-start p-0 text-left" disabled={opening} onClick={() => onOpen(result)} variant="text">
+      {result.file && <MatrixFileGlyph className="ak-icon ak-icon--lg shrink-0" name={result.file.name} />}
+      <span className="grid min-w-0 gap-(--ak-s1)">
+        {!result.file && <span className="sr-only">{copy.openSearchResult(result.channelName)}: </span>}
+        <span className="text-xs text-(--atum-ink-muted)">
+          # {result.channelName} · {result.sender} · {dateFormat.format(new Date(result.at))}
+        </span>
+        <span className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-(--atum-ink)">{result.snippet}</span>
+      </span>
+    </Button>
+  )
+
+  if (!virtualized) {
+    return (
+      <ul aria-label={tab === 'files' ? copy.searchFilesTab : copy.searchMessagesTab}
+        className={pane ? 'grid divide-y divide-(--atum-panel-line)' : 'grid gap-(--ak-s2)'}>
+        {results.map(result => (
+          <li className={pane ? 'py-(--ak-s3)' : 'rounded-(--atum-r-control) border border-(--atum-line) p-(--ak-s3)'} key={result.eventId}>
+            {renderResult(result)}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+
+  return (
+    <div className="max-h-[60vh] overflow-y-auto" ref={scrollRef}>
+      <ul
+        aria-label={tab === 'files' ? copy.searchFilesTab : copy.searchMessagesTab}
+        className="relative w-full"
+        style={{ height: virtualizer.getTotalSize() }}
+      >
+        {virtualizer.getVirtualItems().map(virtualRow => {
+          const result = results[virtualRow.index]!
+
+          return (
+            <li
+              className={pane ? 'border-b border-(--atum-panel-line) py-(--ak-s3)' : 'pb-(--ak-s2)'}
+              data-index={virtualRow.index}
+              key={result.eventId}
+              ref={virtualizer.measureElement}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${virtualRow.start}px)`
+              }}
+            >
+              <div className={pane ? undefined : 'rounded-(--atum-r-control) border border-(--atum-line) p-(--ak-s3)'}>
+                {renderResult(result)}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }

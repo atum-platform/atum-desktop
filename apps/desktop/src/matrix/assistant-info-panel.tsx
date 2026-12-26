@@ -1,42 +1,14 @@
 import { useI18n } from '@/i18n'
 
-import { rosterConversationRoom } from '../../shared/agent-conversation'
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
-import { isAssistantRoom } from '../../shared/matrix-assistant-room'
 
 import { MatrixAgentDeskFiles, MatrixAgentDeskNowSection, useMatrixAgentDesk } from './agent-desk'
-import { matrixAgentDeskAgent } from './agent-desk-model'
 import { useAssistantCardControls } from './assistant-card/agent-controls'
 import { AssistantCard } from './assistant-card/assistant-card'
-import { resolveProjectedConversation } from './conversation-marker'
 import type { MatrixCloudStop } from './use-cloud-stop'
 
-/**
- * The chat an assistant's card opens beside (one card place, owner 2026-11-26), resolved exactly as
- * the roster opens that assistant (app.tsx `openAssistant`): its marked main conversation first, else
- * the open chat when it is one of its 1:1s, else its latest. Only a chat whose panel shows this agent
- * (`matrixAgentDeskAgent`, what the window's panel reads) counts, so a request always has a panel to open.
- * None (it has no such chat yet): the sheet.
- */
-export function matrixAssistantPanelRoom(
-  snapshot: Pick<MatrixSnapshot, 'agents' | 'identity' | 'roomId' | 'rooms'>,
-  principal: string
-): MatrixRoom | undefined {
-  const ownerId = snapshot.identity?.userId
-  const agentId = snapshot.agents?.find(each => each.principal === principal)?.userId
-
-  if (!ownerId || !agentId) {
-    return undefined
-  }
-
-  const rooms = snapshot.rooms.filter(
-    room =>
-      isAssistantRoom(room, ownerId, agentId) && matrixAgentDeskAgent(snapshot as MatrixSnapshot, room)?.principal === principal
-  )
-
-  return rosterConversationRoom(rooms, snapshot.roomId, resolveProjectedConversation(rooms, ownerId, agentId).main)
-}
+export { matrixAssistantPanelRoom } from './assistant-info-model'
 
 /** What the agent's panel was opened for: its name to rename, or its routines (the composer's "Add routines"). */
 export type MatrixAgentPanelFocus = 'name' | 'routines'

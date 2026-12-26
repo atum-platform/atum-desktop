@@ -425,8 +425,22 @@ export function MatrixDiscoverView({
     )
   }
 
+  const visibleByKind = useMemo(() => {
+    const buckets: Record<MatrixStoreItem['kind'], MatrixStoreItem[]> = {
+      agent: [],
+      skill: [],
+      pet: []
+    }
+
+    for (const item of visible) {
+      buckets[item.kind].push(item)
+    }
+
+    return buckets
+  }, [visible])
+
   const itemShelf = (kind: MatrixStoreItem['kind'], empty: ReactNode = <p className="atum-store-status">{copy.empty}</p>) => {
-    const list = visible.filter(item => item.kind === kind)
+    const list = visibleByKind[kind]
 
     if (!list.length) {
       return query ? <p className="atum-store-status">{copy.searchEmpty}</p> : empty
@@ -447,7 +461,7 @@ export function MatrixDiscoverView({
       id,
       rows: storeReady
         ? discoverHomeRows(
-            visible.filter(item => item.kind === SHELF_KIND[id]),
+            visibleByKind[SHELF_KIND[id]],
             itemState,
             item => Boolean(item.featured)
           )

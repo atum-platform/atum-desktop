@@ -29,6 +29,22 @@ vi.mock('node:crypto', async importOriginal => {
 
   return {
     ...actual,
+    pbkdf2: (
+      password: CryptoModule.BinaryLike,
+      salt: CryptoModule.BinaryLike,
+      iterations: number,
+      keylen: number,
+      digest: string,
+      callback: (err: Error | null, derivedKey: Buffer) => void
+    ) => {
+      actual.pbkdf2(password, salt, iterations, keylen, digest, (err, key) => {
+        if (!err && key && captured.capture) {
+          captured.keys.push(key)
+        }
+
+        callback(err, key)
+      })
+    },
     pbkdf2Sync: (...args: Parameters<typeof actual.pbkdf2Sync>) => {
       const key = actual.pbkdf2Sync(...args)
 

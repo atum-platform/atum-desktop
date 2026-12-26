@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -9,9 +9,12 @@ import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { PERSONAL_CONTACTS_MAX_COUNT, type PersonalContact } from '../../shared/matrix-contacts'
 
 import { formatReachCopy, useContactsDiscoveryReachCopy } from './contacts-discovery-reach-copy'
-import { PersonalContactsDialog } from './contacts/contacts-dialog'
 import { usePersonalContacts } from './contacts/use-personal-contacts'
 import { directPartner } from './people'
+
+const LazyPersonalContactsDialog = lazy(() =>
+  import('./contacts/contacts-dialog').then(m => ({ default: m.PersonalContactsDialog }))
+)
 
 /**
  * D0 (plan §4.6, Track 1A): what accepting a personal invitation did, said in the chat it opened.
@@ -214,18 +217,20 @@ export function ContactInviteAcceptedNotice({
         </Button>
       </NoticeBand>
       {viewing === accepted.serial && (
-        <PersonalContactsDialog
-          onOpenChange={open => !open && setViewing(null)}
-          onOpenRoom={roomId => {
-            setViewing(null)
-            onOpenRoom(roomId)
-          }}
-          open
-          snapshot={snapshot}
-          start={{ view: 'card', matrixUser: accepted.inviter }}
-          state={contacts.state}
-          store={contacts.store}
-        />
+        <Suspense fallback={null}>
+          <LazyPersonalContactsDialog
+            onOpenChange={open => !open && setViewing(null)}
+            onOpenRoom={roomId => {
+              setViewing(null)
+              onOpenRoom(roomId)
+            }}
+            open
+            snapshot={snapshot}
+            start={{ view: 'card', matrixUser: accepted.inviter }}
+            state={contacts.state}
+            store={contacts.store}
+          />
+        </Suspense>
       )}
     </>
   )

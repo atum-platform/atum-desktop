@@ -7,9 +7,12 @@ import {
   readdirSync,
   rmSync
 } from 'node:fs'
+import { access, readdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+
+import { openCopiedSqliteDatabase, sweepStaleSqliteCopies } from '../sqlite-copy'
 
 import type { MacBrowserHistoryEntry } from './contract'
 import { safeHistoryTitle, sanitizeHistoryUrl } from './privacy'
@@ -113,6 +116,30 @@ export function openCopiedChromeHistory(
     clean()
     throw new MacBrowserHistoryError('unavailable')
   }
+}
+
+/** Async non-blocking variant of `openCopiedChromeHistory` backed by `fs/promises`. */
+export async function openCopiedChromeHistoryAsync(
+  databasePath: string,
+  tmpDir: () => string = os.tmpdir
+): Promise<{ database: DatabaseSync; close(): Promise<void> }> {
+  try {
+    return await openCopiedSqliteDatabase(databasePath, {
+      prefix: CHROME_COPY_PREFIX,
+      filename: 'History',
+      tmpDir
+    })
+  } catch {
+    throw new MacBrowserHistoryError('unavailable')
+  }
+}
+
+/** Async non-blocking variant of `sweepStaleChromeHistoryCopies` backed by `fs/promises`. */
+export function sweepStaleChromeHistoryCopiesAsync(
+  directory: string = os.tmpdir(),
+  now: () => number = Date.now
+): Promise<void> {
+  return sweepStaleSqliteCopies(directory, CHROME_COPY_PREFIX, STALE_CHROME_COPY_MS, now)
 }
 
 /** Remove abandoned private Chrome copies without touching recent or unrelated temp entries. */
@@ -275,6 +302,126 @@ function aggregate(entries: MacBrowserHistoryEntry[]): MacBrowserHistoryEntry[] 
   }
 
   return [...combined.values()]
+}
+
+export async function discoverChromeHistoryDatabasesAsync(chromeRoot: string): Promise<string[]> {
+  try {
+    const entries = await readdir(chromeRoot, { withFileTypes: true })
+    const candidates = entries
+      .filter(entry => entry.isDirectory() && PROFILE.test(entry.name))
+      .map(entry => path.join(chromeRoot, entry.name, 'History'))
+    const found: string[] = []
+
+    for (const candidate of candidates) {
+      try {
+        await access(candidate)
+        found.push(candidate)
+      } catch {
+        // Missing History database in this profile.
+      }
+    }
+
+    return found.sort()
+  } catch {
+    return []
+  }
+}
+
+async function readChromeAsync(options: BrowserHistoryReaderOptions, days: number): Promise<MacBrowserHistoryEntry[]> {
+  const now = (options.now ?? Date.now)()
+  const chromiumMicros = BigInt(Math.trunc(now - days * DAY_MS + CHROMIUM_EPOCH_OFFSET_MS)) * 1000n
+  const entries: MacBrowserHistoryEntry[] = []
+
+  for (const databasePath of await discoverChromeHistoryDatabasesAsync(options.chromeRoot)) {
+    const opened = await openCopiedChromeHistoryAsync(databasePath, options.tmpDir)
+    let rows: RawHistoryRow[]
+
+    try {
+      rows = opened.database
+        .prepare(
+          `SELECT url,
+                  title,
+                  visit_count AS visits,
+                  CAST((last_visit_time / 1000) - ? AS INTEGER) AS visitMs
+             FROM urls
+            WHERE last_visit_time >= ?`
+        )
+        .all(CHROMIUM_EPOCH_OFFSET_MS, chromiumMicros) as unknown as RawHistoryRow[]
+    } catch {
+      throw new MacBrowserHistoryError('unavailable')
+    } finally {
+      await opened.close()
+    }
+
+    for (const row of rows) {
+      const entry = toEntry('chrome', row)
+
+      if (entry) {
+        entries.push(entry)
+      }
+    }
+  }
+
+  return entries
+}
+
+/** Async non-blocking variant of `readBrowserHistory` used by the Electron main process service. */
+export async function readBrowserHistoryAsync(
+  input: {
+    browser: 'safari' | 'chrome' | 'all'
+    days: number
+    limit: number
+    mode: 'recent' | 'top'
+  },
+  options: BrowserHistoryReaderOptions
+): Promise<{ history: MacBrowserHistoryEntry[]; permissionNeeded?: 'full_disk'[] }> {
+  if (
+    !['safari', 'chrome', 'all'].includes(input.browser) ||
+    !['recent', 'top'].includes(input.mode) ||
+    !Number.isSafeInteger(input.days) ||
+    input.days < 1 ||
+    input.days > 90 ||
+    !Number.isSafeInteger(input.limit) ||
+    input.limit < 1 ||
+    input.limit > 100
+  ) {
+    throw new MacBrowserHistoryError('unavailable')
+  }
+
+  const entries: MacBrowserHistoryEntry[] = []
+  let safariPermissionNeeded = false
+
+  if (input.browser !== 'chrome') {
+    try {
+      entries.push(...readSafari(options, input.days))
+    } catch (error) {
+      if (error instanceof MacBrowserHistoryError && error.code === 'permission_needed') {
+        if (input.browser === 'safari') {
+          throw error
+        }
+        safariPermissionNeeded = true
+      } else {
+        throw error
+      }
+    }
+  }
+
+  if (input.browser !== 'safari') {
+    entries.push(...(await readChromeAsync(options, input.days)))
+  }
+
+  const history = aggregate(entries)
+    .sort((left, right) =>
+      input.mode === 'top'
+        ? right.visits - left.visits || right.lastVisit.localeCompare(left.lastVisit)
+        : right.lastVisit.localeCompare(left.lastVisit) || right.visits - left.visits
+    )
+    .slice(0, input.limit)
+
+  return {
+    history,
+    ...(safariPermissionNeeded ? { permissionNeeded: ['full_disk' as const] } : {})
+  }
 }
 
 export function readBrowserHistory(

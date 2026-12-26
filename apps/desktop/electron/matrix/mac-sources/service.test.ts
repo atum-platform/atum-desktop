@@ -39,7 +39,7 @@ describe('the account-consented Mac source service', () => {
     utimesSync(stale, new Date(now - 7 * 60 * 60 * 1_000), new Date(now - 7 * 60 * 60 * 1_000))
     utimesSync(unrelated, new Date(now - 7 * 60 * 60 * 1_000), new Date(now - 7 * 60 * 60 * 1_000))
 
-    new MacSourcesService({
+    const service = new MacSourcesService({
       consent: () => ({ google: true, folders: true, messages: true, browser: true, location: true, teamSpaces: true }),
       fullDisk: () => 'granted',
       messages: { databasePath: files.databasePath },
@@ -49,6 +49,7 @@ describe('the account-consented Mac source service', () => {
         ownerLocation: vi.fn(async () => ({ enabled: true }))
       })
     })
+    await service.sweepReady
 
     const { existsSync } = await import('node:fs')
     expect(existsSync(stale)).toBe(false)
