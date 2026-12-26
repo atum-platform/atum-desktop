@@ -9,7 +9,11 @@ id stability, and the startup redelivery sweep's contract:
 - poison rows abandon at the attempts cap / stale cutoff
 """
 
+import json
 import os
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -43,6 +47,7 @@ def _record(oid="ob-1", session_key="agent:main:slack:channel:C1", **kw):
         thread_id=kw.get("thread_id", "171.001"),
         content=kw.get("content", "the final answer"),
         adapter_profile=kw.get("adapter_profile"),
+        source_event_id=kw.get("source_event_id"),
         **({"routing_metadata": kw["routing_metadata"]} if "routing_metadata" in kw else {}),
     )
 
@@ -379,6 +384,211 @@ class TestPrune:
         # Prune has no wrapper of its own: it runs inside the next record's write.
         _record(oid="ob-2", session_key="agent:main:slack:channel:C2")
         assert _row("ob-1") is None
+
+
+
+
+        _record()
+        dl.mark_delivered("ob-1")
+        with dl._connect() as conn:
+            conn.execute(
+                "UPDATE delivery_obligations SET updated_at=? WHERE obligation_id=?",
+                (time.time() - dl._RETENTION_SECONDS - 60, "ob-1"),
+            )
+        # Prune has no wrapper of its own: it runs inside a writer's transaction, lock held.
+        with dl._DB_LOCK, dl._transaction() as conn:
+            dl._prune_unlocked(conn, time.time())
+        assert _row("ob-1") is None
+
+
+_OWED = ("pending", "attempting", "failed")
+
+
+def _bulk(rows):
+    """Insert synthetic rows directly, bypassing record_obligation's prune, as
+    (oid, state, created_at, updated_at[, platform]) tuples owned by this process."""
+    pid, started = dl._owner_stamp()
+    epoch = dl._get_process_epoch()
+    with dl._connect() as conn:
+        conn.executemany(
+            """INSERT INTO delivery_obligations
+               (obligation_id, session_key, platform, chat_id, thread_id, content, state,
+                attempts, created_at, updated_at, owner_pid, owner_started_at,
+                owner_boot_epoch, adapter_profile)
+               VALUES (?, 'synthetic:session', ?, 'synthetic-chat', NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'default')""",
+            [(oid, (rest or ("slack",))[0], f"synthetic answer {oid}", state,
+              1 if state in ("attempting", "failed") else 0, created, updated, pid, started, epoch)
+             for oid, state, created, updated, *rest in rows])
+
+
+def _states():
+    with dl._connect() as conn:
+        return dict(conn.execute("SELECT obligation_id, state FROM delivery_obligations").fetchall())
+
+
+class TestSizeRetention:
+    """Size pruning deletes only delivered/abandoned rows; owed rows are never size-pruned."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_pressure_log(self, monkeypatch):
+        monkeypatch.setattr(dl, "_last_pressure_log", None, raising=False)
+
+    def test_501st_recorded_reply_keeps_every_owed_obligation(self):
+        # The reported loss: the 501st owed final silently deleted the oldest owed row.
+        for i in range(dl._MAX_ROWS + 1):
+            _record(f"ob-{i}", content=f"synthetic answer {i}")
+            if i % 3 == 1:
+                dl.mark_attempting(f"ob-{i}")
+            elif i % 3 == 2:
+                dl.mark_failed(f"ob-{i}", "synthetic 503")
+        states = _states()
+        assert len(states) == dl._MAX_ROWS + 1
+        assert set(states) == {f"ob-{i}" for i in range(dl._MAX_ROWS + 1)}
+        assert {states["ob-0"], states["ob-1"], states["ob-2"]} == set(_OWED)
+        assert _row("ob-0")["content"] == "synthetic answer 0"
+
+    def test_many_more_than_cap_owed_rows_all_survive(self):
+        now = time.time()
+        _bulk([(f"ob-{i}", _OWED[i % 3], now - 3600 + i, now - 3600 + i) for i in range(600)])
+        _record("ob-new")
+        states = _states()
+        assert len(states) == 601
+        assert all(state in _OWED for state in states.values())
+
+    def test_mixed_ages_prune_terminal_oldest_first_and_spare_older_owed_rows(self):
+        now = time.time()
+        # Owed rows are the oldest by both timestamps, and the overflow later outgrows the terminal
+        # rows, so neither age nor the cap alone may decide which rows go.
+        rows = [(f"owed-{i}", _OWED[i % 3], now - 80_000 + i, now - 80_000 + i) for i in range(494)]
+        rows += [(f"del-{i}", "delivered", now - 5000 + i, now - 5000 + i) for i in range(3)]
+        rows += [(f"aband-{i}", "abandoned", now - 9000 + i, now - 9000 + i) for i in range(3)]
+        _bulk(rows)  # exactly 500
+        for i in range(5):
+            _record(f"new-{i}")
+        states = _states()
+        # 505 rows: the 3 delivered go first, then the 2 oldest abandoned; every owed row stays.
+        assert not any(oid.startswith("del-") for oid in states)
+        assert [oid for oid in sorted(states) if oid.startswith("aband-")] == ["aband-2"]
+        assert sum(oid.startswith("owed-") for oid in states) == 494
+        assert all(f"new-{i}" in states for i in range(5))
+        assert len(states) == dl._MAX_ROWS
+        # Overflow beyond the remaining terminal row: the cap turns soft, owed rows untouched.
+        for i in range(5, 8):
+            _record(f"new-{i}")
+        states = _states()
+        assert "aband-2" not in states
+        assert len(states) == 494 + 8
+        assert all(state in _OWED for state in states.values())
+
+    def test_terminal_only_ledger_trims_to_cap_oldest_delivered_first(self):
+        now = time.time()
+        _bulk([(f"del-{i}", "delivered", now - 1000 + i, now - 1000 + i) for i in range(250)]
+              + [(f"aband-{i}", "abandoned", now - 2000 + i, now - 2000 + i) for i in range(250)])
+        _record("ob-new")
+        _record("ob-new-2")
+        states = _states()
+        assert len(states) == dl._MAX_ROWS
+        assert "del-0" not in states and "del-1" not in states
+        assert "del-2" in states and "aband-0" in states
+        assert states["ob-new"] == states["ob-new-2"] == "pending"
+
+    def test_age_retention_is_unchanged_and_never_touches_owed_rows(self):
+        now = time.time()
+        old = now - dl._RETENTION_SECONDS - 60
+        _bulk([("del-old", "delivered", old, old), ("aband-old", "abandoned", old, old),
+               ("del-fresh", "delivered", now, now)]
+              + [(f"owed-old-{s}", s, old, old) for s in _OWED])
+        _record("ob-new")
+        assert set(_states()) == {"del-fresh", "ob-new"} | {f"owed-old-{s}" for s in _OWED}
+
+    def test_state_is_judged_at_deletion_not_by_history(self):
+        # Pruning reads the state inside the delete, so a row that is owed now is kept whatever it
+        # was before. _update_state no longer reopens a delivered row (TestLateCheckpointOwnership),
+        # so the reopened row is written directly.
+        now = time.time()
+        _bulk([(f"owed-{i}", "pending", now - 100, now - 100) for i in range(dl._MAX_ROWS - 1)]
+              + [("ob-revived", "delivered", now - 200, now - 200)])
+        with dl._connect() as conn:
+            conn.execute("UPDATE delivery_obligations SET state='failed', last_error='synthetic 503' "
+                         "WHERE obligation_id='ob-revived'")
+        _record("ob-new")
+        assert _states()["ob-revived"] == "failed"
+        assert len(_states()) == dl._MAX_ROWS + 1
+
+    def test_restart_and_expiry_semantics_unchanged_over_cap(self):
+        now = float(int(time.time()))  # integral: the 24h boundary below must be exact
+        _bulk([(f"owed-{i}", "pending", now - 60, now - 60) for i in range(dl._MAX_ROWS + 1)]
+              + [("at-cutoff", "pending", now - dl.STALE_AFTER_SECONDS, now - dl.STALE_AFTER_SECONDS),
+                 ("past-cutoff", "pending", now - dl.STALE_AFTER_SECONDS - 1,
+                  now - dl.STALE_AFTER_SECONDS - 1)])
+        _orphan("at-cutoff")
+        _orphan("past-cutoff")
+        claimed = dl.sweep_recoverable(now=now)
+        # Exactly 24h is still claimable and redelivered plainly; strictly older expires. Live
+        # owners keep their rows.
+        assert [(c["obligation_id"], c["needs_marker"], c["attempts"]) for c in claimed] == [
+            ("at-cutoff", False, 1)]
+        assert _row("at-cutoff")["state"] == "attempting"
+        assert _row("past-cutoff")["state"] == "abandoned"
+        _record("ob-new")
+        states = _states()
+        # The abandoned row is the only terminal one: it alone is pruned; every owed row stays.
+        assert "past-cutoff" not in states
+        assert len(states) == dl._MAX_ROWS + 3
+        assert all(state in _OWED for state in states.values())
+
+    def test_idempotent_same_id_is_not_duplicated_or_pruned(self):
+        now = time.time()
+        _bulk([(f"owed-{i}", "pending", now - 60, now - 60) for i in range(dl._MAX_ROWS)]
+              + [("mx-done", "delivered", now - 3600, now - 3600, "matrix")])
+        # Matrix re-records an already delivered notice (INSERT OR IGNORE) and then reads its state
+        # to decide whether to send: the re-recorded row must not be the one size pruning removes.
+        _record("mx-done", platform="matrix", chat_id="synthetic-chat")
+        assert dl.get_delivery_state("mx-done") == "delivered"
+        assert len(_states()) == dl._MAX_ROWS + 1
+        # An owed Matrix row re-recorded keeps its state and attempts; one row per id.
+        _record("mx-owed", platform="matrix", chat_id="synthetic-chat")
+        dl.mark_failed("mx-owed", "synthetic 503")
+        _record("mx-owed", platform="matrix", chat_id="synthetic-chat")
+        assert _row("mx-owed")["state"] == "failed"
+        # Non-Matrix same-id re-record keeps one row too.
+        _record("ob-same")
+        _record("ob-same")
+        states = _states()
+        # Only the re-recording call exempts its own row: the next record pruned the delivered row
+        # as the oldest terminal one, and the owed rows all stay.
+        assert "mx-done" not in states
+        assert {"mx-owed", "ob-same"} <= set(states)
+        assert len(states) == dl._MAX_ROWS + 2
+        assert all(state in _OWED for state in states.values())
+
+    def test_pressure_warning_carries_counts_only_and_is_throttled(self, caplog):
+        now = time.time()
+        _bulk([(f"owed-{i}", "pending", now - 7200, now - 7200) for i in range(dl._MAX_ROWS)])
+        with caplog.at_level("DEBUG"):
+            _record("ob-secret-id", session_key="agent:main:slack:channel:SECRETCHAT",
+                    chat_id="SECRETCHAT", content="SECRET-REPLY-BODY")
+            _record("ob-secret-id-2", session_key="agent:main:slack:channel:SECRETCHAT",
+                    chat_id="SECRETCHAT", content="SECRET-REPLY-BODY-2")
+        warnings = [r for r in caplog.records
+                    if r.name == dl.logger.name and r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "501 rows, 501 still owed" in message
+        assert "oldest 7200s" in message or "oldest 7201s" in message
+        for record in caplog.records:
+            text = record.getMessage() + str(record.args)
+            assert "SECRET" not in text and "ob-secret" not in text and "owed-" not in text
+        assert len(_states()) == dl._MAX_ROWS + 2
+
+    def test_no_pressure_warning_at_or_under_cap(self, caplog):
+        now = time.time()
+        _bulk([(f"owed-{i}", "pending", now, now) for i in range(dl._MAX_ROWS - 1)])
+        with caplog.at_level("WARNING"):
+            _record("ob-new")
+        assert not [r for r in caplog.records if r.name == dl.logger.name]
+        assert len(_states()) == dl._MAX_ROWS
+
 
 
 
@@ -975,6 +1185,566 @@ class TestOwnerAlivePidProbe:
         assert dl._owner_alive(5151, None) is True
         assert dl._owner_alive(6161, None) is False
         assert seen == [5151, 6161]
+
+
+
+
+def test_delivery_owner_epoch_requires_the_same_boot(monkeypatch):
+    from gateway import status
+    monkeypatch.setattr(status, 'get_process_epoch', lambda: 'current-container', raising=False)
+    assert dl._process_epoch_matches({'boot_epoch': 'current-container'})
+    assert not dl._process_epoch_matches({'boot_epoch': 'previous-container'})
+    assert not dl._process_epoch_matches({'boot_epoch': None})
+
+@pytest.mark.parametrize("current,recorded,matches", [
+    ("boot:new", "boot:new", True),
+    ("boot:new", "boot:old", False),
+    ("boot:new", None, False),
+    (None, None, True),
+    (None, "boot:old", False),
+])
+def test_delivery_owner_epoch_requires_matching_available_witness(
+    monkeypatch, current, recorded, matches,
+):
+    monkeypatch.setattr(status, "get_process_epoch", lambda: current, raising=False)
+    assert dl._process_epoch_matches({"boot_epoch": recorded}) is matches
+
+
+# A second gateway process on the same state.db: a real PID with a real start time, so the
+# ledger's own liveness and ownership reads decide every outcome. It runs one ledger call per
+# line and stays alive between them, which is what makes it a LIVE owner of what it claims.
+_CLAIMANT_SOURCE = r"""
+import json, sys
+from pathlib import Path
+from gateway import delivery_ledger as dl, status
+db, epoch = sys.argv[1:3]
+dl._db_path = lambda: Path(db)
+if epoch != "-":
+    status.get_process_epoch = lambda: epoch
+ids = lambda rows: sorted(row["obligation_id"] for row in rows)
+print(json.dumps("ready"), flush=True)
+for line in sys.stdin:
+    verb, *args = json.loads(line)
+    if verb == "record":
+        dl.record_obligation(obligation_id=args[0], session_key="agent:main:slack:channel:C1",
+                             platform=args[1], chat_id="C1", thread_id=None, content="the final answer")
+        out = True
+    elif verb == "boot_claim":
+        out = ids(dl.sweep_recoverable(*args))
+    elif verb == "runtime_claim":
+        out = ids(dl.sweep_failed_for_runtime(*args))
+    else:
+        out = getattr(dl, verb)(*args)
+    print(json.dumps(out), flush=True)
+"""
+
+
+class _Claimant:
+    def __init__(self, epoch=None):
+        self.proc = subprocess.Popen(
+            [sys.executable, "-c", _CLAIMANT_SOURCE, str(dl._db_path()), epoch or "-"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+            env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=os.pathsep.join(p for p in sys.path if p),
+                     HERMES_HOME=str(dl._db_path().parent)))
+        assert json.loads(self.proc.stdout.readline()) == "ready"
+
+    def call(self, *words):
+        self.proc.stdin.write(json.dumps(words) + "\n")
+        self.proc.stdin.flush()
+        return json.loads(self.proc.stdout.readline())
+
+    def exit(self):
+        """End the process and reap it, so its pid no longer reads as a live owner."""
+        if self.proc.poll() is None:
+            self.proc.stdin.close()
+        self.proc.wait(timeout=30)
+        self.proc.stdout.close()
+
+
+@pytest.fixture
+def claimant():
+    started = []
+
+    def start(epoch=None):
+        started.append(_Claimant(epoch))
+        return started[-1]
+
+    yield start
+    for process in started:
+        process.exit()
+
+
+class _StalledSend:
+    """An adapter whose send has reached the platform and not yet returned."""
+
+    def __init__(self, success, error=""):
+        import asyncio
+
+        self.entered, self.release, self.calls = asyncio.Event(), asyncio.Event(), 0
+        self.result = MagicMock(success=success, error=error)
+
+    async def send(self, **kwargs):
+        self.calls += 1
+        self.entered.set()
+        await self.release.wait()
+        return self.result
+
+
+def _full(oid="ob-1"):
+    """Every column of the row, so 'untouched' means the whole row and not only its state."""
+    with dl._connect() as conn:
+        cursor = conn.execute("SELECT * FROM delivery_obligations WHERE obligation_id=?", (oid,))
+        return dict(zip([column[0] for column in cursor.description], cursor.fetchone()))
+
+
+def _owner(oid="ob-1"):
+    row = _full(oid)
+    return row["owner_pid"], row["owner_started_at"], row["owner_boot_epoch"]
+
+
+class TestLateCheckpointOwnership:
+    """A send can outlive its claim. Its late checkpoint must not overwrite a delivered or
+    abandoned row, nor a row another claimant holds (``_update_state``)."""
+
+    _runner = staticmethod(TestGatewayRedeliverySweep._runner)
+
+    async def _stalled_redelivery(self, path, adapter):
+        """Run this process's real redelivery (boot sweep, or runtime sweep of its own failed
+        row) up to the point where the send is in flight; returns the unfinished task."""
+        import asyncio
+        from gateway.config import Platform
+
+        runner = self._runner(adapter)
+        if path == "boot":
+            _orphan("ob-1")
+            work = runner._redeliver_pending_obligations()
+        else:
+            dl.mark_failed("ob-1", "send_path_degraded")
+            work = runner._redeliver_failed_obligations_for_platform(Platform.SLACK)
+        task = asyncio.create_task(work)
+        await asyncio.wait_for(adapter.entered.wait(), 30)
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"]) == ("attempting", 1)
+        return task
+
+    @pytest.mark.parametrize("path", ["boot", "runtime"])
+    @pytest.mark.asyncio
+    async def test_late_failure_never_reopens_a_reply_a_newer_claimant_delivered(
+        self, monkeypatch, claimant, path
+    ):
+        """The reported failure. This process sends and stalls; a newer instantiation takes the
+        row and delivers it; this process's send then comes back rejected. 'failed' used to land
+        over 'delivered', and the next boot sent the delivered reply again."""
+        monkeypatch.setattr(status, "get_process_epoch", lambda: "instantiation-1", raising=False)
+        _record()
+        adapter = _StalledSend(False, "503 Service Unavailable")
+        task = await self._stalled_redelivery(path, adapter)
+
+        newer = claimant("instantiation-2")
+        assert newer.call("boot_claim") == ["ob-1"]
+        newer.call("mark_delivered", "ob-1")
+        delivered = _full()
+        assert (delivered["state"], delivered["attempts"]) == ("delivered", 2)
+
+        adapter.release.set()
+        await task
+        newer.exit()
+
+        assert claimant("instantiation-2").call("boot_claim") == []  # the next boot sends nothing
+        assert _full() == delivered
+        assert adapter.calls == 1
+
+    @pytest.mark.parametrize("path", ["boot", "runtime"])
+    @pytest.mark.parametrize("late_success", [False, True])
+    @pytest.mark.asyncio
+    async def test_late_checkpoint_leaves_another_claimants_send_in_flight(
+        self, monkeypatch, claimant, path, late_success
+    ):
+        """Same schedule, but the newer claimant is still sending when the old send returns.
+        'failed' used to land on the newer claimant's row, whose own reconnect sweep then
+        claimed it a second time while its first send was still in flight."""
+        monkeypatch.setattr(status, "get_process_epoch", lambda: "instantiation-1", raising=False)
+        _record()
+        adapter = _StalledSend(late_success, "send_path_degraded")
+        task = await self._stalled_redelivery(path, adapter)
+
+        newer = claimant("instantiation-2")
+        assert newer.call("boot_claim") == ["ob-1"]
+        in_flight = _full()
+        assert (in_flight["state"], in_flight["attempts"]) == ("attempting", 2)
+
+        adapter.release.set()
+        await task
+
+        assert newer.call("runtime_claim", "slack") == []  # no second claim of a send in flight
+        assert _full() == in_flight
+        newer.call("mark_delivered", "ob-1")  # the holder still finishes its own send
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"]) == ("delivered", 2)
+
+    @pytest.mark.parametrize("late_success", [False, True])
+    @pytest.mark.asyncio
+    async def test_late_checkpoint_does_not_reopen_a_claim_abandoned_at_the_attempts_cap(
+        self, claimant, late_success
+    ):
+        """An expired claim stays expired. A boot spends the last attempt and stalls; another
+        gateway's sweep abandons the exhausted row; the send then returns either way."""
+        import asyncio
+
+        _record()
+        with dl._connect() as conn:
+            conn.execute("UPDATE delivery_obligations SET attempts=? WHERE obligation_id='ob-1'",
+                         (dl.MAX_ATTEMPTS - 1,))
+        _orphan("ob-1")
+        adapter = _StalledSend(late_success, "nope")
+        task = asyncio.create_task(self._runner(adapter)._redeliver_pending_obligations())
+        await asyncio.wait_for(adapter.entered.wait(), 30)
+
+        assert claimant().call("boot_claim") == []
+        abandoned = _full()
+        assert (abandoned["state"], abandoned["attempts"]) == ("abandoned", dl.MAX_ATTEMPTS)
+
+        adapter.release.set()
+        await task
+
+        assert _full() == abandoned
+
+    @pytest.mark.parametrize("late_success", [False, True])
+    @pytest.mark.asyncio
+    async def test_late_checkpoint_does_not_reopen_a_claim_abandoned_as_stale(self, late_success):
+        """Runtime shape, one process: the reconnect redelivery is in flight when the row
+        crosses the stale cutoff and a sweep abandons it."""
+        _record()
+        adapter = _StalledSend(late_success, "nope")
+        task = await self._stalled_redelivery("runtime", adapter)
+
+        with dl._connect() as conn:
+            conn.execute("UPDATE delivery_obligations SET created_at=created_at-? WHERE obligation_id='ob-1'",
+                         (dl.STALE_AFTER_SECONDS + 1,))
+        assert dl.sweep_recoverable() == []
+        abandoned = _full()
+        assert (abandoned["state"], abandoned["attempts"]) == ("abandoned", 1)
+
+        adapter.release.set()
+        await task
+
+        assert _full() == abandoned
+
+    def test_simultaneous_boot_claims_split_rows_and_neither_can_finish_the_others(self, claimant):
+        """Two gateways boot on one store at once. Each row has one claimant (unchanged), and a
+        claimant's checkpoint for a row the other holds is refused in both directions."""
+        oids = [f"ob-{n}" for n in range(12)]
+        for oid in oids:
+            _record(oid)
+            _orphan(oid)
+        gateways = [claimant(), claimant()]
+        results: dict = {}
+        go = threading.Barrier(2)
+
+        def boot(index):
+            go.wait(30)
+            results[index] = gateways[index].call("boot_claim")
+
+        threads = [threading.Thread(target=boot, args=(index,)) for index in (0, 1)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        assert sorted(results[0] + results[1]) == sorted(oids)  # every row once, none twice
+        for index in (0, 1):
+            if not results[index]:  # a sweep is one transaction, so one boot can win every row
+                oids.append(f"ob-later-{index}")
+                _record(oids[-1])
+                _orphan(oids[-1])
+                results[index] = gateways[index].call("boot_claim")
+                assert results[index] == [oids[-1]]
+        claimed = {oid: _full(oid) for oid in oids}
+        assert {row["state"] for row in claimed.values()} == {"attempting"}
+
+        for index, other in ((0, 1), (1, 0)):
+            for oid in results[other]:
+                gateways[index].call("mark_failed", oid, "nope")
+                gateways[index].call("mark_delivered", oid)
+                gateways[index].call("mark_attempting", oid)
+        dl.mark_failed(oids[0], "nope")  # nor can a third live process
+        assert {oid: _full(oid) for oid in oids} == claimed
+
+        for index in (0, 1):
+            for oid in results[index]:
+                gateways[index].call("mark_delivered", oid)
+        assert {_row(oid)["state"] for oid in oids} == {"delivered"}
+        assert {_row(oid)["attempts"] for oid in oids} == {1}
+
+    def test_a_live_owners_unclaimed_row_is_not_written_by_another_process(self, claimant):
+        """Ownership, not state, is the fence: the other gateway has only recorded the row."""
+        other = claimant()
+        other.call("record", "ob-1", "matrix")
+        _record(platform="matrix")  # INSERT OR IGNORE: the first owner's stamp stays
+        pending = _full()
+        assert (pending["state"], pending["owner_pid"]) == ("pending", other.proc.pid)
+
+        dl.mark_attempting("ob-1")
+        dl.mark_failed("ob-1", "nope")
+        dl.mark_delivered("ob-1")
+
+        assert _full() == pending
+
+    def test_a_gone_owners_row_is_still_finished_by_the_process_that_sent_it(self, claimant):
+        """Unchanged on purpose: a Matrix re-record keeps the first owner's stamp, so the process
+        that re-sends it finishes a row it never stamped. No ownership moves, no attempt is spent."""
+        first = claimant()
+        first.call("record", "ob-1", "matrix")
+        first.call("mark_failed", "ob-1", "nope")
+        first.exit()
+        _record(platform="matrix")  # INSERT OR IGNORE: the first owner's stamp stays
+        owed = _full()
+        assert (owed["state"], owed["owner_pid"]) == ("failed", first.proc.pid)
+
+        dl.mark_attempting("ob-1")
+        assert _row("ob-1")["state"] == "attempting"
+        dl.mark_delivered("ob-1")
+
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"], _row("ob-1")["last_error"]) == ("delivered", 0, None)
+        assert _owner() == (owed["owner_pid"], owed["owner_started_at"], owed["owner_boot_epoch"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("during_send", ["unchanged", "claimed", "abandoned", "rejected", "local_rejected"])
+    async def test_matrix_rerecord_ack_after_disconnected_boot(self, monkeypatch, claimant, during_send):
+        from gateway.config import PlatformConfig
+        from gateway.platforms.event import MessageEvent
+        from plugins.platforms.matrix.adapter import MatrixAdapter
+
+        adapter = MatrixAdapter(PlatformConfig(enabled=True, extra={"user_id": "@bot:example.org"}))
+        room = "!room:example.org"
+        event = MessageEvent(text="question", message_id="$source",
+                             source=adapter.build_source(chat_id=room, chat_type="dm", user_id="@a:example.org"))
+        oid = dl.compute_obligation_id("matrix:r", "$source", "answer")
+        monkeypatch.setattr(dl, "ledger_enabled", lambda: True)
+        monkeypatch.setattr(status, "get_process_epoch", lambda: "old", raising=False)
+        _record(oid, session_key="matrix:r", platform="matrix", chat_id=room, thread_id=None,
+                content="answer", source_event_id="$source")
+        plan = dl.matrix_send_plan(oid, room, [{"body": "answer"}])
+        monkeypatch.setattr(status, "get_process_epoch", lambda: "current", raising=False)
+        assert dl.sweep_recoverable(deliverable_targets=set()) == []
+        before = _full(oid)
+        seen = []
+
+        async def send(**kwargs):
+            assert kwargs["metadata"]["delivery_obligation_id"] == oid
+            assert dl.matrix_send_plan(oid, room, [{"body": "other"}]) == plan
+            if during_send == "claimed":
+                assert claimant("new").call("boot_claim") == [oid]
+            elif during_send == "local_rejected":
+                assert [row["obligation_id"] for row in dl.sweep_recoverable()] == [oid]
+            elif during_send == "abandoned":
+                assert dl.sweep_recoverable(now=time.time() + dl.STALE_AFTER_SECONDS + 1) == []
+            seen.append(_full(oid))
+            return MagicMock(success=not during_send.endswith("rejected"), error="send_path_degraded")
+
+        adapter._send_with_retry = AsyncMock(side_effect=send)
+        await adapter.send_final_ledgered(event, "matrix:r", "answer", {}, reply_to=None)
+        adapter._send_with_retry.assert_awaited_once()
+        if during_send == "unchanged":
+            assert _row(oid)["state"] == "delivered"
+            assert _owner(oid) == (before["owner_pid"], before["owner_started_at"], "old")
+            assert _row(oid)["attempts"] == before["attempts"]
+            assert claimant("next").call("boot_claim") == []
+        else:
+            assert _full(oid) == seen[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("abandoned", [False, True])
+    async def test_matrix_wedge_ack_is_not_resent_on_every_retry(self, tmp_path, monkeypatch, abandoned):
+        from gateway.config import PlatformConfig
+        from plugins.platforms.matrix.adapter import MatrixAdapter
+        from plugins.platforms.matrix.intake import IntakeGapError, MatrixIntakeStore
+
+        adapter = MatrixAdapter(PlatformConfig(enabled=True, extra={
+            "control_room": "!room:example.org", "user_id": "@bot:example.org"}))
+        adapter._intake = MatrixIntakeStore(tmp_path / "intake.sqlite3")
+        adapter.send = AsyncMock(side_effect=[MagicMock(success=False), MagicMock(success=True),
+                                             MagicMock(success=True)])
+        monkeypatch.setattr(status, "write_runtime_status", MagicMock())
+        try:
+            monkeypatch.setattr(status, "get_process_epoch", lambda: "old", raising=False)
+            await adapter._intake_failure(IntakeGapError("gap"))
+            oid = adapter.send.await_args.kwargs["metadata"]["delivery_obligation_id"]
+            monkeypatch.setattr(status, "get_process_epoch", lambda: "current", raising=False)
+            now = time.time() + (dl.STALE_AFTER_SECONDS + 1 if abandoned else 0)
+            assert dl.sweep_recoverable(now=now, deliverable_targets=set()) == []
+            await adapter._intake_failure(IntakeGapError("gap"))
+            await adapter._intake_failure(IntakeGapError("gap"))
+            assert adapter.send.await_count == (1 if abandoned else 2)
+            assert dl.get_delivery_state(oid) == ("abandoned" if abandoned else "delivered")
+        finally:
+            adapter._intake.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("notice", ["control", "decryption"])
+    async def test_matrix_notice_rerecord_ack_crosses_epoch(self, tmp_path, monkeypatch, claimant, notice):
+        import hashlib
+        from types import SimpleNamespace
+        from gateway.config import PlatformConfig
+        from plugins.platforms.matrix.adapter import MatrixAdapter
+        from plugins.platforms.matrix.intake import MatrixIntakeStore
+
+        room, eid, sender = "!room:example.org", "$event", "@a:example.org"
+        adapter = MatrixAdapter(PlatformConfig(enabled=True, extra={
+            "allowed_users": sender, "user_id": "@bot:example.org"}))
+        adapter._intake = MatrixIntakeStore(tmp_path / "intake.sqlite3")
+        adapter._is_allowed_matrix_room_event = AsyncMock(return_value=True)
+        adapter.send = AsyncMock(return_value=MagicMock(success=True))
+        try:
+            if notice == "control":
+                adapter._intake.mark(eid, "control_pending")
+                text = "I was interrupted while handling that reply. Please send it again."
+                oid = dl.compute_obligation_id(room, "control-failed:" + eid, text)
+            else:
+                raw = {"event_id": eid, "sender": sender, "content": {}}
+                adapter._intake.park(raw, room)
+                oid = "matrix-key-" + hashlib.sha256(eid.encode()).hexdigest()[:24]
+            monkeypatch.setattr(status, "get_process_epoch", lambda: "old", raising=False)
+            _record(oid, platform="matrix", chat_id=room)
+            dl.mark_attempting(oid)
+            monkeypatch.setattr(status, "get_process_epoch", lambda: "current", raising=False)
+            if notice == "control":
+                await adapter._on_room_message(SimpleNamespace(room_id=room, sender=sender,
+                    event_id=eid, content={"msgtype": "m.text", "body": "yes"}))
+            else:
+                await adapter._notify_decryption_giveup(eid, room, raw)
+            adapter.send.assert_awaited_once()
+            assert dl.get_delivery_state(oid) == "delivered"
+            assert claimant("next").call("boot_claim") == []
+        finally:
+            adapter._intake.close()
+
+    def test_another_instantiations_row_fails_closed_and_the_boot_sweep_keeps_it(self, monkeypatch):
+        """A superseded writer cannot tell a newer claimant from an older corpse, so a row
+        stamped by another instantiation is never written here. Nothing is lost: it stays owed,
+        and the boot sweep claims it exactly as before."""
+        monkeypatch.setattr(status, "get_process_epoch", lambda: "instantiation-1", raising=False)
+        _record()
+        dl.mark_failed("ob-1", "nope")
+        monkeypatch.setattr(status, "get_process_epoch", lambda: "instantiation-2", raising=False)
+        owed = _full()
+
+        dl.mark_delivered("ob-1")
+        dl.mark_failed("ob-1", "other")
+        assert _full() == owed
+
+        assert [row["obligation_id"] for row in dl.sweep_recoverable()] == ["ob-1"]
+        dl.mark_delivered("ob-1")
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"]) == ("delivered", 1)
+
+    @pytest.mark.parametrize("platform", ["slack", "matrix"])
+    def test_normal_delivery_and_rejection_are_recorded_as_before(self, platform):
+        _record(platform=platform)
+        dl.mark_attempting("ob-1")
+        assert _row("ob-1")["state"] == "attempting"
+        dl.mark_delivered("ob-1")
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"], _row("ob-1")["last_error"]) == ("delivered", 0, None)
+
+        _record("ob-2", platform=platform)
+        dl.mark_attempting("ob-2")
+        dl.mark_failed("ob-2", "x" * 600)
+        assert (_row("ob-2")["state"], _row("ob-2")["attempts"]) == ("failed", 0)
+        assert _row("ob-2")["last_error"] == "x" * 500
+
+        _record("ob-3", platform=platform)  # a notice or cron row is finished without mark_attempting
+        dl.mark_failed("ob-3", "send_path_degraded")
+        assert [row["obligation_id"] for row in dl.sweep_failed_for_runtime(platform)] == ["ob-3"]
+        dl.mark_delivered("ob-3")
+        assert (_row("ob-3")["state"], _row("ob-3")["attempts"]) == ("delivered", 1)
+
+        with dl._connect() as conn:  # a crash-left reply is unowned until a sweep claims it
+            conn.execute("UPDATE delivery_obligations SET state='attempting', owner_pid=NULL, "
+                         "owner_started_at=NULL, owner_boot_epoch=NULL WHERE obligation_id='ob-2'")
+        dl.mark_delivered("ob-2")
+        assert (_row("ob-2")["state"], _row("ob-2")["owner_pid"]) == ("delivered", None)
+        dl.mark_delivered("missing")
+        assert _row("missing") is None
+
+    @pytest.mark.parametrize("platform", ["slack", "matrix"])
+    def test_a_terminal_row_is_final_for_its_own_process_too(self, platform):
+        """Same process, no other claimant: a second sender of one row (a Matrix re-record of an
+        answered turn, a notice racing its own redelivery) cannot reopen it either."""
+        _record(platform=platform)
+        dl.mark_attempting("ob-1")
+        dl.mark_delivered("ob-1")
+        delivered = _full()
+        if platform == "matrix":
+            _record(platform="matrix")  # re-record of the answered turn: INSERT OR IGNORE
+        dl.mark_attempting("ob-1")
+        dl.mark_failed("ob-1", "nope")
+        dl.mark_delivered("ob-1")
+        assert _full() == delivered
+        assert dl.sweep_failed_for_runtime(platform) == [] and dl.sweep_recoverable() == []
+
+    def test_checkpoints_report_whether_they_were_recorded(self, monkeypatch):
+        _record()
+        assert dl.mark_attempting("ob-1") is True
+        assert dl.mark_failed("ob-1", "nope") is True
+        assert dl.mark_delivered("ob-1") is True
+        assert dl.mark_delivered("ob-1") is False
+        assert dl.mark_failed("ob-1", "nope") is False
+        assert dl.mark_attempting("ob-1") is False
+        assert dl.mark_delivered("missing") is False
+
+        # The write is a compare-and-swap on what was read: a claim landing in between wins.
+        _record("ob-2")
+        monkeypatch.setattr(dl, "_owner_stamp", lambda: (os.getpid() + 1, 1))  # sent by another process
+
+        def owner_is_gone_and_a_sweep_claims_first(*_owner):
+            with dl._connect() as conn:
+                conn.execute("UPDATE delivery_obligations SET owner_pid=1, state='attempting' "
+                             "WHERE obligation_id='ob-2'")
+            return False
+
+        with patch.object(dl, "_owner_alive", side_effect=owner_is_gone_and_a_sweep_claims_first):
+            assert dl.mark_failed("ob-2", "nope") is False
+        assert (_row("ob-2")["state"], _row("ob-2")["owner_pid"], _row("ob-2")["last_error"]) == ("attempting", 1, None)
+
+    def test_lost_ack_keeps_its_attempts_and_retry_schedule(self):
+        """A send the platform accepted but never acknowledged is still recorded 'failed' by its
+        own sender, and is retried on the unchanged schedule with the unchanged budget."""
+        _record()
+        dl.mark_attempting("ob-1")
+        dl.mark_failed("ob-1", "timed out waiting for the platform")
+        failed = _full()
+        assert (failed["state"], failed["attempts"]) == ("failed", 0)
+        first_due = failed["updated_at"] + dl._RETRY_BACKOFF_SECONDS[0]
+        assert dl.pending_retries(failed["updated_at"]) == [
+            {"platform": "slack", "profile": "default", "not_before": first_due}]
+
+        assert dl.sweep_failed_for_runtime("slack", now=first_due - 1) == []
+        claimed = dl.sweep_failed_for_runtime("slack", now=first_due)
+        assert [(row["obligation_id"], row["attempts"], row["marker"]) for row in claimed] == [
+            ("ob-1", 1, dl.RECONNECTED_MARKER)]
+        dl.mark_failed("ob-1", "timed out waiting for the platform")
+        again = _full()
+        assert (again["state"], again["attempts"]) == ("failed", 1)
+        second_due = again["updated_at"] + dl._RETRY_BACKOFF_SECONDS[1]
+        assert dl.pending_retries(again["updated_at"])[0]["not_before"] == second_due
+        assert [row["attempts"] for row in dl.sweep_failed_for_runtime("slack", now=second_due)] == [2]
+        dl.mark_failed("ob-1", "timed out waiting for the platform")
+        # The last attempt is still left to a restart, and that boot still marks the redelivery.
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"]) == ("failed", 2)
+        assert dl.pending_retries() == [] and dl.sweep_failed_for_runtime("slack", now=time.time() + 3600) == []
+        _orphan("ob-1")
+        assert [(row["attempts"], row["needs_marker"]) for row in dl.sweep_recoverable()] == [(dl.MAX_ATTEMPTS, True)]
+        dl.mark_delivered("ob-1")
+        assert (_row("ob-1")["state"], _row("ob-1")["attempts"]) == ("delivered", dl.MAX_ATTEMPTS)
+
+    def test_flood_refusal_keeps_the_platforms_wait(self):
+        _record(platform="telegram")
+        dl.mark_attempting("ob-1")
+        dl.mark_failed("ob-1", "flood_control:185")
+        failed = _full()
+        assert (failed["state"], failed["attempts"]) == ("failed", 0)
+        due = failed["updated_at"] + 185
+        assert dl.pending_retries(failed["updated_at"]) == [
+            {"platform": "telegram", "profile": "default", "not_before": due}]
+        assert dl.sweep_failed_for_runtime("telegram", now=due - 1) == []
+        assert [row["marker"] for row in dl.sweep_failed_for_runtime("telegram", now=due)] == [dl.FLOOD_MARKER]
+
 
 
 class TestSessionAuthorityDrainWalHaltResilience:

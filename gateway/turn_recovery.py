@@ -203,7 +203,7 @@ def settle_saved(db, row, epoch, *, checkpoint_key, checkpoint_raw, terminal):
                 or saved is None or saved[0] != checkpoint_raw
                 or checkpoint_key != native_key(execution)
                 or checkpoint.get('execution_id') != execution
-                or checkpoint.get('phase') != 'pending'):
+                or checkpoint.get('phase') not in {'pending', 'consuming', 'completed'}):
             return False
         if response and outcome == 'completed':
             if hasattr(db, '_append_messages_in_transaction'):

@@ -47,6 +47,88 @@ from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Colle
 
 logger = logging.getLogger(__name__)
 
+_HOOK_LOCK = threading.RLock()
+_FINITE_DISPATCH_PREDICATES: list[Callable[[dict[str, Any]], bool]] = []
+_DUE_SCAN_HOOKS: list[Any] = []
+_FIRE_CLAIM_HOOKS: list[Callable[[dict[str, Any], list[dict[str, Any]], datetime, bool, bool], Optional[dict[str, Any]]]] = []
+_DEFERRAL_INCIDENT_HANDLERS: list[Callable[[str, str], None]] = []
+
+
+def register_finite_dispatch_predicate(fn: Callable[[dict[str, Any]], bool]) -> None:
+    """Register a predicate identifying jobs that consume a finite dispatch budget like one-shots."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _FINITE_DISPATCH_PREDICATES:
+            _FINITE_DISPATCH_PREDICATES.append(fn)
+
+
+def unregister_finite_dispatch_predicate(fn: Callable[[dict[str, Any]], bool]) -> None:
+    """Remove a previously registered finite-dispatch predicate."""
+    with _HOOK_LOCK:
+        if fn in _FINITE_DISPATCH_PREDICATES:
+            _FINITE_DISPATCH_PREDICATES.remove(fn)
+
+
+def register_due_scan_hook(hook: Any) -> None:
+    """Register a due-scan lifecycle hook (optional ``pre_scan_unlocked``, ``prepare_scan``, ``allow_due_job``)."""
+    if hook is None:
+        return
+    with _HOOK_LOCK:
+        if hook not in _DUE_SCAN_HOOKS:
+            _DUE_SCAN_HOOKS.append(hook)
+
+
+def unregister_due_scan_hook(hook: Any) -> None:
+    """Remove a previously registered due-scan lifecycle hook."""
+    with _HOOK_LOCK:
+        if hook in _DUE_SCAN_HOOKS:
+            _DUE_SCAN_HOOKS.remove(hook)
+
+
+def register_fire_claim_hook(
+    fn: Callable[[dict[str, Any], list[dict[str, Any]], datetime, bool, bool], Optional[dict[str, Any]]],
+) -> None:
+    """Register a hook consulted inside ``claim_job_for_fire`` under ``_jobs_lock``."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _FIRE_CLAIM_HOOKS:
+            _FIRE_CLAIM_HOOKS.append(fn)
+
+
+def unregister_fire_claim_hook(
+    fn: Callable[[dict[str, Any], list[dict[str, Any]], datetime, bool, bool], Optional[dict[str, Any]]],
+) -> None:
+    """Remove a previously registered fire-claim hook."""
+    with _HOOK_LOCK:
+        if fn in _FIRE_CLAIM_HOOKS:
+            _FIRE_CLAIM_HOOKS.remove(fn)
+
+
+def register_deferral_incident_handler(fn: Callable[[str, str], None]) -> None:
+    """Register a handler called with ``(job_id, outage_iso)`` when a deferred outage escalates."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _DEFERRAL_INCIDENT_HANDLERS:
+            _DEFERRAL_INCIDENT_HANDLERS.append(fn)
+
+
+def unregister_deferral_incident_handler(fn: Callable[[str, str], None]) -> None:
+    """Remove a previously registered deferral incident handler."""
+    with _HOOK_LOCK:
+        if fn in _DEFERRAL_INCIDENT_HANDLERS:
+            _DEFERRAL_INCIDENT_HANDLERS.remove(fn)
+
+
+def _is_finite_dispatch(job: dict[str, Any]) -> bool:
+    if job.get("schedule", {}).get("kind") == "once":
+        return True
+    with _HOOK_LOCK:
+        preds = tuple(_FINITE_DISPATCH_PREDICATES)
+    return any(bool(pred(job)) for pred in preds)
+
 from hermes_time import now as _hermes_now
 from hermes_time import get_timezone
 from hermes_cli.observability.shared_metrics_gateway import record_cron_missed
@@ -1820,6 +1902,7 @@ def create_job(
     jitter_seconds: Optional[int] = None,
     wrap_response: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
+    job_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1845,7 +1928,11 @@ def create_job(
         repeat = 1
     if deliver is None:
         deliver = "origin" if origin else "local"
-    job_id = uuid.uuid4().hex[:12]
+    if job_id is not None:
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job_id):
+            raise ValueError("Invalid job_id.")
+    else:
+        job_id = uuid.uuid4().hex[:12]
     now = _hermes_now().isoformat()
 
     raw = locals()
@@ -1927,7 +2014,10 @@ def create_job(
             job[key] = value
 
     with _jobs_lock():
-        save_jobs(load_jobs() + [job])
+        existing = load_jobs()
+        if any(j.get("id") == job_id for j in existing):
+            raise ValueError(f"Duplicate job_id: {job_id}")
+        save_jobs(existing + [job])
     return job
 
 
@@ -2184,7 +2274,9 @@ def pause_job(job_id: str, reason: Optional[str] = None, *,
     })
 
 
-def resume_job(job_id: str, *, skip_missed: bool = False) -> Optional[dict[str, Any]]:
+def resume_job(
+    job_id: str, *, skip_missed: bool = False, if_paused_reason: Optional[str] = None
+) -> Optional[dict[str, Any]]:
     """Resume a paused job. Accepts a job ID or name.
 
     A recurring job paused across one of its slots must not lose that slot silently: the stored
@@ -2197,43 +2289,52 @@ def resume_job(job_id: str, *, skip_missed: bool = False) -> Optional[dict[str, 
     elapsed recurring occurrences and compute the next slot from now using the native
     schedule/profile timezone. Intervals start a fresh full interval; cron expressions keep
     their local wall-clock schedule. Expired one-shots still require explicit rearming.
+
+    With ``if_paused_reason``, only resume when the locked record is still disabled with that
+    exact ``paused_reason``, preventing concurrent owner pauses from being undone by background
+    recovery.
     """
-    job = resolve_job_ref(job_id)
-    if not job:
-        return None
-    stored_next = job.get("next_run_at")
-    stored_dt = _parse_aware(stored_next) if stored_next else None
-    transfer_skip = bool(job.get(SKIP_MISSED_ON_RESUME))
-    effective_skip_missed = bool(skip_missed or transfer_skip)
-    if (
-        job["schedule"].get("kind") in {"cron", "interval"}
-        and not effective_skip_missed
-        and stored_dt is not None
-        and _instant_at_or_before(stored_dt, _hermes_now())
-    ):
-        next_run_at = stored_next
-        logger.info(
-            "Job '%s' resumed with occurrence %s that elapsed while paused kept due; the next "
-            "tick fires it (late/catch-up) or logs the skip.",
-            job.get("name", job["id"]), stored_next)
-    else:
-        next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
-    next_dt = _parse_aware(next_run_at) if next_run_at else None
-    if job["schedule"].get("kind") == "once" and (next_run_at is None or (
-            effective_skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
-        run_at = job["schedule"].get("run_at", "unknown")
-        raise ValueError(
-            f"Cannot resume: one-shot time {run_at} is in the past "
-            f"(grace window: {0 if effective_skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
-    return update_job(job["id"], {
-        "enabled": True,
-        "state": "scheduled",
-        "paused_at": None,
-        "paused_reason": None,
-        "next_run_at": next_run_at,
-        **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
-           if transfer_skip else {}),
-    })
+    with _jobs_lock():
+        job = resolve_job_ref(job_id)
+        if not job:
+            return None
+        if if_paused_reason is not None and (
+            job.get("enabled", True) or job.get("paused_reason") != if_paused_reason
+        ):
+            return None
+        stored_next = job.get("next_run_at")
+        stored_dt = _parse_aware(stored_next) if stored_next else None
+        transfer_skip = bool(job.get(SKIP_MISSED_ON_RESUME))
+        effective_skip_missed = bool(skip_missed or transfer_skip)
+        if (
+            job["schedule"].get("kind") in {"cron", "interval"}
+            and not effective_skip_missed
+            and stored_dt is not None
+            and _instant_at_or_before(stored_dt, _hermes_now())
+        ):
+            next_run_at = stored_next
+            logger.info(
+                "Job '%s' resumed with occurrence %s that elapsed while paused kept due; the next "
+                "tick fires it (late/catch-up) or logs the skip.",
+                job.get("name", job["id"]), stored_next)
+        else:
+            next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
+        next_dt = _parse_aware(next_run_at) if next_run_at else None
+        if job["schedule"].get("kind") == "once" and (next_run_at is None or (
+                effective_skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
+            run_at = job["schedule"].get("run_at", "unknown")
+            raise ValueError(
+                f"Cannot resume: one-shot time {run_at} is in the past "
+                f"(grace window: {0 if effective_skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
+        return update_job(job["id"], {
+            "enabled": True,
+            "state": "scheduled",
+            "paused_at": None,
+            "paused_reason": None,
+            "next_run_at": next_run_at,
+            **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
+               if transfer_skip else {}),
+        })
 
 
 def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -2470,7 +2571,7 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
         # Count each occurrence once. A ladder re-run's occurrence already counted, and finite
         # one-shots were pre-claimed by claim_dispatch() (completed already incremented); every
         # other run, recurring or direct, gets the increment.
-        if not ladder_rung and not (kind == "once" and finite and completed > 0):
+        if not ladder_rung and not (_is_finite_dispatch(job) and finite and completed > 0):
             completed += 1
             repeat["completed"] = completed
         if finite and completed >= times:
@@ -2500,6 +2601,49 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
         _complete_job_record(job)  # one-shot: terminal completion
 
 
+_SUBSCRIPTION_RETRY_SECONDS = 300
+_ONESHOT_SUBSCRIPTION_RETRY_SECONDS = 30
+
+
+def _subscription_retry(job: dict, next_run: Optional[str]) -> dict:
+    retry = job.get("subscription_retry")
+    if isinstance(retry, dict) and retry.get("at") == next_run and retry.get("schedule") == job.get("schedule"):
+        return retry
+    return {}
+
+
+def _oneshot_retry_due(job: dict, retry: dict) -> Optional[datetime]:
+    if retry and job["schedule"]["kind"] == "once":
+        return _parse_aware(retry.get("due") or job["schedule"].get("run_at"))
+    return None
+
+
+def _defer_subscription(job: dict, now: datetime, manual_run_at: Optional[str]) -> Optional[str]:
+    """Refund an unused dispatch and keep an original deadline for one-shot retries."""
+    repeat = job.get("repeat") or {}
+    schedule = job["schedule"]
+    one_shot = schedule["kind"] == "once"
+    if _is_finite_dispatch(job) and repeat.get("times"):
+        repeat["completed"] = max(0, repeat.get("completed", 0) - 1)
+    since = _parse_aware(job.get("subscription_unavailable_since")) or now
+    job["subscription_unavailable_since"] = since.isoformat()
+    if is_job_runnable(job):
+        retry_at = _seconds_after(now, _SUBSCRIPTION_RETRY_SECONDS)
+        retry = {"schedule": schedule}
+        if one_shot:
+            previous = _subscription_retry(job, job.get("next_run_at"))
+            due = _oneshot_retry_due(job, previous) or _parse_aware(manual_run_at or schedule["run_at"]) or now
+            # If the next retry would be past grace, wake only to retire the job.
+            retry_at = min(_seconds_after(now, _ONESHOT_SUBSCRIPTION_RETRY_SECONDS),
+                           _seconds_after(due, ONESHOT_GRACE_SECONDS + 0.000001), key=lambda dt: dt.timestamp())
+            retry["due"] = due.isoformat()
+        retry["at"] = retry_at.isoformat()
+        job.update(next_run_at=retry["at"], state="scheduled", subscription_retry=retry)
+    if one_shot or _elapsed_seconds(now, since) >= _SUBSCRIPTION_RETRY_SECONDS:
+        return since.isoformat()
+    return None
+
+
 def mark_job_run(
     job_id: str,
     success: bool,
@@ -2515,6 +2659,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    subscription_deferred: bool = False,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2548,14 +2693,43 @@ def mark_job_run(
                     "mark_job_run: job_id %s fire claim owner changed; discarding stale completion",
                     job_id)
                 return False
-        now = _hermes_now().isoformat()
+        clock = _hermes_now()
+        now = clock.isoformat()
+        manual_run_at = job.get("manual_run_at")
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
-        _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
+        failures = {key: job.get(key) for key in ("failure_streak", "last_failure")} if subscription_deferred else {}
+        _record_run_outcome(
+            job, success, error, delivery_error,
+            "deferred" if subscription_deferred else status, now, silent=silent,
+        )
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
+        if subscription_deferred:
+            for key, value in failures.items():
+                if value is None:
+                    job.pop(key, None)
+                else:
+                    job[key] = value
+            if extra:
+                # Run-now never consumed the future slot or a dispatch. Retrying
+                # it as a scheduled fire would spend the real reminder early.
+                extra_fire.settle(job, now)
+                save_jobs(jobs)
+                return True
+            outage = _defer_subscription(job, clock, manual_run_at)
+            save_jobs(jobs)
+            if outage:
+                with _HOOK_LOCK:
+                    handlers = tuple(_DEFERRAL_INCIDENT_HANDLERS)
+                for handler in handlers:
+                    handler(job_id, outage)
+            return True
+        job.pop("subscription_retry", None)
+        if success:
+            job.pop("subscription_unavailable_since", None)
         if extra:  # a manual run: repeat budget and pending occurrence untouched
             extra_fire.settle(job, now)
         else:
@@ -2625,7 +2799,7 @@ def claim_dispatch(job_id: str) -> bool:
         repeat = job.get("repeat") or {}
         times = repeat.get("times")
         # Recurring jobs use advance_next_run(); no/infinite repeat limit always dispatches.
-        if job.get("schedule", {}).get("kind") != "once" or times is None or times <= 0:
+        if not _is_finite_dispatch(job) or times is None or times <= 0:
             return True
         if extra_fire.is_extra(job):  # a manual run leaves the scheduled fire's budget alone
             return True
@@ -2769,6 +2943,7 @@ def _machine_id() -> str:
 def claim_job_for_fire(
     job_id: str, *, claim_ttl_seconds: int = FIRE_CLAIM_TTL_SECONDS, force: bool = False,
     manual: bool = False, return_job: bool = False, occurrence: Optional[str] = None,
+    execution_id: Optional[str] = None,
 ) -> bool | dict[str, Any]:
     """Atomically claim a job for one external 'fire' (multi-machine at-most-once); True iff THIS
     caller won (``CronScheduler.fire_due``: exactly one of N replicas runs a job). Under the
@@ -2787,6 +2962,24 @@ def claim_job_for_fire(
         if not force and not is_job_runnable(job):
             return False
         now = _hermes_now()
+        claim_extra: dict[str, Any] = {}
+        claimed_overrides: dict[str, Any] = {}
+        with _HOOK_LOCK:
+            claim_hooks = tuple(_FIRE_CLAIM_HOOKS)
+        for hook in claim_hooks:
+            decision = hook(job, jobs, now, force, manual)
+            if decision is None:
+                continue
+            if not isinstance(decision, dict) or decision.get("allow", True) is not True:
+                return False
+            extra = decision.get("claim_extra", {})
+            overrides = decision.get("claimed_overrides", {})
+            if (not isinstance(extra, dict) or not isinstance(overrides, dict)
+                    or {"by", "at", "execution_id", "extra_slot"}.intersection(extra)
+                    or {"id", "fire_claim"}.intersection(overrides)):
+                return False
+            claim_extra.update(extra)
+            claimed_overrides.update(overrides)
         if _claim_is_live(job.get("fire_claim"), now, claim_ttl_seconds):
             return False  # someone holds a fresh claim
         from cron.occurrences import completed_occurrence, redelivered_occurrence_taken, scheduled_instant
@@ -2795,7 +2988,13 @@ def claim_job_for_fire(
         # scheduler tick ``next_run_at`` is the NEXT occurrence, not the one being run, so
         # stamping it would make completed_occurrence() skip that slot when it arrives.
         manual_fire = force or manual or job.get("manual_run_at") == job.get("next_run_at")
-        instant = None if manual_fire else scheduled_instant(job.get("next_run_at"))
+        next_run = job.get("next_run_at")
+        retry_due = None if manual_fire else _oneshot_retry_due(job, _subscription_retry(job, next_run))
+        if retry_due and _elapsed_seconds(now, retry_due) > ONESHOT_GRACE_SECONDS:
+            job["run_claim"] = None
+            save_jobs(jobs)
+            return False
+        instant = None if manual_fire else scheduled_instant(retry_due.isoformat() if retry_due else next_run)
         # A tick only fires when now >= next_run_at (_evaluate_due_job), so a claim BEFORE the stored
         # occurrence is a manual / dashboard / webhook fire and stays occurrence-free. Binding it would
         # make run_one_job stamp that FUTURE instant completed: later manual fires are refused ("Job is
@@ -2821,6 +3020,10 @@ def claim_job_for_fire(
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
+        if claim_extra:
+            job["fire_claim"].update(claim_extra)
+        if execution_id:
+            job["fire_claim"]["execution_id"] = str(execution_id)
         undo = extra_fire.claim_slot(job, now, manual_fire, save_manual_undo=manual and return_job)
         save_jobs(jobs)
         if not return_job:
@@ -2828,9 +3031,24 @@ def claim_job_for_fire(
         claimed = dict(copy.deepcopy(job), _scheduled_instant=instant)
         if undo is not None:
             claimed["_unstarted_undo"] = undo
+        if claimed_overrides:
+            claimed.update(claimed_overrides)
         return claimed
 
     return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
+
+
+def stamp_fire_claim_execution(job_id: str, *, expected_owner: str, execution_id: str) -> bool:
+    """Bind the execution ID onto an active ``fire_claim`` owned by ``expected_owner``."""
+    def apply(jobs, _i, job):
+        claim = job.get("fire_claim")
+        if not expected_owner or not execution_id or not isinstance(claim, dict) or claim.get("by") != expected_owner:
+            return False
+        claim["execution_id"] = str(execution_id)
+        save_jobs(jobs)
+        return True
+
+    return _with_job(job_id, apply, False)
 
 
 def release_held_fire(job_id: str, *, expected_owner: str) -> bool:
@@ -2928,6 +3146,15 @@ def get_due_jobs() -> list[dict[str, Any]]:
     would be skipped forever.
     """
     with _jobs_lock():
+        with _HOOK_LOCK:
+            scan_hooks = tuple(_DUE_SCAN_HOOKS)
+        for hook in scan_hooks:
+            pre_scan = getattr(hook, "pre_scan_unlocked", None)
+            if callable(pre_scan):
+                try:
+                    pre_scan()
+                except Exception:
+                    logger.debug("Due-scan pre_scan_unlocked hook failed", exc_info=True)
         return _get_due_jobs_locked()
 
 
@@ -3227,6 +3454,34 @@ def _restore_unclaimed_slot(job: dict[str, Any], scan: _DueScan) -> Optional[str
     return slot
 
 
+def _retire_expired_oneshot(d: _DueJob, retry_due: Optional[datetime] = None) -> bool:
+    """One-shot grace gate; True when the job must not fire this tick.
+
+    Delegates standard one-shots to ``cron.missed_runs.retire_expired_oneshot``; handles
+    deferred-retry one-shot grace deadlines here."""
+    if retry_due is None:
+        from cron.missed_runs import retire_expired_oneshot
+        return retire_expired_oneshot(d)
+    if _elapsed_seconds(d.scan.now, retry_due) <= ONESHOT_GRACE_SECONDS:
+        return False
+    claim = None
+    fire_claim = d.job.get("fire_claim")
+    if (fire_claim
+            and not _claim_is_live(fire_claim, d.scan.now, FIRE_CLAIM_TTL_SECONDS)
+            and not _job_running_in_this_process(d.job["id"])):
+        from cron.executions import latest_execution
+
+        attempt = latest_execution(d.job["id"])
+        if attempt and attempt["status"] == "unknown":
+            fire_claim = None
+    if not (claim or fire_claim):
+        from cron.jobs_oneshot_diagnostics import write_missed
+        write_missed(d.job, retry_due.isoformat())
+        d.scan.retire(d.job["id"])
+        d.scan.on_saved.append(lambda job=d.job: record_cron_missed(job))
+    return True
+
+
 def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float) -> bool:
     """Decide whether one enabled, non-terminal job fires this tick, persisting any repairs.
     Ordering matters: recover missing next_run_at, repair timezone shifts, re-arm stale-error
@@ -3259,7 +3514,12 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     manual_run = job.get("manual_run_at") == next_run
     from cron.occurrences import completed_occurrence, scheduled_instant, spread_holds
 
-    if not manual_run and completed_occurrence(job, next_run):
+    subscription_retry = _subscription_retry(job, next_run)
+    retry_due = _oneshot_retry_due(job, subscription_retry)
+    if retry_due and _retire_expired_oneshot(d, retry_due):
+        return False
+    occurrence = retry_due.isoformat() if retry_due else next_run
+    if not manual_run and completed_occurrence(job, occurrence):
         new_next = d.recompute_next() if recurring else None
         if new_next:
             scan.persist(job["id"], next_run_at=new_next)
@@ -3274,19 +3534,19 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
         return False
 
     # Only the dispatch snapshot carries this field; never infer it from a later stamp.
-    job["_scheduled_instant"] = None if manual_run else scheduled_instant(job.get("next_run_at"))
+    job["_scheduled_instant"] = None if manual_run else scheduled_instant(occurrence)
 
-    if not manual_run and kind == "cron" and _reanchor_stale_cron(d):
+    if not manual_run and not subscription_retry and kind == "cron" and _reanchor_stale_cron(d):
         return False
     grace = _compute_grace_seconds(d.schedule, job.get("grace_minutes"))
     if spread_s := int(job.get("_spread_seconds") or 0):
         grace = max(grace, spread_s + 60)
-    from cron.missed_runs import fast_forward_missed_recurring, retire_expired_oneshot
+    from cron.missed_runs import fast_forward_missed_recurring
 
-    if not manual_run and recurring and fast_forward_missed_recurring(d, grace):
+    if not manual_run and not subscription_retry and recurring and fast_forward_missed_recurring(d, grace):
         return False
     if kind == "once":
-        if retire_expired_oneshot(d) or _oneshot_dispatch_limit_reached(job, scan):
+        if (retry_due is None and _retire_expired_oneshot(d)) or _oneshot_dispatch_limit_reached(job, scan):
             return False
         # Durably claim the one-shot for the DURATION of its run: a second scheduler process on the
         # same HERMES_HOME must not re-dispatch it while in flight, and advancing next_run_at by a
@@ -3326,6 +3586,22 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
     raw_jobs = load_jobs()
     scan = _DueScan(raw_jobs, _hermes_now())
     scan.needs_save = _normalize_due_scan_records(raw_jobs)
+    with _HOOK_LOCK:
+        scan_hooks = tuple(_DUE_SCAN_HOOKS)
+    drop_on_unwritable_preds: list[Callable[[dict[str, Any]], bool]] = []
+    if scan_hooks:
+        home = _current_cron_store().cron_dir.parent
+        for hook in scan_hooks:
+            prepare_scan = getattr(hook, "prepare_scan", None)
+            if callable(prepare_scan):
+                res = prepare_scan(raw_jobs, scan.now, home)
+                if isinstance(res, tuple) and len(res) == 2:
+                    modified, drop_pred = res
+                    scan.needs_save |= bool(modified)
+                    if callable(drop_pred):
+                        drop_on_unwritable_preds.append(drop_pred)
+                elif res:
+                    scan.needs_save = True
     jobs = [_apply_skill_fields(j) for j in copy.deepcopy(raw_jobs)]
     # One-shot run-claim TTL, resolved once per scan (see _oneshot_run_claim_ttl_seconds).
     run_claim_ttl = _oneshot_run_claim_ttl_seconds()
@@ -3348,7 +3624,13 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
             if _has_pause_marker(job):
                 _self_disable_half_paused(job, scan)
                 continue
-            if _evaluate_due_job(job, scan, run_claim_ttl):
+            allowed_by_hooks = True
+            for hook in scan_hooks:
+                allow_due_job = getattr(hook, "allow_due_job", None)
+                if callable(allow_due_job) and not allow_due_job(job, raw_jobs, scan.now):
+                    allowed_by_hooks = False
+                    break
+            if allowed_by_hooks and _evaluate_due_job(job, scan, run_claim_ttl):
                 due.append(job)
         except Exception:
             logger.exception(
@@ -3360,6 +3642,11 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
             save_jobs(raw_jobs, removed_ids=scan.removed or None)
         except OSError as exc:  # repairs live in memory; the next tick retries the persist
             store_health.note_unwritable(exc, "due-scan repairs not persisted", "scan")
+            if drop_on_unwritable_preds:
+                return [
+                    job for job in due
+                    if not any(pred(job) for pred in drop_on_unwritable_preds)
+                ]
             return due
     # Only now is a skipped one-shot claimed or durably due on disk: normal grace applies again.
     store_health.end_recovery_window(_current_cron_store().cron_dir)
@@ -3414,8 +3701,15 @@ def save_job_output(job_id: str, output: str):
     output_file = job_output_dir / f"{_hermes_now().strftime('%Y-%m-%d_%H-%M-%S')}.md"
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
+    # Bind the exact document before ledger completion, independent of archive timestamps.
+    from cron.execution_identity import prune_execution_answers, save_execution_document
+    try:
+        save_execution_document(output)
+    except OSError as exc:
+        logger.warning("Could not save cron execution document: %s", type(exc).__name__)
     # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
     _prune_job_output(job_output_dir, _cron_output_keep())
+    prune_execution_answers(job_id, _cron_output_keep())
     return output_file
 
 

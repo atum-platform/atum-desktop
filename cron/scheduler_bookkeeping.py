@@ -2,9 +2,32 @@
 
 import os
 import threading
-from typing import Optional
+from typing import Any, Callable, Optional
 
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
+
+_HOOK_LOCK = threading.RLock()
+_MARK_JOB_RUN_KWARGS_HOOKS: list[Callable[[dict[str, Any], Any, dict[str, Any]], None]] = []
+
+
+def register_mark_job_run_kwargs_hook(
+    fn: Callable[[dict[str, Any], Any, dict[str, Any]], None],
+) -> None:
+    """Register a callback invoked with ``(job, delivery_state, mark_kwargs)`` before ``mark_job_run``."""
+    if not callable(fn):
+        return
+    with _HOOK_LOCK:
+        if fn not in _MARK_JOB_RUN_KWARGS_HOOKS:
+            _MARK_JOB_RUN_KWARGS_HOOKS.append(fn)
+
+
+def unregister_mark_job_run_kwargs_hook(
+    fn: Callable[[dict[str, Any], Any, dict[str, Any]], None],
+) -> None:
+    """Remove a previously registered ``mark_job_run`` kwargs hook."""
+    with _HOOK_LOCK:
+        if fn in _MARK_JOB_RUN_KWARGS_HOOKS:
+            _MARK_JOB_RUN_KWARGS_HOOKS.remove(fn)
 
 
 def fail_empty_response(d, final_response):
@@ -95,6 +118,10 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
+    with _HOOK_LOCK:
+        kwargs_hooks = tuple(_MARK_JOB_RUN_KWARGS_HOOKS)
+    for hook in kwargs_hooks:
+        hook(job, d, mark_kwargs)
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
     marked = scheduler.self_removal_delivery_allowed(job["id"]) or scheduler.mark_job_run(
         job["id"], d.success, d.error, **mark_kwargs)
