@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { z } from 'zod'
+
 import { writeFileDurably } from '../session/files'
 
 export type ForwardGrantAudience = 'owner_dm' | 'owner_schedule'
@@ -160,8 +162,10 @@ function readPrivateJson(path: string): PrivateReadResult {
   }
 }
 
+const NonEmptyStringSchema = z.string().refine(value => value.trim().length > 0)
+
 function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0
+  return NonEmptyStringSchema.safeParse(value).success
 }
 
 function cloneGrant(grant: ForwardGrant): ForwardGrant {
@@ -172,77 +176,78 @@ function cloneGrant(grant: ForwardGrant): ForwardGrant {
   }
 }
 
-function parsePersistedState(value: unknown): PersistedState | undefined {
-  if (!value || typeof value !== 'object') {
-    return undefined
-  }
-
-  const candidate = value as Record<string, unknown>
-
-  if (
-    !isNonEmptyString(candidate.localMacId) ||
-    typeof candidate.consentRevision !== 'number' ||
-    !Number.isSafeInteger(candidate.consentRevision) ||
-    candidate.consentRevision < 1
-  ) {
-    return undefined
-  }
-
-  const allowedAgents = Array.isArray(candidate.allowedAgents)
-    ? normalizeAllowedAgents(candidate.allowedAgents.filter((item): item is string => typeof item === 'string'))
+function normalizeUnknownAllowedAgents(value: unknown): string[] | undefined {
+  return Array.isArray(value)
+    ? normalizeAllowedAgents(value.filter((item): item is string => typeof item === 'string'))
     : undefined
+}
 
-  return {
-    version: STATE_VERSION,
-    localMacId: candidate.localMacId,
-    consentRevision: candidate.consentRevision,
-    ...(allowedAgents ? { allowedAgents } : {})
-  }
+const PersistedStateSchema = z
+  .object({
+    localMacId: NonEmptyStringSchema,
+    consentRevision: z.int().min(1),
+    allowedAgents: z.unknown().optional()
+  })
+  .transform((candidate): PersistedState => {
+    const allowedAgents = normalizeUnknownAllowedAgents(candidate.allowedAgents)
+
+    return {
+      version: STATE_VERSION,
+      localMacId: candidate.localMacId,
+      consentRevision: candidate.consentRevision,
+      ...(allowedAgents ? { allowedAgents } : {})
+    }
+  })
+
+const GrantWireSchema = z.object({
+  clientId: NonEmptyStringSchema,
+  binding: z.object({
+    owner: z.string(),
+    agent: z.literal(FORWARD_GRANT_AGENT),
+    generation: z.literal(FORWARD_GRANT_GENERATION),
+    mac: z.string(),
+    consent_revision: z.int()
+  }),
+  actor: z.string(),
+  audience: z.enum(['owner_dm', 'owner_schedule']),
+  allowedAgents: z.unknown().optional(),
+  expiresAt: z.number().finite(),
+  enabled: z.literal(true)
+})
+
+function parsePersistedState(value: unknown): PersistedState | undefined {
+  const parsed = PersistedStateSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 function parseGrant(
   value: unknown,
   expected: { accountKey: string; localMacId: string; consentRevision: number; now: number }
 ): ForwardGrant | undefined {
-  if (!value || typeof value !== 'object') {
+  const parsed = GrantWireSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const candidate = value as Record<string, unknown>
-  const binding = candidate.binding as Record<string, unknown> | undefined
+  const candidate = parsed.data
 
   if (
-    !isNonEmptyString(candidate.clientId) ||
-    !binding ||
-    typeof binding !== 'object' ||
-    binding.owner !== expected.accountKey ||
-    binding.agent !== FORWARD_GRANT_AGENT ||
-    binding.generation !== FORWARD_GRANT_GENERATION ||
-    binding.mac !== expected.localMacId ||
-    binding.consent_revision !== expected.consentRevision ||
+    candidate.binding.owner !== expected.accountKey ||
+    candidate.binding.mac !== expected.localMacId ||
+    candidate.binding.consent_revision !== expected.consentRevision ||
     candidate.actor !== expected.accountKey ||
-    (candidate.audience !== 'owner_dm' && candidate.audience !== 'owner_schedule') ||
-    typeof candidate.expiresAt !== 'number' ||
-    !Number.isFinite(candidate.expiresAt) ||
-    candidate.expiresAt <= expected.now ||
-    candidate.enabled !== true
+    candidate.expiresAt <= expected.now
   ) {
     return undefined
   }
 
-  const allowedAgents = Array.isArray(candidate.allowedAgents)
-    ? normalizeAllowedAgents(candidate.allowedAgents.filter((item): item is string => typeof item === 'string'))
-    : undefined
+  const allowedAgents = normalizeUnknownAllowedAgents(candidate.allowedAgents)
 
   return {
     clientId: candidate.clientId,
-    binding: {
-      owner: binding.owner,
-      agent: binding.agent,
-      generation: binding.generation,
-      mac: binding.mac,
-      consent_revision: binding.consent_revision
-    },
+    binding: candidate.binding,
     actor: candidate.actor,
     audience: candidate.audience,
     ...(allowedAgents && allowedAgents.length > 0 ? { allowedAgents } : {}),

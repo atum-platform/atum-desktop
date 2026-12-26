@@ -20,12 +20,12 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType, isValidBearerToken, normalizeResourceBase, parseRetryAfter } from './domain-http'
 
 const MAX_PROFILE_RESPONSE_BYTES = 256 * 1024
 const MAX_HANDLE_RESPONSE_BYTES = 16_384
 const MAX_WRITE_BODY_BYTES = 192 * 1024
 const MAX_ERROR_RESPONSE_BYTES = 4_096
-const MAX_BEARER_TOKEN_LENGTH = 16_384
 
 const STATUS_ERROR_OUTCOME: Readonly<Record<number, CompanyBotProfileErrorOutcome>> = {
   400: 'invalid',
@@ -37,72 +37,12 @@ const STATUS_ERROR_OUTCOME: Readonly<Record<number, CompanyBotProfileErrorOutcom
   503: 'unavailable'
 }
 
-function hasDisallowedBearerChar(token: string): boolean {
-  for (let index = 0; index < token.length; index += 1) {
-    const code = token.charCodeAt(index)
-
-    if (code <= 0x20 || code === 0x7f) {
-      return true
-    }
-  }
-
-  return /\s/u.test(token)
-}
-
-function isValidBearerToken(token: unknown): token is string {
-  return (
-    typeof token === 'string' &&
-    token.length > 0 &&
-    token.length <= MAX_BEARER_TOKEN_LENGTH &&
-    !hasDisallowedBearerChar(token)
-  )
-}
-
-function normalizeResourceBase(resource: string): string | null {
-  try {
-    const parsed = new URL(resource)
-    const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'
-
-    if (
-      (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return null
-    }
-
-    return parsed.href.replace(/\/+$/u, '')
-  } catch {
-    return null
-  }
-}
-
-function isJsonContentType(headers: Headers): boolean {
-  const value = headers.get('content-type')
-
-  return typeof value === 'string' && /^application\/json(?:\s*;|$)/iu.test(value)
-}
-
-function parseRetryAfterHeader(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/u.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= COMPANY_BOT_RENAME_COOLDOWN_MAX_SECONDS
-    ? seconds
-    : undefined
-}
-
 async function mapBotProfileErrorResponse(
   response: Response
 ): Promise<{ readonly outcome: CompanyBotProfileErrorOutcome; readonly retryAfterSeconds?: number }> {
-  const headerRetryAfter = response.status === 429 ? parseRetryAfterHeader(response.headers) : undefined
+  const headerRetryAfter = response.status === 429
+    ? parseRetryAfter(response.headers, COMPANY_BOT_RENAME_COOLDOWN_MAX_SECONDS)
+    : undefined
   const statusOutcome: CompanyBotProfileErrorOutcome = STATUS_ERROR_OUTCOME[response.status] ?? 'unavailable'
 
   if (!isJsonContentType(response.headers)) {

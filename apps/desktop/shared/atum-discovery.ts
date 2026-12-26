@@ -1,11 +1,12 @@
+import { z } from 'zod'
+
 import { storeListingLink } from './discovery-links'
 import type {
   MatrixStoreInstall,
   MatrixStoreItem,
   MatrixStoreKind,
   MatrixStoreOffer,
-  MatrixStoreOwnership,
-  MatrixStoreSnapshot
+  MatrixStoreOwnership
 } from './matrix-store'
 import { localizedStoreCopy as localized, storeItem } from './matrix-store-contract'
 
@@ -66,29 +67,42 @@ export type AtumStoreDiscoveryResult = AtumStoreDiscoverySuccess | AtumStoreDisc
 const MAX_QUERY_LENGTH = 200
 const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 20
-const STORE_KINDS = new Set<MatrixStoreKind>(['skill', 'agent', 'pet'])
 
-type StoreCatalog = Pick<MatrixStoreSnapshot, 'state' | 'items'>
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isStoreItem(value: unknown): value is MatrixStoreItem {
+const StoreItemSchema = z.custom<MatrixStoreItem>(value => {
   try { storeItem(value); return true } catch { return false }
-}
+})
 
-function isStoreCatalog(value: unknown): value is StoreCatalog {
-  return (
-    isRecord(value) &&
-    (value.state === 'loading' ||
-      value.state === 'ready' ||
-      value.state === 'stale' ||
-      value.state === 'unavailable') &&
-    Array.isArray(value.items) &&
-    value.items.every(isStoreItem)
+const StoreCatalogSchema = z.object({
+  state: z.enum(['loading', 'ready', 'stale', 'unavailable']),
+  items: z.array(StoreItemSchema)
+})
+
+const AtumStoreDiscoveryRequestSchema = z
+  .object(
+    {
+      query: z
+        .string({ error: `query must be a string of at most ${MAX_QUERY_LENGTH} characters.` })
+        .max(MAX_QUERY_LENGTH, `query must be a string of at most ${MAX_QUERY_LENGTH} characters.`)
+        .optional(),
+      kind: z.enum(['skill', 'agent', 'pet'], { error: 'kind must be skill, agent, or pet.' }).optional(),
+      itemId: z
+        .string({ error: 'itemId must be a non-empty exact Store item ID.' })
+        .refine(v => Boolean(v.trim()), 'itemId must be a non-empty exact Store item ID.')
+        .optional(),
+      limit: z
+        .int({ error: `limit must be an integer from 1 through ${MAX_LIMIT}.` })
+        .min(1, `limit must be an integer from 1 through ${MAX_LIMIT}.`)
+        .max(MAX_LIMIT, `limit must be an integer from 1 through ${MAX_LIMIT}.`)
+        .optional()
+    },
+    { error: 'Store discovery input must be an object.' }
   )
-}
+  .transform((data): AtumStoreDiscoveryRequest & { limit: number } => ({
+    ...(data.query === undefined ? {} : { query: data.query }),
+    ...(data.kind === undefined ? {} : { kind: data.kind }),
+    ...(data.itemId === undefined ? {} : { itemId: data.itemId }),
+    limit: data.limit ?? DEFAULT_LIMIT
+  }))
 
 function error(code: AtumStoreDiscoveryFailure['code'], message: string): AtumStoreDiscoveryFailure {
   return { outcome: 'error', code, message }
@@ -100,33 +114,12 @@ export function parseAtumStoreDiscoveryRequest(
   if (value === undefined) {
     return { limit: DEFAULT_LIMIT }
   }
-  if (!isRecord(value)) {
-    return error('invalid_request', 'Store discovery input must be an object.')
-  }
 
-  const { query, kind, itemId, limit } = value
-  if (query !== undefined && (typeof query !== 'string' || query.length > MAX_QUERY_LENGTH)) {
-    return error('invalid_request', `query must be a string of at most ${MAX_QUERY_LENGTH} characters.`)
-  }
-  if (kind !== undefined && (typeof kind !== 'string' || !STORE_KINDS.has(kind as MatrixStoreKind))) {
-    return error('invalid_request', 'kind must be skill, agent, or pet.')
-  }
-  if (itemId !== undefined && (typeof itemId !== 'string' || !itemId.trim())) {
-    return error('invalid_request', 'itemId must be a non-empty exact Store item ID.')
-  }
-  if (
-    limit !== undefined &&
-    (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT)
-  ) {
-    return error('invalid_request', `limit must be an integer from 1 through ${MAX_LIMIT}.`)
-  }
+  const parsed = AtumStoreDiscoveryRequestSchema.safeParse(value)
 
-  return {
-    ...(query === undefined ? {} : { query: query as string }),
-    ...(kind === undefined ? {} : { kind: kind as MatrixStoreKind }),
-    ...(itemId === undefined ? {} : { itemId: itemId as string }),
-    limit: (limit as number | undefined) ?? DEFAULT_LIMIT
-  }
+  return parsed.success
+    ? parsed.data
+    : error('invalid_request', parsed.error.issues[0]?.message ?? 'Store discovery input must be an object.')
 }
 
 /** Matches the Storefront's search treatment of Vietnamese text. */
@@ -182,7 +175,7 @@ export function queryStoreCatalog(
   if ('outcome' in parsed) {
     return parsed
   }
-  if (!Array.isArray(items) || !items.every(isStoreItem)) {
+  if (!z.array(StoreItemSchema).safeParse(items).success) {
     return error('invalid_catalog', 'Store catalog is malformed.')
   }
 
@@ -225,12 +218,13 @@ export function discoverAtumStore(
   input: unknown = undefined,
   locale = 'en'
 ): AtumStoreDiscoveryResult {
-  if (!isStoreCatalog(catalog)) {
+  const parsedCatalog = StoreCatalogSchema.safeParse(catalog)
+  if (!parsedCatalog.success) {
     return error('invalid_catalog', 'Store catalog is malformed.')
   }
-  if (catalog.state !== 'ready' && catalog.state !== 'stale') {
+  if (parsedCatalog.data.state !== 'ready' && parsedCatalog.data.state !== 'stale') {
     return error('catalog_unavailable', 'Store catalog is not available right now.')
   }
 
-  return queryStoreCatalog(catalog.items, input, locale)
+  return queryStoreCatalog(parsedCatalog.data.items, input, locale)
 }

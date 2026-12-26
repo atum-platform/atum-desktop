@@ -13,63 +13,15 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType, isValidBearerToken, normalizeResourceBase, readJsonSafely } from './domain-http'
 import { matchesMatrixIdentity, requireMatrixCaller } from './ipc-policy'
 
 const MAX_RESPONSE_BYTES = 64 * 1024
 const MAX_ERROR_RESPONSE_BYTES = 4 * 1024
-const MAX_BEARER_TOKEN_LENGTH = 16_384
 
 export interface CompanyOnboardingRequestOptions {
   readonly signal: AbortSignal
   readonly fetcher?: typeof fetch
-}
-
-function hasDisallowedBearerChar(token: string): boolean {
-  for (let index = 0; index < token.length; index += 1) {
-    const code = token.charCodeAt(index)
-
-    if (code <= 0x20 || code === 0x7f) {
-      return true
-    }
-  }
-
-  return /\s/u.test(token)
-}
-
-function isValidBearerToken(token: unknown): token is string {
-  return (
-    typeof token === 'string' &&
-    token.length > 0 &&
-    token.length <= MAX_BEARER_TOKEN_LENGTH &&
-    !hasDisallowedBearerChar(token)
-  )
-}
-
-function normalizeResourceBase(resource: string): string | null {
-  try {
-    const parsed = new URL(resource)
-    const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'
-
-    if (
-      (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return null
-    }
-
-    return parsed.href.replace(/\/+$/u, '')
-  } catch {
-    return null
-  }
-}
-
-function isJsonContentType(headers: Headers): boolean {
-  const value = headers.get('content-type')
-
-  return typeof value === 'string' && /^application\/json(?:\s*;|$)/iu.test(value)
 }
 
 export function buildCompanyOnboardingUrl(resource: string, companyId: string): string | null {
@@ -83,30 +35,12 @@ export function buildCompanyOnboardingUrl(resource: string, companyId: string): 
 }
 
 async function mapCompanyOnboardingErrorResponse(response: Response): Promise<CompanyOnboardingFailure> {
-  if (!isJsonContentType(response.headers)) {
-    await response.body?.cancel().catch(() => {})
+  const raw = await readJsonSafely(response, MAX_ERROR_RESPONSE_BYTES)
 
-    return {
-      ok: false,
-      error: decodeCompanyOnboardingErrorCode(null, response.status),
-      status: response.status
-    }
-  }
-
-  try {
-    const raw = await readDomainJson(response, MAX_ERROR_RESPONSE_BYTES)
-
-    return {
-      ok: false,
-      error: decodeCompanyOnboardingErrorCode(raw, response.status),
-      status: response.status
-    }
-  } catch {
-    return {
-      ok: false,
-      error: decodeCompanyOnboardingErrorCode(null, response.status),
-      status: response.status
-    }
+  return {
+    ok: false,
+    error: decodeCompanyOnboardingErrorCode(raw ?? null, response.status),
+    status: response.status
   }
 }
 

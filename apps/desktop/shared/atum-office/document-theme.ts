@@ -17,6 +17,10 @@
  * diacritics do not collide at heading sizes.
  */
 
+import { z } from 'zod'
+
+import { strictWireObject } from '../strict-wire-object'
+
 import type { DocumentPageSize, PageMarginsMm } from './units'
 
 /** Bumped only when the *stored* shape changes; see the store's migration seam. */
@@ -169,8 +173,11 @@ export function documentThemeCatalogue(): readonly DocumentThemeDefinition[] {
   return DOCUMENT_THEME_IDS.map(id => CATALOGUE[id])
 }
 
+const DocumentThemeIdSchema = z.enum(DOCUMENT_THEME_IDS)
+const PageSizeSchema: z.ZodType<DocumentPageSize> = z.enum(['a4', 'letter'])
+
 export function isDocumentThemeId(value: unknown): value is DocumentThemeId {
-  return typeof value === 'string' && (DOCUMENT_THEME_IDS as readonly string[]).includes(value)
+  return DocumentThemeIdSchema.safeParse(value).success
 }
 
 export interface DocumentThemeOverrides {
@@ -206,22 +213,58 @@ export function codeSizePt(theme: Pick<DocumentThemeDefinition, 'bodySizePt'>): 
   return Math.max(8, toHalfPoint(theme.bodySizePt - 1))
 }
 
-function isPageSize(value: unknown): value is DocumentPageSize {
-  return value === 'a4' || value === 'letter'
-}
+// Half-point granularity, because OOXML sizes are integer half-points: a
+// quarter-point value would round in the Word file but not in the CSS, and
+// the two writers would disagree.
+const TolerantBodySizeSchema = z
+  .number()
+  .finite()
+  .transform(toHalfPoint)
+  .refine(size => size >= MIN_BODY_SIZE_PT && size <= MAX_BODY_SIZE_PT)
 
-function parseBodySizePt(value: unknown): number | undefined {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return undefined
+const StrictBodySizeSchema = z
+  .number()
+  .finite()
+  .refine(size => size >= MIN_BODY_SIZE_PT && size <= MAX_BODY_SIZE_PT && toHalfPoint(size) === size)
+
+const normalizeSelection = (
+  themeId: DocumentThemeId,
+  overrides?: { pageSize?: DocumentPageSize; bodySizePt?: number }
+): DocumentThemeSelection => {
+  const cleaned: { pageSize?: DocumentPageSize; bodySizePt?: number } = {
+    ...(overrides?.pageSize !== undefined ? { pageSize: overrides.pageSize } : {}),
+    ...(overrides?.bodySizePt !== undefined ? { bodySizePt: overrides.bodySizePt } : {})
   }
 
-  // Half-point granularity, because OOXML sizes are integer half-points: a
-  // quarter-point value would round in the Word file but not in the CSS, and
-  // the two writers would disagree.
-  const rounded = Math.round(value * 2) / 2
-
-  return rounded >= MIN_BODY_SIZE_PT && rounded <= MAX_BODY_SIZE_PT ? rounded : undefined
+  return Object.keys(cleaned).length > 0 ? { overrides: cleaned, themeId } : { themeId }
 }
+
+const TolerantSelectionSchema = z
+  .object({
+    themeId: DocumentThemeIdSchema,
+    overrides: z
+      .object({
+        pageSize: PageSizeSchema.optional().catch(undefined),
+        bodySizePt: TolerantBodySizeSchema.optional().catch(undefined)
+      })
+      .optional()
+      .catch(undefined)
+  })
+  .transform(data => normalizeSelection(data.themeId, data.overrides))
+
+const StrictOverridesSchema = strictWireObject({
+  pageSize: PageSizeSchema.optional(),
+  bodySizePt: StrictBodySizeSchema.optional()
+}).refine(
+  value =>
+    (!Object.hasOwn(value, 'pageSize') || value.pageSize !== undefined) &&
+    (!Object.hasOwn(value, 'bodySizePt') || value.bodySizePt !== undefined)
+)
+
+const StrictSelectionSchema = strictWireObject({
+  themeId: DocumentThemeIdSchema,
+  overrides: StrictOverridesSchema.optional()
+}).transform(data => normalizeSelection(data.themeId, data.overrides))
 
 /**
  * Parse an untrusted stored value. Returns null for anything unrecognised so
@@ -229,33 +272,9 @@ function parseBodySizePt(value: unknown): number | undefined {
  * Unknown override keys are dropped, never carried through.
  */
 export function parseDocumentThemeSelection(value: unknown): DocumentThemeSelection | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
-  }
+  const parsed = TolerantSelectionSchema.safeParse(value)
 
-  const candidate = value as { themeId?: unknown; overrides?: unknown }
-
-  if (!isDocumentThemeId(candidate.themeId)) {
-    return null
-  }
-
-  const overrides: { pageSize?: DocumentPageSize; bodySizePt?: number } = {}
-
-  if (candidate.overrides && typeof candidate.overrides === 'object' && !Array.isArray(candidate.overrides)) {
-    const raw = candidate.overrides as { pageSize?: unknown; bodySizePt?: unknown }
-
-    if (isPageSize(raw.pageSize)) {
-      overrides.pageSize = raw.pageSize
-    }
-
-    const bodySizePt = parseBodySizePt(raw.bodySizePt)
-
-    if (bodySizePt !== undefined) {
-      overrides.bodySizePt = bodySizePt
-    }
-  }
-
-  return Object.keys(overrides).length > 0 ? { overrides, themeId: candidate.themeId } : { themeId: candidate.themeId }
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -267,57 +286,9 @@ export function parseDocumentThemeSelection(value: unknown): DocumentThemeSelect
  * into the store.
  */
 export function parseDocumentThemeSelectionStrict(value: unknown): DocumentThemeSelection | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
-  }
+  const parsed = StrictSelectionSchema.safeParse(value)
 
-  const keys = Object.keys(value as object)
-
-  if (keys.some(key => key !== 'themeId' && key !== 'overrides')) {
-    return null
-  }
-
-  const candidate = value as { themeId?: unknown; overrides?: unknown }
-
-  if (!isDocumentThemeId(candidate.themeId)) {
-    return null
-  }
-
-  if (candidate.overrides === undefined) {
-    return { themeId: candidate.themeId }
-  }
-
-  if (!candidate.overrides || typeof candidate.overrides !== 'object' || Array.isArray(candidate.overrides)) {
-    return null
-  }
-
-  const raw = candidate.overrides as Record<string, unknown>
-
-  if (Object.keys(raw).some(key => key !== 'pageSize' && key !== 'bodySizePt')) {
-    return null
-  }
-
-  const overrides: { pageSize?: DocumentPageSize; bodySizePt?: number } = {}
-
-  if ('pageSize' in raw) {
-    if (!isPageSize(raw.pageSize)) {
-      return null
-    }
-
-    overrides.pageSize = raw.pageSize
-  }
-
-  if ('bodySizePt' in raw) {
-    const bodySizePt = parseBodySizePt(raw.bodySizePt)
-
-    if (bodySizePt === undefined || bodySizePt !== raw.bodySizePt) {
-      return null
-    }
-
-    overrides.bodySizePt = bodySizePt
-  }
-
-  return Object.keys(overrides).length > 0 ? { overrides, themeId: candidate.themeId } : { themeId: candidate.themeId }
+  return parsed.success ? parsed.data : null
 }
 
 /**
