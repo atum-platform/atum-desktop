@@ -7,6 +7,8 @@ import {
   type MatrixPermissionStatus
 } from '../../shared/matrix-permissions'
 
+import { resetFullDiskAccessCache } from './mac-sources/permissions'
+
 const settingsUrls: Readonly<Record<MatrixPermission, string>> = Object.freeze({
   accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
   screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
@@ -17,8 +19,6 @@ const settingsUrls: Readonly<Record<MatrixPermission, string>> = Object.freeze({
   location: 'x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices'
 })
 
-export const FULL_DISK_STATUS_CACHE_TTL_MS = 4_000
-
 export interface MatrixPermissionsDependencies {
   assertTrusted(event: IpcMainInvokeEvent): void
   platform: NodeJS.Platform
@@ -28,8 +28,6 @@ export interface MatrixPermissionsDependencies {
   getLocationAccessStatus(): MatrixPermissionStatus
   openExternal(url: string): Promise<unknown>
   relaunch(): void
-  fullDiskCacheTtlMs?: number
-  now?: () => number
 }
 
 function unknownSnapshot(): MatrixPermissionsSnapshot {
@@ -67,15 +65,7 @@ function knownPermission(value: unknown): value is MatrixPermission {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(settingsUrls, value)
 }
 
-interface FullDiskCache {
-  value: MatrixPermissionStatus
-  expiresAt: number
-}
-
-function status(
-  deps: MatrixPermissionsDependencies,
-  readFullDisk: () => MatrixPermissionStatus
-): MatrixPermissionsSnapshot {
+function status(deps: MatrixPermissionsDependencies): MatrixPermissionsSnapshot {
   if (deps.platform !== 'darwin') {
     return unknownSnapshot()
   }
@@ -105,7 +95,7 @@ function status(
   }
 
   try {
-    fullDisk = readFullDisk()
+    fullDisk = deps.getFullDiskAccessStatus()
   } catch {
     fullDisk = 'unknown'
   }
@@ -132,26 +122,6 @@ function status(
 
 /** Registers the passive Matrix permission facts and fixed-pane launcher. */
 export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: MatrixPermissionsDependencies): void {
-  const ttlMs = deps.fullDiskCacheTtlMs ?? FULL_DISK_STATUS_CACHE_TTL_MS
-  const now = deps.now ?? Date.now
-  let fullDiskCache: FullDiskCache | null = null
-
-  const readFullDisk = (): MatrixPermissionStatus => {
-    const current = now()
-
-    if (ttlMs > 0 && fullDiskCache && fullDiskCache.expiresAt > current) {
-      return fullDiskCache.value
-    }
-
-    const value = deps.getFullDiskAccessStatus()
-
-    if (ttlMs > 0) {
-      fullDiskCache = { value, expiresAt: current + ttlMs }
-    }
-
-    return value
-  }
-
   ipc.handle(MATRIX_PERMISSIONS_IPC.status, (event, ...args: unknown[]) => {
     deps.assertTrusted(event)
 
@@ -159,7 +129,7 @@ export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: Ma
       throw new Error('matrix_permissions_invalid_request')
     }
 
-    return status(deps, readFullDisk)
+    return status(deps)
   })
   ipc.handle(MATRIX_PERMISSIONS_IPC.settings, async (event, permission: unknown, ...args: unknown[]) => {
     deps.assertTrusted(event)
@@ -172,14 +142,20 @@ export function registerMatrixPermissions(ipc: Pick<IpcMain, 'handle'>, deps: Ma
       throw new Error('matrix_permissions_unsupported')
     }
 
+    // Settings and source readiness share the SQLite probe's single four-second cache.
     if (permission === 'fullDisk') {
-      fullDiskCache = null
+      resetFullDiskAccessCache()
     }
 
     try {
       await deps.openExternal(settingsUrls[permission])
     } catch {
       throw new Error('matrix_permissions_open_failed')
+    } finally {
+      // A status poll may have repopulated the cache while the pane was opening.
+      if (permission === 'fullDisk') {
+        resetFullDiskAccessCache()
+      }
     }
 
     deps.assertTrusted(event)

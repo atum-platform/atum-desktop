@@ -293,6 +293,37 @@ describe('the saved contacts list', () => {
     expect(within(dialog).getByText(copy.searchEmptyBody)).toBeTruthy()
   })
 
+  it.each([40, 80])('opens the last of %i contacts from the first mounted list', async count => {
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-index') ? 52 : 260
+    })
+
+    try {
+      const people = Array.from({ length: count }, (_, index) =>
+        contact(`@person${index}:test`, { alias: `Person ${String(index).padStart(2, '0')}` })
+      )
+      const { store } = await readyStore(people)
+      renderDialog(store, { view: 'list' })
+      const list = document.querySelector<HTMLElement>('[data-personal-contacts-list]')!
+      const rows = () => list.querySelectorAll('[data-personal-contact-row]')
+
+      if (count > 40) {
+        expect(rows().length).toBeLessThan(count)
+        const viewport = list.parentElement!
+        viewport.scrollTop = count * 52 - 260
+        fireEvent.scroll(viewport)
+        expect(list.querySelector(`[data-index="${count - 1}"]`)).toBeTruthy()
+      } else {
+        expect(rows()).toHaveLength(count)
+      }
+
+      fireEvent.click(list.querySelector(`[data-personal-contact-row="@person${count - 1}:test"]`)!)
+      expect(screen.getByRole('heading', { name: `Person ${count - 1}` })).toBeTruthy()
+    } finally {
+      height.mockRestore()
+    }
+  })
+
   it('keeps the last book on a failed refresh, marked as earlier, with Refresh', async () => {
     const bridge = fakeBridge([contact(linhId, { alias: 'Linh' })])
     const { dialog, store } = await openBook(bridge)

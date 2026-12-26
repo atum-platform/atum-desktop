@@ -42,6 +42,25 @@ it('requires negotiated file-status capability and validates every private path 
   ]) {expect(() => validateMatrixDriveFrame(invalid, context)).toThrow()}
 })
 
+it('reports the first wire error in protocol order when several checks fail', () => {
+  const progress = {
+    active: true, files: { done: 2, total: 3 }, bytes: { done: 2, total: 3 }, etaSeconds: null, direction: 'up' as const
+  }
+  const context: MatrixDriveFrameContext = {
+    phase: 'started', offered: [], accepted: ['progress', 'quota', 'trash'], issuer: '', origin: '',
+    previousProgress: progress, pending: { kind: 'trash', requestId: 'r' }
+  }
+  const frame = { ...progress, kind: 'progress' }
+  const check = (value: Record<string, unknown>) => () => validateMatrixDriveFrame(value, context)
+
+  expect(check({ ...frame, files: { done: -1, extra: true } })).toThrow('field_unknown')
+  expect(check({ ...frame, files: { done: -1 } })).toThrow('field_type')
+  expect(check({ ...frame, files: { done: 1, total: 3 }, direction: '?' })).toThrow('progress_regression')
+  expect(check({ kind: 'quota', total: 0, used: 0, remaining: 0, state: '?' })).toThrow('quota_total')
+  const item = { id: 'i', name: 'name', deletedAt: 1, size: 1, type: 'file' }
+  expect(check({ kind: 'trash', requestId: 'r', items: [item, { ...item, type: '?' }] })).toThrow('trash_duplicate')
+})
+
 it.each(vectors)('canonical wire $id', vector => {
   const reader = new MatrixDriveFrameReader()
   const bytes = Buffer.from(vector.wire)

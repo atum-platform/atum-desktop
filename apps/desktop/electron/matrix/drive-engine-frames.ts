@@ -72,7 +72,7 @@ const CredentialSchema = z.strictObject(
           }),
         { error: 'credential_token' }
       ),
-    expiresAt: zSafeNonNegInt.optional()
+    expiresAt: zSafeNonNegInt.exactOptional()
   },
   { error: 'object' }
 )
@@ -98,14 +98,18 @@ const ProgressCounterSchema = z
   .strictObject({ done: zSafeNonNegInt, total: zSafeNonNegInt }, { error: 'object' })
   .refine(counter => counter.done <= counter.total, { error: 'counter_total' })
 
+// The wire contract checks each counter (including regression) before the
+// next field. Validate the closed envelope first and decode in that order.
 const ProgressSchema = z.strictObject({
   kind: z.literal('progress'),
   active: z.boolean({ error: 'field_type' }),
-  files: ProgressCounterSchema,
-  bytes: ProgressCounterSchema,
-  etaSeconds: z.union([z.null(), zSafeNonNegInt], { error: 'number_range' }),
-  direction: z.enum(['up', 'down', 'mixed'], { error: 'enum' })
+  files: z.unknown(),
+  bytes: z.unknown(),
+  etaSeconds: z.unknown(),
+  direction: z.unknown()
 })
+const zEta = zSafeNonNegInt.nullable()
+const zDirection = z.enum(['up', 'down', 'mixed'], { error: 'enum' })
 
 const SyncSchema = z.strictObject({
   kind: z.literal('sync'),
@@ -115,31 +119,14 @@ const SyncSchema = z.strictObject({
   excluded: zSafeNonNegInt
 })
 
-const QuotaSchema = z
-  .strictObject({
-    kind: z.literal('quota'),
-    total: zSafeNonNegInt,
-    used: zSafeNonNegInt,
-    remaining: zSafeNonNegInt,
-    state: z.enum(['normal', 'nearing', 'critical', 'exceeded'], { error: 'enum' })
-  })
-  .superRefine((quota, ctx) => {
-    if (!quota.total) {
-      ctx.addIssue({ code: 'custom', message: 'quota_total' })
-
-      return
-    }
-
-    if (quota.remaining !== Math.max(quota.total - quota.used, 0)) {
-      ctx.addIssue({ code: 'custom', message: 'quota_remaining' })
-
-      return
-    }
-
-    if ((quota.state === 'exceeded') !== quota.used >= quota.total) {
-      ctx.addIssue({ code: 'custom', message: 'quota_state' })
-    }
-  })
+const QuotaSchema = z.strictObject({
+  kind: z.literal('quota'),
+  total: zSafeNonNegInt,
+  used: zSafeNonNegInt,
+  remaining: zSafeNonNegInt,
+  state: z.unknown()
+})
+const zQuotaState = z.enum(['normal', 'nearing', 'critical', 'exceeded'], { error: 'enum' })
 
 const ExclusionPatternSchema = z
   .string({ error: 'exclusion_pattern' })
@@ -163,9 +150,9 @@ const ExclusionsSchema = z.strictObject({
     .refine(patterns => new Set(patterns).size === patterns.length, { error: 'exclusion_duplicate' })
 })
 
-const TrashItemSchema = z.strictObject(
+const trashItemSchema = (ids: Set<string>) => z.strictObject(
   {
-    id: zHandle,
+    id: zHandle.refine(id => !ids.has(id), { error: 'trash_duplicate' }),
     name: z
       .string({ error: 'trash_name' })
       .min(1, { error: 'trash_name' })
@@ -188,31 +175,13 @@ const TrashEnvelopeSchemas: Record<
   'trash' | 'trash_result' | 'trash_restore' | 'trash_list',
   z.ZodType<{ requestId: string }>
 > = {
-  trash: z.strictObject({ kind: z.literal('trash'), requestId: zHandle, items: z.unknown(), next: zHandle.optional() }),
+  trash: z.strictObject({ kind: z.literal('trash'), requestId: zHandle, items: z.unknown(), next: zHandle.exactOptional() }),
   trash_result: z.strictObject({ kind: z.literal('trash_result'), requestId: zHandle, id: zHandle, result: z.unknown() }),
   trash_restore: z.strictObject({ kind: z.literal('trash_restore'), requestId: zHandle, id: zHandle }),
-  trash_list: z.strictObject({ kind: z.literal('trash_list'), requestId: zHandle, after: zHandle.optional() })
+  trash_list: z.strictObject({ kind: z.literal('trash_list'), requestId: zHandle, after: zHandle.exactOptional() })
 }
 
 const TrashResultValueSchema = z.enum(['restored', 'renamed', 'not_found', 'no_room', 'failed'], { error: 'enum' })
-
-function isMissingProperty(root: unknown, path: readonly PropertyKey[]): boolean {
-  if (!path.length) {
-    return false
-  }
-
-  let current: unknown = root
-
-  for (let i = 0; i < path.length - 1; i += 1) {
-    if (!current || typeof current !== 'object') {
-      return false
-    }
-
-    current = (current as Record<PropertyKey, unknown>)[path[i]!]
-  }
-
-  return Boolean(current && typeof current === 'object' && !Object.hasOwn(current, path[path.length - 1]!))
-}
 
 function parseFrame<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value)
@@ -224,29 +193,15 @@ function parseFrame<T>(schema: z.ZodType<T>, value: unknown): T {
   const issues = result.error.issues
 
   // Match legacy `keys()` precedence: unknown keys -> missing required keys -> field errors.
-  const rootUnrecognized = issues.find(issue => issue.code === 'unrecognized_keys' && issue.path.length === 0)
-
-  if (rootUnrecognized) {
+  if (issues.some(issue => issue.code === 'unrecognized_keys')) {
     reject('field_unknown')
   }
 
-  if (issues.some(issue => issue.path.length === 1 && isMissingProperty(value, issue.path))) {
+  if (isPlainRecord(value) && issues.some(issue => issue.path.length === 1 && !Object.hasOwn(value, issue.path[0]!))) {
     reject('field_type')
   }
 
-  for (const issue of issues) {
-    if (issue.code === 'unrecognized_keys') {
-      reject('field_unknown')
-    }
-
-    if (isMissingProperty(value, issue.path)) {
-      reject('field_type')
-    }
-
-    reject(issue.message)
-  }
-
-  reject('field_type')
+  reject(issues[0]?.message ?? 'field_type')
 }
 
 export function matrixDriveFrameFeatures(value: unknown): MatrixDriveEngineFeature[] {
@@ -409,13 +364,16 @@ export function validateMatrixDriveFrame(
     const progress = parseFrame(ProgressSchema, message)
     const previous = context.previousProgress
 
-    if (previous?.active) {
-      for (const field of ['files', 'bytes'] as const) {
-        if (progress[field].done < previous[field].done || progress[field].total < previous[field].total) {
-          reject('progress_regression')
-        }
+    for (const field of ['files', 'bytes'] as const) {
+      const counter = parseFrame(ProgressCounterSchema, progress[field])
+
+      if (previous?.active && (counter.done < previous[field].done || counter.total < previous[field].total)) {
+        reject('progress_regression')
       }
     }
+
+    parseFrame(zEta, progress.etaSeconds)
+    parseFrame(zDirection, progress.direction)
   } else if (kind === 'sync') {
     const sync = parseFrame(SyncSchema, message)
 
@@ -423,7 +381,19 @@ export function validateMatrixDriveFrame(
       reject('sync_regression')
     }
   } else if (kind === 'quota') {
-    parseFrame(QuotaSchema, message)
+    const quota = parseFrame(QuotaSchema, message)
+
+    if (!quota.total) {
+      reject('quota_total')
+    }
+
+    if (quota.remaining !== Math.max(quota.total - quota.used, 0)) {
+      reject('quota_remaining')
+    }
+
+    if ((parseFrame(zQuotaState, quota.state) === 'exceeded') !== (quota.used >= quota.total)) {
+      reject('quota_state')
+    }
   } else if (kind === 'exclusions') {
     parseFrame(ExclusionsSchema, message)
   } else {
@@ -464,16 +434,12 @@ export function validateMatrixDriveFrame(
     }
 
     const ids = new Set<string>()
+    const itemSchema = trashItemSchema(ids)
     let previousTime = Number.MAX_SAFE_INTEGER
     let previousId = ''
 
     for (const value of message.items) {
-      const item = parseFrame(TrashItemSchema, value)
-
-      if (ids.has(item.id)) {
-        reject('trash_duplicate')
-      }
-
+      const item = parseFrame(itemSchema, value)
       ids.add(item.id)
 
       if (item.deletedAt > previousTime || (item.deletedAt === previousTime && item.id < previousId)) {

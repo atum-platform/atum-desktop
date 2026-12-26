@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite'
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { probeFullDiskAccess, resetFullDiskAccessCache } from './permissions'
 
 describe('passive Full Disk Access detection', () => {
+  afterEach(resetFullDiskAccessCache)
+
   it('opens existing databases read-only and returns granted only when every probe works', () => {
     const database = new DatabaseSync(':memory:')
     database.exec('CREATE TABLE proof (id INTEGER)')

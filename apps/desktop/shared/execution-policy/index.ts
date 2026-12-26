@@ -167,6 +167,11 @@ const zDestination = z.custom<ExecutionDestinationId>(
   val => typeof val === 'string' && DESTINATION.test(val)
 )
 const zCaseId = z.string().max(80).regex(CASE_ID)
+// Check the wire keys before z.record omits __proto__ from its decoded object.
+const zDestinationMap = z.custom<JsonObject>(
+  value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).every(id => DESTINATION.test(id))
+)
 
 const zOrderList = z
   .array(zDestination)
@@ -256,7 +261,7 @@ const ExecutionStatusSnapshotSchema = z
     desired: zDestination.nullable(),
     order: zOrderList,
     disabled: zDisabledList,
-    destinations: z.record(z.string(), ExecutionDestinationStatusSchema)
+    destinations: zDestinationMap.pipe(z.record(z.string(), ExecutionDestinationStatusSchema))
   })
   .superRefine((row, ctx) => {
     checkDisabledSubset(row, ctx)
@@ -265,7 +270,6 @@ const ExecutionStatusSnapshotSchema = z
 
     if (
       ids.length !== row.order.length ||
-      ids.some(id => !DESTINATION.test(id)) ||
       row.order.some(id => !Object.hasOwn(row.destinations, id)) ||
       (row.current !== null && !row.order.includes(row.current)) ||
       (row.desired !== null && !row.order.includes(row.desired))
@@ -411,7 +415,7 @@ const ExecutionInventoryEntrySchema = z.strictObject({
 const ExecutionSelectionInputSchema = z
   .strictObject({
     policy: ExecutionPolicySnapshotSchema,
-    inventory: z.record(z.string(), ExecutionInventoryEntrySchema),
+    inventory: zDestinationMap.pipe(z.record(z.string(), ExecutionInventoryEntrySchema)),
     current: zDestination.nullable(),
     activeTurn: z.boolean()
   })
@@ -420,7 +424,6 @@ const ExecutionSelectionInputSchema = z
 
     if (
       ids.length !== row.policy.order.length ||
-      ids.some(id => !DESTINATION.test(id)) ||
       row.policy.order.some(id => !Object.hasOwn(row.inventory, id)) ||
       (row.current !== null && !row.policy.order.includes(row.current)) ||
       (row.activeTurn && row.current === null)
