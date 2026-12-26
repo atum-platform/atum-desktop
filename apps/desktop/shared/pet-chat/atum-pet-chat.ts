@@ -3,7 +3,22 @@
  * own ref, a message id, the owner's text and the locale. */
 import { z } from 'zod'
 
-import { strictWireObject } from '../strict-wire-object'
+/** Local closed-object guard so `atum-pet-chat.ts` stays self-contained inside the pet
+ * overlay renderer allowlist (`matrix-pet-composition.mjs`). */
+function strictWireObject<T extends z.ZodRawShape>(shape: T) {
+  const keys = Object.keys(shape)
+
+  return z
+    .custom<Record<string, unknown>>(
+      value =>
+        value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        !Object.hasOwn(value, '__proto__') &&
+        keys.every(key => !(key in value) || Object.hasOwn(value, key))
+    )
+    .pipe(z.strictObject(shape))
+}
 
 export const ATUM_PET_CHAT_LOCALES = ['vi', 'en', 'ja', 'zh', 'zh-hant'] as const
 export const ATUM_PET_CHAT_BUNDLED_SLUGS = ['gigi', 'cookie', 'mochi', 'bailey'] as const
