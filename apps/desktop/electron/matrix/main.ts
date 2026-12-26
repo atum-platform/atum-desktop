@@ -20613,8 +20613,8 @@ if (stagedRecovery === 'exiting') {
 
         const driveStop = timedStop('drive', () => drive?.dispose())
         closing = true
-        stopRosterRefresh()
         resetOwnerUnlockRetry()
+        stopRosterRefresh()
         migrationTickTimer?.stop()
         healthScheduler?.stop()
         stopHealthWake?.()
