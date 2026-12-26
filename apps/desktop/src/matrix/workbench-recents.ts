@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { ConsumerBrowserTab } from '@/app/atum/consumer-browser'
 
 import type { MatrixDocumentPreview, MatrixSnapshot } from '../../shared/matrix'
@@ -69,39 +71,75 @@ export function redactWorkbenchRecentUrl(value: string): string | null {
   }
 }
 
-function validOpenedAt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
+const OpenedAtSchema = z.int().min(0)
+const CleanTitleSchema = z.string().transform((value, ctx) => {
+  const cleaned = cleanText(value, 160)
+
+  if (!cleaned) {
+    ctx.addIssue({ code: 'custom', message: 'empty_title' })
+
+    return z.NEVER
+  }
+
+  return cleaned
+})
+
+const RecentSchema = z.union([
+  z.object({
+    kind: z.literal('browser'),
+    openedAt: OpenedAtSchema,
+    title: CleanTitleSchema,
+    url: z.string().transform((value, ctx) => {
+      const redacted = redactWorkbenchRecentUrl(value)
+
+      if (!redacted) {
+        ctx.addIssue({ code: 'custom', message: 'invalid_url' })
+
+        return z.NEVER
+      }
+
+      return redacted
+    })
+  }),
+  z.object({
+    kind: z.literal('document'),
+    openedAt: OpenedAtSchema,
+    title: CleanTitleSchema,
+    revision: z.string().transform((value, ctx) => {
+      const cleaned = cleanText(value, 256)
+
+      if (!cleaned) {
+        ctx.addIssue({ code: 'custom', message: 'empty_revision' })
+
+        return z.NEVER
+      }
+
+      return cleaned
+    }).optional()
+  }).transform((row): MatrixWorkbenchRecent => ({
+    kind: 'document',
+    openedAt: row.openedAt,
+    title: row.title,
+    ...(row.revision ? { revision: row.revision } : {})
+  }))
+])
+
+const PersistedScopeRawSchema = z.object({
+  accountId: z.string(),
+  roomId: z.string(),
+  entries: z.array(z.unknown())
+})
+
+const PersistedStateRawSchema = z.object({
+  version: z.literal(1),
+  activeAccountId: z.unknown().optional(),
+  scopes: z.array(z.unknown())
+})
 
 function parseRecent(value: unknown): MatrixWorkbenchRecent | null {
-  if (!value || typeof value !== 'object') {
-    return null
-  }
+  const parsed = RecentSchema.safeParse(value)
 
-  const row = value as Record<string, unknown>
-  const title = cleanText(row.title, 160)
-
-  if (!title || !validOpenedAt(row.openedAt)) {
-    return null
-  }
-
-  if (row.kind === 'browser' && typeof row.url === 'string') {
-    const url = redactWorkbenchRecentUrl(row.url)
-
-    return url ? { kind: 'browser', openedAt: row.openedAt, title, url } : null
-  }
-
-  if (row.kind === 'document') {
-    const revision = row.revision === undefined ? undefined : cleanText(row.revision, 256)
-
-    if (row.revision !== undefined && !revision) {
-      return null
-    }
-
-    return { kind: 'document', openedAt: row.openedAt, title, ...(revision ? { revision } : {}) }
-  }
-
-  return null
+  return parsed.success ? parsed.data : null
 }
 
 function parseState(value: string | null): PersistedRecents {
@@ -110,38 +148,39 @@ function parseState(value: string | null): PersistedRecents {
   }
 
   try {
-    const parsed = JSON.parse(value) as Record<string, unknown>
+    const parsed = PersistedStateRawSchema.safeParse(JSON.parse(value))
 
-    if (parsed.version !== 1 || !Array.isArray(parsed.scopes)) {
+    if (!parsed.success) {
       return emptyState()
     }
 
     const scopes: PersistedScope[] = []
 
-    for (const candidate of parsed.scopes.slice(0, 100)) {
-      if (!candidate || typeof candidate !== 'object') {
+    for (const candidate of parsed.data.scopes.slice(0, 100)) {
+      const scopeRow = PersistedScopeRawSchema.safeParse(candidate)
+
+      if (!scopeRow.success) {
         continue
       }
 
-      const row = candidate as Record<string, unknown>
-      const accountId = cleanText(row.accountId, 512)
-      const roomId = cleanText(row.roomId, 512)
+      const accountId = cleanText(scopeRow.data.accountId, 512)
+      const roomId = cleanText(scopeRow.data.roomId, 512)
 
-      if (!accountId || !roomId || !Array.isArray(row.entries)) {
+      if (!accountId || !roomId) {
         continue
       }
 
       scopes.push({
         accountId,
         roomId,
-        entries: row.entries
+        entries: scopeRow.data.entries
           .map(parseRecent)
           .filter((entry): entry is MatrixWorkbenchRecent => Boolean(entry))
           .slice(0, MATRIX_WORKBENCH_RECENT_LIMIT)
       })
     }
 
-    const activeAccountId = cleanText(parsed.activeAccountId, 512) ?? undefined
+    const activeAccountId = cleanText(parsed.data.activeAccountId, 512) ?? undefined
 
     return { activeAccountId, scopes, version: 1 }
   } catch {

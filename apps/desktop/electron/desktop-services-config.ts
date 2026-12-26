@@ -1,5 +1,9 @@
 import { readFileSync, statSync } from 'node:fs'
 
+import { z } from 'zod'
+
+import { strictWireObject } from '../shared/strict-wire-object'
+
 const MAX_DESKTOP_SERVICES_CONFIG_BYTES = 32 * 1024
 
 export interface AtumObservabilityConfig {
@@ -18,29 +22,74 @@ function invalid(errorCode: string): never {
   throw new Error(errorCode)
 }
 
+const ObservabilityConfigSchema = strictWireObject({
+  posthogKey: z.string().regex(/^phc_[a-zA-Z0-9_-]{8,200}$/),
+  posthogHost: z.string().transform((value, ctx) => {
+    try {
+      const host = new URL(value)
+
+      if (
+        host.protocol === 'https:' &&
+        !host.username &&
+        !host.password &&
+        !host.search &&
+        !host.hash &&
+        (host.hostname === 'us.i.posthog.com' || host.hostname === 'eu.i.posthog.com')
+      ) {
+        return host.origin
+      }
+    } catch {
+      // Handled below.
+    }
+
+    ctx.addIssue({ code: 'custom', message: 'invalid_host' })
+
+    return z.NEVER
+  }),
+  sentryDsn: z.string().transform((value, ctx) => {
+    try {
+      const dsn = new URL(value)
+
+      if (
+        dsn.protocol === 'https:' &&
+        dsn.hostname.endsWith('.sentry.io') &&
+        dsn.username &&
+        !dsn.password &&
+        !dsn.search &&
+        !dsn.hash &&
+        /^\/\d+$/.test(dsn.pathname)
+      ) {
+        return dsn.href
+      }
+    } catch {
+      // Handled below.
+    }
+
+    ctx.addIssue({ code: 'custom', message: 'invalid_dsn' })
+
+    return z.NEVER
+  }),
+  environment: z.enum(['production', 'test'])
+})
+
+const HttpsUpdateFeedUrlSchema = z.string().trim().min(1).refine(value => {
+  try {
+    const feed = new URL(value)
+
+    return feed.protocol === 'https:' && !feed.username && !feed.password
+  } catch {
+    return false
+  }
+})
+
 /** Validates the public, HTTPS-only updater feed without changing its URL. */
 export function parseHttpsUpdateFeedUrl(
   input: unknown,
   errorCode = 'atum_desktop_services_config_update_feed_invalid'
 ): string {
-  if (typeof input !== 'string' || !input.trim()) {
-    return invalid(errorCode)
-  }
+  const parsed = HttpsUpdateFeedUrlSchema.safeParse(input)
 
-  const value = input.trim()
-  let feed: URL
-
-  try {
-    feed = new URL(value)
-  } catch {
-    return invalid(errorCode)
-  }
-
-  if (feed.protocol !== 'https:' || feed.username || feed.password) {
-    return invalid(errorCode)
-  }
-
-  return value
+  return parsed.success ? parsed.data : invalid(errorCode)
 }
 
 /**
@@ -56,57 +105,9 @@ export function parseObservabilityConfig(
     return null
   }
 
-  if (typeof input !== 'object' || Array.isArray(input)) {
-    return invalid(errorCode)
-  }
+  const parsed = ObservabilityConfigSchema.safeParse(input)
 
-  const r = input as Record<string, unknown>
-
-  if (
-    Object.keys(r).some(k => !['posthogKey', 'posthogHost', 'sentryDsn', 'environment'].includes(k)) ||
-    typeof r.posthogKey !== 'string' ||
-    !/^phc_[a-zA-Z0-9_-]{8,200}$/.test(r.posthogKey) ||
-    typeof r.posthogHost !== 'string' ||
-    typeof r.sentryDsn !== 'string' ||
-    !['production', 'test'].includes(String(r.environment))
-  ) {
-    return invalid(errorCode)
-  }
-
-  let host: URL
-  let dsn: URL
-
-  try {
-    host = new URL(r.posthogHost)
-    dsn = new URL(r.sentryDsn)
-  } catch {
-    return invalid(errorCode)
-  }
-
-  if (
-    host.protocol !== 'https:' ||
-    host.username ||
-    host.password ||
-    host.search ||
-    host.hash ||
-    !['us.i.posthog.com', 'eu.i.posthog.com'].includes(host.hostname) ||
-    dsn.protocol !== 'https:' ||
-    !dsn.hostname.endsWith('.sentry.io') ||
-    !dsn.username ||
-    dsn.password ||
-    dsn.search ||
-    dsn.hash ||
-    !/^\/\d+$/.test(dsn.pathname)
-  ) {
-    return invalid(errorCode)
-  }
-
-  return {
-    posthogKey: r.posthogKey,
-    posthogHost: host.origin,
-    sentryDsn: dsn.href,
-    environment: r.environment as AtumObservabilityConfig['environment']
-  }
+  return parsed.success ? (parsed.data as AtumObservabilityConfig) : invalid(errorCode)
 }
 
 /**

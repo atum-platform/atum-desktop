@@ -1,29 +1,109 @@
 import { randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import {
   type MatrixCompanyFileAudience,
   matrixCompanyFileRef,
   type MatrixCompanyFileRefV2
 } from '../../shared/matrix-company-files'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import type { NativeGrant } from './authorization'
 import { MatrixCompanyFileError } from './company-files'
 import { readDomainJson } from './domain'
+import { isJsonContentType } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const CONTENT_TYPE = /^[A-Za-z0-9!#$&^_.+-]{1,64}\/[A-Za-z0-9!#$&^_.+-]{1,63}$/u
 const SHA256 = /^[a-f0-9]{64}$/u
 
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
+const UuidSchema = z.string().regex(UUID)
+const GenerationSchema = z.int().min(1)
 
-const exact = (value: Record<string, unknown>, names: readonly string[]) =>
-  Object.keys(value).sort().join(',') === [...names].sort().join(',')
+const AudienceSchema = z.union([
+  strictWireObject({ kind: z.literal('channel'), channel_id: UuidSchema, visibility: z.enum(['public', 'private']) }),
+  strictWireObject({ kind: z.literal('conversation'), conversation_id: UuidSchema })
+])
 
-const uuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
+const RequestV2Schema = z.union([
+  strictWireObject({
+    action: z.literal('reserve-v2'),
+    companyId: UuidSchema,
+    audience: AudienceSchema,
+    viewerAdmissionEpoch: GenerationSchema,
+    audienceGeneration: GenerationSchema,
+    requestId: UuidSchema,
+    name: z.string().refine(v => v.trim().length > 0 && [...v].length <= 255),
+    contentType: z.string().regex(CONTENT_TYPE),
+    size: z.int().min(0).max(20 * 1024 * 1024),
+    sha256: z.string().regex(SHA256)
+  }),
+  strictWireObject({
+    action: z.literal('status-v2'),
+    companyId: UuidSchema,
+    audience: AudienceSchema,
+    viewerAdmissionEpoch: GenerationSchema,
+    audienceGeneration: GenerationSchema,
+    file: z.unknown()
+  }),
+  strictWireObject({
+    action: z.enum(['publish-v2', 'download-v2']),
+    companyId: UuidSchema,
+    audience: AudienceSchema,
+    viewerAdmissionEpoch: GenerationSchema,
+    audienceGeneration: GenerationSchema,
+    file: z.unknown(),
+    requestId: UuidSchema
+  })
+])
 
-const generation = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+const ReserveV2ResponseSchema = strictWireObject({
+  schemaVersion: z.literal(2),
+  file: z.unknown(),
+  uploadSessionId: UuidSchema,
+  audienceGeneration: GenerationSchema,
+  replayed: z.boolean()
+})
+
+const PublishV2ResponseSchema = strictWireObject({
+  schemaVersion: z.literal(2),
+  file: z.unknown(),
+  status: z.literal('ready'),
+  audienceGeneration: GenerationSchema,
+  replayed: z.boolean()
+})
+
+const StatusV2ResponseSchema = strictWireObject({
+  schemaVersion: z.literal(2),
+  fileId: UuidSchema,
+  status: z.enum(['reserved', 'uploading', 'ready', 'failed']),
+  audienceGeneration: GenerationSchema,
+  viewerAdmissionEpoch: GenerationSchema
+})
+
+const DownloadV2ResponseSchema = strictWireObject({
+  schemaVersion: z.literal(2),
+  fileId: UuidSchema,
+  downloadGrantId: UuidSchema,
+  expiresAt: z.int().min(1),
+  audienceGeneration: GenerationSchema,
+  viewerAdmissionEpoch: GenerationSchema,
+  replayed: z.boolean()
+})
+
+const PlatformErrorV2Schema = strictWireObject({
+  schemaVersion: z.literal(2),
+  status: z.int(),
+  headers: strictWireObject({ cacheControl: z.literal('no-store') }),
+  body: strictWireObject({
+    errcode: z.unknown(),
+    reason: z.enum([
+      'audience_revoked', 'target_mismatch', 'admission_epoch_stale', 'audience_generation_stale',
+      'preview_scope_mismatch', 'preview_unavailable', 'provider_unavailable'
+    ])
+  })
+})
 
 export interface MatrixCompanyFileAuthorityV2 {
   companyId: string
@@ -87,21 +167,6 @@ function invalid(): never {
   throw new MatrixCompanyFileError('invalid')
 }
 
-function audience(value: unknown): MatrixCompanyFileAudience {
-  if (!record(value)) {return invalid()}
-
-  if (value.kind === 'channel' && exact(value, ['kind', 'channel_id', 'visibility']) && uuid(value.channel_id) &&
-      (value.visibility === 'public' || value.visibility === 'private')) {
-    return value as unknown as MatrixCompanyFileAudience
-  }
-
-  if (value.kind === 'conversation' && exact(value, ['kind', 'conversation_id']) && uuid(value.conversation_id)) {
-    return value as unknown as MatrixCompanyFileAudience
-  }
-
-  return invalid()
-}
-
 function sameAudience(left: MatrixCompanyFileAudience, right: MatrixCompanyFileAudience): boolean {
   return left.kind === 'channel' && right.kind === 'channel'
     ? left.channel_id === right.channel_id && left.visibility === right.visibility
@@ -115,79 +180,67 @@ function sameFile(left: MatrixCompanyFileRefV2, right: MatrixCompanyFileRefV2): 
 }
 
 export function parseMatrixCompanyFileRequestV2(value: unknown): MatrixCompanyFileRequestV2 {
-  if (!record(value) || !uuid(value.companyId) || !generation(value.viewerAdmissionEpoch) ||
-      !generation(value.audienceGeneration)) {return invalid()}
+  const parsed = RequestV2Schema.safeParse(value)
 
-  const target = audience(value.audience)
+  if (!parsed.success) {return invalid()}
 
-  if (value.action === 'reserve-v2') {
-    if (!exact(value, ['action', 'companyId', 'audience', 'viewerAdmissionEpoch', 'audienceGeneration', 'requestId',
-      'name', 'contentType', 'size', 'sha256']) || !uuid(value.requestId) || typeof value.name !== 'string' ||
-      !value.name.trim() || [...value.name].length > 255 || typeof value.contentType !== 'string' ||
-      !CONTENT_TYPE.test(value.contentType) || !Number.isSafeInteger(value.size) || Number(value.size) < 0 ||
-      Number(value.size) > 20 * 1024 * 1024 || typeof value.sha256 !== 'string' || !SHA256.test(value.sha256)) {return invalid()}
+  const data = parsed.data
 
-    return { ...value, audience: target } as unknown as MatrixCompanyFileRequestV2
+  if (data.action === 'reserve-v2') {
+    return data as MatrixCompanyFileRequestV2
   }
 
-  const expected = value.action === 'status-v2'
-    ? ['action', 'companyId', 'audience', 'viewerAdmissionEpoch', 'audienceGeneration', 'file']
-    : ['action', 'companyId', 'audience', 'viewerAdmissionEpoch', 'audienceGeneration', 'file', 'requestId']
+  const file = matrixCompanyFileRef(data.file)
 
-  if (!['publish-v2', 'status-v2', 'download-v2'].includes(String(value.action)) || !exact(value, expected) ||
-      value.action !== 'status-v2' && !uuid(value.requestId)) {return invalid()}
+  if (!file || file.v !== 2 || file.company_id !== data.companyId || !sameAudience(file.audience, data.audience as MatrixCompanyFileAudience)) {return invalid()}
 
-  const file = matrixCompanyFileRef(value.file)
-
-  if (!file || file.v !== 2 || file.company_id !== value.companyId || !sameAudience(file.audience, target)) {return invalid()}
-
-  return { ...value, audience: target, file } as unknown as MatrixCompanyFileRequestV2
+  return { ...data, file } as MatrixCompanyFileRequestV2
 }
 
 function response(value: unknown, input: MatrixCompanyFileRequestV2): MatrixCompanyFileValueV2 {
-  if (!record(value) || value.schemaVersion !== 2) {return invalid()}
-
   if (input.action === 'reserve-v2') {
-    const file = matrixCompanyFileRef(value.file)
+    const parsed = ReserveV2ResponseSchema.safeParse(value)
+    const file = parsed.success ? matrixCompanyFileRef(parsed.data.file) : null
 
-    if (!exact(value, ['schemaVersion', 'file', 'uploadSessionId', 'audienceGeneration', 'replayed']) ||
-        !file || file.v !== 2 || file.company_id !== input.companyId || !sameAudience(file.audience, input.audience) ||
-        !uuid(value.uploadSessionId) || value.audienceGeneration !== input.audienceGeneration ||
-        typeof value.replayed !== 'boolean' || file.name !== input.name || file.content_type !== input.contentType ||
+    if (!parsed.success || !file || file.v !== 2 || file.company_id !== input.companyId ||
+        !sameAudience(file.audience, input.audience) || parsed.data.audienceGeneration !== input.audienceGeneration ||
+        file.name !== input.name || file.content_type !== input.contentType ||
         file.size !== input.size || file.sha256 !== input.sha256) {return invalid()}
 
-    return { schemaVersion: 2, state: 'reserved', file, uploadSessionId: value.uploadSessionId,
-      audienceGeneration: value.audienceGeneration, replayed: value.replayed }
+    return { schemaVersion: 2, state: 'reserved', file, uploadSessionId: parsed.data.uploadSessionId,
+      audienceGeneration: parsed.data.audienceGeneration, replayed: parsed.data.replayed }
   }
 
   if (input.action === 'publish-v2') {
-    const file = matrixCompanyFileRef(value.file)
+    const parsed = PublishV2ResponseSchema.safeParse(value)
+    const file = parsed.success ? matrixCompanyFileRef(parsed.data.file) : null
 
-    if (!exact(value, ['schemaVersion', 'file', 'status', 'audienceGeneration', 'replayed']) || value.status !== 'ready' ||
-        !file || file.v !== 2 || !sameFile(file, input.file) ||
-        value.audienceGeneration !== input.audienceGeneration || typeof value.replayed !== 'boolean') {return invalid()}
+    if (!parsed.success || !file || file.v !== 2 || !sameFile(file, input.file) ||
+        parsed.data.audienceGeneration !== input.audienceGeneration) {return invalid()}
 
-    return { schemaVersion: 2, state: 'ready', file, audienceGeneration: value.audienceGeneration, replayed: value.replayed }
+    return { schemaVersion: 2, state: 'ready', file, audienceGeneration: parsed.data.audienceGeneration, replayed: parsed.data.replayed }
   }
 
   if (input.action === 'status-v2') {
-    if (!exact(value, ['schemaVersion', 'fileId', 'status', 'audienceGeneration', 'viewerAdmissionEpoch']) ||
-        value.fileId !== input.file.file_id || !['reserved', 'uploading', 'ready', 'failed'].includes(String(value.status)) ||
-        value.audienceGeneration !== input.audienceGeneration || value.viewerAdmissionEpoch !== input.viewerAdmissionEpoch) {return invalid()}
+    const parsed = StatusV2ResponseSchema.safeParse(value)
 
-    return { schemaVersion: 2, state: value.status as 'reserved' | 'uploading' | 'ready' | 'failed',
-      fileId: value.fileId, audienceGeneration: value.audienceGeneration, viewerAdmissionEpoch: value.viewerAdmissionEpoch }
+    if (!parsed.success || parsed.data.fileId !== input.file.file_id ||
+        parsed.data.audienceGeneration !== input.audienceGeneration ||
+        parsed.data.viewerAdmissionEpoch !== input.viewerAdmissionEpoch) {return invalid()}
+
+    return { schemaVersion: 2, state: parsed.data.status, fileId: parsed.data.fileId,
+      audienceGeneration: parsed.data.audienceGeneration, viewerAdmissionEpoch: parsed.data.viewerAdmissionEpoch }
   }
 
-  if (!exact(value, ['schemaVersion', 'fileId', 'downloadGrantId', 'expiresAt', 'audienceGeneration',
-    'viewerAdmissionEpoch', 'replayed']) || value.fileId !== input.file.file_id || !uuid(value.downloadGrantId) ||
-    typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt) || value.expiresAt < 1 ||
-    value.audienceGeneration !== input.audienceGeneration || value.viewerAdmissionEpoch !== input.viewerAdmissionEpoch ||
-    typeof value.replayed !== 'boolean') {return invalid()}
+  const parsed = DownloadV2ResponseSchema.safeParse(value)
 
-  return { schemaVersion: 2, state: 'download', fileId: value.fileId, downloadGrantId: value.downloadGrantId,
-    expiresAtMs: value.expiresAt * 1000, audienceGeneration: value.audienceGeneration,
-    viewerAdmissionEpoch: value.viewerAdmissionEpoch, replayed: value.replayed }
+  if (!parsed.success || parsed.data.fileId !== input.file.file_id ||
+      parsed.data.audienceGeneration !== input.audienceGeneration ||
+      parsed.data.viewerAdmissionEpoch !== input.viewerAdmissionEpoch) {return invalid()}
+
+  return { schemaVersion: 2, state: 'download', fileId: parsed.data.fileId, downloadGrantId: parsed.data.downloadGrantId,
+    expiresAtMs: parsed.data.expiresAt * 1000, audienceGeneration: parsed.data.audienceGeneration,
+    viewerAdmissionEpoch: parsed.data.viewerAdmissionEpoch, replayed: parsed.data.replayed }
 }
 
 async function platformError(responseValue: Response): Promise<never> {
@@ -203,22 +256,17 @@ async function platformError(responseValue: Response): Promise<never> {
 
   const code = ({ 400: 'invalid', 403: 'denied', 409: 'conflict', 429: 'limit', 503: 'unavailable' } as const)[responseValue.status]
 
-  if (!code || !responseValue.headers.get('content-type')?.startsWith('application/json')) {
+  if (!code || !isJsonContentType(responseValue)) {
     await responseValue.body?.cancel()
     throw new MatrixCompanyFileError('unavailable')
   }
 
   try {
-    const value = await readDomainJson(responseValue, 16_384)
+    const parsed = PlatformErrorV2Schema.safeParse(await readDomainJson(responseValue, 16_384))
 
-    if (!record(value) || !exact(value, ['schemaVersion', 'status', 'headers', 'body']) || value.schemaVersion !== 2 ||
-        value.status !== responseValue.status || !record(value.headers) || !exact(value.headers, ['cacheControl']) ||
-        value.headers.cacheControl !== 'no-store' || !record(value.body) || !exact(value.body, ['errcode', 'reason'])) {invalid()}
+    if (!parsed.success || parsed.data.status !== responseValue.status) {invalid()}
 
-    const reason = String(value.body.reason)
-
-    if (!['audience_revoked', 'target_mismatch', 'admission_epoch_stale', 'audience_generation_stale',
-      'preview_scope_mismatch', 'preview_unavailable', 'provider_unavailable'].includes(reason)) {invalid()}
+    const { reason } = parsed.data.body
 
     throw new MatrixCompanyFileError(code, undefined, reason === 'audience_revoked' ? 'revoked' :
       reason === 'provider_unavailable' ? 'provider_unavailable' : 'version_conflict')

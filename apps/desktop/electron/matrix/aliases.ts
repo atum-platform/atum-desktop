@@ -1,5 +1,8 @@
+import { z } from 'zod'
+
 import { MATRIX_ALIAS_CONTACTS_MAX, type MatrixAliasContact, type MatrixAliasErrorCode, type MatrixAliasRequest, type MatrixAliasView } from '../../shared/matrix-aliases'
 import { MATRIX_INVITE_LINK_TOKEN_PATTERN } from '../../shared/matrix-invite-link'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
@@ -8,16 +11,11 @@ import { isJsonContentType, parseRetryAfter, readDomainErrorEnvelope } from './d
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const HANDLE = /^[a-z][a-z0-9_]{2,31}$/
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u
-const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
-const uuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
-const handle = (value: unknown): value is string => typeof value === 'string' && HANDLE.test(value)
 // The same address shape a conversation's invite accepts, so a found person can be messaged.
-const matrixUser = (value: unknown): value is string => typeof value === 'string' && value.length <= 1024 && /^@[^:\s]+:[^\s]+$/.test(value)
+const MATRIX_USER = /^@[^:\s]+:[^\s]+$/
 const PRINCIPAL_KINDS = ['human', 'agent', 'app', 'organization'] as const
 // The local Matrix ID the contacts route accepts (spec/public-handles/v1.1), at most 255 bytes.
 const CONTACT_USER = /^@[a-z0-9._=/-]{1,255}:[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?$/u
-const contactUser = (value: unknown): value is string =>
-  typeof value === 'string' && Buffer.byteLength(value, 'utf8') <= 255 && CONTACT_USER.test(value)
 
 const normalized = (value: string) => {
   const result = value.replace(/^@/, '').toLowerCase()
@@ -25,185 +23,230 @@ const normalized = (value: string) => {
   return HANDLE.test(result) ? result : null
 }
 
-const generation = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
-
-const keys = (value: Record<string, unknown>, required: string[], optional: string[] = []) =>
-  required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => [...required, ...optional].includes(key))
+const UuidSchema = z.string().regex(UUID)
+const HandleSchema = z.string().regex(HANDLE)
+const MatrixUserSchema = z.string().max(1024).regex(MATRIX_USER)
+const ContactUserSchema = z.string().regex(CONTACT_USER).refine(v => Buffer.byteLength(v, 'utf8') <= 255)
+const GenerationSchema = z.int().min(1)
+const HandleInputSchema = z.string().min(1).refine(v => Buffer.byteLength(v, 'utf8') <= 33)
+const EmailSchema = z.string().max(254).regex(EMAIL).refine(v => v === v.trim() && v === v.toLowerCase())
 
 export class MatrixAliasError extends Error {
   constructor(readonly code: MatrixAliasErrorCode, readonly retryAfterSeconds?: number) { super(`matrix_alias_${code}`) }
 }
 
-const handleInput = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value, 'utf8') <= 33
-
-const REQUIRED: Record<MatrixAliasRequest['action'], string[]> = {
-  current: ['action'],
-  check: ['action', 'handle'],
-  lookup: ['action', 'handle'],
-  search: ['action', 'email'],
-  contacts: ['action', 'matrixUsers'],
-  claim: ['action', 'handle', 'requestId'],
-  rename: ['action', 'handle', 'from', 'requestId'],
-  invite: ['action', 'email', 'locale', 'requestId'],
-  accept: ['action', 'token']
-}
-
 /** The longest wait a rename refusal names: the platform's 30 days, and a day's margin. */
 const RENAME_WAIT_MAX_SECONDS = 31 * 86400
 
+const AliasRequestSchema = z.union([
+  strictWireObject({ action: z.literal('current'), assistantId: UuidSchema.optional() }),
+  strictWireObject({ action: z.literal('check'), handle: HandleInputSchema, assistantId: UuidSchema.optional() }),
+  strictWireObject({ action: z.literal('lookup'), handle: HandleInputSchema }),
+  strictWireObject({ action: z.literal('search'), email: EmailSchema }),
+  strictWireObject({
+    action: z.literal('contacts'),
+    matrixUsers: z.array(ContactUserSchema).min(1).max(MATRIX_ALIAS_CONTACTS_MAX).refine(u => new Set(u).size === u.length),
+    schemaVersion: z.literal(2).optional()
+  }),
+  strictWireObject({ action: z.literal('claim'), handle: HandleInputSchema, requestId: UuidSchema, assistantId: UuidSchema.optional() }),
+  strictWireObject({ action: z.literal('rename'), handle: HandleInputSchema, from: HandleInputSchema, requestId: UuidSchema, assistantId: UuidSchema.optional() }),
+  strictWireObject({ action: z.literal('invite'), email: EmailSchema, locale: z.enum(['vi', 'en']), requestId: UuidSchema }),
+  strictWireObject({ action: z.literal('accept'), token: z.string().regex(MATRIX_INVITE_LINK_TOKEN_PATTERN) })
+])
+
+const CurrentResponseSchema = strictWireObject({ handle: HandleSchema, generation: GenerationSchema }).nullable()
+const CheckCodeSchema = z.enum(['alias_invalid', 'alias_bot_suffix_required', 'alias_bot_suffix_reserved', 'alias_reserved', 'alias_unavailable'])
+const CheckResponseSchema = strictWireObject({ handle: HandleSchema.nullable(), available: z.boolean(), code: CheckCodeSchema.nullable() })
+const LookupResponseSchema = z.union([
+  strictWireObject({
+    handle: HandleSchema,
+    state: z.literal('assigned'),
+    principal: UuidSchema,
+    kind: z.enum(PRINCIPAL_KINDS),
+    generation: GenerationSchema,
+    matrixUser: MatrixUserSchema.nullable()
+  }),
+  strictWireObject({ handle: z.null(), state: z.literal('invalid') }),
+  strictWireObject({ handle: HandleSchema, state: z.enum(['available', 'unavailable']) })
+])
+const SearchResponseSchema = strictWireObject({ kind: z.literal('search'), matrixUser: MatrixUserSchema.nullable() })
+const InviteResponseSchema = z.union([
+  strictWireObject({ state: z.literal('invited'), expiresAt: z.int() }),
+  strictWireObject({ state: z.literal('limited'), retryAfterSeconds: z.int().min(1).max(86400) })
+])
+const AcceptResponseSchema = z.union([
+  strictWireObject({ state: z.literal('accepted'), inviterMatrixUser: MatrixUserSchema }),
+  strictWireObject({ state: z.enum(['self', 'unavailable']) })
+])
+const ContactsV1Schema = strictWireObject({
+  contacts: z.array(strictWireObject({ matrixUser: z.string(), handle: HandleSchema.nullable() }))
+})
+const ContactsV2EntrySchema = z.union([
+  strictWireObject({ matrixUser: z.string(), status: z.literal('resolved'), handle: HandleSchema, generation: GenerationSchema }),
+  strictWireObject({ matrixUser: z.string(), status: z.enum(['not_visible', 'unknown']), handle: z.null(), generation: z.null() })
+])
+const ContactsV2Schema = strictWireObject({
+  contacts: z.array(ContactsV2EntrySchema),
+  schemaVersion: z.literal(2),
+  revision: z.int().min(0)
+})
+const ClaimResponseSchema = strictWireObject({
+  handle: HandleSchema,
+  state: z.literal('assigned'),
+  principal: UuidSchema,
+  generation: GenerationSchema,
+  replayed: z.literal(true).optional()
+})
+const RenameResponseSchema = strictWireObject({
+  handle: HandleSchema,
+  state: z.literal('assigned'),
+  principal: UuidSchema,
+  generation: GenerationSchema,
+  previous: HandleSchema,
+  replayed: z.literal(true).optional()
+})
+
 /** Fixed operations only. No caller owner, principal, URL, bearer or arbitrary RPC. */
 export function parseMatrixAliasRequest(value: unknown): MatrixAliasRequest {
-  if (!object(value) || !Object.hasOwn(REQUIRED, value.action as string) ||
-    (Object.hasOwn(value, 'assistantId') && !uuid(value.assistantId))) { throw new MatrixAliasError('invalid') }
-
-  const action = value.action as MatrixAliasRequest['action']
-
-  // Finding someone has no assistant selector: the directory answers the same for everyone.
-  const finding = action === 'lookup' || action === 'search' || action === 'contacts' || action === 'invite' || action === 'accept'
-
-  if (!keys(value, REQUIRED[action], action === 'contacts' ? ['schemaVersion'] : finding ? [] : ['assistantId']) ||
-    (action !== 'current' && action !== 'search' && action !== 'contacts' && action !== 'invite' && action !== 'accept' && !handleInput(value.handle)) ||
-    (action === 'contacts' && (value.schemaVersion !== undefined && value.schemaVersion !== 2 || !Array.isArray(value.matrixUsers) || value.matrixUsers.length < 1 ||
-      value.matrixUsers.length > MATRIX_ALIAS_CONTACTS_MAX || !value.matrixUsers.every(contactUser) ||
-      new Set(value.matrixUsers).size !== value.matrixUsers.length)) ||
-    ((action === 'search' || action === 'invite') && (typeof value.email !== 'string' || value.email !== value.email.trim() ||
-      value.email !== value.email.toLowerCase() || value.email.length > 254 || !EMAIL.test(value.email))) ||
-    (action === 'invite' && (!uuid(value.requestId) || (value.locale !== 'vi' && value.locale !== 'en'))) ||
-    (action === 'accept' && (typeof value.token !== 'string' || !MATRIX_INVITE_LINK_TOKEN_PATTERN.test(value.token))) ||
-    (action === 'rename' && !handleInput(value.from)) ||
-    ((action === 'claim' || action === 'rename') && !uuid(value.requestId))) { throw new MatrixAliasError('invalid') }
-
-  const target = typeof value.assistantId === 'string' ? { assistantId: value.assistantId } : {}
-
-  if (action === 'current') { return { action: 'current', ...target } }
-
-  if (action === 'check') { return { action: 'check', handle: value.handle as string, ...target } }
-
-  if (action === 'lookup') { return { action: 'lookup', handle: value.handle as string } }
-
-  if (action === 'search') { return { action: 'search', email: value.email as string } }
-
-  if (action === 'invite') {
-    return { action: 'invite', email: value.email as string, locale: value.locale as 'vi' | 'en', requestId: value.requestId as string }
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'assistantId') && (value as Record<string, unknown>).assistantId === undefined) {
+    throw new MatrixAliasError('invalid')
   }
 
-  if (action === 'accept') { return { action: 'accept', token: value.token as string } }
+  const parsed = AliasRequestSchema.safeParse(value)
 
-  if (action === 'contacts') { return { action: 'contacts', matrixUsers: [...(value.matrixUsers as string[])], ...(value.schemaVersion === 2 ? {schemaVersion:2 as const} : {}) } }
+  if (!parsed.success) { throw new MatrixAliasError('invalid') }
 
-  if (action === 'rename') {
-    return { action: 'rename', handle: value.handle as string, from: value.from as string, requestId: value.requestId as string, ...target }
+  const data = parsed.data
+
+  if (data.action === 'contacts') {
+    return { action: 'contacts', matrixUsers: [...data.matrixUsers], ...(data.schemaVersion === 2 ? { schemaVersion: 2 as const } : {}) }
   }
 
-  return { action: 'claim', handle: value.handle as string, requestId: value.requestId as string, ...target }
+  if ('assistantId' in data && data.assistantId === undefined) {
+    const rest = { ...data }
+    delete rest.assistantId
+
+    return rest as MatrixAliasRequest
+  }
+
+  return data as MatrixAliasRequest
 }
 
 export function parseMatrixAliasResponse(value: unknown, input: MatrixAliasRequest): MatrixAliasView {
   function invalid(): never { throw new MatrixAliasError('unavailable') }
 
   if (input.action === 'current') {
-    if (value === null) { return { kind: 'current', alias: null } }
+    const parsed = CurrentResponseSchema.safeParse(value)
 
-    if (!object(value) || !keys(value, ['handle', 'generation']) || !handle(value.handle) || !generation(value.generation)) { invalid() }
+    if (!parsed.success) { invalid() }
 
-    return { kind: 'current', alias: { handle: value.handle, generation: value.generation } }
+    return { kind: 'current', alias: parsed.data }
   }
 
-  if (!object(value)) { invalid() }
-
   if (input.action === 'check') {
-    const codes = ['alias_invalid', 'alias_bot_suffix_required', 'alias_bot_suffix_reserved', 'alias_reserved', 'alias_unavailable']
+    const parsed = CheckResponseSchema.safeParse(value)
 
-    if (!keys(value, ['handle', 'available', 'code']) || !(value.handle === null || handle(value.handle)) ||
-      typeof value.available !== 'boolean' || !(value.code === null || codes.includes(value.code as string)) || value.available !== (value.code === null) ||
-      value.handle !== normalized(input.handle) || (value.available && value.handle === null)) { invalid() }
+    if (!parsed.success || parsed.data.available !== (parsed.data.code === null) ||
+      parsed.data.handle !== normalized(input.handle) || (parsed.data.available && parsed.data.handle === null)) { invalid() }
 
-    return { kind: 'check', handle: value.handle, available: value.available, code: value.code as string | null }
+    return {
+      kind: 'check',
+      handle: parsed.data.handle ?? null,
+      available: parsed.data.available,
+      code: parsed.data.code ?? null
+    }
   }
 
   if (input.action === 'lookup') {
-    // The answer must be about the handle that was asked for, normalized exactly as asked.
-    if (typeof value.state !== 'string' || value.handle !== normalized(input.handle)) { invalid() }
+    const parsed = LookupResponseSchema.safeParse(value)
 
-    if (value.state === 'assigned') {
-      if (!keys(value, ['handle', 'state', 'principal', 'kind', 'generation', 'matrixUser']) || !handle(value.handle) ||
-        !uuid(value.principal) || !PRINCIPAL_KINDS.includes(value.kind as never) || !generation(value.generation) ||
-        !(value.matrixUser === null || matrixUser(value.matrixUser))) { invalid() }
+    if (!parsed.success || parsed.data.handle !== normalized(input.handle)) { invalid() }
 
+    if (parsed.data.state === 'assigned') {
       // The principal stays in main: a chat needs the Matrix address, never the domain identity.
       return {
-        kind: 'lookup', handle: value.handle, state: 'assigned',
-        principalKind: value.kind as (typeof PRINCIPAL_KINDS)[number], matrixUser: value.matrixUser as string | null
+        kind: 'lookup', handle: parsed.data.handle, state: 'assigned',
+        principalKind: parsed.data.kind, matrixUser: parsed.data.matrixUser
       }
     }
 
-    if (!keys(value, ['handle', 'state'])) { invalid() }
-
-    if (value.state === 'invalid' && value.handle === null) { return { kind: 'lookup', handle: null, state: 'invalid' } }
-
-    if ((value.state === 'available' || value.state === 'unavailable') && handle(value.handle)) {
-      return { kind: 'lookup', handle: value.handle, state: value.state }
-    }
-
-    invalid()
+    return { kind: 'lookup', handle: parsed.data.handle, state: parsed.data.state } as MatrixAliasView
   }
 
   if (input.action === 'search') {
-    if (!keys(value, ['kind', 'matrixUser']) || value.kind !== 'search' ||
-      !(value.matrixUser === null || matrixUser(value.matrixUser))) { invalid() }
-    return { kind: 'search', matrixUser: value.matrixUser as string | null }
+    const parsed = SearchResponseSchema.safeParse(value)
+
+    if (!parsed.success) { invalid() }
+
+    return { kind: 'search', matrixUser: parsed.data.matrixUser }
   }
 
   if (input.action === 'invite') {
-    if (value.state === 'invited' && keys(value, ['state', 'expiresAt']) && Number.isSafeInteger(value.expiresAt)) {
-      return { kind: 'invite', state: 'invited', expiresAt: value.expiresAt as number }
-    }
-    if (value.state === 'limited' && keys(value, ['state', 'retryAfterSeconds']) && Number.isSafeInteger(value.retryAfterSeconds) &&
-      Number(value.retryAfterSeconds) >= 1 && Number(value.retryAfterSeconds) <= 86400) {
-      return { kind: 'invite', state: 'limited', retryAfterSeconds: value.retryAfterSeconds as number }
-    }
-    invalid()
+    const parsed = InviteResponseSchema.safeParse(value)
+
+    if (!parsed.success) { invalid() }
+
+    return { kind: 'invite', ...parsed.data }
   }
 
   if (input.action === 'accept') {
-    if (value.state === 'accepted' && keys(value, ['state', 'inviterMatrixUser']) && matrixUser(value.inviterMatrixUser)) {
-      return { kind: 'accept', state: 'accepted', inviterMatrixUser: value.inviterMatrixUser as string }
-    }
-    if ((value.state === 'self' || value.state === 'unavailable') && keys(value, ['state'])) {
-      return { kind: 'accept', state: value.state }
-    }
-    invalid()
+    const parsed = AcceptResponseSchema.safeParse(value)
+
+    if (!parsed.success) { invalid() }
+
+    return { kind: 'accept', ...parsed.data }
   }
 
   if (input.action === 'contacts') {
-    const contacts = value.contacts
-    const v2 = input.schemaVersion === 2
-    if (!keys(value, v2 ? ['contacts','schemaVersion','revision'] : ['contacts']) ||
-      v2 && (value.schemaVersion !== 2 || !Number.isSafeInteger(value.revision) || Number(value.revision)<0) ||
-      !Array.isArray(contacts) || contacts.length !== input.matrixUsers.length ||
-      !contacts.every((entry,index) => object(entry) &&
-        keys(entry,v2 ? ['matrixUser','handle','status','generation'] : ['matrixUser','handle']) &&
-        entry.matrixUser === input.matrixUsers[index] &&
-        (v2 ? entry.status==='resolved' ? handle(entry.handle) && generation(entry.generation)
-          : ['not_visible','unknown'].includes(String(entry.status)) && entry.handle===null && entry.generation===null
-          : entry.handle===null || handle(entry.handle)))) { invalid() }
-    return {kind:'contacts',contacts:contacts as MatrixAliasContact[],
-      ...(v2 ? {schemaVersion:2 as const,revision:Number(value.revision)} : {})}
+    if (input.schemaVersion === 2) {
+      const parsed = ContactsV2Schema.safeParse(value)
+
+      if (!parsed.success || parsed.data.contacts.length !== input.matrixUsers.length ||
+        !parsed.data.contacts.every((entry, index) => entry.matrixUser === input.matrixUsers[index])) { invalid() }
+
+      return { kind: 'contacts', contacts: parsed.data.contacts as MatrixAliasContact[], schemaVersion: 2 as const, revision: parsed.data.revision }
+    }
+
+    const parsed = ContactsV1Schema.safeParse(value)
+
+    if (!parsed.success || parsed.data.contacts.length !== input.matrixUsers.length ||
+      !parsed.data.contacts.every((entry, index) => entry.matrixUser === input.matrixUsers[index])) { invalid() }
+
+    return { kind: 'contacts', contacts: parsed.data.contacts as MatrixAliasContact[] }
   }
 
   const rename = input.action === 'rename'
 
-  if (!keys(value, ['handle', 'state', 'principal', 'generation', ...(rename ? ['previous'] : [])], ['replayed']) || !handle(value.handle) ||
-    value.state !== 'assigned' || !uuid(value.principal) || !generation(value.generation) || value.handle !== normalized(input.handle) ||
-    (Object.hasOwn(value, 'replayed') && value.replayed !== true) ||
-    (rename && (!handle(value.previous) || value.previous !== normalized(input.from) || value.previous === value.handle))) { invalid() }
+  if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'replayed') && (value as Record<string, unknown>).replayed !== true) {
+    invalid()
+  }
 
-  const replayed = value.replayed === true ? { replayed: true as const } : {}
+  if (rename) {
+    const parsed = RenameResponseSchema.safeParse(value)
+
+    if (!parsed.success || parsed.data.handle !== normalized(input.handle) ||
+      parsed.data.previous !== normalized(input.from) || parsed.data.previous === parsed.data.handle) { invalid() }
+
+    return {
+      kind: 'rename',
+      handle: parsed.data.handle,
+      generation: parsed.data.generation,
+      previous: parsed.data.previous,
+      ...(parsed.data.replayed ? { replayed: true as const } : {})
+    }
+  }
+
+  const parsed = ClaimResponseSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.handle !== normalized(input.handle)) { invalid() }
 
   // The principal stays in main, as for every directory answer.
-  return rename
-    ? { kind: 'rename', handle: value.handle, generation: value.generation, previous: value.previous as string, ...replayed }
-    : { kind: 'claim', handle: value.handle, generation: value.generation, ...replayed }
+  return {
+    kind: 'claim',
+    handle: parsed.data.handle,
+    generation: parsed.data.generation,
+    ...(parsed.data.replayed ? { replayed: true as const } : {})
+  }
 }
 
 /** Named native domain resource. Redirects and cookies cannot move the MAS bearer. */

@@ -1,3 +1,7 @@
+import { z } from 'zod'
+
+import { strictWireObject } from './strict-wire-object'
+
 export interface AtumPetBinding {
   ref:
     | null
@@ -34,153 +38,103 @@ export interface AtumPreferencesStatus extends AtumCloudPreferences {
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const slug = /^[a-z0-9][a-z0-9._-]{0,79}$/u
+const UuidSchema = z.string().regex(uuid)
+const SlugSchema = z.string().regex(slug)
+
 function invalid(): never {
   throw new Error('invalid_account_preferences')
 }
-function object(value: unknown, keys: string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return invalid()
-  }
-  if (Object.keys(value).some(key => !keys.includes(key))) {
-    return invalid()
-  }
 
-  return value as Record<string, unknown>
-}
-function bool(value: unknown) {
-  if (typeof value !== 'boolean') {
-    invalid()
-  }
-}
-function ids(value: unknown, max: number) {
-  if (
-    !Array.isArray(value) ||
-    value.length > max ||
-    new Set(value).size !== value.length ||
-    value.some(id => typeof id !== 'string' || !uuid.test(id))
-  ) {
-    invalid()
-  }
-}
+const uniqueUuids = (max: number) =>
+  z.array(UuidSchema).max(max).refine(list => new Set(list).size === list.length)
+
+const PetRefSchema = z.union([
+  z.null(),
+  strictWireObject({ kind: z.literal('personal'), pet_id: UuidSchema }),
+  strictWireObject({ kind: z.literal('catalog'), item_id: SlugSchema }),
+  strictWireObject({ kind: z.enum(['bundled', 'petdex']), slug: SlugSchema })
+])
+
+const PetBindingSchema = strictWireObject({
+  ref: PetRefSchema,
+  enabled: z.boolean(),
+  scale: z.number().finite().min(0.1).max(3)
+})
+
+const AppPreferencesSchema = strictWireObject({
+  language: z.enum(['vi', 'en']).optional(),
+  appearance_mode: z.enum(['system', 'light', 'dark']).optional(),
+  text_size_percent: z.int().min(19).max(516).optional(),
+  notifications: strictWireObject({
+    enabled: z.boolean(),
+    kinds: strictWireObject({
+      approval: z.boolean(),
+      input: z.boolean(),
+      turnDone: z.boolean(),
+      turnError: z.boolean(),
+      backgroundDone: z.boolean(),
+      credits: z.boolean()
+    })
+  }).optional(),
+  completion_sound_variant: z.int().min(1).max(14).optional(),
+  pet_roaming: z.boolean().optional()
+})
+
+const AccountPreferencesSchema = strictWireObject({
+  schema_version: z.literal(1),
+  app: AppPreferencesSchema.optional(),
+  roster: strictWireObject({
+    pins: uniqueUuids(200),
+    order: uniqueUuids(200)
+  }).optional(),
+  chat_pins: uniqueUuids(5).optional(),
+  assistants: z.record(z.string(), strictWireObject({ pet: PetBindingSchema }))
+    .refine(entries => {
+      const keys = Object.keys(entries)
+
+      return keys.length <= 200 && keys.every(id => uuid.test(id))
+    })
+    .optional()
+})
+
+const CloudPreferencesSchema = strictWireObject({
+  account_id: UuidSchema,
+  revision: z.int().min(0),
+  snapshot: z.unknown()
+})
+
 export function parsePetBinding(value: unknown): AtumPetBinding {
-  const row = object(value, ['ref', 'enabled', 'scale'])
-  bool(row.enabled)
-  if (typeof row.scale !== 'number' || !Number.isFinite(row.scale) || row.scale < 0.1 || row.scale > 3) {
+  const parsed = PetBindingSchema.safeParse(value)
+
+  if (!parsed.success) {
     invalid()
   }
-  if (row.ref !== null) {
-    const ref = object(row.ref, ['kind', 'pet_id', 'item_id', 'slug'])
-    const key =
-      ref.kind === 'personal'
-        ? 'pet_id'
-        : ref.kind === 'catalog'
-          ? 'item_id'
-          : ['bundled', 'petdex'].includes(String(ref.kind))
-            ? 'slug'
-            : invalid()
-    if (
-      Object.keys(ref).length !== 2 ||
-      typeof ref[key] !== 'string' ||
-      !(key === 'pet_id' ? uuid : slug).test(ref[key] as string)
-    ) {
-      invalid()
-    }
-  }
 
-  return structuredClone(row) as unknown as AtumPetBinding
+  return structuredClone(parsed.data) as AtumPetBinding
 }
+
 /** A narrow wire allowlist: never serialize config.yaml or localStorage wholesale. */
 export function parseAccountPreferences(value: unknown): AtumAccountPreferences {
-  const row = object(value, ['schema_version', 'app', 'roster', 'chat_pins', 'assistants'])
-  if (row.schema_version !== 1 || new TextEncoder().encode(JSON.stringify(row)).byteLength > 32_768) {
+  const parsed = AccountPreferencesSchema.safeParse(value)
+
+  if (!parsed.success || new TextEncoder().encode(JSON.stringify(value)).byteLength > 32_768) {
     invalid()
   }
-  if (row.app !== undefined) {
-    const app = object(row.app, [
-      'language',
-      'appearance_mode',
-      'text_size_percent',
-      'notifications',
-      'completion_sound_variant',
-      'pet_roaming'
-    ])
-    if (app.language !== undefined && !['vi', 'en'].includes(String(app.language))) {
-      invalid()
-    }
-    if (app.appearance_mode !== undefined && !['system', 'light', 'dark'].includes(String(app.appearance_mode))) {
-      invalid()
-    }
-    if (
-      app.text_size_percent !== undefined &&
-      (!Number.isInteger(app.text_size_percent) ||
-        Number(app.text_size_percent) < 19 ||
-        Number(app.text_size_percent) > 516)
-    ) {
-      invalid()
-    }
-    if (
-      app.completion_sound_variant !== undefined &&
-      (!Number.isInteger(app.completion_sound_variant) ||
-        Number(app.completion_sound_variant) < 1 ||
-        Number(app.completion_sound_variant) > 14)
-    ) {
-      invalid()
-    }
-    if (app.pet_roaming !== undefined) {
-      bool(app.pet_roaming)
-    }
-    if (app.notifications !== undefined) {
-      const prefs = object(app.notifications, ['enabled', 'kinds'])
-      bool(prefs.enabled)
-      const names = ['approval', 'input', 'turnDone', 'turnError', 'backgroundDone', 'credits']
-      const kinds = object(prefs.kinds, names)
-      if (Object.keys(kinds).length !== names.length) {
-        invalid()
-      }
-      Object.values(kinds).forEach(bool)
-    }
-  }
-  if (row.roster !== undefined) {
-    const roster = object(row.roster, ['pins', 'order'])
-    ids(roster.pins, 200)
-    ids(roster.order, 200)
-  }
-  if (row.chat_pins !== undefined) {
-    ids(row.chat_pins, 5)
-  }
-  if (row.assistants !== undefined) {
-    if (!row.assistants || typeof row.assistants !== 'object' || Array.isArray(row.assistants)) {
-      invalid()
-    }
-    const entries = Object.entries(row.assistants)
-    if (entries.length > 200) {
-      invalid()
-    }
-    for (const [id, entry] of entries) {
-      if (!uuid.test(id)) {
-        invalid()
-      }
-      parsePetBinding(object(entry, ['pet']).pet)
-    }
-  }
 
-  return structuredClone(row) as unknown as AtumAccountPreferences
+  return structuredClone(parsed.data) as AtumAccountPreferences
 }
+
 export function parseCloudPreferences(value: unknown): AtumCloudPreferences {
-  const row = object(value, ['account_id', 'revision', 'snapshot'])
-  if (
-    typeof row.account_id !== 'string' ||
-    !uuid.test(row.account_id) ||
-    !Number.isSafeInteger(row.revision) ||
-    Number(row.revision) < 0
-  ) {
+  const parsed = CloudPreferencesSchema.safeParse(value)
+
+  if (!parsed.success) {
     invalid()
   }
 
   return {
-    accountId: row.account_id as string,
-    revision: Number(row.revision),
-    snapshot: parseAccountPreferences(row.snapshot)
+    accountId: parsed.data.account_id,
+    revision: parsed.data.revision,
+    snapshot: parseAccountPreferences(parsed.data.snapshot)
   }
 }
 /** Lists and pet bindings are atomic groups; app preferences merge independently. */

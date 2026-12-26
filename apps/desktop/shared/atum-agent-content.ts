@@ -1,3 +1,8 @@
+import { z } from 'zod'
+
+import type { AtumAccountPreferences, AtumPreferencesStatus } from './atum-account-preferences'
+import { strictWireObject } from './strict-wire-object'
+
 export interface AtumSkillBundle {
   schema_version: 1
   sha256: string
@@ -22,68 +27,86 @@ export interface AtumAgentSyncStatus {
   pets?: 'pending' | 'synced' | 'error' | 'unavailable' | 'conflict' | 'local_only'
   lastSyncedAt: number | null
 }
-export function parseMemorySnapshot(value: unknown): AtumMemorySnapshot {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_memory_snapshot')
-  const row = value as Record<string, unknown>
-  if (Object.keys(row).length !== 2 || !Array.isArray(row.memory) || !Array.isArray(row.user))
-    throw new Error('invalid_memory_snapshot')
+
+const encoder = new TextEncoder()
+
+const MemoryEntrySchema = z.string().refine(entry => entry.trim().length > 0 && entry === entry.trim() && !entry.includes('\0'))
+const MemoryListSchema = z.array(MemoryEntrySchema).max(512).refine(list => new Set(list).size === list.length)
+
+const MemorySnapshotSchema = strictWireObject({
+  memory: MemoryListSchema,
+  user: MemoryListSchema
+}).refine(row => {
   let bytes = 0
-  const encoder = new TextEncoder()
+
   for (const entries of [row.memory, row.user]) {
-    if (entries.length > 512 || new Set(entries).size !== entries.length) throw new Error('invalid_memory_snapshot')
     bytes += Math.max(0, entries.length - 1) * 4
+
     for (const entry of entries) {
-      if (typeof entry !== 'string' || !entry.trim() || entry !== entry.trim() || entry.includes('\0')) throw new Error('invalid_memory_snapshot')
       bytes += encoder.encode(entry).byteLength
-      if (bytes > 65_536) throw new Error('invalid_memory_snapshot')
+
+      if (bytes > 65_536) {
+        return false
+      }
     }
   }
-  return { memory: [...row.memory] as string[], user: [...row.user] as string[] }
+
+  return true
+})
+
+const CloudMemorySchema = z.object({
+  assistant_id: z.string().regex(/^[a-f0-9-]{36}$/iu),
+  revision: z.int().min(0),
+  enabled: z.boolean(),
+  snapshot: z.unknown()
+})
+
+const SkillBundleSchema = z.object({
+  schema_version: z.literal(1),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  files: z.array(z.object({ path: z.string(), content_base64: z.string() })).max(512)
+})
+
+export function parseMemorySnapshot(value: unknown): AtumMemorySnapshot {
+  const parsed = MemorySnapshotSchema.safeParse(value)
+
+  if (!parsed.success) {
+    throw new Error('invalid_memory_snapshot')
+  }
+
+  return { memory: [...parsed.data.memory], user: [...parsed.data.user] }
 }
+
 export function parseCloudMemory(value: unknown): AtumCloudMemory {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_cloud_memory')
-  const row = value as Record<string, unknown>
-  if (
-    typeof row.assistant_id !== 'string' ||
-    !/^[a-f0-9-]{36}$/iu.test(row.assistant_id) ||
-    !Number.isSafeInteger(row.revision) ||
-    Number(row.revision) < 0 ||
-    typeof row.enabled !== 'boolean'
-  )
+  const parsed = CloudMemorySchema.safeParse(value)
+
+  if (!parsed.success) {
     throw new Error('invalid_cloud_memory')
+  }
+
   return {
-    assistantId: row.assistant_id,
-    revision: Number(row.revision),
-    enabled: row.enabled,
-    snapshot: parseMemorySnapshot(row.snapshot)
+    assistantId: parsed.data.assistant_id,
+    revision: parsed.data.revision,
+    enabled: parsed.data.enabled,
+    snapshot: parseMemorySnapshot(parsed.data.snapshot)
   }
 }
+
 /** Python verifies canonical paths and integrity before writing any bytes. */
 export function parseSkillBundle(value: unknown): AtumSkillBundle {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_skill_bundle')
-  const row = value as Record<string, unknown>
-  if (
-    row.schema_version !== 1 ||
-    typeof row.sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/u.test(row.sha256) ||
-    !Array.isArray(row.files) ||
-    row.files.length > 512
-  )
+  const parsed = SkillBundleSchema.safeParse(value)
+
+  if (!parsed.success) {
     throw new Error('invalid_skill_bundle')
-  const files = row.files.map(value => {
-    if (!value || typeof value !== 'object') throw new Error('invalid_skill_bundle')
-    const file = value as Record<string, unknown>
-    if (typeof file.path !== 'string' || typeof file.content_base64 !== 'string')
-      throw new Error('invalid_skill_bundle')
-    return { path: file.path, content_base64: file.content_base64 }
-  })
-  return { schema_version: 1, sha256: row.sha256, files }
+  }
+
+  return parsed.data
 }
 
 export interface AtumAgentSyncBridge {
-  preferences: () => Promise<import('./atum-account-preferences').AtumPreferencesStatus>
-  patchPreferences: (accountId: string, patch: import('./atum-account-preferences').AtumAccountPreferences) => Promise<void>
-  seedPreferences: (accountId: string, snapshot: import('./atum-account-preferences').AtumAccountPreferences) => Promise<void>
+  preferences: () => Promise<AtumPreferencesStatus>
+  patchPreferences: (accountId: string, patch: AtumAccountPreferences) => Promise<void>
+  seedPreferences: (accountId: string, snapshot: AtumAccountPreferences) => Promise<void>
   status: () => Promise<AtumAgentSyncStatus[]>
   sync: () => Promise<void>
   setMemoryEnabled: (id: string, enabled: boolean) => Promise<void>

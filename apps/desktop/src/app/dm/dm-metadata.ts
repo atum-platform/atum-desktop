@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import { type AtumArtifactRef, parseAtumArtifactRefs } from '@/lib/atum-artifacts'
 
 import { parseParticipantSnapshot, type ParticipantDisplay } from '../../../shared/atum-participants'
@@ -73,12 +75,58 @@ export interface DmMessageMetadata {
   participant: ParticipantDisplay | null
 }
 
-const MEMORY_OUTCOMES: readonly string[] = ['granted_empty', 'not_authorized', 'revoked', 'supplied']
-const DISPATCH_STATES: readonly string[] = ['dispatched', 'failed', 'pending', 'running', 'succeeded']
-const MENTION_DISPATCH_STATES: readonly string[] = ['completed', 'dead_lettered', 'pending', 'processing']
+const MEMORY_OUTCOMES = ['granted_empty', 'not_authorized', 'revoked', 'supplied'] as const
+const DISPATCH_STATES = ['dispatched', 'failed', 'pending', 'running', 'succeeded'] as const
+const MENTION_DISPATCH_STATES = ['completed', 'dead_lettered', 'pending', 'processing'] as const
 
 /** Dispatch states that mean "the specialist has not answered yet". */
 const DISPATCH_IN_FLIGHT: readonly SpecialistDispatchState[] = ['dispatched', 'pending', 'running']
+
+const MemoryOutcomeSchema = z.enum(MEMORY_OUTCOMES)
+const DispatchStateSchema = z.enum(DISPATCH_STATES)
+const MentionDispatchStateSchema = z.enum(MENTION_DISPATCH_STATES)
+
+const LegacyAndyMemorySchema = z.object({
+  outcome: MemoryOutcomeSchema,
+  used: z.unknown().optional(),
+  v: z.unknown().optional()
+})
+
+const ProviderMemorySchema = z.object({
+  v: z.literal(1),
+  used: z.boolean(),
+  outcome: MemoryOutcomeSchema
+})
+
+const SpecialistDispatchSchema = z.object({
+  state: DispatchStateSchema,
+  error_code: z.unknown().optional(),
+  specialist: z.unknown().optional()
+})
+
+const MentionDispatchSchema = z.object({
+  state: MentionDispatchStateSchema,
+  error_code: z.unknown().optional(),
+  agent: z.unknown().optional(),
+  revision: z.unknown().optional()
+})
+
+const TargetDispatchRowSchema = z.object({
+  state: MentionDispatchStateSchema,
+  target_type: z.enum(['assistant', 'specialist']),
+  target_id: z.string().trim().min(1),
+  display_name: z.string().trim().min(1),
+  avatar: z.unknown().optional(),
+  avatar_url: z.unknown().optional(),
+  error_code: z.unknown().optional()
+})
+
+const AssistantIdentitySchema = z.object({
+  id: z.string().trim().min(1),
+  display_name: z.string().trim().min(1),
+  avatar: z.unknown().optional(),
+  avatar_url: z.unknown().optional()
+})
 
 function group(metadata: unknown, key: string): Record<string, unknown> | null {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
@@ -90,58 +138,32 @@ function group(metadata: unknown, key: string): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 }
 
-function readEnum<T extends string>(
-  source: Record<string, unknown>,
-  keys: readonly string[],
-  allowed: readonly string[]
-): T | null {
-  for (const key of keys) {
-    const value = source[key]
-
-    if (typeof value === 'string' && allowed.includes(value)) {
-      return value as T
-    }
-  }
-
-  return null
-}
-
-function readLabel(source: Record<string, unknown>, key: string): null | string {
-  const value = source[key]
-
+function readLabel(value: unknown): null | string {
   return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
-function readVersion(source: Record<string, unknown>): null | number {
-  const value = source.v
-
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
 function parseLegacyAndyMemory(metadata: unknown): ProviderMemoryReceipt | null {
-  const row = group(metadata, 'andy_memory')
+  const parsed = LegacyAndyMemorySchema.safeParse(group(metadata, 'andy_memory'))
 
-  if (!row) {
+  if (!parsed.success) {
     return null
   }
 
-  const outcome = readEnum<ProviderMemoryOutcome>(row, ['outcome'], MEMORY_OUTCOMES)
+  const { outcome, used, v } = parsed.data
 
-  return outcome ? { outcome, used: typeof row.used === 'boolean' ? row.used : null, v: readVersion(row) } : null
+  return {
+    outcome,
+    used: typeof used === 'boolean' ? used : null,
+    v: typeof v === 'number' && Number.isFinite(v) ? v : null
+  }
 }
 
 /** The 0116 provider receipt is deliberately strict: it has no memory content,
  * and a future shape remains unrendered until this client understands it. */
 export function parseProviderMemory(metadata: unknown): ProviderMemoryReceipt | null {
-  const row = group(metadata, 'provider_memory')
+  const parsed = ProviderMemorySchema.safeParse(group(metadata, 'provider_memory'))
 
-  if (!row || row.v !== 1 || typeof row.used !== 'boolean') {
-    return null
-  }
-
-  const outcome = readEnum<ProviderMemoryOutcome>(row, ['outcome'], MEMORY_OUTCOMES)
-
-  return outcome ? { outcome, used: row.used, v: 1 } : null
+  return parsed.success ? parsed.data : null
 }
 
 type MemorySender = { id: string; type: string } | null | undefined
@@ -178,33 +200,31 @@ export function parseProviderMemoryForSender(metadata: unknown, sender: MemorySe
 }
 
 export function parseSpecialistDispatch(metadata: unknown): SpecialistDispatch | null {
-  const row = group(metadata, 'specialist_dispatch')
+  const parsed = SpecialistDispatchSchema.safeParse(group(metadata, 'specialist_dispatch'))
 
-  if (!row) {
+  if (!parsed.success) {
     return null
   }
 
-  const state = readEnum<SpecialistDispatchState>(row, ['state'], DISPATCH_STATES)
-
-  return state ? { errorCode: readLabel(row, 'error_code'), specialist: readLabel(row, 'specialist'), state } : null
+  return {
+    errorCode: readLabel(parsed.data.error_code),
+    specialist: readLabel(parsed.data.specialist),
+    state: parsed.data.state
+  }
 }
 
 export function parseMentionDispatch(metadata: unknown): MentionDispatch | null {
-  const row = group(metadata, 'mention_dispatch')
+  const parsed = MentionDispatchSchema.safeParse(group(metadata, 'mention_dispatch'))
 
-  if (!row) {
+  if (!parsed.success) {
     return null
   }
 
-  const state = readEnum<MentionDispatchState>(row, ['state'], MENTION_DISPATCH_STATES)
-
-  return state
-    ? {
-        errorCode: readLabel(row, 'error_code'),
-        provenanceVerified: row.agent === 'binh-minh' && row.revision === 0,
-        state
-      }
-    : null
+  return {
+    errorCode: readLabel(parsed.data.error_code),
+    provenanceVerified: parsed.data.agent === 'binh-minh' && parsed.data.revision === 0,
+    state: parsed.data.state
+  }
 }
 
 export function parseTargetDispatches(metadata: unknown): TargetDispatch[] {
@@ -214,22 +234,25 @@ export function parseTargetDispatches(metadata: unknown): TargetDispatch[] {
   if (!Array.isArray(rows) || rows.length > 8) {return []}
 
   return rows.flatMap(raw => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {return []}
-    const row = raw as Record<string, unknown>
-    const state = readEnum<MentionDispatchState>(row, ['state'], MENTION_DISPATCH_STATES)
-    const targetType = row.target_type
-    const targetId = readLabel(row, 'target_id')
-    const displayName = readLabel(row, 'display_name')
+    const parsed = TargetDispatchRowSchema.safeParse(raw)
 
-    return state && (targetType === 'assistant' || targetType === 'specialist') && targetId && displayName
-      ? [{ targetType, targetId, displayName, ...photoProjection(row), avatar: readLabel(row, 'avatar') ?? '', errorCode: readLabel(row, 'error_code'), state }]
-      : []
+    if (!parsed.success) {return []}
+
+    const row = parsed.data
+
+    return [{
+      targetType: row.target_type,
+      targetId: row.target_id,
+      displayName: row.display_name,
+      ...photoProjection(row.avatar_url),
+      avatar: readLabel(row.avatar) ?? '',
+      errorCode: readLabel(row.error_code),
+      state: row.state
+    }]
   })
 }
 
-function photoProjection(row: Record<string, unknown>): { avatarUrl?: string } {
-  const value = row.avatar_url
-
+function photoProjection(value: unknown): { avatarUrl?: string } {
   if (typeof value !== 'string' || value.length > 2048) {return {}}
 
   try {
@@ -240,11 +263,18 @@ function photoProjection(row: Record<string, unknown>): { avatarUrl?: string } {
 }
 
 export function parseAssistantIdentity(metadata: unknown): AssistantIdentitySnapshot | null {
-  const row = group(metadata, 'assistant_identity')
-  const id = row ? readLabel(row, 'id') : null
-  const displayName = row ? readLabel(row, 'display_name') : null
+  const parsed = AssistantIdentitySchema.safeParse(group(metadata, 'assistant_identity'))
 
-  return id && displayName ? { id, displayName, ...photoProjection(row!), avatar: readLabel(row!, 'avatar') ?? '' } : null
+  if (!parsed.success) {
+    return null
+  }
+
+  return {
+    id: parsed.data.id,
+    displayName: parsed.data.display_name,
+    ...photoProjection(parsed.data.avatar_url),
+    avatar: readLabel(parsed.data.avatar) ?? ''
+  }
 }
 
 /**

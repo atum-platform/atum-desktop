@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 /**
  * What opening an official bot's chat did (Moon, Andy), as the SDK answers main: which room it
  * opened and which rung of the ladder chose it (src/matrix/app-bot-dm.ts). Main writes it as one
@@ -117,46 +119,46 @@ export interface AppBotDmHidden {
   appId: string
 }
 
-function row(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
+const CANONICAL_ROOM_ID = /^![!-9;-~]+:[!-~]+$/u
+const CANONICAL_USER_ID = /^@[!-9;-~]+:[!-~]+$/u
+const CanonicalRoomIdSchema = z.string().min(4).max(1024).regex(CANONICAL_ROOM_ID)
+const CountSchema = z.int().min(0).max(10_000)
 
-function count(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 10_000
-}
+const AppBotDmOpenedSchema = z.object({
+  roomId: z.string().max(1024).startsWith('!'),
+  outcome: z.enum(APP_BOT_DM_OUTCOMES),
+  reason: z.enum(APP_BOT_DM_REASONS),
+  joined: CountSchema,
+  left: CountSchema,
+  pointer: z.enum(APP_BOT_DM_POINTER),
+  shown: z.enum(APP_BOT_DM_SHOWN)
+})
+
+const AppBotDmFoundSchema = z.object({
+  roomId: CanonicalRoomIdSchema.nullable(),
+  selection: z.int().min(0)
+})
+
+const AppBotDmMadeSchema = z.object({
+  roomId: CanonicalRoomIdSchema,
+  moved: z.boolean()
+})
+
+const AppBotDmLeftSchema = z.object({
+  left: z.boolean()
+})
+
+const AppBotDmHiddenSchema = z.object({
+  outcome: z.literal('hidden'),
+  appId: z.string().max(64)
+})
 
 /** The SDK's answer to `openAppBotDm`, read strictly: anything else is not an answer. */
 export function parseAppBotDmOpened(value: unknown): AppBotDmOpened | null {
-  const opened = row(value)
+  const parsed = AppBotDmOpenedSchema.safeParse(value)
 
-  if (
-    !opened ||
-    typeof opened.roomId !== 'string' ||
-    !opened.roomId.startsWith('!') ||
-    opened.roomId.length > 1024 ||
-    !APP_BOT_DM_OUTCOMES.includes(opened.outcome as AppBotDmOutcome) ||
-    !APP_BOT_DM_REASONS.includes(opened.reason as AppBotDmReason) ||
-    !count(opened.joined) ||
-    !count(opened.left) ||
-    !APP_BOT_DM_POINTER.includes(opened.pointer as AppBotDmPointer) ||
-    !APP_BOT_DM_SHOWN.includes(opened.shown as AppBotDmShown)
-  ) {
-    return null
-  }
-
-  return {
-    roomId: opened.roomId,
-    outcome: opened.outcome as AppBotDmOutcome,
-    reason: opened.reason as AppBotDmReason,
-    joined: opened.joined,
-    left: opened.left,
-    pointer: opened.pointer as AppBotDmPointer,
-    shown: opened.shown as AppBotDmShown
-  }
+  return parsed.success ? parsed.data : null
 }
-
-const CANONICAL_ROOM_ID = /^![!-9;-~]+:[!-~]+$/u
-const CANONICAL_USER_ID = /^@[!-9;-~]+:[!-~]+$/u
 
 /** A room id as the platform's canonical-room contract writes it: server-qualified, printable. */
 export function isCanonicalMatrixRoomId(value: unknown): value is string {
@@ -170,39 +172,28 @@ export function isCanonicalMatrixUserId(value: unknown): value is string {
 
 /** The SDK's answer to `findAppBotDm`, read strictly. */
 export function parseAppBotDmFound(value: unknown): AppBotDmFound | null {
-  const found = row(value)
-  const named = found?.roomId
-  const roomId = named === null ? null : isCanonicalMatrixRoomId(named) ? named : undefined
-  const selection = found?.selection
+  const parsed = AppBotDmFoundSchema.safeParse(value)
 
-  if (roomId === undefined || typeof selection !== 'number' || !Number.isSafeInteger(selection) || selection < 0) {
-    return null
-  }
-
-  return { roomId, selection }
+  return parsed.success ? { roomId: parsed.data.roomId ?? null, selection: parsed.data.selection } : null
 }
 
 /** The SDK's answer to `makeAppBotDm`, read strictly. */
 export function parseAppBotDmMade(value: unknown): AppBotDmMade | null {
-  const made = row(value)
+  const parsed = AppBotDmMadeSchema.safeParse(value)
 
-  return made && isCanonicalMatrixRoomId(made.roomId) && typeof made.moved === 'boolean'
-    ? { roomId: made.roomId, moved: made.moved }
-    : null
+  return parsed.success ? parsed.data : null
 }
 
 /** The SDK's answer to `leaveAppBotDm`, read strictly. */
 export function parseAppBotDmLeft(value: unknown): AppBotDmLeft | null {
-  const left = row(value)
+  const parsed = AppBotDmLeftSchema.safeParse(value)
 
-  return left && typeof left.left === 'boolean' ? { left: left.left } : null
+  return parsed.success ? parsed.data : null
 }
 
 /** The SDK's answer to Delete chat when the chat was an official bot's: kept, out of sight. */
 export function parseAppBotDmHidden(value: unknown): AppBotDmHidden | null {
-  const hidden = row(value)
+  const parsed = AppBotDmHiddenSchema.safeParse(value)
 
-  return hidden?.outcome === 'hidden' && typeof hidden.appId === 'string' && hidden.appId.length <= 64
-    ? { outcome: 'hidden', appId: hidden.appId }
-    : null
+  return parsed.success ? parsed.data : null
 }

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import { AGENT_SOURCE_GATE_KEYS, type AgentSourceGate, type AgentSourceGates, type AgentSourceGateSnapshot } from '../../../../packages/device-protocol/agent-source-gates'
 import { MATRIX_SOURCE_SERVICE_UPDATE_REQUIRED } from '../../shared/matrix-agent-sources'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import { MatrixSourceGateError, type MatrixSourceGateScope, RETRY_MS } from './source-gates'
 
@@ -25,51 +28,54 @@ export interface SourceGateSnapshotV2 extends AgentSourceGateSnapshot {
   narrowingDevices?: Record<AgentSourceGate, SourceGateNarrowingDevice[]>
 }
 
+const GatesShape = Object.fromEntries(AGENT_SOURCE_GATE_KEYS.map(key => [key, z.boolean()])) as Record<AgentSourceGate, z.ZodBoolean>
+const GatesSchema = strictWireObject(GatesShape)
+
+const NarrowingDeviceSchema = strictWireObject({
+  deviceId: z.string().regex(/^[!-~]{1,255}$/u).nullable(),
+  deviceServiceId: z.string().regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u).nullable(),
+  deviceName: z.string().min(1).max(64).refine(
+    name => !Array.from(name).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+  ).nullable(),
+  narrowedAt: z.int().min(0)
+})
+
+const NarrowingDevicesShape = Object.fromEntries(
+  AGENT_SOURCE_GATE_KEYS.map(key => [key, z.array(NarrowingDeviceSchema).max(64)])
+) as Record<AgentSourceGate, z.ZodArray<typeof NarrowingDeviceSchema>>
+const NarrowingDevicesSchema = strictWireObject(NarrowingDevicesShape)
+
+const SourceGateSnapshotV2Schema = z.union([
+  strictWireObject({
+    profile: z.enum(['atum.agent-source-gates/1', 'atum.agent-source-gates/2']),
+    revision: z.int().min(0),
+    gates: GatesSchema
+  }).transform((row): SourceGateSnapshotV2 => ({
+    profile: 'atum.agent-source-gates/1',
+    revision: row.revision,
+    gates: { ...row.gates } as AgentSourceGates
+  })),
+  strictWireObject({
+    profile: z.literal('atum.agent-source-gates/2'),
+    revision: z.int().min(0),
+    gates: GatesSchema,
+    authority: z.enum(['legacy', 'account']),
+    narrowingDevices: NarrowingDevicesSchema
+  }).transform((row): SourceGateSnapshotV2 => ({
+    profile: 'atum.agent-source-gates/1',
+    revision: row.revision,
+    gates: { ...row.gates } as AgentSourceGates,
+    authority: row.authority,
+    narrowingDevices: row.narrowingDevices as Record<AgentSourceGate, SourceGateNarrowingDevice[]>
+  }))
+])
+
 export function parseSourceGateSnapshotV2(value: unknown): SourceGateSnapshotV2 {
-  const fail = (): never => { throw new Error('source_gates_invalid') }
+  const parsed = SourceGateSnapshotV2Schema.safeParse(value)
 
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {return fail()}
-  const row = value as Record<string, unknown>
-  const gates = row.gates as Record<string, unknown> | undefined
-  const keys = Object.keys(row).sort().join(',')
-  const metadata = keys === 'authority,gates,narrowingDevices,profile,revision'
+  if (!parsed.success) { throw new Error('source_gates_invalid') }
 
-  if ((!metadata && keys !== 'gates,profile,revision') ||
-      !['atum.agent-source-gates/1', 'atum.agent-source-gates/2'].includes(String(row.profile)) ||
-      !Number.isSafeInteger(row.revision) || Number(row.revision) < 0 || !gates ||
-      Object.keys(gates).sort().join(',') !== [...AGENT_SOURCE_GATE_KEYS].sort().join(',') ||
-      !AGENT_SOURCE_GATE_KEYS.every(key => typeof gates[key] === 'boolean')) {return fail()}
-
-  const snapshot: SourceGateSnapshotV2 = { profile: 'atum.agent-source-gates/1', revision: Number(row.revision), gates: { ...gates } as AgentSourceGates }
-
-  if (!metadata) {return snapshot}
-  const records = row.narrowingDevices as Record<string, unknown> | undefined
-
-  if (row.profile !== 'atum.agent-source-gates/2' || !['legacy', 'account'].includes(String(row.authority)) ||
-      !records || typeof records !== 'object' || Array.isArray(records) ||
-      Object.keys(records).sort().join(',') !== [...AGENT_SOURCE_GATE_KEYS].sort().join(',')) {return fail()}
-
-  const narrowing = {} as Record<AgentSourceGate, SourceGateNarrowingDevice[]>
-
-  for (const gate of AGENT_SOURCE_GATE_KEYS) {
-    const entries = records[gate]
-
-    if (!Array.isArray(entries) || entries.length > 64) {return fail()}
-    narrowing[gate] = entries.map(value => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {return fail()}
-      const e = value as Record<string, unknown>
-
-      if (Object.keys(e).sort().join(',') !== 'deviceId,deviceName,deviceServiceId,narrowedAt' ||
-          !(e.deviceId === null || typeof e.deviceId === 'string' && /^[!-~]{1,255}$/u.test(e.deviceId)) ||
-          !(e.deviceServiceId === null || typeof e.deviceServiceId === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(e.deviceServiceId)) ||
-          !(e.deviceName === null || typeof e.deviceName === 'string' && e.deviceName.length > 0 && e.deviceName.length <= 64 && !Array.from(e.deviceName).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) ||
-          !Number.isSafeInteger(e.narrowedAt) || Number(e.narrowedAt) < 0) {return fail()}
-
-      return { deviceId: e.deviceId, deviceServiceId: e.deviceServiceId, deviceName: e.deviceName, narrowedAt: e.narrowedAt } as SourceGateNarrowingDevice
-    })
-  }
-
-  return { ...snapshot, authority: row.authority as 'legacy' | 'account', narrowingDevices: narrowing }
+  return parsed.data
 }
 
 interface Dependencies {

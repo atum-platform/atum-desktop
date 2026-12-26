@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { z } from 'zod'
+
 import { appBotDisclosureVersion, type AppDescriptor } from '../../../shared/app-catalog'
 import {
   APP_INTAKE_DIRECT_PROFILE,
@@ -99,74 +101,84 @@ function appIntakeTarget(value: unknown, app: AppDescriptor): AppBotIntakeTarget
   }
 }
 
+const UuidSchema = z.string().regex(uuid)
+const boundedCopySchema = (max: number) =>
+  z.string().refine(value => value.trim() !== '' && !/\p{Cc}/u.test(value) && Array.from(value).length <= max)
+
+const BindingSchema = z.object({
+  app_version_id: UuidSchema,
+  initiation_id: UuidSchema,
+  link_epoch: z.int().min(1).max(2_147_483_647),
+  session_id: UuidSchema
+})
+
+const IntakeOptionSchema = z.object({
+  value: boundedCopySchema(MAX_INTAKE_FIELD_VALUE_LENGTH),
+  label: boundedCopySchema(1000)
+})
+
+const IntakeOptionsSchema = z.array(IntakeOptionSchema).min(1).max(MAX_INTAKE_OPTIONS)
+  .refine(list => new Set(list.map(entry => entry.value)).size === list.length)
+
+const IntakeFieldSchema = z.object({
+  name: z.string().regex(fieldName),
+  type: z.enum(['text', 'date', 'time', 'select']),
+  label: boundedCopySchema(1000),
+  required: z.boolean(),
+  options: z.unknown().optional()
+})
+
+const IntakeFormSchema = z.object({
+  state: z.literal('form'),
+  schema_revision: z.string().regex(schemaRevision),
+  locale: z.string(),
+  fields: z.array(IntakeFieldSchema).min(1).max(MAX_INTAKE_FIELDS)
+    .refine(list => new Set(list.map(entry => entry.name)).size === list.length)
+})
+
 function parseBinding(value: unknown): Binding {
-  const body = record(value)
-  if (!body || !matches(body.app_version_id, uuid) || !matches(body.initiation_id, uuid) ||
-      !matches(body.session_id, uuid) || typeof body.link_epoch !== 'number' ||
-      !Number.isInteger(body.link_epoch) || body.link_epoch < 1 || body.link_epoch > 2_147_483_647) {
-    return fail()
-  }
-  return {
-    app_version_id: body.app_version_id,
-    initiation_id: body.initiation_id,
-    link_epoch: body.link_epoch,
-    session_id: body.session_id
-  }
+  const parsed = BindingSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : fail()
 }
 
 function boundResponse(value: unknown, binding: Binding): Record<string, unknown> {
   const body = record(value)
   const actual = record(body?.binding)
+
   if (!body || body.profile !== profile || !actual ||
       actual.app_version_id !== binding.app_version_id || actual.initiation_id !== binding.initiation_id ||
       actual.link_epoch !== binding.link_epoch || actual.session_id !== binding.session_id) {
     return fail()
   }
+
   return body
 }
 
-function boundedCopy(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.trim() !== '' && !/\p{Cc}/u.test(value) && Array.from(value).length <= max
-}
-
-function options(value: unknown): IntakeFieldOption[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_INTAKE_OPTIONS) {
-    return fail()
-  }
-  const seen = new Set<string>()
-  return value.map(entry => {
-    const option = record(entry)
-    if (!option || !boundedCopy(option.value, MAX_INTAKE_FIELD_VALUE_LENGTH) ||
-        !boundedCopy(option.label, 1000) || seen.has(option.value)) {
-      return fail()
-    }
-    seen.add(option.value)
-    return { value: option.value, label: option.label }
-  })
-}
-
 function parseForm(body: Record<string, unknown>, language: string, binding: Binding): IntakeStatus & { draft: AppIntakeDraft } {
-  if (body.state !== 'form' || !matches(body.schema_revision, schemaRevision) || body.locale !== language ||
-      !Array.isArray(body.fields) || body.fields.length < 1 || body.fields.length > MAX_INTAKE_FIELDS) {
+  const parsed = IntakeFormSchema.safeParse(body)
+
+  if (!parsed.success || parsed.data.locale !== language) {
     return fail()
   }
 
-  const names = new Set<string>()
-  const fields = body.fields.map((entry): IntakeFieldSpec => {
-    const field = record(entry)
-    if (!field || !matches(field.name, fieldName) || names.has(field.name) ||
-        !boundedCopy(field.label, 1000) || typeof field.required !== 'boolean' ||
-        (field.type !== 'text' && field.type !== 'date' && field.type !== 'time' && field.type !== 'select')) {
-      return fail()
+  const fields = parsed.data.fields.map((field): IntakeFieldSpec => {
+    let parsedOptions: IntakeFieldOption[] = []
+
+    if (field.type === 'select') {
+      const result = IntakeOptionsSchema.safeParse(field.options)
+
+      if (!result.success) { return fail() }
+      parsedOptions = result.data
     }
-    names.add(field.name)
+
     return {
       name: field.name, type: field.type, label: field.label, required: field.required,
-      placeholder: null, options: field.type === 'select' ? options(field.options) : []
+      placeholder: null, options: parsedOptions
     }
   })
 
-  return { complete: false, fields, draft: { schemaRevision: body.schema_revision, sessionId: binding.session_id } }
+  return { complete: false, fields, draft: { schemaRevision: parsed.data.schema_revision, sessionId: binding.session_id } }
 }
 
 function submitValues(value: unknown, fields: IntakeFieldSpec[]) {

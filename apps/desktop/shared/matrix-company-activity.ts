@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 /** One page of older mentions from the homeserver (`/notifications?only=highlight`), kept to one company. */
 export interface MatrixCompanyMentionsPage {
   items: MatrixCompanyActivityItem[]
@@ -25,52 +27,44 @@ const ROOM_ID = /^!.{1,1023}$/u
 const EVENT_ID = /^\$.{1,1023}$/u
 const MENTIONS_PAGE_MAX = 100
 
-function row(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-}
+const MentionItemSchema = z.object({
+  companyId: z.string().min(1),
+  roomId: z.string().regex(ROOM_ID),
+  eventId: z.string().regex(EVENT_ID),
+  kind: z.literal('mention'),
+  body: z.string(),
+  senderId: z.string(),
+  senderName: z.string().optional(),
+  sentAt: z.number().finite(),
+  unread: z.boolean(),
+  threadRootId: z.string().regex(EVENT_ID).optional(),
+  companyAIAnswer: z.literal(true).optional()
+}).transform((item): MatrixCompanyActivityItem => ({
+  companyId: item.companyId,
+  roomId: item.roomId,
+  eventId: item.eventId,
+  kind: 'mention',
+  body: item.body,
+  senderId: item.senderId,
+  ...(item.senderName ? { senderName: item.senderName } : {}),
+  sentAt: item.sentAt,
+  unread: item.unread,
+  ...(item.threadRootId ? { threadRootId: item.threadRootId } : {}),
+  ...(item.companyAIAnswer ? { companyAIAnswer: true as const } : {})
+}))
 
-function mentionItem(value: unknown): MatrixCompanyActivityItem | undefined {
-  const item = row(value)
-
-  if (!item || typeof item.companyId !== 'string' || !item.companyId || typeof item.roomId !== 'string' ||
-    !ROOM_ID.test(item.roomId) || typeof item.eventId !== 'string' || !EVENT_ID.test(item.eventId) ||
-    item.kind !== 'mention' || typeof item.body !== 'string' || typeof item.senderId !== 'string' ||
-    typeof item.sentAt !== 'number' || !Number.isFinite(item.sentAt) || typeof item.unread !== 'boolean' ||
-    (item.senderName !== undefined && typeof item.senderName !== 'string') ||
-    (item.threadRootId !== undefined && (typeof item.threadRootId !== 'string' || !EVENT_ID.test(item.threadRootId))) ||
-    (item.companyAIAnswer !== undefined && item.companyAIAnswer !== true)) {
-    return undefined
-  }
-
-  return {
-    companyId: item.companyId,
-    roomId: item.roomId,
-    eventId: item.eventId,
-    kind: 'mention',
-    body: item.body,
-    senderId: item.senderId,
-    ...(typeof item.senderName === 'string' && item.senderName ? { senderName: item.senderName } : {}),
-    sentAt: item.sentAt,
-    unread: item.unread,
-    ...(item.threadRootId ? { threadRootId: item.threadRootId as string } : {}),
-    ...(item.companyAIAnswer ? { companyAIAnswer: true as const } : {})
-  }
-}
+const MentionsPageSchema = z.object({
+  items: z.array(MentionItemSchema).max(MENTIONS_PAGE_MAX),
+  next: z.string().min(1).max(2048).optional()
+})
 
 /** The SDK's answer to `companyMentions`, read strictly: a malformed page is refused, never half-trusted. */
 export function parseMatrixCompanyMentionsPage(value: unknown): MatrixCompanyMentionsPage | undefined {
-  const page = row(value)
+  const parsed = MentionsPageSchema.safeParse(value)
 
-  if (!page || !Array.isArray(page.items) || page.items.length > MENTIONS_PAGE_MAX ||
-    (page.next !== undefined && (typeof page.next !== 'string' || !page.next || page.next.length > 2048))) {
+  if (!parsed.success) {
     return undefined
   }
 
-  const items = page.items.map(mentionItem)
-
-  if (items.some(item => !item)) {
-    return undefined
-  }
-
-  return { items: items as MatrixCompanyActivityItem[], ...(page.next ? { next: page.next as string } : {}) }
+  return { items: parsed.data.items, ...(parsed.data.next ? { next: parsed.data.next } : {}) }
 }

@@ -16,6 +16,8 @@
  * model face from account A. Browser storage is a convenience only: every read and write may fail,
  * and the window works without it.
  */
+import { z } from 'zod'
+
 import type { MatrixSnapshot } from '../../shared/matrix'
 import {
   bindMatrixModelNamesAccount,
@@ -179,33 +181,45 @@ function namesFrom(value: unknown): Map<MatrixModelId, string> {
   return names
 }
 
+const MachineSummarySchema = z.object({
+  onlineCount: z.int().min(0),
+  totalCount: z.int().min(0),
+  primaryName: z.unknown().optional(),
+  thisMac: z.unknown().optional(),
+  pinnedDeviceId: z.unknown().optional()
+}).refine(row => row.onlineCount <= row.totalCount)
+
+const FaceSnapshotSchema = z.object({
+  displayName: z.string().max(LABEL_MAX),
+  provider: z.enum(AGENT_MODEL_FACE_PROVIDERS),
+  confirmedAt: z.int().min(0),
+  providerLabel: z.unknown().optional(),
+  plan: z.unknown().optional(),
+  model: z.unknown().optional(),
+  effort: z.unknown().optional(),
+  selectionRevision: z.unknown().optional(),
+  machineSummary: z.unknown().optional()
+})
+
 function parseMachineSummary(value: unknown): AgentModelFaceMachineSummary | undefined {
-  if (!plainRecord(value)) {
+  const parsed = MachineSummarySchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const onlineCount = typeof value.onlineCount === 'number' && Number.isSafeInteger(value.onlineCount) && value.onlineCount >= 0
-    ? value.onlineCount
+  const row = parsed.data
+  const primaryName = typeof row.primaryName === 'string' && row.primaryName.trim().length > 0 && row.primaryName.length <= MACHINE_NAME_MAX
+    ? row.primaryName.trim()
     : undefined
-  const totalCount = typeof value.totalCount === 'number' && Number.isSafeInteger(value.totalCount) && value.totalCount >= 0
-    ? value.totalCount
-    : undefined
-
-  if (onlineCount === undefined || totalCount === undefined || onlineCount > totalCount) {
-    return undefined
-  }
-
-  const primaryName = typeof value.primaryName === 'string' && value.primaryName.trim().length > 0 && value.primaryName.length <= MACHINE_NAME_MAX
-    ? value.primaryName.trim()
-    : undefined
-  const thisMac = typeof value.thisMac === 'boolean' ? value.thisMac : undefined
-  const pinnedDeviceId = typeof value.pinnedDeviceId === 'string' && value.pinnedDeviceId.length <= 64
-    ? value.pinnedDeviceId
+  const thisMac = typeof row.thisMac === 'boolean' ? row.thisMac : undefined
+  const pinnedDeviceId = typeof row.pinnedDeviceId === 'string' && row.pinnedDeviceId.length <= 64
+    ? row.pinnedDeviceId
     : undefined
 
   return {
-    onlineCount,
-    totalCount,
+    onlineCount: row.onlineCount,
+    totalCount: row.totalCount,
     ...(primaryName ? { primaryName } : {}),
     ...(thisMac !== undefined ? { thisMac } : {}),
     ...(pinnedDeviceId ? { pinnedDeviceId } : {})
@@ -213,47 +227,44 @@ function parseMachineSummary(value: unknown): AgentModelFaceMachineSummary | und
 }
 
 function parseFaceSnapshot(value: unknown): AgentModelFaceSnapshot | undefined {
-  if (!plainRecord(value)) {
+  const parsed = FaceSnapshotSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const displayName = typeof value.displayName === 'string' && value.displayName.length <= LABEL_MAX
-    ? matrixShowableLabel(value.displayName)
-    : undefined
-  const provider = AGENT_MODEL_FACE_PROVIDERS.find(each => each === value.provider)
-  const confirmedAt = typeof value.confirmedAt === 'number' && Number.isSafeInteger(value.confirmedAt) && value.confirmedAt >= 0
-    ? value.confirmedAt
-    : undefined
+  const row = parsed.data
+  const displayName = matrixShowableLabel(row.displayName)
 
-  if (!displayName || !provider || confirmedAt === undefined) {
+  if (!displayName) {
     return undefined
   }
 
-  const providerLabel = typeof value.providerLabel === 'string' && value.providerLabel.trim().length > 0 && value.providerLabel.length <= 80
-    ? value.providerLabel.trim()
+  const providerLabel = typeof row.providerLabel === 'string' && row.providerLabel.trim().length > 0 && row.providerLabel.length <= 80
+    ? row.providerLabel.trim()
     : undefined
-  const plan = WORK_RELAY_PLANS.find(each => each === value.plan)
-  const model = typeof value.model === 'string' && value.model.length > 0 && value.model.length <= MODEL_ID_MAX
-    ? value.model
+  const plan = WORK_RELAY_PLANS.find(each => each === row.plan)
+  const model = typeof row.model === 'string' && row.model.length > 0 && row.model.length <= MODEL_ID_MAX
+    ? row.model
     : undefined
-  const effort = typeof value.effort === 'string' && value.effort.length > 0 && value.effort.length <= EFFORT_MAX
-    ? value.effort
+  const effort = typeof row.effort === 'string' && row.effort.length > 0 && row.effort.length <= EFFORT_MAX
+    ? row.effort
     : undefined
-  const selectionRevision = typeof value.selectionRevision === 'number' && Number.isSafeInteger(value.selectionRevision) && value.selectionRevision >= 0
-    ? value.selectionRevision
+  const selectionRevision = typeof row.selectionRevision === 'number' && Number.isSafeInteger(row.selectionRevision) && row.selectionRevision >= 0
+    ? row.selectionRevision
     : undefined
-  const machineSummary = parseMachineSummary(value.machineSummary)
+  const machineSummary = parseMachineSummary(row.machineSummary)
 
   return {
     displayName,
-    provider,
+    provider: row.provider,
     ...(providerLabel ? { providerLabel } : {}),
     ...(plan ? { plan } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(machineSummary ? { machineSummary } : {}),
     ...(selectionRevision !== undefined ? { selectionRevision } : {}),
-    confirmedAt
+    confirmedAt: row.confirmedAt
   }
 }
 

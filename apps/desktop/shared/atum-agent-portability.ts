@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 /**
  * The closed, owner-authorized assistant-definition contract.  This module is
  * deliberately free of Electron and renderer concerns so both transport sides
@@ -73,47 +75,9 @@ export interface AtumAssistantDefinitionWrite {
   definition: AtumPortableAssistantDefinition
 }
 
-type JsonRecord = Record<string, unknown>
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 const SHA256 = /^[a-f0-9]{64}$/u
-const MODEL_ALIASES = new Set(['binh-minh', 'nguyet-thuc', 'nhat-thuc'])
-
-const REASONING_EFFORTS = new Set<AtumPortableReasoningEffort>([
-  null,
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max'
-])
-
 const encoder = new TextEncoder()
-
-function object(value: unknown, label: string): JsonRecord {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`invalid_response:${label}`)
-  }
-
-  return value as JsonRecord
-}
-
-function string(value: unknown, label: string, maximum = Number.MAX_SAFE_INTEGER): string {
-  if (typeof value !== 'string' || !value || value.length > maximum) {
-    throw new Error(`invalid_response:${label}`)
-  }
-
-  return value
-}
-
-function revision(value: unknown, label: string, zero = false): number {
-  if (!Number.isSafeInteger(value) || Number(value) < (zero ? 0 : 1)) {
-    throw new Error(`invalid_response:${label}`)
-  }
-
-  return Number(value)
-}
 
 function printable(value: string): boolean {
   return !Array.from(value).some(character => {
@@ -123,64 +87,80 @@ function printable(value: string): boolean {
   })
 }
 
+const ReasoningSchema = z.union([
+  z.object({ enabled: z.literal(true), effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']) }),
+  z.object({ enabled: z.literal(false), effort: z.null() })
+]).nullable()
+
+const SkillRefSchema = z.object({
+  name: z.string().min(1).max(200).refine(
+    name => !name.split('/').some(part => part === '' || part === '.' || part === '..') && printable(name) && !name.includes('\\')
+  ),
+  sha256: z.string().regex(SHA256)
+})
+
+const PortableDefinitionWireSchema = z.object({
+  schema_version: z.literal(ATUM_AGENT_PORTABILITY_SCHEMA_VERSION),
+  soul: z.string().refine(soul => encoder.encode(soul).byteLength <= 65_536),
+  model_alias: z.enum(['binh-minh', 'nguyet-thuc', 'nhat-thuc']),
+  reasoning: ReasoningSchema,
+  skills: z.array(SkillRefSchema).max(512).refine(skills => new Set(skills.map(s => s.name)).size === skills.length)
+})
+
+const PortableAssistantRecordWireSchema = z.object({
+  id: z.string().regex(UUID),
+  identity_id: z.string().regex(UUID),
+  display_name: z.string().min(1).refine(name => Array.from(name).length <= 40 && printable(name)),
+  avatar: z.unknown().transform(v => (typeof v === 'string' ? v : '')).refine(v => printable(v) && Array.from(v).length <= 16),
+  avatar_url: z.union([z.null(), z.undefined(), z.string().min(1).max(2048)]).optional(),
+  is_default: z.boolean(),
+  lifecycle_revision: z.int().min(1),
+  status: z.enum(['active', 'retired']),
+  identity_revision: z.int().min(1),
+  definition_revision: z.int().min(0),
+  title: z.union([
+    z.null(),
+    z.undefined(),
+    z.string().min(1).max(80).refine(t => printable(t) && t.trim() === t)
+  ]).optional(),
+  mark_shape: z.unknown().optional(),
+  mark_color: z.unknown().optional()
+})
+
+const DefinitionSnapshotWireSchema = z.object({
+  assistant: z.unknown(),
+  definition: z.unknown(),
+  definition_revision: z.int().min(0),
+  identity_revision: z.int().min(1)
+})
+
+function formatIssueLabel(label: string, path: readonly PropertyKey[]): string {
+  if (!path.length) {
+    return label
+  }
+
+  let suffix = ''
+
+  for (const part of path) {
+    suffix += typeof part === 'number' ? `[${part}]` : `.${String(part)}`
+  }
+
+  return `${label}${suffix}`
+}
+
 export function parseAtumPortableDefinition(value: unknown, label = 'definition'): AtumPortableAssistantDefinition {
-  const input = object(value, label)
+  const parsed = PortableDefinitionWireSchema.safeParse(value)
 
-  if (input.schema_version !== ATUM_AGENT_PORTABILITY_SCHEMA_VERSION) {
-    throw new Error(`invalid_response:${label}.schema_version`)
-  }
-
-  const soul = input.soul
-
-  if (typeof soul !== 'string' || encoder.encode(soul).byteLength > 65_536) {
-    throw new Error(`invalid_response:${label}.soul`)
-  }
-
-  if (!MODEL_ALIASES.has(input.model_alias as string)) {
-    throw new Error(`invalid_response:${label}.model_alias`)
-  }
-
-  const reasoningRaw = input.reasoning
-  let reasoning: AtumPortableReasoning | null = null
-
-  if (reasoningRaw !== null) {
-    const row = object(reasoningRaw, `${label}.reasoning`)
-
-    if (typeof row.enabled !== 'boolean' || !REASONING_EFFORTS.has(row.effort as AtumPortableReasoningEffort)
-      || (row.enabled ? row.effort === null : row.effort !== null)) {
-      throw new Error(`invalid_response:${label}.reasoning`)
-    }
-
-    reasoning = { enabled: row.enabled, effort: row.effort as AtumPortableReasoningEffort }
-  }
-
-  if (!Array.isArray(input.skills) || input.skills.length > 512) {
-    throw new Error(`invalid_response:${label}.skills`)
-  }
-
-  const skills = input.skills.map((raw, index) => {
-    const skill = object(raw, `${label}.skills[${index}]`)
-    const name = string(skill.name, `${label}.skills[${index}].name`, 200)
-    const sha256 = string(skill.sha256, `${label}.skills[${index}].sha256`, 64)
-
-    if (name.split('/').some(part => part === '' || part === '.' || part === '..')
-      || !printable(name) || name.includes('\\') || !SHA256.test(sha256)) {
-      throw new Error(`invalid_response:${label}.skills[${index}]`)
-    }
-
-    return { name, sha256 }
-  })
-
-  if (new Set(skills.map(skill => skill.name)).size !== skills.length) {
-    throw new Error(`invalid_response:${label}.skills`)
+  if (!parsed.success) {
+    throw new Error(`invalid_response:${formatIssueLabel(label, parsed.error.issues[0]?.path ?? [])}`)
   }
 
   return {
     schemaVersion: 1,
-    soul,
-    modelAlias: input.model_alias as AtumPortableAssistantDefinition['modelAlias'],
-    reasoning,
-    skills
+    soul: parsed.data.soul,
+    modelAlias: parsed.data.model_alias,
+    reasoning: parsed.data.reasoning,
+    skills: parsed.data.skills
   }
 }
 
@@ -190,71 +170,62 @@ export function parseAtumPortableAssistantRecord(
   label = 'assistant_definition.assistant',
   allowRetired = false
 ): AtumPortableAssistantRecord {
-  const assistant = object(value, label)
-  const id = string(assistant.id, `${label}.id`)
-  const identityId = string(assistant.identity_id, `${label}.identity_id`)
-  const displayName = string(assistant.display_name, `${label}.display_name`)
-  const avatar = typeof assistant.avatar === 'string' ? assistant.avatar : ''
+  const parsed = PortableAssistantRecordWireSchema.safeParse(value)
 
-  const avatarUrl =
-    assistant.avatar_url === null || assistant.avatar_url === undefined
-      ? null
-      : string(assistant.avatar_url, `${label}.avatar_url`, 2048)
+  if (!parsed.success) {
+    throw new Error(`invalid_response:${formatIssueLabel(label, parsed.error.issues[0]?.path ?? [])}`)
+  }
 
-  const lifecycleRevision = revision(assistant.lifecycle_revision, `${label}.lifecycle_revision`)
-  const status = assistant.status === 'active' || assistant.status === 'retired' ? assistant.status : null
-  const definitionRevision = revision(assistant.definition_revision, `${label}.definition_revision`, true)
-  const identityRevision = revision(assistant.identity_revision, `${label}.identity_revision`)
-  const title = assistant.title === null || assistant.title === undefined
-    ? undefined
-    : string(assistant.title, `${label}.title`, 80)
-  const markShape = assistant.mark_shape
-  const markColor = assistant.mark_color
-  const mark = markShape === undefined && markColor === undefined
-    ? undefined
-    : typeof markShape === 'string' && typeof markColor === 'string'
-      && (ATUM_ASSISTANT_MARK_SHAPES as readonly string[]).includes(markShape)
-      && (ATUM_ASSISTANT_MARK_COLORS as readonly string[]).includes(markColor)
-      ? { shape: markShape as AtumAssistantMark['shape'], color: markColor as AtumAssistantMark['color'] }
-      : null
+  const data = parsed.data
 
-  if (
-    !UUID.test(id) ||
-    !UUID.test(identityId) ||
-    // Match the canonical PostgreSQL char_length limits, not UTF-16 units.
-    Array.from(displayName).length > 40 ||
-    !printable(displayName) ||
-    !printable(avatar) ||
-    Array.from(avatar).length > 16 ||
-    (status !== 'active' && !(allowRetired && status === 'retired')) ||
-    typeof assistant.is_default !== 'boolean' ||
-    (title !== undefined && (!printable(title) || title.trim() !== title)) ||
-    mark === null
-  ) {
+  if (data.status !== 'active' && !(allowRetired && data.status === 'retired')) {
     throw new Error(`invalid_response:${label}`)
   }
 
+  let mark: AtumAssistantMark | undefined
+
+  if (data.mark_shape !== undefined || data.mark_color !== undefined) {
+    const parsedMark = z.object({
+      shape: z.enum(ATUM_ASSISTANT_MARK_SHAPES),
+      color: z.enum(ATUM_ASSISTANT_MARK_COLORS)
+    }).safeParse({ shape: data.mark_shape, color: data.mark_color })
+
+    if (!parsedMark.success) {
+      throw new Error(`invalid_response:${label}`)
+    }
+
+    mark = parsedMark.data
+  }
+
+  const avatarUrl = data.avatar_url ?? null
+  const title = data.title ?? undefined
+
   return {
-    id,
-    identityId,
-    displayName,
-    avatar,
+    id: data.id,
+    identityId: data.identity_id,
+    displayName: data.display_name,
+    avatar: data.avatar,
     avatarUrl,
-    isDefault: assistant.is_default,
-    lifecycleRevision,
-    status,
-    identityRevision,
-    definitionRevision,
+    isDefault: data.is_default,
+    lifecycleRevision: data.lifecycle_revision,
+    status: data.status,
+    identityRevision: data.identity_revision,
+    definitionRevision: data.definition_revision,
     ...(title === undefined ? {} : { title }),
     ...(mark === undefined ? {} : { mark })
   }
 }
 
 export function parseAtumAssistantDefinitionSnapshot(value: unknown): AtumAssistantDefinitionSnapshot {
-  const root = object(value, 'assistant_definition')
-  const assistant = parseAtumPortableAssistantRecord(root.assistant)
-  const definitionRevision = revision(root.definition_revision, 'assistant_definition.definition_revision', true)
-  const identityRevision = revision(root.identity_revision, 'assistant_definition.identity_revision')
+  const parsed = DefinitionSnapshotWireSchema.safeParse(value)
+
+  if (!parsed.success) {
+    throw new Error(`invalid_response:${formatIssueLabel('assistant_definition', parsed.error.issues[0]?.path ?? [])}`)
+  }
+
+  const assistant = parseAtumPortableAssistantRecord(parsed.data.assistant)
+  const definitionRevision = parsed.data.definition_revision
+  const identityRevision = parsed.data.identity_revision
 
   if (
     assistant.definitionRevision !== definitionRevision ||
@@ -265,7 +236,7 @@ export function parseAtumAssistantDefinitionSnapshot(value: unknown): AtumAssist
 
   return {
     assistant,
-    definition: parseAtumPortableDefinition(root.definition),
+    definition: parseAtumPortableDefinition(parsed.data.definition),
     definitionRevision,
     identityRevision
   }
