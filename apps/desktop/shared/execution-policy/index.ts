@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 export const EXECUTION_POLICY_PROFILE = 'atum.execution-policy/1' as const
 export const EXECUTION_STATUS_PROFILE = 'atum.execution-status/1' as const
 
@@ -159,442 +161,304 @@ export interface MatrixExecutionPolicyBridge {
   read(agentPrincipal: string): Promise<MatrixExecutionPolicyView>
 }
 
-function object(value: unknown): JsonObject | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
+const zNonNegSafeInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zUuid = z.string().regex(UUID)
+const zDestination = z.custom<ExecutionDestinationId>(
+  val => typeof val === 'string' && DESTINATION.test(val)
+)
+const zCaseId = z.string().max(80).regex(CASE_ID)
+
+const zOrderList = z
+  .array(zDestination)
+  .min(1)
+  .max(MAX_DESTINATIONS)
+  .refine(ids => new Set(ids).size === ids.length && ids.filter(id => id === 'cloud').length === 1)
+
+const zDisabledList = z
+  .array(zDestination)
+  .max(MAX_DESTINATIONS)
+  .refine(ids => new Set(ids).size === ids.length)
+
+function checkDisabledSubset(
+  row: { order: ExecutionDestinationId[]; disabled: ExecutionDestinationId[] },
+  ctx: z.RefinementCtx
+): void {
+  if (row.disabled.some(id => !row.order.includes(id))) {
+    ctx.addIssue({ code: 'custom', message: 'disabled_not_subset_of_order' })
   }
-
-  return value as JsonObject
 }
 
-function exact(value: JsonObject, keys: readonly string[]): boolean {
-  const actual = Object.keys(value)
+const ExecutionPolicySnapshotSchema = z
+  .strictObject({
+    profile: z.literal(EXECUTION_POLICY_PROFILE),
+    agentPrincipal: zUuid,
+    revision: zNonNegSafeInt,
+    source: z.enum(['default', 'saved']),
+    order: zOrderList,
+    disabled: zDisabledList
+  })
+  .superRefine((row, ctx) => {
+    checkDisabledSubset(row, ctx)
 
-  return actual.length === keys.length && actual.every(key => keys.includes(key))
-}
+    if (row.source === 'default' ? row.revision !== 0 : row.revision === 0) {
+      ctx.addIssue({ code: 'custom', message: 'revision_source_mismatch' })
+    }
+  })
 
-function integer(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
+const ExecutionPolicyUpdateSchema = z
+  .strictObject({
+    requestId: zUuid,
+    expectedRevision: zNonNegSafeInt,
+    order: zOrderList,
+    disabled: zDisabledList
+  })
+  .superRefine(checkDisabledSubset)
 
-function uuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID.test(value)
-}
+const ExecutionPolicyOffSchema = z.strictObject({
+  requestId: zUuid,
+  expectedRevision: zNonNegSafeInt
+})
 
-function destination(value: unknown): value is ExecutionDestinationId {
-  return typeof value === 'string' && DESTINATION.test(value)
-}
+const ExecutionDestinationStatusSchema = z.discriminatedUnion('state', [
+  z.strictObject({ state: z.literal('ready'), observedAt: zNonNegSafeInt }),
+  z.strictObject({ state: z.literal('working'), observedAt: zNonNegSafeInt }),
+  z.strictObject({ state: z.literal('busy'), reason: z.literal('busy'), observedAt: zNonNegSafeInt }),
+  z.strictObject({ state: z.literal('yielding'), reason: z.literal('higher_priority'), observedAt: zNonNegSafeInt }),
+  z.strictObject({
+    state: z.literal('offline'),
+    reason: z.enum(['not_present', 'locked', 'stale']),
+    observedAt: zNonNegSafeInt
+  }),
+  z.strictObject({ state: z.literal('disabled'), reason: z.literal('owner_disabled'), observedAt: zNonNegSafeInt }),
+  z.strictObject({
+    state: z.literal('degraded'),
+    reason: z.enum([
+      'server_down',
+      'upgrade_required',
+      'model_incompatible',
+      'data_incompatible',
+      'entitlement_required',
+      'consent_required',
+      'execution_failed'
+    ]),
+    observedAt: zNonNegSafeInt
+  })
+])
 
-function destinationList(value: unknown, cloudRequired: boolean): ExecutionDestinationId[] | null {
-  if (!Array.isArray(value) || value.length < (cloudRequired ? 1 : 0) || value.length > MAX_DESTINATIONS) {
-    return null
-  }
+const ExecutionStatusSnapshotSchema = z
+  .strictObject({
+    profile: z.literal(EXECUTION_STATUS_PROFILE),
+    agentPrincipal: zUuid,
+    policyRevision: zNonNegSafeInt,
+    asOf: zNonNegSafeInt,
+    state: z.enum(['idle', 'working', 'yielding', 'paused', 'unavailable']),
+    current: zDestination.nullable(),
+    desired: zDestination.nullable(),
+    order: zOrderList,
+    disabled: zDisabledList,
+    destinations: z.record(z.string(), ExecutionDestinationStatusSchema)
+  })
+  .superRefine((row, ctx) => {
+    checkDisabledSubset(row, ctx)
 
-  if (!value.every(destination) || new Set(value).size !== value.length) {
-    return null
-  }
+    const ids = Object.keys(row.destinations)
 
-  if (cloudRequired && value.filter(id => id === 'cloud').length !== 1) {
-    return null
-  }
+    if (
+      ids.length !== row.order.length ||
+      ids.some(id => !DESTINATION.test(id)) ||
+      row.order.some(id => !Object.hasOwn(row.destinations, id)) ||
+      (row.current !== null && !row.order.includes(row.current)) ||
+      (row.desired !== null && !row.order.includes(row.desired))
+    ) {
+      ctx.addIssue({ code: 'custom', message: 'destination_inventory_mismatch' })
 
-  return [...value]
-}
+      return
+    }
 
-function policyLists(value: JsonObject): ExecutionPolicyDraft | null {
-  const order = destinationList(value.order, true)
-  const disabled = destinationList(value.disabled, false)
+    for (const id of row.order) {
+      const entry = row.destinations[id]
 
-  if (!order || !disabled || disabled.some(id => !order.includes(id))) {
-    return null
-  }
+      if (entry.observedAt > row.asOf) {
+        ctx.addIssue({ code: 'custom', message: 'future_observation' })
 
-  return { order, disabled }
-}
+        return
+      }
+
+      const disabled = row.disabled.includes(id)
+      const drainingDisabledHolder =
+        disabled &&
+        id === row.current &&
+        ((row.state === 'working' && row.current === row.desired && entry.state === 'working') ||
+          (row.state === 'yielding' && entry.state === 'yielding'))
+
+      if (!drainingDisabledHolder && disabled !== (entry.state === 'disabled')) {
+        ctx.addIssue({ code: 'custom', message: 'disabled_state_mismatch' })
+
+        return
+      }
+    }
+
+    const currentStatus = row.current === null ? undefined : row.destinations[row.current]
+    const desiredStatus = row.desired === null ? undefined : row.destinations[row.desired]
+    const holders = Object.entries(row.destinations).filter(([, entry]) => entry.state === 'working' || entry.state === 'yielding')
+
+    if (holders.length > 1 || holders.some(([id]) => id !== row.current)) {
+      ctx.addIssue({ code: 'custom', message: 'holder_coherence_violation' })
+
+      return
+    }
+
+    if (
+      (row.state === 'paused' &&
+        (row.current !== null ||
+          row.desired !== null ||
+          Object.values(row.destinations).some(entry => entry.state !== 'disabled'))) ||
+      (row.state === 'unavailable' &&
+        (row.current !== null ||
+          row.desired !== null ||
+          Object.values(row.destinations).some(entry => ['ready', 'working', 'yielding'].includes(entry.state)))) ||
+      (row.state === 'idle' && (row.current !== null || !desiredStatus || desiredStatus.state !== 'ready')) ||
+      (row.state === 'working' && (row.current === null || row.current !== row.desired || currentStatus?.state !== 'working')) ||
+      (row.state === 'yielding' &&
+        (row.current === null ||
+          row.desired === null ||
+          row.current === row.desired ||
+          currentStatus?.state !== 'yielding' ||
+          currentStatus.reason !== 'higher_priority' ||
+          desiredStatus?.state !== 'ready'))
+    ) {
+      ctx.addIssue({ code: 'custom', message: 'status_coherence_violation' })
+    }
+  })
+
+const ExecutionPolicyErrorSchema = z.union([
+  z.strictObject({ error: z.literal('matrix_400'), details: z.strictObject({ reason: z.literal('invalid') }) }),
+  z.strictObject({ error: z.literal('matrix_409'), details: z.strictObject({ reason: z.literal('request_conflict') }) }),
+  z.strictObject({ error: z.literal('matrix_409'), details: z.strictObject({ reason: z.literal('queue_busy') }) }),
+  z.strictObject({ error: z.literal('matrix_503'), details: z.strictObject({ reason: z.literal('unavailable') }) }),
+  z.strictObject({
+    error: z.literal('matrix_409'),
+    details: z.strictObject({ reason: z.enum(['revision_conflict', 'inventory_changed']) }),
+    revision: zNonNegSafeInt
+  })
+])
+
+const MatrixExecutionPolicyClientErrorSchema = z.strictObject({
+  error: z.literal('matrix_client'),
+  details: z.strictObject({ reason: z.literal('invalid_response') })
+})
+
+const MatrixExecutionPolicySaveErrorSchema = z.union([
+  ExecutionPolicyErrorSchema,
+  MatrixExecutionPolicyClientErrorSchema
+])
 
 export function parseExecutionPolicySnapshot(value: unknown): ExecutionPolicySnapshot | null {
-  const row = object(value)
+  const parsed = ExecutionPolicySnapshotSchema.safeParse(value)
 
-  if (!row || !exact(row, ['profile', 'agentPrincipal', 'revision', 'source', 'order', 'disabled'])) {
-    return null
-  }
-
-  const lists = policyLists(row)
-
-  if (
-    row.profile !== EXECUTION_POLICY_PROFILE ||
-    !uuid(row.agentPrincipal) ||
-    !integer(row.revision) ||
-    (row.source !== 'default' && row.source !== 'saved') ||
-    !lists ||
-    (row.source === 'default' ? row.revision !== 0 : row.revision === 0)
-  ) {
-    return null
-  }
-
-  return {
-    profile: EXECUTION_POLICY_PROFILE,
-    agentPrincipal: row.agentPrincipal,
-    revision: row.revision,
-    source: row.source,
-    ...lists
-  }
+  return parsed.success ? { ...parsed.data, order: [...parsed.data.order], disabled: [...parsed.data.disabled] } : null
 }
 
 export function parseExecutionPolicyUpdate(value: unknown): ExecutionPolicyUpdate | null {
-  const row = object(value)
+  const parsed = ExecutionPolicyUpdateSchema.safeParse(value)
 
-  if (!row || !exact(row, ['requestId', 'expectedRevision', 'order', 'disabled'])) {
-    return null
-  }
-
-  const lists = policyLists(row)
-
-  if (!uuid(row.requestId) || !integer(row.expectedRevision) || !lists) {
-    return null
-  }
-
-  return { requestId: row.requestId, expectedRevision: row.expectedRevision, ...lists }
+  return parsed.success ? { ...parsed.data, order: [...parsed.data.order], disabled: [...parsed.data.disabled] } : null
 }
 
 export function parseExecutionPolicyOff(value: unknown): ExecutionPolicyOff | null {
-  const row = object(value)
+  const parsed = ExecutionPolicyOffSchema.safeParse(value)
 
-  if (!row || !exact(row, ['requestId', 'expectedRevision']) || !uuid(row.requestId) || !integer(row.expectedRevision)) {
-    return null
-  }
-
-  return { requestId: row.requestId, expectedRevision: row.expectedRevision }
-}
-
-const destinationReasons: Record<ExecutionDestinationState, readonly ExecutionDestinationReason[]> = {
-  ready: [],
-  working: [],
-  busy: ['busy'],
-  yielding: ['higher_priority'],
-  offline: ['not_present', 'locked', 'stale'],
-  disabled: ['owner_disabled'],
-  degraded: [
-    'server_down',
-    'upgrade_required',
-    'model_incompatible',
-    'data_incompatible',
-    'entitlement_required',
-    'consent_required',
-    'execution_failed'
-  ]
-}
-
-function parseDestinationStatus(value: unknown): ExecutionDestinationStatus | null {
-  const row = object(value)
-
-  if (!row || typeof row.state !== 'string' || !(row.state in destinationReasons) || !integer(row.observedAt)) {
-    return null
-  }
-
-  const state = row.state as ExecutionDestinationState
-  const reasons = destinationReasons[state]
-
-  if (reasons.length === 0) {
-    if (!exact(row, ['state', 'observedAt'])) {
-      return null
-    }
-
-    return { state, observedAt: row.observedAt } as ExecutionDestinationStatus
-  }
-
-  if (
-    !exact(row, ['state', 'reason', 'observedAt']) ||
-    typeof row.reason !== 'string' ||
-    !reasons.includes(row.reason as ExecutionDestinationReason)
-  ) {
-    return null
-  }
-
-  return { state, reason: row.reason, observedAt: row.observedAt } as ExecutionDestinationStatus
+  return parsed.success ? parsed.data : null
 }
 
 export function parseExecutionStatusSnapshot(value: unknown): ExecutionStatusSnapshot | null {
-  const row = object(value)
+  const parsed = ExecutionStatusSnapshotSchema.safeParse(value)
 
-  if (
-    !row ||
-    !exact(row, [
-      'profile',
-      'agentPrincipal',
-      'policyRevision',
-      'asOf',
-      'state',
-      'current',
-      'desired',
-      'order',
-      'disabled',
-      'destinations'
-    ])
-  ) {
-    return null
-  }
-
-  const lists = policyLists(row)
-  const states: readonly ExecutionStatusState[] = ['idle', 'working', 'yielding', 'paused', 'unavailable']
-  const current = row.current === null ? null : destination(row.current) ? row.current : undefined
-  const desired = row.desired === null ? null : destination(row.desired) ? row.desired : undefined
-  const rawDestinations = object(row.destinations)
-
-  if (
-    row.profile !== EXECUTION_STATUS_PROFILE ||
-    !uuid(row.agentPrincipal) ||
-    !integer(row.policyRevision) ||
-    !integer(row.asOf) ||
-    typeof row.state !== 'string' ||
-    !states.includes(row.state as ExecutionStatusState) ||
-    current === undefined ||
-    desired === undefined ||
-    !lists ||
-    !rawDestinations
-  ) {
-    return null
-  }
-
-  const ids = Object.keys(rawDestinations)
-
-  if (
-    ids.length !== lists.order.length ||
-    ids.some(id => !destination(id)) ||
-    lists.order.some(id => !Object.hasOwn(rawDestinations, id)) ||
-    (current !== null && !lists.order.includes(current)) ||
-    (desired !== null && !lists.order.includes(desired))
-  ) {
-    return null
-  }
-
-  const destinations = {} as Record<ExecutionDestinationId, ExecutionDestinationStatus>
-
-  for (const id of lists.order) {
-    const entry = parseDestinationStatus(rawDestinations[id])
-
-    if (!entry || entry.observedAt > row.asOf) {
-      return null
-    }
-
-    const disabled = lists.disabled.includes(id)
-
-    const drainingDisabledHolder =
-      disabled &&
-      id === current &&
-      ((row.state === 'working' && current === desired && entry.state === 'working') ||
-        (row.state === 'yielding' && entry.state === 'yielding'))
-
-    if (!drainingDisabledHolder && disabled !== (entry.state === 'disabled')) {
-      return null
-    }
-
-    destinations[id] = entry
-  }
-
-  const state = row.state as ExecutionStatusState
-  const currentStatus = current === null ? undefined : destinations[current]
-  const desiredStatus = desired === null ? undefined : destinations[desired]
-  const holders = Object.entries(destinations).filter(([, entry]) => ['working', 'yielding'].includes(entry.state))
-
-  if (holders.length > 1 || holders.some(([id]) => id !== current)) {
-    return null
-  }
-
-  if (
-    (state === 'paused' &&
-      (current !== null ||
-        desired !== null ||
-        Object.values(destinations).some(entry => entry.state !== 'disabled'))) ||
-    (state === 'unavailable' &&
-      (current !== null ||
-        desired !== null ||
-        Object.values(destinations).some(entry => ['ready', 'working', 'yielding'].includes(entry.state)))) ||
-    (state === 'idle' && (current !== null || !desiredStatus || desiredStatus.state !== 'ready')) ||
-    (state === 'working' && (current === null || current !== desired || currentStatus?.state !== 'working')) ||
-    (state === 'yielding' &&
-      (current === null ||
-        desired === null ||
-        current === desired ||
-        currentStatus?.state !== 'yielding' ||
-        currentStatus.reason !== 'higher_priority' ||
-        desiredStatus?.state !== 'ready'))
-  ) {
+  if (!parsed.success) {
     return null
   }
 
   return {
-    profile: EXECUTION_STATUS_PROFILE,
-    agentPrincipal: row.agentPrincipal,
-    policyRevision: row.policyRevision,
-    asOf: row.asOf,
-    state,
-    current,
-    desired,
-    ...lists,
-    destinations
-  }
+    ...parsed.data,
+    current: parsed.data.current ?? null,
+    desired: parsed.data.desired ?? null,
+    order: [...parsed.data.order],
+    disabled: [...parsed.data.disabled],
+    destinations: parsed.data.destinations as Record<ExecutionDestinationId, ExecutionDestinationStatus>
+  } as ExecutionStatusSnapshot
 }
 
 export function parseExecutionPolicyError(value: unknown): ExecutionPolicyError | null {
-  const row = object(value)
-  const details = row ? object(row.details) : null
+  const parsed = ExecutionPolicyErrorSchema.safeParse(value)
 
-  if (!row || !details || !exact(details, ['reason']) || typeof details.reason !== 'string') {
-    return null
-  }
-
-  if (exact(row, ['error', 'details']) && row.error === 'matrix_400' && details.reason === 'invalid') {
-    return { error: 'matrix_400', details: { reason: 'invalid' } }
-  }
-
-  if (exact(row, ['error', 'details']) && row.error === 'matrix_409' && details.reason === 'request_conflict') {
-    return { error: 'matrix_409', details: { reason: 'request_conflict' } }
-  }
-
-  if (exact(row, ['error', 'details']) && row.error === 'matrix_409' && details.reason === 'queue_busy') {
-    return { error: 'matrix_409', details: { reason: 'queue_busy' } }
-  }
-
-  if (exact(row, ['error', 'details']) && row.error === 'matrix_503' && details.reason === 'unavailable') {
-    return { error: 'matrix_503', details: { reason: 'unavailable' } }
-  }
-
-  if (
-    exact(row, ['error', 'details', 'revision']) &&
-    row.error === 'matrix_409' &&
-    (details.reason === 'revision_conflict' || details.reason === 'inventory_changed') &&
-    integer(row.revision)
-  ) {
-    return { error: 'matrix_409', details: { reason: details.reason }, revision: row.revision }
-  }
-
-  return null
+  return parsed.success ? parsed.data : null
 }
 
 /** Parses both the frozen provider error contract and the desktop bridge's one closed local error. */
 export function parseMatrixExecutionPolicySaveError(value: unknown): MatrixExecutionPolicySaveError | null {
-  const provider = parseExecutionPolicyError(value)
+  const parsed = MatrixExecutionPolicySaveErrorSchema.safeParse(value)
 
-  if (provider) {
-    return provider
-  }
-
-  const row = object(value)
-  const details = row ? object(row.details) : null
-
-  return row &&
-    details &&
-    exact(row, ['error', 'details']) &&
-    exact(details, ['reason']) &&
-    row.error === 'matrix_client' &&
-    details.reason === 'invalid_response'
-    ? { error: 'matrix_client', details: { reason: 'invalid_response' } }
-    : null
+  return parsed.success ? parsed.data : null
 }
 
-interface ExecutionInventoryEntry {
-  authority: 'valid' | 'lost'
-  eligible: boolean
-  stable: boolean
-  activity: 'idle' | 'working' | 'busy'
-}
+const ExecutionInventoryEntrySchema = z.strictObject({
+  authority: z.enum(['valid', 'lost']),
+  eligible: z.boolean(),
+  stable: z.boolean(),
+  activity: z.enum(['idle', 'working', 'busy'])
+})
 
-interface ExecutionSelectionInput {
-  policy: ExecutionPolicySnapshot
-  inventory: Record<ExecutionDestinationId, ExecutionInventoryEntry>
-  current: ExecutionDestinationId | null
-  activeTurn: boolean
-}
-
-function parseSelectionInput(value: unknown): ExecutionSelectionInput | null {
-  const row = object(value)
-
-  if (!row || !exact(row, ['policy', 'inventory', 'current', 'activeTurn'])) {
-    return null
-  }
-
-  const policy = parseExecutionPolicySnapshot(row.policy)
-  const rawInventory = object(row.inventory)
-  const current = row.current === null ? null : destination(row.current) ? row.current : undefined
-
-  if (!policy || !rawInventory || current === undefined || typeof row.activeTurn !== 'boolean') {
-    return null
-  }
-
-  const ids = Object.keys(rawInventory)
-
-  if (
-    ids.length !== policy.order.length ||
-    ids.some(id => !destination(id)) ||
-    policy.order.some(id => !Object.hasOwn(rawInventory, id)) ||
-    (current !== null && !policy.order.includes(current)) ||
-    (row.activeTurn && current === null)
-  ) {
-    return null
-  }
-
-  const inventory = {} as Record<ExecutionDestinationId, ExecutionInventoryEntry>
-
-  for (const id of policy.order) {
-    const entry = object(rawInventory[id])
+const ExecutionSelectionInputSchema = z
+  .strictObject({
+    policy: ExecutionPolicySnapshotSchema,
+    inventory: z.record(z.string(), ExecutionInventoryEntrySchema),
+    current: zDestination.nullable(),
+    activeTurn: z.boolean()
+  })
+  .superRefine((row, ctx) => {
+    const ids = Object.keys(row.inventory)
 
     if (
-      !entry ||
-      !exact(entry, ['authority', 'eligible', 'stable', 'activity']) ||
-      (entry.authority !== 'valid' && entry.authority !== 'lost') ||
-      typeof entry.eligible !== 'boolean' ||
-      typeof entry.stable !== 'boolean' ||
-      !['idle', 'working', 'busy'].includes(String(entry.activity))
+      ids.length !== row.policy.order.length ||
+      ids.some(id => !DESTINATION.test(id)) ||
+      row.policy.order.some(id => !Object.hasOwn(row.inventory, id)) ||
+      (row.current !== null && !row.policy.order.includes(row.current)) ||
+      (row.activeTurn && row.current === null)
     ) {
-      return null
+      ctx.addIssue({ code: 'custom', message: 'selection_inventory_mismatch' })
     }
+  })
 
-    inventory[id] = {
-      authority: entry.authority,
-      eligible: entry.eligible,
-      stable: entry.stable,
-      activity: entry.activity as ExecutionInventoryEntry['activity']
-    }
-  }
-
-  return { policy, inventory, current, activeTurn: row.activeTurn }
-}
-
-function parseSelectionCase(value: unknown): boolean {
-  const row = object(value)
-
-  if (!row || !exact(row, ['caseId', 'policy', 'inventory', 'current', 'activeTurn', 'expected'])) {
-    return false
-  }
-
-  const expected = object(row.expected)
-
-  return Boolean(
-    typeof row.caseId === 'string' &&
-    row.caseId.length <= 80 &&
-    CASE_ID.test(row.caseId) &&
-    parseSelectionInput({
-      policy: row.policy,
-      inventory: row.inventory,
-      current: row.current,
-      activeTurn: row.activeTurn
-    }) &&
-    expected &&
-    exact(expected, ['action', 'desired', 'reason']) &&
-    ['acquire', 'retain', 'yield', 'pause', 'wait', 'stop'].includes(String(expected.action)) &&
-    (expected.desired === null || destination(expected.desired)) &&
-    [
-      'policy_first',
-      'current_preferred',
-      'active_turn',
-      'all_disabled',
-      'no_eligible',
-      'higher_priority',
-      'authority_lost'
-    ].includes(String(expected.reason))
+const ExecutionSelectionCaseSchema = z
+  .strictObject({
+    caseId: zCaseId,
+    policy: z.unknown(),
+    inventory: z.unknown(),
+    current: z.unknown(),
+    activeTurn: z.unknown(),
+    expected: z.strictObject({
+      action: z.enum(['acquire', 'retain', 'yield', 'pause', 'wait', 'stop']),
+      desired: zDestination.nullable(),
+      reason: z.enum([
+        'policy_first',
+        'current_preferred',
+        'active_turn',
+        'all_disabled',
+        'no_eligible',
+        'higher_priority',
+        'authority_lost'
+      ])
+    })
+  })
+  .refine(
+    row =>
+      ExecutionSelectionInputSchema.safeParse({
+        policy: row.policy,
+        inventory: row.inventory,
+        current: row.current,
+        activeTurn: row.activeTurn
+      }).success
   )
-}
 
 type ValidationSubject = 'policy.snapshot' | 'status.snapshot' | 'selection.input'
 
@@ -607,43 +471,38 @@ function validSubject(subject: ValidationSubject, value: unknown): boolean {
     return parseExecutionStatusSnapshot(value) !== null
   }
 
-  return parseSelectionInput(value) !== null
+  return ExecutionSelectionInputSchema.safeParse(value).success
 }
 
-function parseValidationCase(value: unknown): boolean {
-  const row = object(value)
-
-  if (!row) {
-    return false
-  }
-
-  const hasViolation = Object.hasOwn(row, 'violation')
-  const subject = row.subject as ValidationSubject
-
-  return Boolean(
-    exact(
-      row,
-      hasViolation
-        ? ['caseId', 'subject', 'value', 'accepted', 'violation']
-        : ['caseId', 'subject', 'value', 'accepted']
-    ) &&
-    typeof row.caseId === 'string' &&
-    row.caseId.length <= 80 &&
-    CASE_ID.test(row.caseId) &&
-    ['policy.snapshot', 'status.snapshot', 'selection.input'].includes(String(row.subject)) &&
-    typeof row.accepted === 'boolean' &&
-    row.accepted !== hasViolation &&
-    (!hasViolation ||
-      [
+const ValidationCaseSchema = z
+  .strictObject({
+    caseId: zCaseId,
+    subject: z.enum(['policy.snapshot', 'status.snapshot', 'selection.input']),
+    value: z.unknown(),
+    accepted: z.boolean(),
+    violation: z
+      .enum([
         'cloud_required',
         'disabled_subset',
         'revision_source',
         'future_observation',
         'status_coherence',
         'inventory_mismatch'
-      ].includes(String(row.violation))) &&
-    validSubject(subject, row.value) === row.accepted
+      ])
+      .exactOptional()
+  })
+  .refine(
+    row =>
+      row.accepted !== (row.violation !== undefined) &&
+      validSubject(row.subject, row.value) === row.accepted
   )
+
+function parseSelectionCase(value: unknown): boolean {
+  return ExecutionSelectionCaseSchema.safeParse(value).success
+}
+
+function parseValidationCase(value: unknown): boolean {
+  return ValidationCaseSchema.safeParse(value).success
 }
 
 export function executionContractAccepts(message: string, value: unknown): boolean {

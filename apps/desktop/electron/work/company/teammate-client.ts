@@ -183,141 +183,98 @@ function mapThreadRow(row: CompanyWorkRow): CompanyWorkThreadRow {
   }
 }
 
+const PLATFORM_REFUSAL_ERROR_MAP: Readonly<Record<string, CompanyWorkTeammateErrorCode>> = {
+  capability_off: 'capability_off',
+  contract_unsupported: 'contract_unsupported',
+  not_member: 'not_member',
+  no_project: 'no_project',
+  authority_denied: 'authority_denied',
+  kind_not_enabled: 'authority_denied',
+  host_unknown: 'host_unknown',
+  host_suspended: 'host_unavailable',
+  host_released: 'host_unavailable',
+  host_unavailable: 'host_unavailable',
+  device_not_registered: 'device_not_registered',
+  funding_unavailable: 'funding_unavailable',
+  payer_stopped: 'payer_stopped',
+  daily_limit: 'daily_limit',
+  rate_limited: 'rate_limited',
+  stale_binding: 'conflict',
+  resume_conflict: 'conflict',
+  erase_authorized: 'conflict',
+  cleanup_required: 'conflict',
+  cleanup_superseded: 'conflict',
+  fresh_acceptance_required: 'conflict',
+  ticket_void: 'conflict',
+  ticket_expired: 'conflict',
+  idempotency_conflict: 'conflict',
+  grant_superseded: 'session_expired',
+  bad_signature: 'unavailable',
+  bad_host_proof: 'unavailable',
+  unavailable: 'unavailable'
+}
+
+const PLATFORM_STATUS_FALLBACK_MAP: Readonly<Record<number, CompanyWorkTeammateErrorCode>> = {
+  402: 'funding_unavailable',
+  403: 'authority_denied',
+  404: 'host_unknown',
+  409: 'conflict',
+  429: 'rate_limited'
+}
+
+const DOOR_REFUSAL_ERROR_MAP: Readonly<Record<string, CompanyWorkTeammateErrorCode>> = {
+  authority_changed: 'authority_changed',
+  authority_unavailable: 'authority_unavailable',
+  not_available: 'not_available',
+  cursor_stale: 'cursor_stale',
+  view_changed: 'view_changed',
+  visibility_unavailable: 'visibility_unavailable',
+  run_changed: 'run_changed',
+  already_resolved: 'already_resolved',
+  queue_full: 'queue_full',
+  body_too_large: 'body_too_large',
+  contract_unsupported: 'contract_unsupported',
+  diff_forbidden: 'diff_forbidden',
+  idempotency_conflict: 'conflict',
+  bad_signature: 'unavailable',
+  unavailable: 'unavailable'
+}
+
+const DOOR_STATUS_FALLBACK_MAP: Readonly<Record<number, CompanyWorkTeammateErrorCode>> = {
+  403: 'authority_changed',
+  404: 'not_available',
+  409: 'conflict',
+  429: 'rate_limited'
+}
+
 export function mapPlatformRefusalToTeammateError(
   status: number,
   rawBody: unknown
 ): CompanyWorkTeammateErrorCode {
-  if (status === 401) {
-    return 'session_expired'
-  }
-
-  if (status === 426) {
-    return 'contract_unsupported'
-  }
-
-  if (status === 413) {
-    return 'body_too_large'
-  }
+  if (status === 401) {return 'session_expired'}
+  if (status === 426) {return 'contract_unsupported'}
+  if (status === 413) {return 'body_too_large'}
 
   const parsed = CompanyWorkPlatformErrorResponseSchema.safeParse(rawBody)
 
   if (parsed.success) {
-    switch (parsed.data.error) {
-      case 'capability_off':
-        return 'capability_off'
-      case 'contract_unsupported':
-        return 'contract_unsupported'
-      case 'not_member':
-        return 'not_member'
-      case 'no_project':
-        return 'no_project'
-      case 'authority_denied':
-      case 'kind_not_enabled':
-        return 'authority_denied'
-      case 'host_unknown':
-        return 'host_unknown'
-      case 'host_suspended':
-      case 'host_released':
-      case 'host_unavailable':
-        return 'host_unavailable'
-      case 'device_not_registered':
-        return 'device_not_registered'
-      case 'funding_unavailable':
-        return 'funding_unavailable'
-      case 'payer_stopped':
-        return 'payer_stopped'
-      case 'daily_limit':
-        return 'daily_limit'
-      case 'rate_limited':
-        return 'rate_limited'
-      case 'stale_binding':
-      case 'resume_conflict':
-      case 'erase_authorized':
-      case 'cleanup_required':
-      case 'cleanup_superseded':
-      case 'fresh_acceptance_required':
-      case 'ticket_void':
-      case 'ticket_expired':
-      case 'idempotency_conflict':
-        return 'conflict'
-      case 'grant_superseded':
-        return 'session_expired'
-      case 'bad_signature':
-      case 'bad_host_proof':
-      case 'unavailable':
-        return 'unavailable'
-    }
+    return PLATFORM_REFUSAL_ERROR_MAP[parsed.data.error] ?? 'unavailable'
   }
 
-  if (status === 429) {
-    return 'rate_limited'
-  }
-
-  if (status === 402) {
-    return 'funding_unavailable'
-  }
-
-  if (status === 403) {
-    return 'authority_denied'
-  }
-
-  if (status === 404) {
-    return 'host_unknown'
-  }
-
-  if (status === 409) {
-    return 'conflict'
-  }
-
-  return 'unavailable'
+  return PLATFORM_STATUS_FALLBACK_MAP[status] ?? 'unavailable'
 }
 
 export function mapDoorRefusalToTeammateError(
   status: number,
   rawBody: unknown
 ): CompanyWorkTeammateErrorCode {
-  if (status === 413) {
-    return 'body_too_large'
-  }
-
-  if (status === 426) {
-    return 'contract_unsupported'
-  }
+  if (status === 413) {return 'body_too_large'}
+  if (status === 426) {return 'contract_unsupported'}
 
   const parsed = CompanyWorkDoorErrorResponseSchema.safeParse(rawBody)
 
   if (parsed.success) {
-    switch (parsed.data.error) {
-      case 'authority_changed':
-        return 'authority_changed'
-      case 'authority_unavailable':
-        return 'authority_unavailable'
-      case 'not_available':
-        return 'not_available'
-      case 'cursor_stale':
-        return 'cursor_stale'
-      case 'view_changed':
-        return 'view_changed'
-      case 'visibility_unavailable':
-        return 'visibility_unavailable'
-      case 'run_changed':
-        return 'run_changed'
-      case 'already_resolved':
-        return 'already_resolved'
-      case 'queue_full':
-        return 'queue_full'
-      case 'body_too_large':
-        return 'body_too_large'
-      case 'contract_unsupported':
-        return 'contract_unsupported'
-      case 'diff_forbidden':
-        return 'diff_forbidden'
-      case 'idempotency_conflict':
-        return 'conflict'
-      case 'bad_signature':
-      case 'unavailable':
-        return 'unavailable'
-    }
+    return DOOR_REFUSAL_ERROR_MAP[parsed.data.error] ?? 'unavailable'
   }
 
   // Binding Gate G-ACP: Door also returns `403 { error: "kind_not_enabled" }` for reserved kinds.
@@ -330,23 +287,7 @@ export function mapDoorRefusalToTeammateError(
     return 'authority_denied'
   }
 
-  if (status === 404) {
-    return 'not_available'
-  }
-
-  if (status === 403) {
-    return 'authority_changed'
-  }
-
-  if (status === 409) {
-    return 'conflict'
-  }
-
-  if (status === 429) {
-    return 'rate_limited'
-  }
-
-  return 'unavailable'
+  return DOOR_STATUS_FALLBACK_MAP[status] ?? 'unavailable'
 }
 
 export class CompanyWorkTeammateClient {
@@ -537,37 +478,34 @@ class CompanyWorkTeammateSession {
       for (const group of ['needs_you', 'running', 'recent'] as const) {
         if (first?.counts[group] === 0) {continue}
         const path = `${COMPANY_WORK_DOOR_PREFIX}/threads?group=${group}`
-        const groupRes = await this.doorJsonRequest(minted, 'GET', path)
+        const groupPage = await this.doorJsonDecode(minted, 'GET', path, CompanyWorkThreadsFirstPageResponseSchema)
 
-        if (isErr(groupRes)) {
-          return groupRes
+        if (isErr(groupPage)) {
+          return groupPage
         }
 
-        const parsed = CompanyWorkThreadsFirstPageResponseSchema.safeParse(groupRes.value)
-
-        if (!parsed.success) {
-          return err('unavailable')
-        }
-
-        first ??= parsed.data
-        if (parsed.data.view !== first.view) {return err('view_changed')}
-        collect(parsed.data.threads)
+        first ??= groupPage.value
+        if (groupPage.value.view !== first.view) {return err('view_changed')}
+        collect(groupPage.value.threads)
 
         // The pane has a single list. Follow Door cursors within the original
         // view so a project with more than 30 threads does not lose older work.
-        let next = parsed.data.next
+        let next = groupPage.value.next
         const cursors = new Set<string>()
-        const pages = Math.ceil(parsed.data.counts[group] / COMPANY_WORK_LIMITS.listPageSize)
+        const pages = Math.ceil(groupPage.value.counts[group] / COMPANY_WORK_LIMITS.listPageSize)
         while (next) {
           if (cursors.has(next) || cursors.size >= pages) {return err('cursor_stale')}
           cursors.add(next)
-          const result = await this.doorJsonRequest(minted, 'GET', `${path}&cursor=${encodeURIComponent(next)}`)
-          if (isErr(result)) {return result}
-          const page = CompanyWorkThreadsNextPageResponseSchema.safeParse(result.value)
-          if (!page.success) {return err('unavailable')}
-          if (page.data.view !== first.view) {return err('view_changed')}
-          collect(page.data.threads)
-          next = page.data.next
+          const page = await this.doorJsonDecode(
+            minted,
+            'GET',
+            `${path}&cursor=${encodeURIComponent(next)}`,
+            CompanyWorkThreadsNextPageResponseSchema
+          )
+          if (isErr(page)) {return page}
+          if (page.value.view !== first.view) {return err('view_changed')}
+          collect(page.value.threads)
+          next = page.value.next
         }
       }
 
@@ -597,36 +535,33 @@ class CompanyWorkTeammateSession {
     const path = `${COMPANY_WORK_DOOR_PREFIX}/threads/${encodeURIComponent(threadId)}`
 
     return this.withDoorAssertion(companyId, async minted => {
-      const res = await this.doorJsonRequest(minted, 'GET', path)
+      const detail = await this.doorJsonDecode(minted, 'GET', path, CompanyWorkThreadDetailResponseSchema)
 
-      if (isErr(res)) {
-        return res
-      }
-
-      const parsed = CompanyWorkThreadDetailResponseSchema.safeParse(res.value)
-
-      if (!parsed.success) {
-        return err('unavailable')
+      if (isErr(detail)) {
+        return detail
       }
 
       if (
-        parsed.data.row.id !== threadId ||
-        parsed.data.companyBinding.designation !== minted.claims.designation.id ||
-        parsed.data.companyBinding.homeId !== this.companyMeta.get(companyId)?.homeId
+        detail.value.row.id !== threadId ||
+        detail.value.companyBinding.designation !== minted.claims.designation.id ||
+        detail.value.companyBinding.homeId !== this.companyMeta.get(companyId)?.homeId
       ) {
         return err('view_changed')
       }
 
       // History pages omit the binding and row. Use only a current detail
       // for this thread and reject a page from any other view.
-      let page = parsed.data as Pick<typeof parsed.data, 'items' | 'older'>
+      let page = detail.value as Pick<typeof detail.value, 'items' | 'older'>
       if (cursor) {
-        const history = await this.doorJsonRequest(minted, 'GET', `${path}/history?cursor=${encodeURIComponent(cursor)}`)
-        if (isErr(history)) {return history}
-        const older = CompanyWorkThreadHistoryResponseSchema.safeParse(history.value)
-        if (!older.success) {return err('unavailable')}
-        if (older.data.view !== parsed.data.view) {return err('view_changed')}
-        page = older.data
+        const older = await this.doorJsonDecode(
+          minted,
+          'GET',
+          `${path}/history?cursor=${encodeURIComponent(cursor)}`,
+          CompanyWorkThreadHistoryResponseSchema
+        )
+        if (isErr(older)) {return older}
+        if (older.value.view !== detail.value.view) {return err('view_changed')}
+        page = older.value
       }
 
       let queuedPosition = 0
@@ -708,11 +643,11 @@ class CompanyWorkTeammateSession {
         }
       })
 
-      const diffTurns = parsed.data.row.diff !== null ? [Math.max(1, assistantTurns)] : []
+      const diffTurns = detail.value.row.diff !== null ? [Math.max(1, assistantTurns)] : []
 
       return ok({
-        row: mapThreadRow(parsed.data.row),
-        activeRunId: parsed.data.activeRunId,
+        row: mapThreadRow(detail.value.row),
+        activeRunId: detail.value.activeRunId,
         items,
         partial: page.older !== null,
         diffTurns
@@ -1332,19 +1267,52 @@ class CompanyWorkTeammateSession {
   }
 
   private async fetchWireSummary(companyId: string) {
-    const res = await this.platformJsonRequest('GET', `/companies/${companyId}/work`)
+    const summary = await this.platformJsonDecode('GET', `/companies/${companyId}/work`, CompanyWorkSummaryResponseSchema)
+
+    if (isErr(summary)) {
+      return summary
+    }
+
+    if (summary.value.companyId !== companyId) {
+      return err<never>('unavailable')
+    }
+
+    return summary
+  }
+
+  private async platformJsonDecode<T>(
+    method: 'GET' | 'POST',
+    relativePath: string,
+    schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+    body?: unknown
+  ): Promise<CompanyWorkTeammateResult<T>> {
+    const res = await this.platformJsonRequest(method, relativePath, body)
 
     if (isErr(res)) {
       return res
     }
 
-    const parsed = CompanyWorkSummaryResponseSchema.safeParse(res.value)
+    const parsed = schema.safeParse(res.value)
 
-    if (!parsed.success || parsed.data.companyId !== companyId) {
-      return err<never>('unavailable')
+    return parsed.success ? ok(parsed.data) : err('unavailable')
+  }
+
+  private async doorJsonDecode<T>(
+    minted: CachedAssertion,
+    method: 'GET' | 'POST',
+    path: string,
+    schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+    options?: { body?: unknown; maxBodyBytes?: number }
+  ): Promise<CompanyWorkTeammateResult<T>> {
+    const res = await this.doorJsonRequest(minted, method, path, options)
+
+    if (isErr(res)) {
+      return res
     }
 
-    return ok(parsed.data)
+    const parsed = schema.safeParse(res.value)
+
+    return parsed.success ? ok(parsed.data) : err('unavailable')
   }
 
   private async platformJsonRequest(

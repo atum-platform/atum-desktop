@@ -1,4 +1,4 @@
-import { EventType, type MatrixClient, Method, RelationType } from 'matrix-js-sdk'
+import { EventType, type MatrixClient, RelationType } from 'matrix-js-sdk'
 
 import type { MatrixIdentity } from '../../shared/matrix'
 import {
@@ -18,6 +18,8 @@ import {
   parseMatrixNotificationPolicyTarget
 } from '../../shared/matrix-notification-policy'
 import { matrixTargetAccountDataType } from '../../shared/matrix-target-account-data'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
@@ -126,18 +128,7 @@ export function matrixNotificationPolicy(
           MATRIX_NOTIFICATION_POLICY_TARGET_PREFIX,
           matrixNotificationPolicyTargetKey(change)
         )
-        const raw = await client.http
-          .authedRequest<unknown>(
-            Method.Get,
-            `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${eventType}`
-          )
-          .catch(error => {
-            if (error?.errcode === 'M_NOT_FOUND') {
-              return undefined
-            }
-
-            throw error
-          })
+        const raw = await readAccountDataFromServer(client, eventType)
         const current = raw === undefined ? undefined : parseMatrixNotificationPolicyTarget(raw)
 
         if (raw !== undefined && !current) {
@@ -145,15 +136,7 @@ export function matrixNotificationPolicy(
         }
 
         if (raw === undefined) {
-          const legacyRaw = await client.http
-            .authedRequest<unknown>(
-              Method.Get,
-              `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${MATRIX_NOTIFICATION_POLICY_ACCOUNT_DATA}`
-            )
-            .catch(error => {
-              if (error?.errcode === 'M_NOT_FOUND') {return undefined}
-              throw error
-            })
+          const legacyRaw = await readAccountDataFromServer(client, MATRIX_NOTIFICATION_POLICY_ACCOUNT_DATA)
 
           if (legacyRaw !== undefined && !parseMatrixNotificationPolicy(legacyRaw)) {
             throw new Error('matrix_notification_policy_readonly')
@@ -181,10 +164,9 @@ export function matrixNotificationPolicy(
           throw new Error('matrix_notification_policy_stale')
         }
 
-        const confirmed = parseMatrixNotificationPolicyTarget(await client.http.authedRequest<unknown>(
-          Method.Get,
-          `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${eventType}`
-        ))
+        const confirmed = parseMatrixNotificationPolicyTarget(
+          await readAccountDataFromServer(client, eventType, { throwOnNotFound: true })
+        )
 
         if (
           confirmed?.revision !== next.revision ||

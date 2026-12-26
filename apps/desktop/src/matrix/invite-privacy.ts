@@ -1,4 +1,4 @@
-import { type MatrixClient, Method } from 'matrix-js-sdk'
+import { type MatrixClient } from 'matrix-js-sdk'
 
 import type { MatrixIdentity } from '../../shared/matrix'
 import {
@@ -8,6 +8,8 @@ import {
   parseMatrixInvitePrivacy,
   serializeMatrixInvitePrivacy
 } from '../../shared/matrix-invite-privacy'
+
+import { readAccountDataFromServer, writeAccountData } from './account-data-http'
 
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
@@ -91,10 +93,6 @@ export function matrixInvitePrivacy(
   let reconcileController: AbortController | undefined
   let busy = false
 
-  function accountDataPath(): string {
-    return `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`
-  }
-
   function cancelReconcile() {
     reconcileGeneration++
     reconcileController?.abort()
@@ -111,22 +109,14 @@ export function matrixInvitePrivacy(
     const controller = new AbortController()
     reconcileController = controller
     const deadline = Date.now() + timeoutMs
-    const path = accountDataPath()
 
     void withAbortableDeadline(
       (abortSignal, localTimeoutMs) =>
-        client.http
-          .authedRequest<unknown>(Method.Get, path, undefined, undefined, {
-            abortSignal,
-            localTimeoutMs
-          })
-          .catch(error => {
-            if (isNotFoundError(error)) {
-              return undefined
-            }
-
-            throw error
-          }),
+        readAccountDataFromServer(client, MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, {
+          abortSignal,
+          localTimeoutMs,
+          isNotFound: isNotFoundError
+        }),
       deadline,
       'matrix_invite_privacy_timeout',
       controller
@@ -237,14 +227,13 @@ export function matrixInvitePrivacy(
       busy = true
       const previousMode = lastConfirmed.valid ? lastConfirmed.mode : undefined
       const deadline = Date.now() + timeoutMs
-      const path = accountDataPath()
 
       try {
         // Use authedRequest with AbortSignal + localTimeoutMs so a timed-out PUT is genuinely
         // cancelled on the wire instead of landing late and clobbering a later retry.
         await withAbortableDeadline(
           (abortSignal, localTimeoutMs) =>
-            client.http.authedRequest<unknown>(Method.Put, path, undefined, payload, {
+            writeAccountData(client, MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, payload, {
               abortSignal,
               localTimeoutMs
             }),
@@ -264,9 +253,10 @@ export function matrixInvitePrivacy(
         // after initial sync so PUT-before-sync-echo confirms the real server state.
         const confirmedRaw = await withAbortableDeadline(
           (abortSignal, localTimeoutMs) =>
-            client.http.authedRequest<unknown>(Method.Get, path, undefined, undefined, {
+            readAccountDataFromServer(client, MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, {
               abortSignal,
-              localTimeoutMs
+              localTimeoutMs,
+              throwOnNotFound: true
             }),
           deadline,
           'matrix_invite_privacy_timeout'

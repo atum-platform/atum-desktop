@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { Button } from '@/components/ui/button'
@@ -420,6 +421,58 @@ function UnavailableBadge({ copy }: { copy: PersonalContactsCopy }) {
   )
 }
 
+const VIRTUALIZE_CONTACTS_THRESHOLD = 40
+const CONTACT_ROW_ESTIMATE_PX = 52
+
+function VirtualizedContactsRows({
+  copy,
+  onOpen,
+  rows,
+  scrollRef
+}: {
+  copy: PersonalContactsCopy
+  onOpen(matrixUser: string): void
+  rows: readonly ContactPresentation[]
+  scrollRef: RefObject<HTMLDivElement | null>
+}) {
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => CONTACT_ROW_ESTIMATE_PX,
+    overscan: 8,
+    initialRect: { width: 400, height: 400 }
+  })
+
+  return (
+    <ul
+      className="relative"
+      data-personal-contacts-list
+      style={{ height: virtualizer.getTotalSize() }}
+    >
+      {virtualizer.getVirtualItems().map(virtualRow => {
+        const row = rows[virtualRow.index]!
+
+        return (
+          <li
+            data-index={virtualRow.index}
+            key={row.contact.contactId}
+            ref={virtualizer.measureElement}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              transform: `translateY(${virtualRow.start}px)`
+            }}
+          >
+            <ContactListRow copy={copy} onOpen={onOpen} row={row} />
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 function ContactsList({
   copy,
   notice,
@@ -438,6 +491,7 @@ function ContactsList({
   state: PersonalContactsState
 }) {
   const [query, setQuery] = useState('')
+  const scrollRef = useRef<HTMLDivElement>(null)
   const shown = useMemo(() => rows.filter(row => contactMatchesQuery(row, query)), [query, rows])
   const confirmed = state.hasAuthoritativeList || state.contacts.length > 0
 
@@ -475,6 +529,8 @@ function ContactsList({
     body = <EmptyState className="min-h-36" description={copy.emptyBody} title={copy.emptyTitle} />
   } else if (shown.length === 0) {
     body = <EmptyState className="min-h-36" description={copy.searchEmptyBody} title={copy.searchEmptyTitle} />
+  } else if (shown.length > VIRTUALIZE_CONTACTS_THRESHOLD) {
+    body = <VirtualizedContactsRows copy={copy} onOpen={onOpen} rows={shown} scrollRef={scrollRef} />
   } else {
     body = (
       <ul className="grid gap-0.5" data-personal-contacts-list>
@@ -532,7 +588,7 @@ function ContactsList({
           value={query}
         />
       )}
-      <div className="max-h-[50vh] min-h-0 overflow-y-auto">{body}</div>
+      <div className="max-h-[50vh] min-h-0 overflow-y-auto" ref={scrollRef}>{body}</div>
     </>
   )
 }

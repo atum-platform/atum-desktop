@@ -1,6 +1,8 @@
-import { type MatrixClient, Method } from 'matrix-js-sdk'
+import { type MatrixClient } from 'matrix-js-sdk'
 
 import { APP_UUID, type AppShortcutState, type AppShortcutVisibility } from '../../shared/app-shortcuts'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 export type AppShortcutEvent = `io.atum.app_shortcut.${string}`
 interface AppShortcutContent {
@@ -128,18 +130,7 @@ export function appShortcuts(client: MatrixClient, active: () => boolean, change
       changed()
 
       try {
-        const raw = await client.http
-          .authedRequest<unknown>(
-            Method.Get,
-            `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${type}`
-          )
-          .catch(error => {
-            if (error?.errcode === 'M_NOT_FOUND') {
-              return undefined
-            }
-
-            throw error
-          })
+        const raw = await readAccountDataFromServer(client, type)
 
         const previous = raw === undefined ? {} : content(raw)
 
@@ -170,12 +161,7 @@ export function appShortcuts(client: MatrixClient, active: () => boolean, change
             let current: AppShortcutContent | null = null
 
             try {
-              current = content(
-                await client.http.authedRequest<unknown>(
-                  Method.Get,
-                  `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${type}`
-                )
-              )
+              current = content(await readAccountDataFromServer(client, type, { throwOnNotFound: true }))
             } catch {
               // This is a safe read of the same account-data key. Keep checking
               // while this SDK owns the pending write instead of turning one
