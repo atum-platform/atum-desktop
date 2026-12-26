@@ -1,4 +1,4 @@
-import { atom, onMount } from 'nanostores'
+import { atom } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 
 const MINUTE_MS = 60_000
@@ -7,49 +7,81 @@ const MINUTE_MS = 60_000
  * Shared visibility-aware minute clock atom.
  * Runs a single `setInterval(..., 60_000)` only while at least one subscriber is mounted and
  * the document is visible, replacing per-row timers across thread summaries, roster, and desk.
+ * Uses synchronous subscriber teardown rather than `nanostores`'s `onMount` (whose 1s unmount
+ * delay would leave a real-timer interval active across fake-timer transitions).
  */
 export const $minuteNow = atom<number>(Date.now())
+
+const listeners = new Set<() => void>()
+let timer: ReturnType<typeof setInterval> | null = null
+let visibilityListener: (() => void) | null = null
 
 function updateNow(): void {
   const next = Date.now()
 
-  if ($minuteNow.get() !== next) {
-    $minuteNow.set(next)
+  if ($minuteNow.get() === next) {
+    return
+  }
+
+  $minuteNow.set(next)
+
+  for (const listener of listeners) {
+    listener()
   }
 }
 
-onMount($minuteNow, () => {
-  $minuteNow.set(Date.now())
-
+function startClock(): void {
   const tick = () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
       updateNow()
     }
   }
 
-  const timer = setInterval(tick, MINUTE_MS)
-
-  const onVisibility = () => {
-    if (document.visibilityState !== 'hidden') {
-      updateNow()
-    }
-  }
+  $minuteNow.set(Date.now())
+  timer = setInterval(tick, MINUTE_MS)
 
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', onVisibility)
+    visibilityListener = () => {
+      if (document.visibilityState !== 'hidden') {
+        updateNow()
+      }
+    }
+
+    document.addEventListener('visibilitychange', visibilityListener)
+  }
+}
+
+function stopClock(): void {
+  if (timer !== null) {
+    clearInterval(timer)
+    timer = null
+  }
+
+  if (visibilityListener !== null && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', visibilityListener)
+    visibilityListener = null
+  }
+}
+
+const noopSubscribe = () => () => {}
+
+const subscribeMinuteNow = (listener: () => void) => {
+  const wasEmpty = listeners.size === 0
+  listeners.add(listener)
+
+  if (wasEmpty) {
+    startClock()
   }
 
   return () => {
-    clearInterval(timer)
+    listeners.delete(listener)
 
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', onVisibility)
+    if (listeners.size === 0) {
+      stopClock()
     }
   }
-})
+}
 
-const noopSubscribe = () => () => {}
-const subscribeMinuteNow = (listener: () => void) => $minuteNow.listen(listener)
 const readMinuteNow = () => $minuteNow.get()
 
 /** Subscribes to the shared visibility-aware minute clock when `active`, else does not subscribe. */
