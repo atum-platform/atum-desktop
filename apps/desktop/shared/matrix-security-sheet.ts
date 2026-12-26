@@ -1,6 +1,7 @@
+import { z } from 'zod'
+
 import type { MatrixIdentity, MatrixSnapshot } from './matrix'
 import type {
-  MatrixApprovalFailure,
   MatrixApprovalNumbers,
   MatrixApprovalView,
   MatrixSecurity,
@@ -131,74 +132,105 @@ export interface MatrixUiSecuritySheetBridge {
   cancel(): Promise<void>
 }
 
-const APPROVAL_ROLES = new Set<MatrixApprovalView['role']>(['request', 'approve'])
-const APPROVAL_STATES = new Set<MatrixApprovalView['state']>([
-  'asked',
-  'waiting',
-  'compare',
-  'unlocking',
-  'done',
-  'mismatch',
-  'declined',
-  'timeout',
-  'failed'
-])
-const APPROVAL_FAILURES = new Set<MatrixApprovalFailure>(['there', 'here'])
-const VERIFICATION_STATES = new Set<MatrixVerification['state']>([
-  'requested',
-  'ready',
-  'started',
-  'compare',
-  'done',
-  'cancelled'
-])
-const RECOVERY_STATES = new Set<MatrixSecurity['recovery']>(['idle', 'working', 'ready', 'failed'])
-
 function plainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
+
+function omitUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {}
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v
+    }
+  }
+
+  return out as T
+}
+
+const VerificationUiSchema = z
+  .object({
+    id: z.string(),
+    userId: z.string(),
+    deviceId: z.string(),
+    incoming: z.boolean(),
+    state: z.enum(['requested', 'ready', 'started', 'compare', 'done', 'cancelled']),
+    flowId: z.string().min(1).optional().catch(undefined),
+    cancelCode: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional().catch(undefined),
+    cancelledBy: z.enum(['self', 'peer']).optional().catch(undefined)
+  })
+  .strip()
+
+const ApprovalUiSchema = z
+  .object({
+    role: z.enum(['request', 'approve']),
+    state: z.enum(['asked', 'waiting', 'compare', 'unlocking', 'done', 'mismatch', 'declined', 'timeout', 'failed']),
+    since: z.number().finite(),
+    deviceName: z.string().min(1).optional().catch(undefined),
+    confirm: z.literal(true).optional().catch(undefined),
+    picked: z.literal(true).optional().catch(undefined),
+    failure: z.enum(['there', 'here']).optional().catch(undefined)
+  })
+  .strip()
+
+const ApprovalMarkerUiSchema = z
+  .object({
+    deviceId: z.string(),
+    requestedAt: z.number().finite(),
+    expiresAt: z.number().finite()
+  })
+  .strip()
+
+const UnverifiedDeviceUiSchema = z
+  .object({
+    deviceId: z.string(),
+    name: z.string().optional().catch(undefined),
+    lastSeenAt: z.number().finite()
+  })
+  .strip()
+
+const zSafeInt = z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER)
+
+const SecurityUiSchema = z
+  .object({
+    recovery: z.enum(['idle', 'working', 'ready', 'failed']).catch('idle'),
+    verification: VerificationUiSchema.optional().catch(undefined),
+    backupAvailable: z.boolean().optional().catch(undefined),
+    restored: z.number().finite().optional().catch(undefined),
+    storage: z.enum(['present', 'absent']).optional().catch(undefined),
+    custody: z.literal('device').optional().catch(undefined),
+    kept: z.literal(true).optional().catch(undefined),
+    pendingRecovery: z.literal(true).optional().catch(undefined),
+    approvalMarker: ApprovalMarkerUiSchema.optional().catch(undefined),
+    approval: ApprovalUiSchema.optional().catch(undefined),
+    icloud: z.enum(['on', 'off']).optional().catch(undefined),
+    keyStale: z.literal(true).optional().catch(undefined),
+    identityChanges: zSafeInt.optional().catch(undefined),
+    ownDevicesChanges: zSafeInt.optional().catch(undefined),
+    unverifiedDevices: z
+      .array(z.unknown())
+      .transform(items => {
+        const devices = items.flatMap(item => {
+          const parsed = UnverifiedDeviceUiSchema.safeParse(item)
+
+          return parsed.success ? [omitUndefined(parsed.data)] : []
+        })
+
+        return devices.length > 0 ? devices : undefined
+      })
+      .optional()
+      .catch(undefined)
+  })
+  .strip()
 
 /**
  * Explicit allowlist for `MatrixVerification` in normal UI snapshots.
  * Strips `decimals` and `emoji` completely; never spreads SDK verification objects.
  */
 export function sanitizeMatrixVerificationForUi(value: unknown): MatrixVerification | undefined {
-  if (!plainRecord(value)) {
-    return undefined
-  }
+  const parsed = VerificationUiSchema.safeParse(value)
 
-  if (
-    typeof value.id !== 'string' ||
-    typeof value.userId !== 'string' ||
-    typeof value.deviceId !== 'string' ||
-    typeof value.incoming !== 'boolean' ||
-    typeof value.state !== 'string' ||
-    !VERIFICATION_STATES.has(value.state as MatrixVerification['state'])
-  ) {
-    return undefined
-  }
-
-  const out: MatrixVerification = {
-    id: value.id,
-    userId: value.userId,
-    deviceId: value.deviceId,
-    incoming: value.incoming,
-    state: value.state as MatrixVerification['state']
-  }
-
-  if (typeof value.flowId === 'string' && value.flowId.length > 0) {
-    out.flowId = value.flowId
-  }
-
-  if (typeof value.cancelCode === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(value.cancelCode)) {
-    out.cancelCode = value.cancelCode
-  }
-
-  if (value.cancelledBy === 'self' || value.cancelledBy === 'peer') {
-    out.cancelledBy = value.cancelledBy
-  }
-
-  return out
+  return parsed.success ? (omitUndefined(parsed.data) as MatrixVerification) : undefined
 }
 
 /**
@@ -206,44 +238,9 @@ export function sanitizeMatrixVerificationForUi(value: unknown): MatrixVerificat
  * Strips `numbers` and `choices` completely; never spreads approval objects.
  */
 export function sanitizeMatrixApprovalForUi(value: unknown): MatrixApprovalView | undefined {
-  if (!plainRecord(value)) {
-    return undefined
-  }
+  const parsed = ApprovalUiSchema.safeParse(value)
 
-  if (
-    typeof value.role !== 'string' ||
-    !APPROVAL_ROLES.has(value.role as MatrixApprovalView['role']) ||
-    typeof value.state !== 'string' ||
-    !APPROVAL_STATES.has(value.state as MatrixApprovalView['state']) ||
-    typeof value.since !== 'number' ||
-    !Number.isFinite(value.since)
-  ) {
-    return undefined
-  }
-
-  const out: MatrixApprovalView = {
-    role: value.role as MatrixApprovalView['role'],
-    state: value.state as MatrixApprovalView['state'],
-    since: value.since
-  }
-
-  if (typeof value.deviceName === 'string' && value.deviceName.length > 0) {
-    out.deviceName = value.deviceName
-  }
-
-  if (value.confirm === true) {
-    out.confirm = true
-  }
-
-  if (value.picked === true) {
-    out.picked = true
-  }
-
-  if (typeof value.failure === 'string' && APPROVAL_FAILURES.has(value.failure as MatrixApprovalFailure)) {
-    out.failure = value.failure as MatrixApprovalFailure
-  }
-
-  return out
+  return parsed.success ? (omitUndefined(parsed.data) as MatrixApprovalView) : undefined
 }
 
 /**
@@ -252,113 +249,23 @@ export function sanitizeMatrixApprovalForUi(value: unknown): MatrixApprovalView 
  * approval `numbers`, `choices`, and any unexpected/nested secret-bearing keys.
  */
 export function sanitizeMatrixSecurityForUi(value: unknown): MatrixSecurity | undefined {
-  if (!plainRecord(value)) {
+  const parsed = SecurityUiSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const recovery =
-    typeof value.recovery === 'string' && RECOVERY_STATES.has(value.recovery as MatrixSecurity['recovery'])
-      ? (value.recovery as MatrixSecurity['recovery'])
-      : 'idle'
+  const out = omitUndefined(parsed.data)
 
-  const out: MatrixSecurity = { recovery }
-
-  const verification = sanitizeMatrixVerificationForUi(value.verification)
-
-  if (verification) {
-    out.verification = verification
+  if (out.verification) {
+    out.verification = omitUndefined(out.verification)
   }
 
-  if (typeof value.backupAvailable === 'boolean') {
-    out.backupAvailable = value.backupAvailable
+  if (out.approval) {
+    out.approval = omitUndefined(out.approval)
   }
 
-  if (typeof value.restored === 'number' && Number.isFinite(value.restored)) {
-    out.restored = value.restored
-  }
-
-  if (value.storage === 'present' || value.storage === 'absent') {
-    out.storage = value.storage
-  }
-
-  if (value.custody === 'device') {
-    out.custody = 'device'
-  }
-
-  if (value.kept === true) {
-    out.kept = true
-  }
-
-  if (value.pendingRecovery === true) {
-    out.pendingRecovery = true
-  }
-
-  if (plainRecord(value.approvalMarker)) {
-    const marker = value.approvalMarker
-
-    if (
-      typeof marker.deviceId === 'string' &&
-      typeof marker.requestedAt === 'number' &&
-      Number.isFinite(marker.requestedAt) &&
-      typeof marker.expiresAt === 'number' &&
-      Number.isFinite(marker.expiresAt)
-    ) {
-      out.approvalMarker = {
-        deviceId: marker.deviceId,
-        requestedAt: marker.requestedAt,
-        expiresAt: marker.expiresAt
-      }
-    }
-  }
-
-  const approval = sanitizeMatrixApprovalForUi(value.approval)
-
-  if (approval) {
-    out.approval = approval
-  }
-
-  if (value.icloud === 'on' || value.icloud === 'off') {
-    out.icloud = value.icloud
-  }
-
-  if (value.keyStale === true) {
-    out.keyStale = true
-  }
-
-  if (typeof value.identityChanges === 'number' && Number.isSafeInteger(value.identityChanges)) {
-    out.identityChanges = value.identityChanges
-  }
-
-  if (typeof value.ownDevicesChanges === 'number' && Number.isSafeInteger(value.ownDevicesChanges)) {
-    out.ownDevicesChanges = value.ownDevicesChanges
-  }
-
-  if (Array.isArray(value.unverifiedDevices)) {
-    const devices = value.unverifiedDevices.flatMap(item => {
-      if (
-        !plainRecord(item) ||
-        typeof item.deviceId !== 'string' ||
-        typeof item.lastSeenAt !== 'number' ||
-        !Number.isFinite(item.lastSeenAt)
-      ) {
-        return []
-      }
-
-      return [
-        {
-          deviceId: item.deviceId,
-          ...(typeof item.name === 'string' ? { name: item.name } : {}),
-          lastSeenAt: item.lastSeenAt
-        }
-      ]
-    })
-
-    if (devices.length > 0) {
-      out.unverifiedDevices = devices
-    }
-  }
-
-  return out
+  return out as MatrixSecurity
 }
 
 const FORBIDDEN_NESTED_SECRET_KEYS = new Set<string>([
@@ -381,7 +288,9 @@ export function stripNestedUiSecrets<T>(value: T, depth = 0, parent = ''): T {
   }
 
   // Snapshot contracts are shallow, acyclic records. Never return an unexamined subtree.
-  if (depth > 48) throw new Error('matrix_invalid_snapshot')
+  if (depth > 48) {
+    throw new Error('matrix_invalid_snapshot')
+  }
 
   if (Array.isArray(value)) {
     let copy: unknown[] | undefined
@@ -486,130 +395,69 @@ export function sanitizeMatrixSnapshotUpdateForUi(update: MatrixSnapshotUpdate):
   }
 }
 
+const SecuritySheetIntentSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('recoveryWriteDown') }),
+  z.strictObject({ kind: z.literal('recoveryShow') }),
+  z.strictObject({ kind: z.literal('recoveryCreate') }),
+  z.strictObject({ kind: z.literal('recoveryRestore') }),
+  z.strictObject({ kind: z.literal('approval') }),
+  z.strictObject({ kind: z.literal('verification'), id: z.string().min(1).max(100).optional() })
+])
+
+const SecuritySheetActionSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('recoveryWritten') }),
+  z.strictObject({ kind: z.literal('recoveryCreateKey') }),
+  z.strictObject({ kind: z.literal('recoveryDiscard') }),
+  z.strictObject({ kind: z.literal('approvalAccept') }),
+  z.strictObject({ kind: z.literal('approvalConfirm') }),
+  z.strictObject({ kind: z.literal('approvalDecline') }),
+  z.strictObject({ kind: z.literal('approvalSignOut') }),
+  z.strictObject({ kind: z.literal('approvalRetry') }),
+  z.strictObject({ kind: z.literal('approvalDismiss') }),
+  z.strictObject({ kind: z.literal('switchToRestore') }),
+  z.strictObject({ kind: z.literal('recoverySetUp'), id: z.string().min(1).max(100) }),
+  z.strictObject({
+    kind: z.literal('recoveryRestore'),
+    key: z.string().max(256).refine(k => k.trim().length > 0)
+  }),
+  z.strictObject({
+    kind: z.literal('verificationRespond'),
+    id: z.string().min(1).max(100),
+    action: z.enum(['accept', 'start', 'confirm', 'mismatch', 'cancel'])
+  }),
+  z.strictObject({
+    kind: z.literal('approvalPick'),
+    index: z.union([z.literal(0), z.literal(1), z.literal(2), z.null()])
+  })
+])
+
+const SecuritySheetActionRequestSchema = z.strictObject({
+  version: z.literal(1),
+  token: z.string().min(16).max(128),
+  operationId: z.string().min(8).max(128),
+  action: SecuritySheetActionSchema
+})
+
 /** Validates a normal-UI intent to open the isolated local security sheet. */
 export function parseMatrixSecuritySheetIntent(value: unknown): MatrixSecuritySheetIntent {
-  if (!plainRecord(value) || typeof value.kind !== 'string') {
+  const parsed = SecuritySheetIntentSchema.safeParse(value)
+
+  if (!parsed.success) {
     throw new Error('matrix_security_sheet_invalid')
   }
 
-  const keys = Object.keys(value)
-
-  switch (value.kind) {
-    case 'recoveryWriteDown':
-    case 'recoveryShow':
-    case 'recoveryCreate':
-    case 'recoveryRestore':
-    case 'approval':
-      if (keys.length !== 1) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      return { kind: value.kind }
-    case 'verification':
-      if (keys.some(key => key !== 'kind' && key !== 'id')) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      if (value.id !== undefined && (typeof value.id !== 'string' || value.id.length === 0 || value.id.length > 100)) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      return typeof value.id === 'string' ? { kind: 'verification', id: value.id } : { kind: 'verification' }
-    default:
-      throw new Error('matrix_security_sheet_invalid')
-  }
+  return omitUndefined(parsed.data) as MatrixSecuritySheetIntent
 }
 
 /** Validates a closed action request sent from the isolated security sheet to main. */
 export function parseMatrixSecuritySheetActionRequest(value: unknown): MatrixSecuritySheetActionRequest {
-  if (
-    !plainRecord(value) ||
-    value.version !== 1 ||
-    typeof value.token !== 'string' ||
-    value.token.length < 16 ||
-    value.token.length > 128 ||
-    typeof value.operationId !== 'string' ||
-    value.operationId.length < 8 ||
-    value.operationId.length > 128 ||
-    !plainRecord(value.action) ||
-    typeof value.action.kind !== 'string' ||
-    Object.keys(value).some(key => !['version', 'token', 'operationId', 'action'].includes(key))
-  ) {
+  const parsed = SecuritySheetActionRequestSchema.safeParse(value)
+
+  if (!parsed.success) {
     throw new Error('matrix_security_sheet_invalid')
   }
 
-  const act = value.action
-  const keys = Object.keys(act)
-  let parsed: MatrixSecuritySheetAction
-
-  switch (act.kind) {
-    case 'recoveryWritten':
-    case 'recoveryCreateKey':
-    case 'recoveryDiscard':
-    case 'approvalAccept':
-    case 'approvalConfirm':
-    case 'approvalDecline':
-    case 'approvalSignOut':
-    case 'approvalRetry':
-    case 'approvalDismiss':
-    case 'switchToRestore':
-      if (keys.length !== 1) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      parsed = { kind: act.kind }
-      break
-    case 'recoverySetUp':
-      if (keys.some(k => k !== 'kind' && k !== 'id') || typeof act.id !== 'string' || act.id.length === 0 || act.id.length > 100) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      parsed = { kind: 'recoverySetUp', id: act.id }
-      break
-    case 'recoveryRestore':
-      if (keys.some(k => k !== 'kind' && k !== 'key') || typeof act.key !== 'string' || act.key.trim().length === 0 || act.key.length > 256) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      parsed = { kind: 'recoveryRestore', key: act.key }
-      break
-    case 'verificationRespond':
-      if (
-        keys.some(k => !['kind', 'id', 'action'].includes(k)) ||
-        typeof act.id !== 'string' ||
-        act.id.length === 0 ||
-        act.id.length > 100 ||
-        !['accept', 'start', 'confirm', 'mismatch', 'cancel'].includes(String(act.action))
-      ) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      parsed = {
-        kind: 'verificationRespond',
-        id: act.id,
-        action: act.action as 'accept' | 'start' | 'confirm' | 'mismatch' | 'cancel'
-      }
-      break
-    case 'approvalPick':
-      if (
-        keys.some(k => k !== 'kind' && k !== 'index') ||
-        (act.index !== null && act.index !== 0 && act.index !== 1 && act.index !== 2)
-      ) {
-        throw new Error('matrix_security_sheet_invalid')
-      }
-
-      parsed = { kind: 'approvalPick', index: act.index as 0 | 1 | 2 | null }
-      break
-    default:
-      throw new Error('matrix_security_sheet_invalid')
-  }
-
-  return {
-    version: 1,
-    token: value.token,
-    operationId: value.operationId,
-    action: parsed
-  }
+  return parsed.data as MatrixSecuritySheetActionRequest
 }
 
 /** Validates an owner/device tuple for binding a security sheet session. */

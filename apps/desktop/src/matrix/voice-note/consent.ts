@@ -1,4 +1,4 @@
-import { type MatrixClient, MatrixError, Method } from 'matrix-js-sdk'
+import { type MatrixClient, MatrixError } from 'matrix-js-sdk'
 
 import {
   MATRIX_VOICE_TRANSCRIPTION_CONSENT_PREFIX,
@@ -7,6 +7,7 @@ import {
   type MatrixVoiceTranscriptionProvider
 } from '../../../shared/matrix-rich-content'
 import { matrixTargetAccountDataType } from '../../../shared/matrix-target-account-data'
+import { readAccountDataFromServer, writeAccountData } from '../account-data-http'
 
 type VoiceConsent =
   | { kind: 'transcriptionUnavailable' }
@@ -36,24 +37,16 @@ export async function matrixVoiceConsent(
     MATRIX_VOICE_TRANSCRIPTION_CONSENT_PREFIX, JSON.stringify([assistant, provider])
   )
 
-  const path = `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${type}`
-
   if (confirmed) {
-    await client.http.authedRequest(Method.Put, path, undefined, { allowed: true })
+    await writeAccountData(client, type, { allowed: true })
   } else {
     // Read current account data even before another device's write arrives in sync.
-    try {
-      const current = await client.http.authedRequest<{ allowed?: unknown }>(Method.Get, path)
+    const current = await readAccountDataFromServer<{ allowed?: unknown }>(client, type, {
+      isNotFound: error => error instanceof MatrixError && error.errcode === 'M_NOT_FOUND'
+    })
 
-      if (current?.allowed !== true) {
-        return { kind: 'transcriptionRequired', provider }
-      }
-    } catch (error) {
-      if (error instanceof MatrixError && error.errcode === 'M_NOT_FOUND') {
-        return { kind: 'transcriptionRequired', provider }
-      }
-
-      throw error
+    if (current?.allowed !== true) {
+      return { kind: 'transcriptionRequired', provider }
     }
   }
 

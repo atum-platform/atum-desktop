@@ -2,8 +2,8 @@
 import './network-startup'
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { chmod, mkdir, readdir, stat } from 'node:fs/promises'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmod, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -2287,8 +2287,6 @@ const readBundledPet = cachedBundledPetReader(readMatrixBundledPet)
 let personalPetCache: MatrixPersonalPetCache | undefined
 let wallet: MatrixWalletController | undefined
 let sourceGateSync: MatrixAccountSourceGates | undefined
-// Coordinator-only activation after CX + U1 + X1; presentation alone never enables reads.
-const REMOTE_MAC_SOURCE_READS_ENABLED = false
 const sourceReadiness = new MacSourceReadiness()
 let companyStore: MatrixCompanyStoreBridgeController | undefined
 let store: MatrixStoreController | undefined
@@ -3065,7 +3063,7 @@ function buildDeviceRuntime(): DeviceRuntime {
   const device = createDeviceRuntime({
     // Native + Matrix proof transport is wired; coordinator enables only after U1 disclosure and installed proof.
     macSource: (args, grant, signal) => new RemoteMacSourcesService({
-      enabled: remoteMacSourceReadsEnabled,
+      enabled: () => false,
       scope: () => {
         const scope = account.appScope()
 
@@ -7873,12 +7871,11 @@ function nativeConversation(agent: MatrixAgentRuntime): NativeConversation {
 
   const facts = async () => {
     requireCurrent()
-    const abort = new AbortController()
-    const timeout = setTimeout(() => abort.abort(), 20_000)
+    const signal = AbortSignal.timeout(20_000)
 
     try {
       const cloudRead =
-        principal && cloudEnrollments ? await cloudEnrollments.current(principal, abort.signal) : undefined
+        principal && cloudEnrollments ? await cloudEnrollments.current(principal, signal) : undefined
 
       requireCurrent()
       const cloudMayAnswer = isCloudAgent(agent) || cloudRead === undefined || cloudRead !== null
@@ -7886,7 +7883,7 @@ function nativeConversation(agent: MatrixAgentRuntime): NativeConversation {
       // Older/malformed enrollment responses parse as false, so migration stays fail-closed.
       const cloudReady = cloudRead?.conversationReady === true
 
-      const devices = (await deviceRegistryTransport(s1Call).list(abort.signal))
+      const devices = (await deviceRegistryTransport(s1Call).list(signal))
         .filter(device => device.state === 'active' && device.platform === 'macos')
         .map(device => device.deviceServiceId)
 
@@ -7920,8 +7917,6 @@ function nativeConversation(agent: MatrixAgentRuntime): NativeConversation {
       requireCurrent()
 
       return { cloudMayAnswer: true, cloudReady: false, fleetReady: false, plainReady: false }
-    } finally {
-      clearTimeout(timeout)
     }
   }
 
@@ -11251,13 +11246,10 @@ function shownOnThisMac(): boolean {
   return Boolean(store.presentedAt(store.installationId()))
 }
 
-function remoteMacSourceReadsEnabled(): boolean {
-  return REMOTE_MAC_SOURCE_READS_ENABLED && shownOnThisMac()
-}
-
 function currentMacSourceReadiness() {
+  // Coordinator-only activation after CX + U1 + X1; presentation alone never enables remote reads.
   return sourceReadiness.snapshot(macSourcesConsentStore().read(), accountSourceFacts().fullDisk,
-    remoteMacSourceReadsEnabled(), Date.now(), macLocationAccessStatus())
+    false, Date.now(), macLocationAccessStatus())
 }
 
 /** The signed CoreLocation helper is not installed; unknown authorization stays closed. */
@@ -12752,7 +12744,7 @@ async function start() {
     const record = catalog.personal.find(pet => pet.pet_id === ref.pet_id)
 
     if (!record) {
-      personalPetCache.invalidatePet(scope.key, ref.pet_id)
+      await personalPetCache.invalidatePetAsync(scope.key, ref.pet_id)
       throw new Error('matrix_pet_asset_unavailable')
     }
 
@@ -12763,7 +12755,7 @@ async function start() {
     )
 
     if (!confirmed) {
-      personalPetCache.invalidatePet(scope.key, ref.pet_id)
+      await personalPetCache.invalidatePetAsync(scope.key, ref.pet_id)
       throw new Error('matrix_pet_asset_unavailable')
     }
 
@@ -16005,260 +15997,8 @@ async function start() {
           return result.response === confirmResponse && guard()
         })
 
-      if (request?.kind === 'alias-pending') {
-        return handleMatrixAliasPending({
-          ...domainContext(),
-          pending: () => account.aliasPending(),
-          log: line => console.warn(line)
-        })
-      }
-
-      if (request?.kind === 'alias') {
-        return handleMatrixAliasRequest(request.aliasRequest, {
-          ...domainContext(),
-          request: input => account.alias(input, AbortSignal.timeout(15_000)),
-          log: line => console.warn(line)
-        })
-      }
-
-      if (request?.kind === 'agent-attribution') {
-        return handleMatrixAgentAttributionRequest(request, {
-          ...domainContext(),
-          lookup: (mxids, expectedIdentity) =>
-            account.agentAttribution(mxids, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'guest-list') {
-        return handleMatrixGuestListRequest(request, {
-          ...domainContext(),
-          list: (assistantId, expectedIdentity) =>
-            account.guestList(assistantId, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'guest-intro') {
-        return handleMatrixGuestIntroRequest(request, {
-          ...domainContext(),
-          send: (input, expectedIdentity) =>
-            account.guestIntro(input, AbortSignal.timeout(25_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'guest-set') {
-        return handleMatrixGuestSetRequest(request, {
-          ...domainContext(),
-          set: (input, expectedIdentity) =>
-            account.guestSet(input, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'assistant-reach') {
-        return handleAssistantReachRequest(request, {
-          ...domainContext(),
-          read: (assistantId, expectedIdentity) =>
-            account.assistantReachRead(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
-          update: (input, expectedIdentity) =>
-            account.assistantReachUpdate(input, AbortSignal.timeout(15_000), expectedIdentity),
-          block: (input, expectedIdentity) =>
-            account.assistantReachBlock(input, AbortSignal.timeout(20_000), expectedIdentity),
-          listBlocks: (assistantId, expectedIdentity) =>
-            account.assistantReachListBlocks(assistantId, AbortSignal.timeout(15_000), expectedIdentity),
-          unblock: (input, expectedIdentity) =>
-            account.assistantReachUnblock(input, AbortSignal.timeout(20_000), expectedIdentity),
-          // Shell makes the room and invites the caller before it answers.
-          startContactAssistant: (input, expectedIdentity) =>
-            account.assistantReachStartContactAssistant(input, AbortSignal.timeout(30_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'peer-bots') {
-        return handleMatrixPeerBotRequest(request, {
-          ...domainContext(),
-          request: (input, expectedIdentity) =>
-            account.peerBots(
-              input,
-              AbortSignal.timeout(input.action === 'list' ? 15_000 : 25_000),
-              expectedIdentity
-            )
-        })
-      }
-
-      if (request?.kind === 'chat-memory') {
-        return handleMatrixChatMemoryRequest(request, {
-          ...domainContext(),
-          request: (action, expectedIdentity) =>
-            account.chatMemory(action, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'contacts') {
-        return handleMatrixContactsRequest(request, {
-          ...domainContext(),
-          request: (action, expectedIdentity) =>
-            account.contacts(action, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'founder-contact') {
-        return handleMatrixFounderContact({
-          ...domainContext(),
-          contact: () => (state.identity ? founderChat?.contact() : undefined)
-        })
-      }
-
-      if (request?.kind === 'company-pending') {
-        return handleMatrixCompanyPending({
-          ...companyContext(false),
-          pending: () => account.companyPending()
-        })
-      }
-
-      if (request?.kind === 'company-avatar-upload') {
-        requireMatrixCaller(event, ui?.webContents, UI_URL)
-
-        if (config.companyWorkspace !== true || closing || !state.identity || !account.appScope()) {
-          throw new Error('matrix_company_avatar_unavailable')
-        }
-
-        const photo = matrixProfilePhoto(request.photo)
-        const value = matrixProfileMxc(await command({ kind: 'companyAvatarUpload', photo }, 60_000))
-
-        if (!value) {throw new Error('matrix_company_avatar_unavailable')}
-
-        return value
-      }
-
-      if (request?.kind === 'company-avatar-read') {
-        requireMatrixCaller(event, ui?.webContents, UI_URL)
-        const roomId = typeof request.roomId === 'string' ? request.roomId : ''
-        const room = state.rooms.find(candidate => candidate.id === roomId)
-
-        if (config.companyWorkspace !== true || closing || !state.identity || !account.appScope() ||
-            room?.membership !== 'join' || !room.companyChannel) {
-          return null
-        }
-
-        try {
-          const value = await command({ kind: 'companyAvatarRead', roomId }, 60_000) as {
-            roomId?: unknown
-            avatarMxc?: unknown
-            avatarUrl?: unknown
-          } | null
-
-          const mxc = value?.avatarMxc === null ? null : matrixProfileMxc(value?.avatarMxc)
-          const url = value?.avatarUrl
-
-          if (value?.roomId !== roomId || (value.avatarMxc !== null && !mxc) ||
-              !(url === null || typeof url === 'string' && url.startsWith('data:image/') && url.length <= 4_000_000)) {
-            return null
-          }
-
-          return { roomId, avatarMxc: mxc, avatarUrl: url }
-        } catch {
-          return null
-        }
-      }
-
-      if (request?.kind === 'company-store') {
-        requireMatrixCaller(event, ui?.webContents, UI_URL)
-
-        if (closing || !state.identity || !companyStore) { throw new Error('company_store_unavailable') }
-        companyStore.activate(account.appScope() ?? null)
-
-        return companyStore.request(request.companyStoreRequest)
-      }
-
-      if (request?.kind === 'company') {
-        return handleMatrixCompanyCommand(request.companyRequest, {
-          ...companyContext(false),
-          homeserverName: companyBotHomeserver(state.identity),
-          fundingEnabled: config.companyFunding === true,
-          projectSourcesEnabled: config.companyProjectSources === true,
-          projectReaderEnabled: config.companyProjectReader === true,
-          request: input => account.company(input, AbortSignal.timeout(15_000))
-        })
-      }
-
-      if (request?.kind === 'company-native') {
-        return handleMatrixCompanyNativeCommand(
-          { family: request.companyNativeFamily, request: request.companyNativeRequest },
-          {
-            ...companyContext(false),
-            request: (family, value) =>
-              family === 'ai'
-                ? account.companyAI(value, AbortSignal.timeout(15_000))
-                : family === 'funding'
-                  ? account.companyFunding(value, AbortSignal.timeout(15_000))
-                  : family === 'board'
-                    ? account.companyBoard(value, AbortSignal.timeout(15_000))
-                    : account.companyProjectBrain(value, AbortSignal.timeout(15_000))
-          }
-        )
-      }
-
-      if (request?.kind === 'company-people-roles-read') {
-        return handleMatrixCompanyPeopleRolesRead(request, {
-          ...companyContext(),
-          read: (companyId, expectedIdentity) =>
-            account.companyPeopleRolesRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-people-roles-update') {
-        return handleMatrixCompanyPeopleRolesUpdate(request, {
-          ...companyContext(),
-          updateDescription: (input, expectedIdentity) =>
-            account.companyPeopleRolesUpdateDescription(input, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-bot-profile-read') {
-        return handleMatrixCompanyBotProfileRead(request, {
-          ...companyContext(),
-          read: (companyId, expectedIdentity) =>
-            account.companyBotProfileRead(companyId, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-bot-profile-update') {
-        return handleMatrixCompanyBotProfileUpdate(request, {
-          ...companyContext(),
-          update: (input, expectedIdentity) =>
-            account.companyBotProfileUpdate(input, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-bot-handle-check') {
-        return handleMatrixCompanyBotHandleCheck(request, {
-          ...companyContext(),
-          check: (companyId, handle, expectedIdentity) =>
-            account.companyBotHandleCheck(companyId, handle, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-bot-handle-set') {
-        return handleMatrixCompanyBotHandleSet(request, {
-          ...companyContext(),
-          set: (input, expectedIdentity) =>
-            account.companyBotHandleSet(input, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-bot-preset-avatar-upload') {
-        return handleMatrixCompanyBotPresetAvatarUpload(request, {
-          ...companyContext(false),
-          readPresetPhoto: presetId => readCompanyBotPresetPhoto(presetId),
-          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
-        })
-      }
-
-      if (request?.kind === 'company-bot-avatar-file-upload') {
-        return handleMatrixCompanyBotAvatarFileUpload(request, {
-          ...companyContext(false),
-          uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
-        })
-      }
+      const accountRead = <T,>(fn: (signal: AbortSignal) => T, ms = 15_000): T =>
+        fn(AbortSignal.timeout(ms))
 
       const companyBaseMacLocalProvider = (): CompanyBaseMacLocalProvider => ({
         deviceIdentity: () => {
@@ -16288,179 +16028,336 @@ async function start() {
         }
       })
 
-      if (request?.kind === 'companyBaseMacGet') {
-        return handleCompanyBaseMacGet(request, {
-          ...companyContext(),
-          get: (companyId, expectedIdentity) =>
-            account.companyBaseMacGet(
-              companyId,
-              AbortSignal.timeout(15_000),
-              expectedIdentity,
-              companyBaseMacLocalProvider()
-            )
-        })
-      }
+      const companySearchContext = () => ({
+        ...companyContext(false),
+        channels: (companyId: string) => accountRead(s => readCompanyChannelDirectory(account, companyId, s)),
+        conversations: (companyId: string) =>
+          accountRead(s => account.company({ action: 'conversations', companyId }, s)) as Promise<CompanyConversationDirectory15Response>,
+        resolveHandle: async (handle: string) => {
+          try {
+            const result = await accountRead(s => account.alias({ action: 'lookup', handle }, s))
 
-      if (request?.kind === 'companyBaseMacSet') {
-        return handleCompanyBaseMacSet(request, {
-          ...companyContext(),
-          set: (input, expectedIdentity) =>
-            account.companyBaseMacSet(
-              input,
-              AbortSignal.timeout(30_000),
-              expectedIdentity,
-              companyBaseMacLocalProvider()
-            )
-        })
-      }
-
-      if (request?.kind === 'companyBaseMacClear') {
-        return handleCompanyBaseMacClear(request, {
-          ...companyContext(),
-          clear: (input, expectedIdentity) =>
-            account.companyBaseMacClear(
-              input,
-              AbortSignal.timeout(15_000),
-              expectedIdentity,
-              companyBaseMacLocalProvider()
-            )
-        })
-      }
-
-      if (request?.kind === 'companyOnboardingGet') {
-        return handleCompanyOnboardingGet(request, {
-          ...companyContext(),
-          get: (companyId, expectedIdentity) =>
-            account.companyOnboardingGet(companyId, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'companyOnboardingRetry') {
-        return handleCompanyOnboardingRetry(request, {
-          ...companyContext(),
-          retry: (input, expectedIdentity) =>
-            account.companyOnboardingRetry(input, AbortSignal.timeout(15_000), expectedIdentity)
-        })
-      }
-
-      if (request?.kind === 'company-desktop') {
-        return handleMatrixCompanyDesktop(request.companyDesktop, {
-          ...companyContext(false),
-          board: value => account.companyBoard(value, AbortSignal.timeout(15_000)),
-          ai: value => account.companyAI(value, AbortSignal.timeout(15_000)),
-          privateCos: requestCompanyPrivateCos,
-          funding: value => account.companyFunding(value, AbortSignal.timeout(15_000)),
-          projectBrain: value => account.companyProjectBrain(value, AbortSignal.timeout(15_000)),
-          channels: companyId => readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
-          sdk: value => command(value, 30_000),
-          openBoardAttachment: async (companyId, file) => {
-            const owner = withHumanHost(host => host, { errorCode: 'matrix_company_file_unavailable' })
-            const companyFiles = config.companyDriveFiles === true && config.companyWorkspace === true && Boolean(config.domain)
-
-            if (!companyFiles || file.company_id !== companyId) {
-              throw new Error('matrix_company_file_unavailable')
-            }
-
-            const current = () => {
-              try {
-                const identity = account.identity()
-
-                return isHumanHostCurrent(owner) &&
-                  identity?.userId === owner.identity.userId && identity?.deviceId === owner.identity.deviceId
-              } catch {
-                return false
-              }
-            }
-
-            await openMatrixCompanyBoardAttachment(file, {
-              pending: () => null,
-              remember: () => {},
-              clear: () => {},
-              platform: (value, signal) => account.companyFile(value, signal),
-              sdk: async () => {
-                throw new Error('matrix_company_file_unavailable')
-              },
-              current
-            }, async opened => {
-              const target = await dialog.showSaveDialog(ui!, {
-                defaultPath: path.basename(opened.name).replace(/[\\/]|\p{Cc}/gu, '_')
-              })
-
-              if (!target.canceled && target.filePath) {
-                await saveUserSelectedFile(target.filePath, opened.bytes)
-              }
-            }, AbortSignal.timeout(10 * 60_000))
-          },
-          openExternal: async url => {
-            if (!isTrustedPayOSUrl(url)) {
-              throw new Error('matrix_company_funding_checkout_url_invalid')
-            }
-
-            await shell.openExternal(url)
+            return result.kind === 'lookup' && result.state === 'assigned' ? result.matrixUser : null
+          } catch {
+            return null
           }
-        })
-      }
-
-      if (request?.kind === 'company-scheduled') {
-        return handleTeamSpaceScheduled(request.companyScheduled, {
-          ...companyContext(false),
+        },
+        sdk: (value: MatrixSdkCommand) => command(value, 30_000),
+        wave2: {
           capabilities: () => teamSpaceWave2.get(),
-          targets: async (companyId: string) => matrixCompanySearchTargets(
-            await readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
-            await account.company({ action: 'conversations', companyId }, AbortSignal.timeout(15_000)) as CompanyConversationDirectory15Response
-          ),
-          call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000))
-        })
-      }
+          invalidate: () => teamSpaceWave2.invalidate(),
+          call: (companyId: string, route: TeamSpaceWave2Route) => accountRead(s => account.teamSpaceWave2(companyId, route, s)),
+          ownUserId: () => state.identity?.userId
+        }
+      })
 
-      if (request?.kind === 'company-board-wave-a') {
-        return handleTeamSpaceBoardWaveA(request.companyBoardWaveA, {
-          ...companyContext(false),
-          call: (companyId, command) => account.teamSpaceBoardWaveA(companyId, command, AbortSignal.timeout(15_000))
-        })
-      }
+      const peopleContext = () => ({
+        ...domainContext(),
+        available: () => Boolean(state.identity && account.appScope() && matrixHumanSdkReady(state.state, hosts.get('human'))),
+        alias: (input: Parameters<typeof account.alias>[0]) => accountRead(s => account.alias(input, s)),
+        sdk: (value: MatrixSdkCommand) => command(value, 30_000)
+      })
 
-      if (request?.kind === 'company-search' || request?.kind === 'company-search-open') {
-        const context = {
-          ...companyContext(false),
-          channels: async (companyId: string) => readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
-          conversations: async (companyId: string) => account.company(
-            { action: 'conversations', companyId }, AbortSignal.timeout(15_000)
-          ) as Promise<CompanyConversationDirectory15Response>,
-          resolveHandle: async (handle: string) => {
-            try {
-              const result = await account.alias({ action: 'lookup', handle }, AbortSignal.timeout(15_000))
+      const preAuthHandlers: Record<string, () => Promise<unknown> | unknown> = {
+        'alias-pending': () =>
+          handleMatrixAliasPending({
+            ...domainContext(),
+            pending: () => account.aliasPending(),
+            log: line => console.warn(line)
+          }),
+        alias: () =>
+          handleMatrixAliasRequest(request.aliasRequest, {
+            ...domainContext(),
+            request: input => accountRead(s => account.alias(input, s)),
+            log: line => console.warn(line)
+          }),
+        'agent-attribution': () =>
+          handleMatrixAgentAttributionRequest(request, {
+            ...domainContext(),
+            lookup: (mxids, expectedIdentity) => accountRead(s => account.agentAttribution(mxids, s, expectedIdentity))
+          }),
+        'guest-list': () =>
+          handleMatrixGuestListRequest(request, {
+            ...domainContext(),
+            list: (assistantId, expectedIdentity) => accountRead(s => account.guestList(assistantId, s, expectedIdentity))
+          }),
+        'guest-intro': () =>
+          handleMatrixGuestIntroRequest(request, {
+            ...domainContext(),
+            send: (input, expectedIdentity) => accountRead(s => account.guestIntro(input, s, expectedIdentity), 25_000)
+          }),
+        'guest-set': () =>
+          handleMatrixGuestSetRequest(request, {
+            ...domainContext(),
+            set: (input, expectedIdentity) => accountRead(s => account.guestSet(input, s, expectedIdentity))
+          }),
+        'assistant-reach': () =>
+          handleAssistantReachRequest(request, {
+            ...domainContext(),
+            read: (assistantId, expectedIdentity) => accountRead(s => account.assistantReachRead(assistantId, s, expectedIdentity)),
+            update: (input, expectedIdentity) => accountRead(s => account.assistantReachUpdate(input, s, expectedIdentity)),
+            block: (input, expectedIdentity) => accountRead(s => account.assistantReachBlock(input, s, expectedIdentity), 20_000),
+            listBlocks: (assistantId, expectedIdentity) =>
+              accountRead(s => account.assistantReachListBlocks(assistantId, s, expectedIdentity)),
+            unblock: (input, expectedIdentity) => accountRead(s => account.assistantReachUnblock(input, s, expectedIdentity), 20_000),
+            // Shell makes the room and invites the caller before it answers.
+            startContactAssistant: (input, expectedIdentity) =>
+              accountRead(s => account.assistantReachStartContactAssistant(input, s, expectedIdentity), 30_000)
+          }),
+        'peer-bots': () =>
+          handleMatrixPeerBotRequest(request, {
+            ...domainContext(),
+            request: (input, expectedIdentity) =>
+              accountRead(s => account.peerBots(input, s, expectedIdentity), input.action === 'list' ? 15_000 : 25_000)
+          }),
+        'chat-memory': () =>
+          handleMatrixChatMemoryRequest(request, {
+            ...domainContext(),
+            request: (action, expectedIdentity) => accountRead(s => account.chatMemory(action, s, expectedIdentity))
+          }),
+        contacts: () =>
+          handleMatrixContactsRequest(request, {
+            ...domainContext(),
+            request: (action, expectedIdentity) => accountRead(s => account.contacts(action, s, expectedIdentity))
+          }),
+        'founder-contact': () =>
+          handleMatrixFounderContact({
+            ...domainContext(),
+            contact: () => (state.identity ? founderChat?.contact() : undefined)
+          }),
+        'company-pending': () =>
+          handleMatrixCompanyPending({
+            ...companyContext(false),
+            pending: () => account.companyPending()
+          }),
+        'company-avatar-upload': async () => {
+          requireMatrixCaller(event, ui?.webContents, UI_URL)
 
-              return result.kind === 'lookup' && result.state === 'assigned' ? result.matrixUser : null
-            } catch {
+          if (config.companyWorkspace !== true || closing || !state.identity || !account.appScope()) {
+            throw new Error('matrix_company_avatar_unavailable')
+          }
+
+          const photo = matrixProfilePhoto(request.photo)
+          const value = matrixProfileMxc(await command({ kind: 'companyAvatarUpload', photo }, 60_000))
+
+          if (!value) {throw new Error('matrix_company_avatar_unavailable')}
+
+          return value
+        },
+        'company-avatar-read': async () => {
+          requireMatrixCaller(event, ui?.webContents, UI_URL)
+          const roomId = typeof request.roomId === 'string' ? request.roomId : ''
+          const room = state.rooms.find(candidate => candidate.id === roomId)
+
+          if (config.companyWorkspace !== true || closing || !state.identity || !account.appScope() ||
+              room?.membership !== 'join' || !room.companyChannel) {
+            return null
+          }
+
+          try {
+            const value = await command({ kind: 'companyAvatarRead', roomId }, 60_000) as {
+              roomId?: unknown
+              avatarMxc?: unknown
+              avatarUrl?: unknown
+            } | null
+
+            const mxc = value?.avatarMxc === null ? null : matrixProfileMxc(value?.avatarMxc)
+            const url = value?.avatarUrl
+
+            if (value?.roomId !== roomId || (value.avatarMxc !== null && !mxc) ||
+                !(url === null || typeof url === 'string' && url.startsWith('data:image/') && url.length <= 4_000_000)) {
               return null
             }
-          },
-          sdk: (value: MatrixSdkCommand) => command(value, 30_000),
-          wave2: {
-            capabilities: () => teamSpaceWave2.get(),
-            invalidate: () => teamSpaceWave2.invalidate(),
-            call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000)),
-            ownUserId: () => state.identity?.userId
-          }
-        }
 
-        return request.kind === 'company-search'
-          ? handleMatrixCompanySearch(request.companySearch, context)
-          : handleMatrixCompanySearchOpen(request.companySearchOpen, context)
+            return { roomId, avatarMxc: mxc, avatarUrl: url }
+          } catch {
+            return null
+          }
+        },
+        'company-store': () => {
+          requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+          if (closing || !state.identity || !companyStore) { throw new Error('company_store_unavailable') }
+          companyStore.activate(account.appScope() ?? null)
+
+          return companyStore.request(request.companyStoreRequest)
+        },
+        company: () =>
+          handleMatrixCompanyCommand(request.companyRequest, {
+            ...companyContext(false),
+            homeserverName: companyBotHomeserver(state.identity),
+            fundingEnabled: config.companyFunding === true,
+            projectSourcesEnabled: config.companyProjectSources === true,
+            projectReaderEnabled: config.companyProjectReader === true,
+            request: input => accountRead(s => account.company(input, s))
+          }),
+        'company-native': () =>
+          handleMatrixCompanyNativeCommand(
+            { family: request.companyNativeFamily, request: request.companyNativeRequest },
+            {
+              ...companyContext(false),
+              request: (family, value) =>
+                accountRead(s =>
+                  family === 'ai'
+                    ? account.companyAI(value, s)
+                    : family === 'funding'
+                      ? account.companyFunding(value, s)
+                      : family === 'board'
+                        ? account.companyBoard(value, s)
+                        : account.companyProjectBrain(value, s)
+                )
+            }
+          ),
+        'company-people-roles-read': () =>
+          handleMatrixCompanyPeopleRolesRead(request, {
+            ...companyContext(),
+            read: (companyId, expectedIdentity) => accountRead(s => account.companyPeopleRolesRead(companyId, s, expectedIdentity))
+          }),
+        'company-people-roles-update': () =>
+          handleMatrixCompanyPeopleRolesUpdate(request, {
+            ...companyContext(),
+            updateDescription: (input, expectedIdentity) =>
+              accountRead(s => account.companyPeopleRolesUpdateDescription(input, s, expectedIdentity))
+          }),
+        'company-bot-profile-read': () =>
+          handleMatrixCompanyBotProfileRead(request, {
+            ...companyContext(),
+            read: (companyId, expectedIdentity) => accountRead(s => account.companyBotProfileRead(companyId, s, expectedIdentity))
+          }),
+        'company-bot-profile-update': () =>
+          handleMatrixCompanyBotProfileUpdate(request, {
+            ...companyContext(),
+            update: (input, expectedIdentity) => accountRead(s => account.companyBotProfileUpdate(input, s, expectedIdentity))
+          }),
+        'company-bot-handle-check': () =>
+          handleMatrixCompanyBotHandleCheck(request, {
+            ...companyContext(),
+            check: (companyId, handle, expectedIdentity) =>
+              accountRead(s => account.companyBotHandleCheck(companyId, handle, s, expectedIdentity))
+          }),
+        'company-bot-handle-set': () =>
+          handleMatrixCompanyBotHandleSet(request, {
+            ...companyContext(),
+            set: (input, expectedIdentity) => accountRead(s => account.companyBotHandleSet(input, s, expectedIdentity))
+          }),
+        'company-bot-preset-avatar-upload': () =>
+          handleMatrixCompanyBotPresetAvatarUpload(request, {
+            ...companyContext(false),
+            readPresetPhoto: presetId => readCompanyBotPresetPhoto(presetId),
+            uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
+          }),
+        'company-bot-avatar-file-upload': () =>
+          handleMatrixCompanyBotAvatarFileUpload(request, {
+            ...companyContext(false),
+            uploadAvatar: photo => command({ kind: 'companyAvatarUpload', photo }, 60_000)
+          }),
+        companyBaseMacGet: () =>
+          handleCompanyBaseMacGet(request, {
+            ...companyContext(),
+            get: (companyId, expectedIdentity) =>
+              accountRead(s => account.companyBaseMacGet(companyId, s, expectedIdentity, companyBaseMacLocalProvider()))
+          }),
+        companyBaseMacSet: () =>
+          handleCompanyBaseMacSet(request, {
+            ...companyContext(),
+            set: (input, expectedIdentity) =>
+              accountRead(s => account.companyBaseMacSet(input, s, expectedIdentity, companyBaseMacLocalProvider()), 30_000)
+          }),
+        companyBaseMacClear: () =>
+          handleCompanyBaseMacClear(request, {
+            ...companyContext(),
+            clear: (input, expectedIdentity) =>
+              accountRead(s => account.companyBaseMacClear(input, s, expectedIdentity, companyBaseMacLocalProvider()))
+          }),
+        companyOnboardingGet: () =>
+          handleCompanyOnboardingGet(request, {
+            ...companyContext(),
+            get: (companyId, expectedIdentity) => accountRead(s => account.companyOnboardingGet(companyId, s, expectedIdentity))
+          }),
+        companyOnboardingRetry: () =>
+          handleCompanyOnboardingRetry(request, {
+            ...companyContext(),
+            retry: (input, expectedIdentity) => accountRead(s => account.companyOnboardingRetry(input, s, expectedIdentity))
+          }),
+        'company-desktop': () =>
+          handleMatrixCompanyDesktop(request.companyDesktop, {
+            ...companyContext(false),
+            board: value => accountRead(s => account.companyBoard(value, s)),
+            ai: value => accountRead(s => account.companyAI(value, s)),
+            privateCos: requestCompanyPrivateCos,
+            funding: value => accountRead(s => account.companyFunding(value, s)),
+            projectBrain: value => accountRead(s => account.companyProjectBrain(value, s)),
+            channels: companyId => accountRead(s => readCompanyChannelDirectory(account, companyId, s)),
+            sdk: value => command(value, 30_000),
+            openBoardAttachment: async (companyId, file) => {
+              const owner = withHumanHost(host => host, { errorCode: 'matrix_company_file_unavailable' })
+              const companyFiles = config.companyDriveFiles === true && config.companyWorkspace === true && Boolean(config.domain)
+
+              if (!companyFiles || file.company_id !== companyId) {
+                throw new Error('matrix_company_file_unavailable')
+              }
+
+              const current = () => {
+                try {
+                  const identity = account.identity()
+
+                  return isHumanHostCurrent(owner) &&
+                    identity?.userId === owner.identity.userId && identity?.deviceId === owner.identity.deviceId
+                } catch {
+                  return false
+                }
+              }
+
+              await openMatrixCompanyBoardAttachment(file, {
+                pending: () => null,
+                remember: () => {},
+                clear: () => {},
+                platform: (value, signal) => account.companyFile(value, signal),
+                sdk: async () => {
+                  throw new Error('matrix_company_file_unavailable')
+                },
+                current
+              }, async opened => {
+                const target = await dialog.showSaveDialog(ui!, {
+                  defaultPath: path.basename(opened.name).replace(/[\\/]|\p{Cc}/gu, '_')
+                })
+
+                if (!target.canceled && target.filePath) {
+                  await saveUserSelectedFile(target.filePath, opened.bytes)
+                }
+              }, AbortSignal.timeout(10 * 60_000))
+            },
+            openExternal: async url => {
+              if (!isTrustedPayOSUrl(url)) {
+                throw new Error('matrix_company_funding_checkout_url_invalid')
+              }
+
+              await shell.openExternal(url)
+            }
+          }),
+        'company-scheduled': () =>
+          handleTeamSpaceScheduled(request.companyScheduled, {
+            ...companyContext(false),
+            capabilities: () => teamSpaceWave2.get(),
+            targets: async (companyId: string) => matrixCompanySearchTargets(
+              await accountRead(s => readCompanyChannelDirectory(account, companyId, s)),
+              await accountRead(s => account.company({ action: 'conversations', companyId }, s)) as CompanyConversationDirectory15Response
+            ),
+            call: (companyId: string, route: TeamSpaceWave2Route) => accountRead(s => account.teamSpaceWave2(companyId, route, s))
+          }),
+        'company-board-wave-a': () =>
+          handleTeamSpaceBoardWaveA(request.companyBoardWaveA, {
+            ...companyContext(false),
+            call: (companyId, command) => accountRead(s => account.teamSpaceBoardWaveA(companyId, command, s))
+          }),
+        'company-search': () => handleMatrixCompanySearch(request.companySearch, companySearchContext()),
+        'company-search-open': () => handleMatrixCompanySearchOpen(request.companySearchOpen, companySearchContext()),
+        'people-search': () => handleMatrixPeopleSearch(request.input, peopleContext()),
+        'people-privacy': () => handleMatrixPeoplePrivacy(request.input, peopleContext())
       }
 
-      if (request?.kind === 'people-search' || request?.kind === 'people-privacy') {
-        const context = {
-          ...domainContext(),
-          available: () => Boolean(state.identity && account.appScope() && matrixHumanSdkReady(state.state, hosts.get('human'))),
-          alias: (input: Parameters<typeof account.alias>[0]) => account.alias(input, AbortSignal.timeout(15_000)),
-          sdk: (value: MatrixSdkCommand) => command(value, 30_000)
-        }
-
-        return request.kind === 'people-search'
-          ? handleMatrixPeopleSearch(request.input, context)
-          : handleMatrixPeoplePrivacy(request.input, context)
+      if (request?.kind && Object.hasOwn(preAuthHandlers, request.kind)) {
+        return preAuthHandlers[request.kind]!()
       }
 
       requireMatrixCaller(event, ui?.webContents, UI_URL)
@@ -16703,11 +16600,13 @@ async function start() {
                 ? 'image/jpeg'
                 : undefined
 
-        if (!mime || statSync(file).size > 3 * 1_024 * 1_024) {
+        const fileInfo = await stat(file).catch(() => null)
+
+        if (!mime || !fileInfo || fileInfo.size > 3 * 1_024 * 1_024) {
           throw new Error('matrix_pet_photo_invalid')
         }
 
-        const bytes = readFileSync(file)
+        const bytes = await readFile(file)
 
         if (!bytes.length || bytes.length > 3 * 1_024 * 1_024) {
           throw new Error('matrix_pet_photo_invalid')
@@ -18551,40 +18450,36 @@ async function start() {
         return
       }
 
-      // The one-time ChatGPT-with-Google confirmation (Shell training-confirmation r3). Main only
-      // forwards the person's explicit Confirm and Revoke; the server owns the record.
-      if (request?.kind === 'subscriptionChatGptTraining') {
-        if (!chatGptTraining) {
-          throw new Error('matrix_subscriptions_unavailable')
-        }
+      // Subscription & video-consent pass-throughs (ChatGPT training confirmation, video consent, Atum Free cancel/disconnect).
+      const subscriptionPassThrough: Record<string, () => Promise<unknown> | unknown> = {
+        subscriptionChatGptTraining: () => {
+          if (!chatGptTraining) {
+            throw new Error('matrix_subscriptions_unavailable')
+          }
 
-        return chatGptTraining.read()
+          return chatGptTraining.read()
+        },
+        subscriptionChatGptTrainingConfirm: () =>
+          chatGptTraining ? chatGptTraining.confirm(request.connectionId) : { status: 'unavailable' as const },
+        subscriptionChatGptTrainingRevoke: () =>
+          chatGptTraining ? chatGptTraining.revoke() : { status: 'unavailable' as const },
+        videoConsent: () => {
+          if (!videoConsent) {
+            throw new Error('matrix_subscriptions_unavailable')
+          }
+
+          return videoConsent.read()
+        },
+        videoConsentAllow: () => (videoConsent ? videoConsent.allow() : { status: 'unavailable' as const }),
+        videoConsentRevoke: () => (videoConsent ? videoConsent.revoke() : { status: 'unavailable' as const }),
+        subscriptionAtumFreeCancel: () => {
+          atumFreeAuthorization?.abort()
+        },
+        subscriptionAtumFreeDisconnect: () => atumFreeConnection?.disconnect() ?? false
       }
 
-      if (request?.kind === 'subscriptionChatGptTrainingConfirm') {
-        return chatGptTraining ? chatGptTraining.confirm(request.connectionId) : { status: 'unavailable' as const }
-      }
-
-      if (request?.kind === 'subscriptionChatGptTrainingRevoke') {
-        return chatGptTraining ? chatGptTraining.revoke() : { status: 'unavailable' as const }
-      }
-
-      // The one-time video-generation consent (Shell video-generation/consent). Main only forwards
-      // the person's explicit Allow and Turn off; the server owns the record and its locale.
-      if (request?.kind === 'videoConsent') {
-        if (!videoConsent) {
-          throw new Error('matrix_subscriptions_unavailable')
-        }
-
-        return videoConsent.read()
-      }
-
-      if (request?.kind === 'videoConsentAllow') {
-        return videoConsent ? videoConsent.allow() : { status: 'unavailable' as const }
-      }
-
-      if (request?.kind === 'videoConsentRevoke') {
-        return videoConsent ? videoConsent.revoke() : { status: 'unavailable' as const }
+      if (request?.kind && Object.hasOwn(subscriptionPassThrough, request.kind)) {
+        return subscriptionPassThrough[request.kind]!()
       }
 
       if (request?.kind === 'subscriptionAtumFreeConnect') {
@@ -18616,16 +18511,6 @@ async function start() {
         } finally {
           atumFreeAuthorization = undefined
         }
-      }
-
-      if (request?.kind === 'subscriptionAtumFreeCancel') {
-        atumFreeAuthorization?.abort()
-
-        return
-      }
-
-      if (request?.kind === 'subscriptionAtumFreeDisconnect') {
-        return atumFreeConnection?.disconnect() ?? false
       }
 
       if (request?.kind === 'subscriptionOpenCodeSave') {
@@ -19556,20 +19441,20 @@ async function start() {
 
         const companyFiles = config.companyDriveFiles === true && config.companyWorkspace === true && Boolean(config.domain)
 
+        const companyFileCurrent = () => {
+          try {
+            const identity = account.identity()
+
+            return Boolean(owner) && !closing && hosts.get('human') === owner && state.state === 'ready' &&
+              identity?.userId === owner!.identity.userId && identity?.deviceId === owner!.identity.deviceId
+          } catch {
+            return false
+          }
+        }
+
         const companyFilePorts = (): MatrixCompanyFileControllerPorts => {
           if (!owner || !companyFiles) {
             throw new Error('matrix_company_file_unavailable')
-          }
-
-          const current = () => {
-            try {
-              const identity = account.identity()
-
-              return !closing && hosts.get('human') === owner && state.state === 'ready' &&
-                identity?.userId === owner.identity.userId && identity?.deviceId === owner.identity.deviceId
-            } catch {
-              return false
-            }
           }
 
           return {
@@ -19578,7 +19463,7 @@ async function start() {
             clear: () => account.clearCompanyFilePending(),
             platform: (value, signal) => account.companyFile(value, signal),
             sdk: value => owner.queue.command(value, 150_000),
-            current
+            current: companyFileCurrent
           }
         }
 
@@ -19587,22 +19472,11 @@ async function start() {
             throw new Error('matrix_company_file_unsupported')
           }
 
-          const current = () => {
-            try {
-              const identity = account.identity()
-
-              return !closing && hosts.get('human') === owner && state.state === 'ready' &&
-                identity?.userId === owner.identity.userId && identity?.deviceId === owner.identity.deviceId
-            } catch {
-              return false
-            }
-          }
-
           return {
             platform: (value: Parameters<typeof account.companyFileV2>[0], signal: AbortSignal) =>
               account.companyFileV2(value, signal),
             sdk: (value: Parameters<MatrixCompanyFileControllerPorts['sdk']>[0]) => owner.queue.command(value, 150_000),
-            current,
+            current: companyFileCurrent,
             serverUrl: config.domain.resource
           }
         }

@@ -1,4 +1,4 @@
-import { type MatrixClient, Method } from 'matrix-js-sdk'
+import { type MatrixClient } from 'matrix-js-sdk'
 
 import {
   DAILY_TURNS_DEFAULT,
@@ -18,6 +18,7 @@ import type {
   GroupUsageChange
 } from '../../shared/room-participation/runtime'
 
+import { readAccountDataFromServer } from './account-data-http'
 import { readGroupRoom } from './assistant-room'
 
 /** Read the server, not a potentially stale sync cache; only the room's owner can write. */
@@ -33,18 +34,7 @@ export function matrixRoomPolicy(client: MatrixClient, active: () => boolean, no
   }
 
   const fresh = (target: GroupRoomTarget, type: string) =>
-    client.http
-      .authedRequest<unknown>(
-        Method.Get,
-        `/user/${encodeURIComponent(target.ownerId)}/rooms/${encodeURIComponent(target.roomId)}/account_data/${type}`
-      )
-      .catch(error => {
-        if (error?.errcode === 'M_NOT_FOUND') {
-          return undefined
-        }
-
-        throw error
-      })
+    readAccountDataFromServer(client, type, { userId: target.ownerId, roomId: target.roomId })
 
   async function read(target: GroupRoomTarget): Promise<GroupPolicyRead> {
     check(target)

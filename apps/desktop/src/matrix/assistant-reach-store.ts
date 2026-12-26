@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
@@ -16,6 +15,7 @@ import {
   type MatrixAssistantReachBridge
 } from '../../shared/matrix-assistant-reach'
 
+import { createAccountFencedStore } from './account-fenced-store'
 import { agentRuntimePrincipal } from './agent-runtime-principal'
 
 /**
@@ -46,11 +46,7 @@ export type AssistantReachBlocksView =
   | { status: 'ready'; blocks: readonly BlockStatus[] }
 
 function reachBridge(): MatrixAssistantReachBridge | undefined {
-  try {
-    return typeof window === 'undefined' ? undefined : window.atumMatrix?.assistantReach
-  } catch {
-    return undefined
-  }
+  return blocksFencedStore.bridge()
 }
 
 function identityOf(snapshot: MatrixSnapshot): { userId: string; deviceId: string } | undefined {
@@ -167,19 +163,26 @@ interface BlocksScopeState {
   serial: number
 }
 
-interface BlocksStoreState {
-  account: string
-  scopes: Readonly<Record<string, BlocksScopeState>>
-}
-
 /**
  * Persistent block status hydrated from `GET /agents/:assistantId/contacts/blocks` (#1229), fenced per
  * account + assistant + generation. Scopes clear when their last live subscriber unmounts so reloads and
  * re-opens always hydrate fresh from Shell.
  */
-const $blocks = atom<BlocksStoreState>({ account: '', scopes: {} })
+const blocksFencedStore = createAccountFencedStore<
+  { scopes: Readonly<Record<string, BlocksScopeState>> },
+  MatrixAssistantReachBridge
+>({
+  initialSlice: () => ({ scopes: {} }),
+  resolveDefaultBridge: () => (typeof window === 'undefined' ? undefined : window.atumMatrix?.assistantReach),
+  syncWithHandles: false
+})
+const $blocks = blocksFencedStore.$store
 const activeBlockSubscribers = new Map<string, number>()
 let nextBlocksSerial = 0
+
+function blocksAccountOf(state: { owner: string; deviceId: string }): string {
+  return state.owner && state.deviceId ? `${state.owner}|${state.deviceId}` : ''
+}
 
 function blocksScopeToView(scope: BlocksScopeState): AssistantReachBlocksView {
   return scope.status === 'ready' ? { status: 'ready', blocks: scope.blocks } : { status: scope.status }
@@ -197,10 +200,11 @@ function loadAssistantReachBlocks(
   }
 
   const serial = ++nextBlocksSerial
-  const previous = $blocks.get()
-  const scopes = previous.account === account ? { ...previous.scopes } : {}
-  scopes[assistantId] = { status: 'loading', blocks: [], serial }
-  $blocks.set({ account, scopes })
+  const generation = blocksFencedStore.bindOwner(identity)
+  blocksFencedStore.update(generation, current => ({
+    ...current,
+    scopes: { ...current.scopes, [assistantId]: { status: 'loading', blocks: [], serial } }
+  }))
 
   void bridge
     .listBlocks(assistantId, identity)
@@ -210,7 +214,7 @@ function loadAssistantReachBlocks(
       const scope = current.scopes[assistantId]
 
       // Stale account, assistant unmounted, or a newer load/mutation superseded this response: drop it.
-      if (current.account !== account || !scope || scope.serial !== serial) {
+      if (current.generation !== generation || blocksAccountOf(current) !== account || !scope || scope.serial !== serial) {
         return
       }
 
@@ -218,10 +222,10 @@ function loadAssistantReachBlocks(
         ? { status: 'ready', blocks: effectiveBlocks(result.blocks), serial }
         : { status: assistantReachReadOutcome(result), blocks: [], serial }
 
-      $blocks.set({
-        account,
-        scopes: { ...current.scopes, [assistantId]: nextScope }
-      })
+      blocksFencedStore.update(generation, state => ({
+        ...state,
+        scopes: { ...state.scopes, [assistantId]: nextScope }
+      }))
     })
 }
 
@@ -265,7 +269,7 @@ async function changeBlock<T extends AssistantReachBlockResult | AssistantReachU
   const account = assistantReachAccountKey(snapshot)
   const bridge = reachBridge()
 
-  if (!identity || !bridge || currentAccount() !== account || $blocks.get().account !== account) {
+  if (!identity || !bridge || currentAccount() !== account || blocksAccountOf($blocks.get()) !== account) {
     return { ok: false, code: 'authentication' }
   }
 
@@ -290,7 +294,7 @@ async function changeBlock<T extends AssistantReachBlockResult | AssistantReachU
 
   const current = $blocks.get()
 
-  if (current.account !== account) {
+  if (blocksAccountOf(current) !== account) {
     return result
   }
 
@@ -298,10 +302,10 @@ async function changeBlock<T extends AssistantReachBlockResult | AssistantReachU
     const target = current.scopes[assistantId]
 
     if (target && target.serial <= started && assistantReachReadOutcome(result) === 'hidden') {
-      $blocks.set({
-        account,
-        scopes: { ...current.scopes, [assistantId]: { status: 'hidden', blocks: [], serial: ++nextBlocksSerial } }
-      })
+      blocksFencedStore.update(current.generation, state => ({
+        ...state,
+        scopes: { ...state.scopes, [assistantId]: { status: 'hidden', blocks: [], serial: ++nextBlocksSerial } }
+      }))
     }
 
     return result
@@ -332,7 +336,7 @@ async function changeBlock<T extends AssistantReachBlockResult | AssistantReachU
     }
   }
 
-  $blocks.set({ account, scopes })
+  blocksFencedStore.update(current.generation, state => ({ ...state, scopes }))
 
   for (const id of reload) {
     loadAssistantReachBlocks(account, id, identity)
@@ -360,8 +364,8 @@ export function useAssistantReachBlocks(
 
   useEffect(() => {
     if (!key || !identity || !valid) {
-      if ($blocks.get().account && $blocks.get().account !== account) {
-        $blocks.set({ account, scopes: {} })
+      if (blocksAccountOf($blocks.get()) && blocksAccountOf($blocks.get()) !== account) {
+        blocksFencedStore.bindOwner(identity)
       }
 
       return
@@ -372,7 +376,7 @@ export function useAssistantReachBlocks(
     activeBlockSubscribers.set(key, nextCount)
     const current = $blocks.get()
 
-    if (nextCount === 1 || current.account !== account || !current.scopes[valid]) {
+    if (nextCount === 1 || blocksAccountOf(current) !== account || !current.scopes[valid]) {
       loadAssistantReachBlocks(account, valid, identity)
     }
 
@@ -389,10 +393,10 @@ export function useAssistantReachBlocks(
       activeBlockSubscribers.delete(key)
       const state = $blocks.get()
 
-      if (state.account === account && Object.hasOwn(state.scopes, valid)) {
+      if (blocksAccountOf(state) === account && Object.hasOwn(state.scopes, valid)) {
         const scopes = { ...state.scopes }
         delete scopes[valid]
-        $blocks.set({ account, scopes })
+        blocksFencedStore.update(state.generation, currentState => ({ ...currentState, scopes }))
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -401,7 +405,7 @@ export function useAssistantReachBlocks(
   const userId = identity?.userId
   const deviceId = identity?.deviceId
   const refresh = useCallback(() => {
-    if (key && subscribed.current === key && $blocks.get().account === account && valid && userId && deviceId) {
+    if (key && subscribed.current === key && blocksAccountOf($blocks.get()) === account && valid && userId && deviceId) {
       loadAssistantReachBlocks(account, valid, { userId, deviceId })
     }
   }, [account, key, valid, userId, deviceId])
@@ -409,7 +413,7 @@ export function useAssistantReachBlocks(
   const view: AssistantReachBlocksView =
     !key || !valid
       ? { status: 'idle' }
-      : store.account === account && store.scopes[valid]
+      : blocksAccountOf(store) === account && store.scopes[valid]
         ? blocksScopeToView(store.scopes[valid])
         : { status: 'loading' }
 

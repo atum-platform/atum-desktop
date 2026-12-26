@@ -1,9 +1,10 @@
-import { EventStatus, EventType, type MatrixClient, type MatrixEvent, Method, MsgType, RelationType, type Room } from 'matrix-js-sdk'
+import { EventStatus, EventType, type MatrixClient, type MatrixEvent, MsgType, RelationType, type Room } from 'matrix-js-sdk'
 
 import { APP_PANEL_CONTEXT_CONTENT_KEY, type AppPanelContextContent } from '../../shared/app-panel-context'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { matrixRoomTypingUserIds } from '../../shared/matrix-typing'
 
+import { readAccountDataFromServer } from './account-data-http'
 import { latestSettledEvent, readThrough } from './read-receipts'
 
 /**
@@ -361,14 +362,13 @@ export function matrixUnreadLineAfterSync({ marked, ownClear, seen, shown }: {
 /** The return point as the server holds it now; `undefined` when unreadable (then nothing is reconciled). */
 async function serverUnreadFrom(client: MatrixClient, room: Room): Promise<{ eventId: string | undefined } | undefined> {
   try {
-    const raw = await client.http.authedRequest<{ event_id?: unknown } | undefined>(
-      Method.Get,
-      `/user/${encodeURIComponent(client.getSafeUserId())}/rooms/${encodeURIComponent(room.roomId)}/account_data/${MATRIX_UNREAD_FROM}`
-    )
+    const raw = await readAccountDataFromServer<{ event_id?: unknown }>(client, MATRIX_UNREAD_FROM, {
+      roomId: room.roomId
+    })
 
     return { eventId: typeof raw?.event_id === 'string' ? raw.event_id : undefined }
-  } catch (error) {
-    return (error as { errcode?: string } | null)?.errcode === 'M_NOT_FOUND' ? { eventId: undefined } : undefined
+  } catch {
+    return undefined
   }
 }
 

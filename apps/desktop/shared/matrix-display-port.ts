@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type {
   MatrixIdentity,
   MatrixMessage,
@@ -363,7 +365,14 @@ export interface MatrixSdkDisplayPortBridge {
   requestDisplayDecision(): Promise<MatrixDisplayDecision | null>
 }
 
-const VALID_ERROR_CODES = new Set<MatrixDisplayPortErrorCode>([
+const TOKEN_RE = /^[A-Za-z0-9._:-]+$/
+const zToken = (max: number) => z.string().min(1).max(max).regex(TOKEN_RE)
+const zGeneration = zToken(MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH)
+const zNonceToken = zToken(128)
+const zRequestId = zToken(MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH)
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zDisplayPortRole = z.enum(['ui', 'sdk'])
+const zDisplayPortErrorCode = z.enum([
   'matrix_display_port_denied',
   'matrix_display_port_stale',
   'matrix_display_port_invalid',
@@ -372,116 +381,72 @@ const VALID_ERROR_CODES = new Set<MatrixDisplayPortErrorCode>([
   'matrix_timeline_unavailable'
 ])
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
+const DisplayPortEnvelopeSchema = z.strictObject({
+  version: z.literal(1),
+  role: zDisplayPortRole,
+  generation: zGeneration,
+  challengeId: zNonceToken,
+  docNonce: zNonceToken
+})
 
-function validBoundedString(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= max
-}
+const DisplayReadySchema = z.strictObject({
+  version: z.literal(1),
+  role: zDisplayPortRole,
+  challengeId: zNonceToken,
+  docNonce: zNonceToken
+})
 
-function validTokenString(value: unknown, max: number): value is string {
-  return validBoundedString(value, max) && /^[A-Za-z0-9._:-]+$/.test(value)
-}
+const DisplayAcceptSchema = z.strictObject({
+  version: z.literal(1),
+  role: zDisplayPortRole,
+  generation: zGeneration,
+  docNonce: zNonceToken
+})
+
+const DisplayRevokeAckSchema = z.strictObject({
+  version: z.literal(1),
+  role: zDisplayPortRole,
+  generation: zGeneration
+})
+
+const DisplayPortUiMessageSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('resync'),
+    generation: zGeneration,
+    sequence: zSafeNonNegInt
+  }),
+  z.strictObject({
+    kind: z.literal('paginateTimeline'),
+    generation: zGeneration,
+    requestId: zRequestId,
+    sequence: zSafeNonNegInt,
+    roomId: z.string().min(1).max(MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH).startsWith('!'),
+    selectionRevision: zSafeNonNegInt
+  })
+])
 
 export function parseDisplayPortEnvelope(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayPortEnvelope | null {
-  if (!isPlainObject(value)) {
-    return null
-  }
+  const parsed = DisplayPortEnvelopeSchema.safeParse(value)
 
-  const keys = Object.keys(value)
-
-  if (
-    keys.length !== 5 ||
-    value.version !== 1 ||
-    value.role !== expectedRole ||
-    !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
-    !validTokenString(value.challengeId, 128) ||
-    !validTokenString(value.docNonce, 128)
-  ) {
-    return null
-  }
-
-  return {
-    version: 1,
-    role: expectedRole,
-    generation: value.generation,
-    challengeId: value.challengeId,
-    docNonce: value.docNonce
-  }
+  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
 }
 
 export function parseDisplayReady(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayReady | null {
-  if (!isPlainObject(value)) {
-    return null
-  }
+  const parsed = DisplayReadySchema.safeParse(value)
 
-  const keys = Object.keys(value)
-
-  if (
-    keys.length !== 4 ||
-    value.version !== 1 ||
-    value.role !== expectedRole ||
-    !validTokenString(value.challengeId, 128) ||
-    !validTokenString(value.docNonce, 128)
-  ) {
-    return null
-  }
-
-  return {
-    version: 1,
-    role: expectedRole,
-    challengeId: value.challengeId,
-    docNonce: value.docNonce
-  }
+  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
 }
 
 export function parseDisplayAccept(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayAccept | null {
-  if (!isPlainObject(value)) {
-    return null
-  }
+  const parsed = DisplayAcceptSchema.safeParse(value)
 
-  const keys = Object.keys(value)
-
-  if (
-    keys.length !== 4 ||
-    value.version !== 1 ||
-    value.role !== expectedRole ||
-    !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
-    !validTokenString(value.docNonce, 128)
-  ) {
-    return null
-  }
-
-  return {
-    version: 1,
-    role: expectedRole,
-    generation: value.generation,
-    docNonce: value.docNonce
-  }
+  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
 }
 
 export function parseDisplayRevokeAck(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayRevokeAck | null {
-  if (!isPlainObject(value)) {
-    return null
-  }
+  const parsed = DisplayRevokeAckSchema.safeParse(value)
 
-  const keys = Object.keys(value)
-
-  if (
-    keys.length !== 3 ||
-    value.version !== 1 ||
-    value.role !== expectedRole ||
-    !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH)
-  ) {
-    return null
-  }
-
-  return {
-    version: 1,
-    role: expectedRole,
-    generation: value.generation
-  }
+  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
 }
 
 /**
@@ -490,58 +455,9 @@ export function parseDisplayRevokeAck(value: unknown, expectedRole: MatrixDispla
  * Rejects every other kind, excess field, or malformed shape before dispatch.
  */
 export function parseDisplayPortUiMessage(value: unknown): MatrixDisplayPortUiMessage | null {
-  if (!isPlainObject(value) || typeof value.kind !== 'string') {
-    return null
-  }
+  const parsed = DisplayPortUiMessageSchema.safeParse(value)
 
-  const keys = Object.keys(value)
-
-  if (value.kind === 'resync') {
-    if (
-      keys.length !== 3 ||
-      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
-      typeof value.sequence !== 'number' ||
-      !Number.isSafeInteger(value.sequence) ||
-      value.sequence < 0
-    ) {
-      return null
-    }
-
-    return {
-      kind: 'resync',
-      generation: value.generation,
-      sequence: value.sequence
-    }
-  }
-
-  if (value.kind === 'paginateTimeline') {
-    if (
-      keys.length !== 6 ||
-      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
-      !validTokenString(value.requestId, MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH) ||
-      typeof value.sequence !== 'number' ||
-      !Number.isSafeInteger(value.sequence) ||
-      value.sequence < 0 ||
-      !validBoundedString(value.roomId, MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH) ||
-      !value.roomId.startsWith('!') ||
-      typeof value.selectionRevision !== 'number' ||
-      !Number.isSafeInteger(value.selectionRevision) ||
-      value.selectionRevision < 0
-    ) {
-      return null
-    }
-
-    return {
-      kind: 'paginateTimeline',
-      generation: value.generation,
-      requestId: value.requestId,
-      sequence: value.sequence,
-      roomId: value.roomId,
-      selectionRevision: value.selectionRevision
-    }
-  }
-
-  return null
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -842,104 +758,59 @@ export function measureJsonUtf8Bytes(value: unknown, maxBytes: number): number {
   return walk(value, 0, 0)
 }
 
+const DisplayPortSdkMessageSchema = z.union([
+  z.strictObject({
+    kind: z.literal('displayUpdate'),
+    generation: zGeneration,
+    scopeKey: z.string().min(1).max(512),
+    decisionRevision: zSafeNonNegInt,
+    selectionRevision: zSafeNonNegInt,
+    update: z.custom<MatrixSnapshotUpdate>(matrixSnapshotUpdate)
+  }),
+  z.strictObject({
+    kind: z.literal('paginateResult'),
+    generation: zGeneration,
+    requestId: zRequestId,
+    ok: z.literal(true),
+    page: z.strictObject({
+      loaded: zSafeNonNegInt,
+      visible: zSafeNonNegInt,
+      hasMore: z.boolean(),
+      capped: z.boolean()
+    })
+  }),
+  z.strictObject({
+    kind: z.literal('paginateResult'),
+    generation: zGeneration,
+    requestId: zRequestId,
+    ok: z.literal(false),
+    code: zDisplayPortErrorCode
+  })
+])
+
 /**
  * Strict parser for SDK -> UI direct port messages (§3.4).
  * Rejects unknown kinds, excess fields, invalid shapes, and scrubs all updates via allowlist.
  */
 export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdkMessage | null {
-  if (!isPlainObject(value) || typeof value.kind !== 'string') {
+  const parsed = DisplayPortSdkMessageSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const keys = Object.keys(value)
-
-  if (value.kind === 'displayUpdate') {
-    if (
-      keys.length !== 6 ||
-      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
-      !validBoundedString(value.scopeKey, 512) ||
-      typeof value.decisionRevision !== 'number' ||
-      !Number.isSafeInteger(value.decisionRevision) ||
-      value.decisionRevision < 0 ||
-      typeof value.selectionRevision !== 'number' ||
-      !Number.isSafeInteger(value.selectionRevision) ||
-      value.selectionRevision < 0 ||
-      !matrixSnapshotUpdate(value.update) ||
-      measureJsonUtf8Bytes(value, MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES) < 0
-    ) {
+  if (parsed.data.kind === 'displayUpdate') {
+    if (measureJsonUtf8Bytes(value, MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES) < 0) {
       return null
     }
 
     return {
-      kind: 'displayUpdate',
-      generation: value.generation,
-      scopeKey: value.scopeKey,
-      decisionRevision: value.decisionRevision,
-      selectionRevision: value.selectionRevision,
-      update: filterAllowlistedDisplayUpdate(value.update)
+      ...parsed.data,
+      update: filterAllowlistedDisplayUpdate(parsed.data.update)
     }
   }
 
-  if (value.kind === 'paginateResult') {
-    if (
-      !validTokenString(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
-      !validTokenString(value.requestId, MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH) ||
-      typeof value.ok !== 'boolean'
-    ) {
-      return null
-    }
-
-    if (value.ok === true) {
-      const page = value.page
-
-      if (
-        keys.length !== 5 ||
-        !isPlainObject(page) ||
-        Object.keys(page).length !== 4 ||
-        typeof page.loaded !== 'number' ||
-        !Number.isSafeInteger(page.loaded) ||
-        page.loaded < 0 ||
-        typeof page.visible !== 'number' ||
-        !Number.isSafeInteger(page.visible) ||
-        page.visible < 0 ||
-        typeof page.hasMore !== 'boolean' ||
-        typeof page.capped !== 'boolean'
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'paginateResult',
-        generation: value.generation,
-        requestId: value.requestId,
-        ok: true,
-        page: {
-          loaded: page.loaded,
-          visible: page.visible,
-          hasMore: page.hasMore,
-          capped: page.capped
-        }
-      }
-    }
-
-    if (
-      keys.length !== 5 ||
-      typeof value.code !== 'string' ||
-      !VALID_ERROR_CODES.has(value.code as MatrixDisplayPortErrorCode)
-    ) {
-      return null
-    }
-
-    return {
-      kind: 'paginateResult',
-      generation: value.generation,
-      requestId: value.requestId,
-      ok: false,
-      code: value.code as MatrixDisplayPortErrorCode
-    }
-  }
-
-  return null
+  return parsed.data
 }
 
 /**
@@ -1002,30 +873,22 @@ export function extractMainControlFacts(
   }
 }
 
+const MainControlFactsSchema = z
+  .looseObject({
+    version: z.literal(1),
+    authorityRevision: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
+    engineGeneration: z.string().min(1),
+    state: z.string(),
+    error: z.string().nullable(),
+    selectionRevision: zSafeNonNegInt,
+    roomId: z.string().nullable(),
+    rooms: z.array(z.unknown())
+  })
+  .refine(row => !Object.hasOwn(row, 'messages'))
+
 /** Validates incoming `MatrixMainControlFacts` at the main-process IPC boundary. */
 export function isMatrixMainControlFacts(value: unknown): value is MatrixMainControlFacts {
-  if (!isPlainObject(value)) {
-    return false
-  }
-
-  // Strictly forbid timeline message arrays from ever crossing sdk -> main control facts.
-  if (Object.hasOwn(value, 'messages')) {
-    return false
-  }
-
-  return (
-    value.version === 1 &&
-    Number.isSafeInteger(value.authorityRevision) &&
-    typeof value.engineGeneration === 'string' &&
-    value.engineGeneration.length > 0 &&
-    typeof value.state === 'string' &&
-    (value.error === null || typeof value.error === 'string') &&
-    typeof value.selectionRevision === 'number' &&
-    Number.isSafeInteger(value.selectionRevision) &&
-    value.selectionRevision >= 0 &&
-    (value.roomId === null || typeof value.roomId === 'string') &&
-    Array.isArray(value.rooms)
-  )
+  return MainControlFactsSchema.safeParse(value).success
 }
 
 /**

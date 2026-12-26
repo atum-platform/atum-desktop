@@ -1,27 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-import type { WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from "../../shared/matrix-work"
-
-import { exposeMatrixBrowserImport } from './browser-import-preload'
-import { createMatrixCompanyDesktopBridge } from './company-desktop-preload'
-import { exposeMatrixDesktopServices } from './desktop-services-preload'
-import { exposeMatrixDeviceBridge } from './device/bridge-preload'
-import { exposeMatrixKeepAwake } from './keep-awake-preload'
-import { exposeMatrixLoginStartup } from './login-startup-preload'
-import { createMatrixPetDisplayBridge } from './pet-display-preload'
-
-exposeMatrixDesktopServices(true)
-exposeMatrixKeepAwake()
-exposeMatrixLoginStartup()
-exposeMatrixBrowserImport()
-exposeMatrixDeviceBridge()
-
 import { APP_VIEW_IPC, type AppViewState } from '../../shared/app-view/ipc'
 import { CONSUMER_BROWSER_IPC, type ConsumerBrowserNotice, type ConsumerBrowserPopup } from '../../shared/browser/ipc'
-import {
-  type CompanyWorkHostSnapshot,
-  MATRIX_COMPANY_WORK_IPC
-} from '../../shared/company-work/ipc'
+import { type CompanyWorkHostSnapshot, MATRIX_COMPANY_WORK_IPC } from '../../shared/company-work/ipc'
 import {
   MATRIX_CHANNELS as channel,
   isMatrixIdentityFence,
@@ -62,10 +43,7 @@ import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import { MATRIX_PAGES_IPC, type MatrixPagesState } from '../../shared/matrix-pages'
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
 import type { ProviderUpdatesSnapshot } from '../../shared/matrix-provider-updates'
-import {
-  type MatrixSecuritySheetIntent,
-  sanitizeMatrixSnapshotForUi
-} from '../../shared/matrix-security-sheet'
+import { type MatrixSecuritySheetIntent, sanitizeMatrixSnapshotForUi } from '../../shared/matrix-security-sheet'
 import type {
   MatrixChatGptTrainingConfirmResult,
   MatrixChatGptTrainingRevokeResult,
@@ -88,10 +66,113 @@ import {
   type WorkAttentionSnapshot,
   type WorkBootstrapUpdatedEvent,
   type WorkHostSettingsTarget,
-  type WorkSettingsTripEnded
+  type WorkSettingsTripEnded,
+  type WorkSidebarSnapshot,
+  type WorkSurfaceModeSnapshot
 } from '../../shared/matrix-work'
 
-const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
+import { exposeMatrixBrowserImport } from './browser-import-preload'
+import { createMatrixCompanyDesktopBridge } from './company-desktop-preload'
+import { exposeMatrixDesktopServices } from './desktop-services-preload'
+import { exposeMatrixDeviceBridge } from './device/bridge-preload'
+import { exposeMatrixKeepAwake } from './keep-awake-preload'
+import { exposeMatrixLoginStartup } from './login-startup-preload'
+import { createMatrixPetDisplayBridge } from './pet-display-preload'
+
+exposeMatrixDesktopServices(true)
+exposeMatrixKeepAwake()
+exposeMatrixLoginStartup()
+exposeMatrixBrowserImport()
+exposeMatrixDeviceBridge()
+
+const PERMISSIONS_POLL_INTERVAL_MS = 5_000
+
+const ui = (kind: string, extra?: Record<string, unknown>) =>
+  ipcRenderer.invoke(channel.ui, extra ? { kind, ...extra } : { kind })
+
+const uiAction = (kind: string) => () => ui(kind)
+
+const uiFire = (kind: string) => (value: unknown) => {
+  void Promise.resolve(ui(kind, { value })).catch(() => {})
+}
+
+const chReq = (ch: string) => (kind: string, extra?: Record<string, unknown>) =>
+  ipcRenderer.invoke(ch, extra ? { kind, ...extra } : { kind })
+
+function channelActions<K extends Record<string, string>>(ch: string, kinds: K): { [P in keyof K]: () => Promise<any> } {
+  const out: Record<string, () => Promise<unknown>> = {}
+
+  for (const [method, kind] of Object.entries(kinds)) {
+    out[method] = () => ipcRenderer.invoke(ch, { kind })
+  }
+
+  return out as { [P in keyof K]: () => Promise<any> }
+}
+
+const onIpc =
+  <T>(ch: string) =>
+  (listener: (value: T) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: T) => listener(value)
+    ipcRenderer.on(ch, receive)
+
+    return () => ipcRenderer.removeListener(ch, receive)
+  }
+
+const onIpcVoid = (ch: string) => (listener: () => void) => {
+  const receive = () => listener()
+  ipcRenderer.on(ch, receive)
+
+  return () => ipcRenderer.removeListener(ch, receive)
+}
+
+const onStream =
+  <T>(ch: string) =>
+  (id: string, fn: (value: T) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, streamId: string, value: T) => {
+      if (streamId === id) {
+        fn(value)
+      }
+    }
+
+    ipcRenderer.on(ch, listener)
+
+    return () => ipcRenderer.removeListener(ch, listener)
+  }
+
+const onLinkOpened =
+  <T>(openedCh: string, pendingCh: string) =>
+  (listener: (value: T) => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, value: T) => {
+      listener(value)
+      // A live listener consumed the broker's retained copy. Clear it without logging or persisting it.
+      void Promise.resolve(ipcRenderer.invoke(pendingCh)).catch(() => {})
+    }
+
+    ipcRenderer.on(openedCh, receive)
+
+    return () => ipcRenderer.removeListener(openedCh, receive)
+  }
+
+const idFence = (identity?: { userId: string; deviceId: string }) =>
+  identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {}
+
+const fwd0 = (ch: string) => () => ipcRenderer.invoke(ch)
+const fwd1 = (ch: string) => (a: unknown) => ipcRenderer.invoke(ch, a)
+const fwd2 = (ch: string) => (a: unknown, b: unknown) => ipcRenderer.invoke(ch, a, b)
+const fwd3 = (ch: string) => (a: unknown, b: unknown, c: unknown) => ipcRenderer.invoke(ch, a, b, c)
+
+const voidOf =
+  <A extends unknown[]>(fn: (...args: A) => Promise<unknown>) =>
+  async (...args: A): Promise<void> => {
+    await fn(...args)
+  }
+
+const driveReq = chReq(MATRIX_DRIVE_IPC.request)
+const workReq = chReq(MATRIX_WORK_IPC.request)
+const companyWorkReq = chReq(MATRIX_COMPANY_WORK_IPC.request)
+const googleReq = chReq(MATRIX_GOOGLE_CONNECTION_IPC)
+const googleWriteReq = chReq(MATRIX_GOOGLE_WRITE_IPC)
+const voiceReq = chReq(MATRIX_VOICE_IPC.request)
 
 function closeUnexpectedPorts(ports: readonly MessagePort[] | undefined): void {
   if (!ports) {
@@ -121,10 +202,18 @@ function createUiDisplayPortBridge(): MatrixUiDisplayPortBridge | undefined {
     const set = new Set<(value: T) => void>()
 
     return {
-      emit: (value: T) => { for (const fn of set) { fn(value) } },
-      on: (fn: (value: T) => void) => { set.add(fn);
+      emit: (value: T) => {
+        for (const fn of set) {
+          fn(value)
+        }
+      },
+      on: (fn: (value: T) => void) => {
+        set.add(fn)
 
- return () => { set.delete(fn) } }
+        return () => {
+          set.delete(fn)
+        }
+      }
     }
   }
 
@@ -135,8 +224,15 @@ function createUiDisplayPortBridge(): MatrixUiDisplayPortBridge | undefined {
   const controlStateBus = bus<MatrixUiControlState>()
 
   ipcRenderer.on(channel.uiDisplayChallenge, (_event, value: MatrixDisplayChallenge) => {
-    if (!value || value.version !== 1 || value.role !== 'ui' ||
-        typeof value.challengeId !== 'string' || typeof value.docNonce !== 'string') { return }
+    if (
+      !value ||
+      value.version !== 1 ||
+      value.role !== 'ui' ||
+      typeof value.challengeId !== 'string' ||
+      typeof value.docNonce !== 'string'
+    ) {
+      return
+    }
 
     currentChallenge = value
     challengeBus.emit(value)
@@ -147,8 +243,11 @@ function createUiDisplayPortBridge(): MatrixUiDisplayPortBridge | undefined {
 
     if (
       (typeof process !== 'undefined' && process.isMainFrame === false) ||
-      typeof window === 'undefined' || window.location.href !== MATRIX_UI_URL ||
-      !currentChallenge || !Array.isArray(ports) || ports.length !== 1
+      typeof window === 'undefined' ||
+      window.location.href !== MATRIX_UI_URL ||
+      !currentChallenge ||
+      !Array.isArray(ports) ||
+      ports.length !== 1
     ) {
       closeUnexpectedPorts(ports)
 
@@ -175,11 +274,15 @@ function createUiDisplayPortBridge(): MatrixUiDisplayPortBridge | undefined {
   })
 
   ipcRenderer.on(channel.uiDisplayRevoke, (_event, value: MatrixDisplayRevoke) => {
-    if (value?.version === 1 && value.role === 'ui' && typeof value.generation === 'string') { revokeBus.emit(value) }
+    if (value?.version === 1 && value.role === 'ui' && typeof value.generation === 'string') {
+      revokeBus.emit(value)
+    }
   })
 
   ipcRenderer.on(channel.uiDisplayControlState, (_event, value: MatrixUiControlState) => {
-    if (value?.version === 1 && value.host) { controlStateBus.emit(value) }
+    if (value?.version === 1 && value.host) {
+      controlStateBus.emit(value)
+    }
   })
 
   return {
@@ -204,14 +307,16 @@ function createUiDisplayPortBridge(): MatrixUiDisplayPortBridge | undefined {
     onChallenge: listener => {
       const off = challengeBus.on(listener)
 
-      if (currentChallenge) { listener(currentChallenge) }
+      if (currentChallenge) {
+        listener(currentChallenge)
+      }
 
       return off
     },
     onPortExpected: expectedBus.on,
     onRevoke: revokeBus.on,
     onControlState: controlStateBus.on,
-    readControlState: () => ipcRenderer.invoke(channel.uiDisplayControlState)
+    readControlState: fwd0(channel.uiDisplayControlState)
   }
 }
 
@@ -219,204 +324,147 @@ const uiDisplayPort = createUiDisplayPortBridge()
 
 const bridge: MatrixUiBridge = {
   agentComputer: {
-    watch: (id, target) => ipcRenderer.invoke(MATRIX_AGENT_COMPUTER_IPC.watch, id, target),
-    read: id => ipcRenderer.invoke(MATRIX_AGENT_COMPUTER_IPC.read, id),
+    watch: fwd2(MATRIX_AGENT_COMPUTER_IPC.watch),
+    read: fwd1(MATRIX_AGENT_COMPUTER_IPC.read),
     close: id => ipcRenderer.send(MATRIX_AGENT_COMPUTER_IPC.close, id),
-    subscribe: (id, change) => {
-      const listener = (_event: Electron.IpcRendererEvent, streamId: string, clear: boolean) => {
-        if (streamId === id) {change(clear)}
-      }
-
-      ipcRenderer.on(MATRIX_AGENT_COMPUTER_IPC.change, listener)
-
-      return () => ipcRenderer.removeListener(MATRIX_AGENT_COMPUTER_IPC.change, listener)
-    }
+    subscribe: onStream<boolean>(MATRIX_AGENT_COMPUTER_IPC.change)
   },
   agentScreen: {
-    request: input => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.request, input),
-    connect: (ticket, id) => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.stream, ticket, id),
+    request: fwd1(MATRIX_AGENT_SCREEN_IPC.request),
+    connect: fwd2(MATRIX_AGENT_SCREEN_IPC.stream),
     send: (id, bytes) => ipcRenderer.send(MATRIX_AGENT_SCREEN_IPC.data, id, 'send', bytes),
     acknowledge: (id, sequence) => ipcRenderer.send(MATRIX_AGENT_SCREEN_IPC.data, id, 'ack', sequence),
     disconnect: (id, clean) => ipcRenderer.send(MATRIX_AGENT_SCREEN_IPC.data, id, 'close', clean),
-    subscribe: (id, receive) => {
-      const listener = (_event: Electron.IpcRendererEvent, streamId: string, value: AgentScreenStreamEvent) => {
-        if (streamId === id) {receive(value)}
-      }
-
-      ipcRenderer.on(MATRIX_AGENT_SCREEN_IPC.data, listener)
-
-      return () => ipcRenderer.removeListener(MATRIX_AGENT_SCREEN_IPC.data, listener)
-    }
+    subscribe: onStream<AgentScreenStreamEvent>(MATRIX_AGENT_SCREEN_IPC.data)
   },
   // Fire and forget: main validates the three closed fields before writing main.log.
-  windowFailureDiagnostic: value => {
-    void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'windowFailureDiagnostic', value })).catch(() => {})
-  },
+  windowFailureDiagnostic: uiFire('windowFailureDiagnostic'),
   awareness: {
-    read: () => invoke('awarenessRead'),
-    change: (identity, roomId, action) => ipcRenderer.invoke(channel.ui, {kind:'awarenessChange', identity, roomId, action})
+    read: uiAction('awarenessRead'),
+    change: (identity, roomId, action) => ui('awarenessChange', { identity, roomId, action })
   },
-  betaFeatures: () => invoke('betaFeaturesRead'),
+  betaFeatures: uiAction('betaFeaturesRead'),
   ownerLocation: {
-    read: () => invoke('ownerLocationRead'),
-    setEnabled: enabled => ipcRenderer.invoke(channel.ui, { kind: 'ownerLocationSetEnabled', enabled })
+    read: uiAction('ownerLocationRead'),
+    setEnabled: enabled => ui('ownerLocationSetEnabled', { enabled })
   },
   drive: {
-    read: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'read' }),
-    search: (query, scope, requestId) => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'search', query, scope, requestId }),
-    cancelSearch: requestId => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'cancelSearch', requestId }),
-    connect: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'connect' }),
-    chooseFolder: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'chooseFolder' }),
-    cancelSignIn: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'cancelSignIn' }),
-    disconnect: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'disconnect' }),
-    enter: id => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'enter', id }),
-    back: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'back' }),
-    preview: id => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'preview', id }),
-    closePreview: token => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'closePreview', token }),
-    open: id => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'open', id }),
-    reveal: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'reveal' }),
-    share: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'share' }),
-    create: (entry, name) => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'create', entry, name }),
-    upload: entry => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'upload', entry }),
+    ...channelActions(MATRIX_DRIVE_IPC.request, {
+      read: 'read',
+      connect: 'connect',
+      chooseFolder: 'chooseFolder',
+      cancelSignIn: 'cancelSignIn',
+      disconnect: 'disconnect',
+      back: 'back',
+      reveal: 'reveal',
+      share: 'share',
+      importPlan: 'importPlan'
+    }),
+    search: (query, scope, requestId) => driveReq('search', { query, scope, requestId }),
+    cancelSearch: requestId => driveReq('cancelSearch', { requestId }),
+    enter: id => driveReq('enter', { id }),
+    preview: id => driveReq('preview', { id }),
+    closePreview: token => driveReq('closePreview', { token }),
+    open: id => driveReq('open', { id }),
+    create: (entry, name) => driveReq('create', { entry, name }),
+    upload: entry => driveReq('upload', { entry }),
     uploadItems: (items, destination) =>
       // Only the named fields cross: main refuses anything else on an item or the request.
-      ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, {
-        kind: 'uploadItems',
+      driveReq('uploadItems', {
         items: items.map(({ pathSegments, bytes }) => ({ pathSegments, bytes })),
         ...('targetFolderId' in destination
           ? { targetFolderId: destination.targetFolderId }
           : { openFolderId: destination.openFolderId })
       }),
-    taskStatus: roomId => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'taskStatus', roomId }),
-    sendTask: input => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'sendTask', input }),
-    importPlan: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'importPlan' }),
-    importRun: planId => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'importRun', planId }),
-    importCancel: planId => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'importCancel', planId }),
-    subscribe: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, view: MatrixDriveView) => listener(view)
-      ipcRenderer.on(MATRIX_DRIVE_IPC.changed, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_DRIVE_IPC.changed, receive)
-    }
+    taskStatus: roomId => driveReq('taskStatus', { roomId }),
+    sendTask: input => driveReq('sendTask', { input }),
+    importRun: planId => driveReq('importRun', { planId }),
+    importCancel: planId => driveReq('importCancel', { planId }),
+    subscribe: onIpc<MatrixDriveView>(MATRIX_DRIVE_IPC.changed)
   },
   work: {
-    getSurfaceMode: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'getSurfaceMode' }),
-    runCommand: command => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'runCommand', command }),
-    openRelayApproval: ({ threadId, runId }) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openRelayApproval', threadId, runId }),
-    setSurfaceMode: (projectId, mode) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setSurfaceMode', projectId, mode }),
-    onSurfaceModeChanged: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, snapshot: WorkSurfaceModeSnapshot | null) => listener(snapshot)
-      ipcRenderer.on(MATRIX_WORK_IPC.surfaceModeChanged, receive)
-
-      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.surfaceModeChanged, receive) }
-    },
-    getSidebar: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'getSidebar' }),
-    getAttention: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'getAttention' }),
-    onAttentionChanged: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, snapshot: WorkAttentionSnapshot | null) => listener(snapshot)
-      ipcRenderer.on(MATRIX_WORK_IPC.attentionChanged, receive)
-
-      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.attentionChanged, receive) }
-    },
-    onSidebarChanged: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, snapshot: WorkSidebarSnapshot | null) => listener(snapshot)
-      ipcRenderer.on(MATRIX_WORK_IPC.sidebarChanged, receive)
-
-      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.sidebarChanged, receive) }
-    },
-    read: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'read' }),
-    open: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'open' }),
-    retry: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'retry' }),
-    readPet: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPet' }),
-    writePet: (revision, pet) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'writePet', revision, pet }),
-    readPetCatalog: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPetCatalog' }),
-    publishGeneratedPet: input => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'publishGeneratedPet', input }),
-    beginPetVisit: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'beginPetVisit' }),
-    openPetOverlay: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openPetOverlay' }),
-    notifyPetChanged: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'notifyPetChanged' }),
-    setWork: on => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setWork', on }),
-    openPlanConnect: (plan, trip) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'openPlanConnect', ...(plan ? { plan } : {}), ...(trip === undefined ? {} : { trip })
+    ...channelActions(MATRIX_WORK_IPC.request, {
+      getSurfaceMode: 'getSurfaceMode',
+      getSidebar: 'getSidebar',
+      getAttention: 'getAttention',
+      read: 'read',
+      open: 'open',
+      retry: 'retry',
+      readPet: 'readPet',
+      readPetCatalog: 'readPetCatalog',
+      beginPetVisit: 'beginPetVisit',
+      openPetOverlay: 'openPetOverlay',
+      notifyPetChanged: 'notifyPetChanged',
+      leaveSettings: 'leaveSettings',
+      closeSettings: 'closeSettings',
+      readConnections: 'readConnections',
+      readLocalPlans: 'readLocalPlans',
+      readPlanLabels: 'readPlanLabels',
+      readProviderUpdates: 'readProviderUpdates',
+      readRelayPriority: 'readRelayPriority',
+      readOwnerMacs: 'readOwnerMacs',
+      readAccountConsent: 'readAccountConsent',
+      revokeAccountConsent: 'revokeAccountConsent'
     }),
-    openSettings: (page, options) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'openSettings', page, ...(options?.instance ? { instance: options.instance } : {}), ...(options?.trip === undefined ? {} : { trip: options.trip })
-    }),
-    leaveSettings: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'leaveSettings' }),
-    closeSettings: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'closeSettings' }),
-    cancelSettingsTrip: serial => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'cancelSettingsTrip', serial }),
-    onSettingsTripEnded: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, event: WorkSettingsTripEnded) => listener(event)
-      ipcRenderer.on(MATRIX_WORK_IPC.settingsTripEnded, receive)
-
-      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.settingsTripEnded, receive) }
-    },
-    onHostSettingsRequested: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, target: WorkHostSettingsTarget) => listener(target)
-      ipcRenderer.on(MATRIX_WORK_IPC.hostSettingsRequested, receive)
-
-      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.hostSettingsRequested, receive) }
-    },
-    readConnections: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readConnections' }),
-    readLocalPlans: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readLocalPlans' }),
-    localPlanAction: (plan, action, trip) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'localPlanAction', plan, action, ...(trip === undefined ? {} : { trip })
-    }),
-    readPlanLabels: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanLabels' }),
-    readProviderUpdates: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readProviderUpdates' }),
-    providerUpdateAction: (action, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'providerUpdateAction', action, ...(plan ? { plan } : {})
-    }),
-    onProviderUpdatesChanged: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, snapshot: ProviderUpdatesSnapshot | null) => listener(snapshot)
-      ipcRenderer.on(MATRIX_WORK_IPC.providerUpdatesChanged, receive)
-
-      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.providerUpdatesChanged, receive) }
-    },
-    readAgentPlans: principal => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readAgentPlans', principal }),
-    selectRelay: (principal, model, plan, effort, expectedRevision) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'selectRelay', principal, model, ...(plan ? { plan } : {}), ...(effort ? { effort } : {}),
-      ...(expectedRevision !== undefined ? { expectedRevision } : {})
-    }),
-    readRelayPriority: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readRelayPriority' }),
-    setRelayPriority: (expectedRevision, deviceOrder) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'setRelayPriority', expectedRevision, deviceOrder: [...deviceOrder]
-    }),
-    readOwnerMacs: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readOwnerMacs' }),
-    readPlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanConsent', ...(plan ? { plan } : {}) }),
-    setPlanConsent: (consent, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setPlanConsent', consent, ...(plan ? { plan } : {}) }),
-    revokePlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokePlanConsent', ...(plan ? { plan } : {}) }),
-    readAccountConsent: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readAccountConsent' }),
-    setAccountConsent: input => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
-      kind: 'setAccountConsent',
-      input: {
-        alsoWhenScheduled: input.alsoWhenScheduled,
-        ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {}),
-        ...(input.onlyIfUntouched ? { onlyIfUntouched: true } : {})
-      }
-    }),
-    revokeAccountConsent: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokeAccountConsent' }),
-    subscribe: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, projection: MatrixWorkProjection | null) => listener(projection)
-      ipcRenderer.on(MATRIX_WORK_IPC.changed, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_WORK_IPC.changed, receive)
-    },
-    onBootstrapUpdated: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, event: WorkBootstrapUpdatedEvent) => listener(event)
-      ipcRenderer.on(MATRIX_WORK_IPC.bootstrapUpdated, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_WORK_IPC.bootstrapUpdated, receive)
-    }
+    runCommand: command => workReq('runCommand', { command }),
+    openRelayApproval: ({ threadId, runId }) => workReq('openRelayApproval', { threadId, runId }),
+    setSurfaceMode: (projectId, mode) => workReq('setSurfaceMode', { projectId, mode }),
+    onSurfaceModeChanged: onIpc<WorkSurfaceModeSnapshot | null>(MATRIX_WORK_IPC.surfaceModeChanged),
+    onAttentionChanged: onIpc<WorkAttentionSnapshot | null>(MATRIX_WORK_IPC.attentionChanged),
+    onSidebarChanged: onIpc<WorkSidebarSnapshot | null>(MATRIX_WORK_IPC.sidebarChanged),
+    writePet: (revision, pet) => workReq('writePet', { revision, pet }),
+    publishGeneratedPet: input => workReq('publishGeneratedPet', { input }),
+    setWork: on => workReq('setWork', { on }),
+    openPlanConnect: (plan, trip) =>
+      workReq('openPlanConnect', { ...(plan ? { plan } : {}), ...(trip === undefined ? {} : { trip }) }),
+    openSettings: (page, options) =>
+      workReq('openSettings', {
+        page,
+        ...(options?.instance ? { instance: options.instance } : {}),
+        ...(options?.trip === undefined ? {} : { trip: options.trip })
+      }),
+    cancelSettingsTrip: serial => workReq('cancelSettingsTrip', { serial }),
+    onSettingsTripEnded: onIpc<WorkSettingsTripEnded>(MATRIX_WORK_IPC.settingsTripEnded),
+    onHostSettingsRequested: onIpc<WorkHostSettingsTarget>(MATRIX_WORK_IPC.hostSettingsRequested),
+    localPlanAction: (plan, action, trip) =>
+      workReq('localPlanAction', { plan, action, ...(trip === undefined ? {} : { trip }) }),
+    providerUpdateAction: (action, plan) => workReq('providerUpdateAction', { action, ...(plan ? { plan } : {}) }),
+    onProviderUpdatesChanged: onIpc<ProviderUpdatesSnapshot | null>(MATRIX_WORK_IPC.providerUpdatesChanged),
+    readAgentPlans: principal => workReq('readAgentPlans', { principal }),
+    selectRelay: (principal, model, plan, effort, expectedRevision) =>
+      workReq('selectRelay', {
+        principal,
+        model,
+        ...(plan ? { plan } : {}),
+        ...(effort ? { effort } : {}),
+        ...(expectedRevision !== undefined ? { expectedRevision } : {})
+      }),
+    setRelayPriority: (expectedRevision, deviceOrder) =>
+      workReq('setRelayPriority', { expectedRevision, deviceOrder: [...deviceOrder] }),
+    readPlanConsent: plan => workReq('readPlanConsent', { ...(plan ? { plan } : {}) }),
+    setPlanConsent: (consent, plan) => workReq('setPlanConsent', { consent, ...(plan ? { plan } : {}) }),
+    revokePlanConsent: plan => workReq('revokePlanConsent', { ...(plan ? { plan } : {}) }),
+    setAccountConsent: input =>
+      workReq('setAccountConsent', {
+        input: {
+          alsoWhenScheduled: input.alsoWhenScheduled,
+          ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {}),
+          ...(input.onlyIfUntouched ? { onlyIfUntouched: true } : {})
+        }
+      }),
+    subscribe: onIpc<MatrixWorkProjection | null>(MATRIX_WORK_IPC.changed),
+    onBootstrapUpdated: onIpc<WorkBootstrapUpdatedEvent>(MATRIX_WORK_IPC.bootstrapUpdated)
   },
   companyWork: {
-    hostStatus: companyId =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'hostStatus',
-        ...(companyId !== undefined ? { companyId } : {})
-      }),
+    ...channelActions(MATRIX_COMPANY_WORK_IPC.request, {
+      syncHost: 'syncHost',
+      readPersonalFloor: 'readPersonalFloor',
+      drainPersonalFloor: 'drainPersonalFloor',
+      acceptPersonalFloor: 'acceptPersonalFloor'
+    }),
+    hostStatus: companyId => companyWorkReq('hostStatus', { ...(companyId !== undefined ? { companyId } : {}) }),
     designateHost: input =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'designateHost',
+      companyWorkReq('designateHost', {
         company: input.company,
         companyProject: input.companyProject,
         workProjectId: input.workProjectId,
@@ -425,8 +473,7 @@ const bridge: MatrixUiBridge = {
         custodyAttestation: input.custodyAttestation
       }),
     resumeHost: input =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'resumeHost',
+      companyWorkReq('resumeHost', {
         company: input.company,
         companyProject: input.companyProject,
         designation: input.designation,
@@ -435,134 +482,59 @@ const bridge: MatrixUiBridge = {
         rootDigest: input.rootDigest,
         custodyAttestation: input.custodyAttestation
       }),
-    sealHost: reason =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'sealHost',
-        ...(reason !== undefined ? { reason } : {})
-      }),
-    syncHost: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'syncHost' }),
-    cleanupStatus: homeId =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'cleanupStatus',
-        ...(homeId !== undefined ? { homeId } : {})
-      }),
+    sealHost: reason => companyWorkReq('sealHost', { ...(reason !== undefined ? { reason } : {}) }),
+    cleanupStatus: homeId => companyWorkReq('cleanupStatus', { ...(homeId !== undefined ? { homeId } : {}) }),
     executeCleanup: input =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'executeCleanup',
+      companyWorkReq('executeCleanup', {
         homeId: input.homeId,
         designation: input.designation,
         transition: input.transition,
         cleanupKind: input.cleanupKind
       }),
-    readPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'readPersonalFloor' }),
-    drainPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'drainPersonalFloor' }),
-    acceptPersonalFloor: () => ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, { kind: 'acceptPersonalFloor' }),
-    onHostChanged: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, snapshot: CompanyWorkHostSnapshot) => listener(snapshot)
-      ipcRenderer.on(MATRIX_COMPANY_WORK_IPC.changed, receive)
-
-      return () => {
-        ipcRenderer.removeListener(MATRIX_COMPANY_WORK_IPC.changed, receive)
-      }
-    },
+    onHostChanged: onIpc<CompanyWorkHostSnapshot>(MATRIX_COMPANY_WORK_IPC.changed),
     designationTarget: (companyId, companyProjectId) =>
-      ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-        kind: 'designationTarget',
-        companyId,
-        companyProjectId
-      }),
+      companyWorkReq('designationTarget', { companyId, companyProjectId }),
     teammate: {
-      summary: companyId =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateSummary',
-          companyId
-        }),
-      roster: companyId =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateRoster',
-          companyId
-        }),
-      threads: companyId =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateThreads',
-          companyId
-        }),
+      summary: companyId => companyWorkReq('teammateSummary', { companyId }),
+      roster: companyId => companyWorkReq('teammateRoster', { companyId }),
+      threads: companyId => companyWorkReq('teammateThreads', { companyId }),
       thread: (companyId, threadId, cursor) =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateThread',
-          companyId,
-          threadId,
-          ...(cursor !== undefined ? { cursor } : {})
-        }),
-      diff: (companyId, threadId, turn) =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateDiff',
-          companyId,
-          threadId,
-          turn
-        }),
+        companyWorkReq('teammateThread', { companyId, threadId, ...(cursor !== undefined ? { cursor } : {}) }),
+      diff: (companyId, threadId, turn) => companyWorkReq('teammateDiff', { companyId, threadId, turn }),
       reply: (companyId, threadId, text, clientRequestId) =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateReply',
-          companyId,
-          threadId,
-          text,
-          clientRequestId
-        }),
+        companyWorkReq('teammateReply', { companyId, threadId, text, clientRequestId }),
       deny: (companyId, threadId, requestId, clientRequestId) =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateDeny',
-          companyId,
-          threadId,
-          requestId,
-          clientRequestId
-        }),
+        companyWorkReq('teammateDeny', { companyId, threadId, requestId, clientRequestId }),
       stop: (companyId, threadId, runId, clientRequestId) =>
-        ipcRenderer.invoke(MATRIX_COMPANY_WORK_IPC.request, {
-          kind: 'teammateStop',
-          companyId,
-          threadId,
-          runId,
-          clientRequestId
-        })
+        companyWorkReq('teammateStop', { companyId, threadId, runId, clientRequestId })
     }
   },
   companies: {
-    pending: () => ipcRenderer.invoke(channel.ui, { kind: 'company-pending' }),
-    request: companyRequest => ipcRenderer.invoke(channel.ui, { kind: 'company', companyRequest }),
-    uploadAvatar: photo => ipcRenderer.invoke(channel.ui, { kind: 'company-avatar-upload', photo }),
-    avatar: roomId => ipcRenderer.invoke(channel.ui, { kind: 'company-avatar-read', roomId }),
-    search: companySearch => ipcRenderer.invoke(channel.ui, { kind: 'company-search', companySearch }),
-    open: companySearchOpen => ipcRenderer.invoke(channel.ui, { kind: 'company-search-open', companySearchOpen }),
+    pending: uiAction('company-pending'),
+    request: companyRequest => ui('company', { companyRequest }),
+    uploadAvatar: photo => ui('company-avatar-upload', { photo }),
+    avatar: roomId => ui('company-avatar-read', { roomId }),
+    search: companySearch => ui('company-search', { companySearch }),
+    open: companySearchOpen => ui('company-search-open', { companySearchOpen }),
     scheduledPosts: {
-      available: () => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'available' } }),
-      list: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'list', ...input } }),
-      schedule: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'schedule', ...input } }),
-      update: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'update', ...input } }),
-      cancel: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'cancel', ...input } })
+      available: () => ui('company-scheduled', { companyScheduled: { op: 'available' } }),
+      list: input => ui('company-scheduled', { companyScheduled: { op: 'list', ...input } }),
+      schedule: input => ui('company-scheduled', { companyScheduled: { op: 'schedule', ...input } }),
+      update: input => ui('company-scheduled', { companyScheduled: { op: 'update', ...input } }),
+      cancel: input => ui('company-scheduled', { companyScheduled: { op: 'cancel', ...input } })
     },
     boardWaveA: {
-      call: input => ipcRenderer.invoke(channel.ui, { kind: 'company-board-wave-a', companyBoardWaveA: input })
+      call: input => ui('company-board-wave-a', { companyBoardWaveA: input })
     },
-    native: (family, request) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-native',
-        companyNativeFamily: family,
-        companyNativeRequest: request
-      })
+    native: (family, request) => ui('company-native', { companyNativeFamily: family, companyNativeRequest: request })
   },
   companyDesktop: createMatrixCompanyDesktopBridge(request =>
-    ipcRenderer.invoke(channel.ui, { kind: 'company-desktop', companyDesktop: request as MatrixCompanyDesktopRequest })),
+    ui('company-desktop', { companyDesktop: request as MatrixCompanyDesktopRequest })
+  ),
   companyPeopleRoles: {
-    read: (companyId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-people-roles-read',
-        companyId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    read: (companyId, identity) => ui('company-people-roles-read', { companyId, ...idFence(identity) }),
     updateDescription: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-people-roles-update',
+      ui('company-people-roles-update', {
         input: {
           companyId: input.companyId,
           memberRef: input.memberRef,
@@ -570,19 +542,13 @@ const bridge: MatrixUiBridge = {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.reportsTo !== undefined ? { reportsTo: input.reportsTo } : {})
         },
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       })
   },
   companyBotProfile: {
-    readCompanyBotProfile: (companyId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-bot-profile-read',
-        companyId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    readCompanyBotProfile: (companyId, identity) => ui('company-bot-profile-read', { companyId, ...idFence(identity) }),
     updateCompanyBotProfile: (companyId, payload, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-bot-profile-update',
+      ui('company-bot-profile-update', {
         input:
           payload && typeof payload === 'object'
             ? {
@@ -599,150 +565,89 @@ const bridge: MatrixUiBridge = {
                 ...(payload.definition !== undefined ? { definition: payload.definition } : {})
               }
             : payload,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     checkCompanyBotHandle: (companyId, handle, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-bot-handle-check',
-        companyId,
-        handle,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+      ui('company-bot-handle-check', { companyId, handle, ...idFence(identity) }),
     setCompanyBotHandle: (companyId, handle, requestId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-bot-handle-set',
-        input: {
-          companyId,
-          requestId: requestId ?? globalThis.crypto.randomUUID(),
-          handle
-        },
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      ui('company-bot-handle-set', {
+        input: { companyId, requestId: requestId ?? globalThis.crypto.randomUUID(), handle },
+        ...idFence(identity)
       }),
     uploadCompanyBotPresetAvatar: (companyId, presetId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-bot-preset-avatar-upload',
-        companyId,
-        presetId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+      ui('company-bot-preset-avatar-upload', { companyId, presetId, ...idFence(identity) }),
     uploadCompanyBotAvatarFile: (companyId, photo, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'company-bot-avatar-file-upload',
+      ui('company-bot-avatar-file-upload', {
         companyId,
-        photo:
-          photo && typeof photo === 'object'
-            ? { type: photo.type, bytes: photo.bytes }
-            : photo,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        photo: photo && typeof photo === 'object' ? { type: photo.type, bytes: photo.bytes } : photo,
+        ...idFence(identity)
       })
   },
   companyBaseMac: {
-    get: (companyId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'companyBaseMacGet',
-        companyId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    get: (companyId, identity) => ui('companyBaseMacGet', { companyId, ...idFence(identity) }),
     set: (companyId, input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'companyBaseMacSet',
+      ui('companyBaseMacSet', {
         companyId,
         expectedEpoch: input && typeof input === 'object' ? input.expectedEpoch : undefined,
         ...(input && typeof input === 'object' && input.expirySeconds !== undefined
           ? { expirySeconds: input.expirySeconds }
           : {}),
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     clear: (companyId, input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'companyBaseMacClear',
+      ui('companyBaseMacClear', {
         companyId,
         ...(input && typeof input === 'object' && input.expectedEpoch !== undefined
           ? { expectedEpoch: input.expectedEpoch }
           : {}),
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       })
   },
   companyOnboarding: {
-    get: (companyId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'companyOnboardingGet',
-        companyId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    get: (companyId, identity) => ui('companyOnboardingGet', { companyId, ...idFence(identity) }),
     retry: (companyId, input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'companyOnboardingRetry',
+      ui('companyOnboardingRetry', {
         companyId,
         requestId: input && typeof input === 'object' ? input.requestId : undefined,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       })
   },
   googleConnections: {
-    status: context => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'status', ...(context ? { context } : {}) }),
-    connect: (grant, context) =>
-      ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'connect', grant, ...(context ? { context } : {}) }),
-    disconnect: groupId => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'disconnect', groupId }),
-    disconnectAccount: () => ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'disconnect-account' }),
-    setSourcePreferences: preferences =>
-      ipcRenderer.invoke(MATRIX_GOOGLE_CONNECTION_IPC, { kind: 'preferences', preferences }),
-    writeProposals: () => ipcRenderer.invoke(MATRIX_GOOGLE_WRITE_IPC, { kind: 'list' }),
-    writeProposalAction: input => ipcRenderer.invoke(MATRIX_GOOGLE_WRITE_IPC, { kind: 'action', input })
+    status: context => googleReq('status', { ...(context ? { context } : {}) }),
+    connect: (grant, context) => googleReq('connect', { grant, ...(context ? { context } : {}) }),
+    disconnect: groupId => googleReq('disconnect', { groupId }),
+    disconnectAccount: () => googleReq('disconnect-account'),
+    setSourcePreferences: preferences => googleReq('preferences', { preferences }),
+    writeProposals: () => googleWriteReq('list'),
+    writeProposalAction: input => googleWriteReq('action', { input })
   },
   aliases: {
-    pending: () => ipcRenderer.invoke(channel.ui, { kind: 'alias-pending' }),
-    request: aliasRequest => ipcRenderer.invoke(channel.ui, { kind: 'alias', aliasRequest }),
+    pending: uiAction('alias-pending'),
+    request: aliasRequest => ui('alias', { aliasRequest }),
     // Fire and forget: main validates the closed line and writes it to main.log.
-    diagnostic: line => {
-      void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'aliasDiagnostic', value: line })).catch(() => {})
-    }
+    diagnostic: uiFire('aliasDiagnostic')
   },
   chatMemory: {
-    list: identity =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'chat-memory',
-        op: 'list',
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
-    readRoom: (roomId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'chat-memory',
-        op: 'readRoom',
-        roomId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    list: identity => ui('chat-memory', { op: 'list', ...idFence(identity) }),
+    readRoom: (roomId, identity) => ui('chat-memory', { op: 'readRoom', roomId, ...idFence(identity) }),
     set: (input, identity) => {
       // Reject malformed mutations before projection can turn them into valid requests.
-      if (!input || typeof input !== 'object' ||
-          Object.keys(input).some(key => !['v', 'roomId', 'excluded', 'expectedGeneration', 'requestId'].includes(key))) {
+      if (
+        !input ||
+        typeof input !== 'object' ||
+        Object.keys(input).some(key => !['v', 'roomId', 'excluded', 'expectedGeneration', 'requestId'].includes(key))
+      ) {
         return Promise.resolve({ outcome: 'invalid' })
       }
 
-      return ipcRenderer.invoke(channel.ui, {
-        kind: 'chat-memory',
-        op: 'set',
-        input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      })
+      return ui('chat-memory', { op: 'set', input, ...idFence(identity) })
     }
   },
   contacts: {
-    list: identity =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'contacts',
-        op: 'list',
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
-    read: (contactId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'contacts',
-        op: 'read',
-        contactId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    list: identity => ui('contacts', { op: 'list', ...idFence(identity) }),
+    read: (contactId, identity) => ui('contacts', { op: 'read', contactId, ...idFence(identity) }),
     save: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'contacts',
+      ui('contacts', {
         op: 'save',
         input:
           input && typeof input === 'object'
@@ -760,11 +665,10 @@ const bridge: MatrixUiBridge = {
                 ...(Object.hasOwn(input, 'note') && input.note !== undefined ? { note: input.note } : {})
               }
             : input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     update: (contactId, input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'contacts',
+      ui('contacts', {
         op: 'update',
         contactId,
         input:
@@ -779,52 +683,37 @@ const bridge: MatrixUiBridge = {
                 ...(Object.hasOwn(input, 'note') && input.note !== undefined ? { note: input.note } : {})
               }
             : input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     remove: (contactId, input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'contacts',
+      ui('contacts', {
         op: 'remove',
         contactId,
         input:
           input && typeof input === 'object'
-            ? {
-                schemaVersion: input.schemaVersion,
-                expectedRevision: input.expectedRevision
-              }
+            ? { schemaVersion: input.schemaVersion, expectedRevision: input.expectedRevision }
             : input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       })
   },
   agentAttribution: {
     lookup: (mxids, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'agent-attribution',
-        mxids: Array.isArray(mxids) ? [...mxids] : mxids,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      })
+      ui('agent-attribution', { mxids: Array.isArray(mxids) ? [...mxids] : mxids, ...idFence(identity) })
   },
   guestIntro: {
-    list: (assistantId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'guest-list',
-        assistantId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    list: (assistantId, identity) => ui('guest-list', { assistantId, ...idFence(identity) }),
     send: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'guest-intro',
+      ui('guest-intro', {
         input: {
           assistantId: input.assistantId,
           mxid: input.mxid,
           monthlyMicroUsd: input.monthlyMicroUsd,
           introMessage: input.introMessage
         },
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     set: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'guest-set',
+      ui('guest-set', {
         input: {
           assistantId: input.assistantId,
           mxid: input.mxid,
@@ -832,20 +721,13 @@ const bridge: MatrixUiBridge = {
           enabled: input.enabled,
           monthlyMicroUsd: input.monthlyMicroUsd
         },
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       })
   },
   assistantReach: {
-    read: (assistantId, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'assistant-reach',
-        op: 'read',
-        assistantId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      }),
+    read: (assistantId, identity) => ui('assistant-reach', { op: 'read', assistantId, ...idFence(identity) }),
     update: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'assistant-reach',
+      ui('assistant-reach', {
         op: 'update',
         input:
           input && typeof input === 'object'
@@ -860,29 +742,23 @@ const bridge: MatrixUiBridge = {
                   : {})
               }
             : input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     block: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'assistant-reach',
+      ui('assistant-reach', {
         op: 'block',
         input:
           input && typeof input === 'object'
             ? { assistantId: input.assistantId, visitorMxid: input.visitorMxid, blockAllAssistants: input.blockAllAssistants }
             : input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       }),
     listBlocks: (assistantId, identity) => {
       if (!isValidAssistantReachAssistantId(assistantId) || (identity !== undefined && !isMatrixIdentityFence(identity))) {
         return Promise.resolve({ ok: false, code: 'invalid' as const })
       }
 
-      return ipcRenderer.invoke(channel.ui, {
-        kind: 'assistant-reach',
-        op: 'list-blocks',
-        assistantId,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      })
+      return ui('assistant-reach', { op: 'list-blocks', assistantId, ...idFence(identity) })
     },
     unblock: (value, identity) => {
       const input = parseAssistantReachUnblockInput(value, identity?.userId)
@@ -891,12 +767,7 @@ const bridge: MatrixUiBridge = {
         return Promise.resolve({ ok: false, code: 'invalid' as const })
       }
 
-      return ipcRenderer.invoke(channel.ui, {
-        kind: 'assistant-reach',
-        op: 'unblock',
-        input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      })
+      return ui('assistant-reach', { op: 'unblock', input, ...idFence(identity) })
     },
     startContactAssistant: (value, identity) => {
       const input = parseContactAssistantStartInput(value, identity?.userId)
@@ -905,18 +776,12 @@ const bridge: MatrixUiBridge = {
         return Promise.resolve({ ok: false, code: 'invalid' as const })
       }
 
-      return ipcRenderer.invoke(channel.ui, {
-        kind: 'assistant-reach',
-        op: 'start-contact-assistant',
-        input,
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
-      })
+      return ui('assistant-reach', { op: 'start-contact-assistant', input, ...idFence(identity) })
     }
   },
   peerBots: {
     request: (input, identity) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'peer-bots',
+      ui('peer-bots', {
         input:
           input.action === 'list'
             ? { action: 'list', assistantId: input.assistantId }
@@ -945,91 +810,53 @@ const bridge: MatrixUiBridge = {
                     roomId: input.roomId,
                     leaveRoom: input.leaveRoom
                   },
-        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+        ...idFence(identity)
       })
   },
   people: {
-    search: input => ipcRenderer.invoke(channel.ui, { kind: 'people-search', input }),
-    privacy: () => ipcRenderer.invoke(channel.ui, { kind: 'people-privacy', input: {} }),
-    setPrivacy: enabled => ipcRenderer.invoke(channel.ui, { kind: 'people-privacy', input: { enabled } })
+    search: input => ui('people-search', { input }),
+    privacy: () => ui('people-privacy', { input: {} }),
+    setPrivacy: enabled => ui('people-privacy', { input: { enabled } })
   },
   founder: {
-    contact: () => ipcRenderer.invoke(channel.ui, { kind: 'founder-contact' })
+    contact: uiAction('founder-contact')
   },
   clipboard: {
-    writeText: async text => {
-      await ipcRenderer.invoke(MATRIX_CLIPBOARD_IPC.write, text)
-    }
+    writeText: voidOf(fwd1(MATRIX_CLIPBOARD_IPC.write))
   },
   messageLinks: {
-    takePending: () => ipcRenderer.invoke(MATRIX_MESSAGE_LINK_IPC.pending),
-    subscribe: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, target: MatrixMessageLinkTarget) => {
-        listener(target)
-        // A live listener consumed the broker's retained copy. Clearing it prevents a later
-        // renderer reload from reopening the same OS delivery.
-        void Promise.resolve(ipcRenderer.invoke(MATRIX_MESSAGE_LINK_IPC.pending)).catch(() => {})
-      }
-
-      ipcRenderer.on(MATRIX_MESSAGE_LINK_IPC.opened, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_MESSAGE_LINK_IPC.opened, receive)
-    }
+    takePending: fwd0(MATRIX_MESSAGE_LINK_IPC.pending),
+    subscribe: onLinkOpened<MatrixMessageLinkTarget>(MATRIX_MESSAGE_LINK_IPC.opened, MATRIX_MESSAGE_LINK_IPC.pending)
   },
   inviteLinks: {
-    takePending: () => ipcRenderer.invoke(MATRIX_INVITE_LINK_IPC.pending),
-    subscribe: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, token: string) => {
-        listener(token)
-        // A live listener owns the process-memory handoff now. Clear the broker's retained copy
-        // without logging or persisting it.
-        void Promise.resolve(ipcRenderer.invoke(MATRIX_INVITE_LINK_IPC.pending)).catch(() => {})
-      }
-
-      ipcRenderer.on(MATRIX_INVITE_LINK_IPC.opened, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_INVITE_LINK_IPC.opened, receive)
-    }
+    takePending: fwd0(MATRIX_INVITE_LINK_IPC.pending),
+    subscribe: onLinkOpened<string>(MATRIX_INVITE_LINK_IPC.opened, MATRIX_INVITE_LINK_IPC.pending)
   },
   // The two account subscriptions: booleans, safe model names and one opaque sign-in handle.
   subscriptions: {
-    status: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionsStatus' }) as Promise<MatrixSubscriptionsStatus>,
-    startChatGpt: () =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptStart' }) as Promise<
-        MatrixSubscriptionSignIn | { status: 'cancelled' }
-      >,
-    pollChatGpt: session =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptPoll', session }) as Promise<MatrixSubscriptionPoll>,
-    cancelChatGpt: async session => {
-      await ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptCancel', session })
-    },
-    disconnectChatGpt: async () => {
-      await ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptDisconnect' })
-    },
-    chatGptTraining: () =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptTraining' }) as Promise<MatrixChatGptTrainingStatus>,
+    status: () => ui('subscriptionsStatus') as Promise<MatrixSubscriptionsStatus>,
+    startChatGpt: () => ui('subscriptionChatGptStart') as Promise<MatrixSubscriptionSignIn | { status: 'cancelled' }>,
+    pollChatGpt: session => ui('subscriptionChatGptPoll', { session }) as Promise<MatrixSubscriptionPoll>,
+    cancelChatGpt: voidOf((session: string) => ui('subscriptionChatGptCancel', { session })),
+    disconnectChatGpt: voidOf(uiAction('subscriptionChatGptDisconnect')),
+    chatGptTraining: () => ui('subscriptionChatGptTraining') as Promise<MatrixChatGptTrainingStatus>,
     confirmChatGptTraining: connectionId =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptTrainingConfirm', connectionId }) as Promise<MatrixChatGptTrainingConfirmResult>,
+      ui('subscriptionChatGptTrainingConfirm', { connectionId }) as Promise<MatrixChatGptTrainingConfirmResult>,
     revokeChatGptTraining: () =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionChatGptTrainingRevoke' }) as Promise<MatrixChatGptTrainingRevokeResult>,
-    videoConsent: () => ipcRenderer.invoke(channel.ui, { kind: 'videoConsent' }) as Promise<MatrixVideoConsentStatus>,
-    allowVideoConsent: () =>
-      ipcRenderer.invoke(channel.ui, { kind: 'videoConsentAllow' }) as Promise<MatrixVideoConsentAllowResult>,
-    revokeVideoConsent: () =>
-      ipcRenderer.invoke(channel.ui, { kind: 'videoConsentRevoke' }) as Promise<MatrixVideoConsentRevokeResult>,
-    connectAtumFree: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionAtumFreeConnect' }),
-    cancelAtumFree: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionAtumFreeCancel' }),
-    disconnectAtumFree: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionAtumFreeDisconnect' }),
-    connectOpenCode: value =>
-      ipcRenderer.invoke(channel.ui, { kind: 'subscriptionOpenCodeSave', value }) as Promise<MatrixSubscriptionKeyResult>,
-    disconnectOpenCode: async () => {
-      await ipcRenderer.invoke(channel.ui, { kind: 'subscriptionOpenCodeDisconnect' })
-    }
+      ui('subscriptionChatGptTrainingRevoke') as Promise<MatrixChatGptTrainingRevokeResult>,
+    videoConsent: () => ui('videoConsent') as Promise<MatrixVideoConsentStatus>,
+    allowVideoConsent: () => ui('videoConsentAllow') as Promise<MatrixVideoConsentAllowResult>,
+    revokeVideoConsent: () => ui('videoConsentRevoke') as Promise<MatrixVideoConsentRevokeResult>,
+    connectAtumFree: uiAction('subscriptionAtumFreeConnect'),
+    cancelAtumFree: uiAction('subscriptionAtumFreeCancel'),
+    disconnectAtumFree: uiAction('subscriptionAtumFreeDisconnect'),
+    connectOpenCode: value => ui('subscriptionOpenCodeSave', { value }) as Promise<MatrixSubscriptionKeyResult>,
+    disconnectOpenCode: voidOf(uiAction('subscriptionOpenCodeDisconnect'))
   },
   permissions: {
-    status: () => ipcRenderer.invoke(MATRIX_PERMISSIONS_IPC.status),
-    openSettings: permission => ipcRenderer.invoke(MATRIX_PERMISSIONS_IPC.settings, permission),
-    relaunch: () => ipcRenderer.invoke(MATRIX_PERMISSIONS_IPC.relaunch),
+    status: fwd0(MATRIX_PERMISSIONS_IPC.status),
+    openSettings: fwd1(MATRIX_PERMISSIONS_IPC.settings),
+    relaunch: fwd0(MATRIX_PERMISSIONS_IPC.relaunch),
     watch: listener => {
       let stopped = false
 
@@ -1050,20 +877,14 @@ const bridge: MatrixUiBridge = {
         }
       }
 
-      const onVisibilityOrFocus = () => {
-        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-          poll()
-        }
-      }
-
-      const timer = setInterval(pollIfVisible, 1_500)
+      const timer = setInterval(pollIfVisible, PERMISSIONS_POLL_INTERVAL_MS)
 
       if (typeof document !== 'undefined') {
-        document.addEventListener('visibilitychange', onVisibilityOrFocus)
+        document.addEventListener('visibilitychange', pollIfVisible)
       }
 
       if (typeof window !== 'undefined') {
-        window.addEventListener('focus', onVisibilityOrFocus)
+        window.addEventListener('focus', pollIfVisible)
       }
 
       poll()
@@ -1073,175 +894,144 @@ const bridge: MatrixUiBridge = {
         clearInterval(timer)
 
         if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', onVisibilityOrFocus)
+          document.removeEventListener('visibilitychange', pollIfVisible)
         }
 
         if (typeof window !== 'undefined') {
-          window.removeEventListener('focus', onVisibilityOrFocus)
+          window.removeEventListener('focus', pollIfVisible)
         }
       }
     }
   },
   nativeMac: {
-    ssh: action => ipcRenderer.invoke(MATRIX_NATIVE_MAC_IPC.ssh, action),
-    confirmCommand: command => ipcRenderer.invoke(MATRIX_NATIVE_MAC_IPC.confirmCommand, command)
+    ssh: fwd1(MATRIX_NATIVE_MAC_IPC.ssh),
+    confirmCommand: fwd1(MATRIX_NATIVE_MAC_IPC.confirmCommand)
   },
   appleMac: {
-    appleMacStatus: () => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.status),
-    appleMacSetSourceEnabled: (source, enabled, options) =>
-      ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.setSourceEnabled, source, enabled, options),
-    appleMacRequestPermission: source => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.requestPermission, source),
-    appleMacOpenSettings: source => ipcRenderer.invoke(MATRIX_APPLE_MAC_IPC.openSettings, source)
+    appleMacStatus: fwd0(MATRIX_APPLE_MAC_IPC.status),
+    appleMacSetSourceEnabled: fwd3(MATRIX_APPLE_MAC_IPC.setSourceEnabled),
+    appleMacRequestPermission: fwd1(MATRIX_APPLE_MAC_IPC.requestPermission),
+    appleMacOpenSettings: fwd1(MATRIX_APPLE_MAC_IPC.openSettings)
   },
   agentSources: {
-    read: () => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.read),
-    presented: () => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.presented),
-    set: (gate, enabled) => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.set, gate, enabled),
+    read: fwd0(MATRIX_AGENT_SOURCES_IPC.read),
+    presented: fwd0(MATRIX_AGENT_SOURCES_IPC.presented),
+    set: fwd2(MATRIX_AGENT_SOURCES_IPC.set),
     enable: gates => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.set, gates, true),
-    subscribe: listener => {
-      const receive = () => listener()
-      ipcRenderer.on(MATRIX_AGENT_SOURCES_IPC.changed, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_AGENT_SOURCES_IPC.changed, receive)
-    }
+    subscribe: onIpcVoid(MATRIX_AGENT_SOURCES_IPC.changed)
   },
   folderAccess: {
-    read: () => ipcRenderer.invoke(MATRIX_FOLDER_ACCESS_IPC.read),
-    apply: choices => ipcRenderer.invoke(MATRIX_FOLDER_ACCESS_IPC.apply, choices),
-    add: () => ipcRenderer.invoke(MATRIX_FOLDER_ACCESS_IPC.add),
-    remove: id => ipcRenderer.invoke(MATRIX_FOLDER_ACCESS_IPC.remove, id)
+    read: fwd0(MATRIX_FOLDER_ACCESS_IPC.read),
+    apply: fwd1(MATRIX_FOLDER_ACCESS_IPC.apply),
+    add: fwd0(MATRIX_FOLDER_ACCESS_IPC.add),
+    remove: fwd1(MATRIX_FOLDER_ACCESS_IPC.remove)
   },
   checkout: {
-    refresh: () => invoke('checkoutRefresh'),
-    start: packId => ipcRenderer.invoke(channel.ui, { kind: 'checkoutStart', packId }),
-    status: () => invoke('checkoutStatus'),
-    resume: () => invoke('checkoutResume'),
-    openCheckout: () => invoke('checkoutOpen'),
-    dismissTerminal: () => invoke('checkoutDismiss')
+    ...channelActions(channel.ui, {
+      refresh: 'checkoutRefresh',
+      status: 'checkoutStatus',
+      resume: 'checkoutResume',
+      openCheckout: 'checkoutOpen',
+      dismissTerminal: 'checkoutDismiss'
+    }),
+    start: packId => ui('checkoutStart', { packId })
   },
   companyStore: {
-    refresh: companyId => ipcRenderer.invoke(channel.ui, { kind: 'company-store', companyStoreRequest: { action: 'refresh', companyId } }),
-    purchase: (companyId, input) => ipcRenderer.invoke(channel.ui, { kind: 'company-store', companyStoreRequest: { action: 'purchase', companyId, input } }),
-    resume: (companyId, idempotencyKey) => ipcRenderer.invoke(channel.ui, { kind: 'company-store', companyStoreRequest: { action: 'resume', companyId, idempotencyKey } }),
-    cancel: (companyId, entitlementId) => ipcRenderer.invoke(channel.ui, { kind: 'company-store', companyStoreRequest: { action: 'cancel', companyId, entitlementId } })
+    refresh: companyId => ui('company-store', { companyStoreRequest: { action: 'refresh', companyId } }),
+    purchase: (companyId, input) => ui('company-store', { companyStoreRequest: { action: 'purchase', companyId, input } }),
+    resume: (companyId, idempotencyKey) =>
+      ui('company-store', { companyStoreRequest: { action: 'resume', companyId, idempotencyKey } }),
+    cancel: (companyId, entitlementId) =>
+      ui('company-store', { companyStoreRequest: { action: 'cancel', companyId, entitlementId } })
   },
   store: {
-    refresh: () => invoke('storeRefresh'),
-    purchase: input => ipcRenderer.invoke(channel.ui, { kind: 'storePurchase', input }),
-    resume: idempotencyKey => ipcRenderer.invoke(channel.ui, { kind: 'storeResume', idempotencyKey }),
-    cancel: entitlementId => ipcRenderer.invoke(channel.ui, { kind: 'storeCancel', entitlementId })
+    refresh: uiAction('storeRefresh'),
+    purchase: input => ui('storePurchase', { input }),
+    resume: idempotencyKey => ui('storeResume', { idempotencyKey }),
+    cancel: entitlementId => ui('storeCancel', { entitlementId })
   },
   wallet: {
-    refresh: () => invoke('walletRefresh'),
-    history: before => ipcRenderer.invoke(channel.ui, { kind: 'walletHistory', before })
+    refresh: uiAction('walletRefresh'),
+    history: before => ui('walletHistory', { before })
   },
   voice: {
-    microphone: (roomId, mode) => ipcRenderer.invoke(MATRIX_VOICE_IPC.microphone, roomId, mode),
-    settings: roomId => ipcRenderer.invoke(MATRIX_VOICE_IPC.request, { kind: 'settings', roomId }),
-    transcribe: (roomId, dataUrl, mimeType) =>
-      ipcRenderer.invoke(MATRIX_VOICE_IPC.request, { kind: 'transcribe', roomId, dataUrl, mimeType }),
-    speak: (roomId, text) => ipcRenderer.invoke(MATRIX_VOICE_IPC.request, { kind: 'speak', roomId, text })
+    microphone: fwd2(MATRIX_VOICE_IPC.microphone),
+    settings: roomId => voiceReq('settings', { roomId }),
+    transcribe: (roomId, dataUrl, mimeType) => voiceReq('transcribe', { roomId, dataUrl, mimeType }),
+    speak: (roomId, text) => voiceReq('speak', { roomId, text })
   },
   profiles: {
-    read: target => ipcRenderer.invoke('matrix:profiles:read', target),
-    open: target => ipcRenderer.invoke('matrix:profiles:open', target),
-    change: (scope, change) => ipcRenderer.invoke('matrix:profiles:change', scope, change),
-    close: scope => ipcRenderer.invoke('matrix:profiles:close', scope),
-    member: userId => ipcRenderer.invoke('matrix:profiles:member', userId)
+    read: fwd1('matrix:profiles:read'),
+    open: fwd1('matrix:profiles:open'),
+    change: fwd2('matrix:profiles:change'),
+    close: fwd1('matrix:profiles:close'),
+    member: fwd1('matrix:profiles:member')
   },
   linkPreviews: {
-    read: (roomId, eventId) => ipcRenderer.invoke(MATRIX_LINK_PREVIEW_IPC.read, roomId, eventId)
+    read: fwd2(MATRIX_LINK_PREVIEW_IPC.read)
   },
   assistants: {
-    read: principal => ipcRenderer.invoke('matrix:assistants:read', principal),
-    save: change => ipcRenderer.invoke('matrix:assistants:save', change),
-    avatar: change => ipcRenderer.invoke('matrix:assistants:avatar', change)
+    read: fwd1('matrix:assistants:read'),
+    save: fwd1('matrix:assistants:save'),
+    avatar: fwd1('matrix:assistants:avatar')
   },
   agentMcp: {
-    request: (principal, request) => ipcRenderer.invoke('matrix:agent-mcp:request', principal, request)
+    request: fwd2('matrix:agent-mcp:request')
   },
   routines: {
-    read: principal => ipcRenderer.invoke('matrix:routines:read', principal),
-    create: input => ipcRenderer.invoke('matrix:routines:create', input),
-    update: input => ipcRenderer.invoke('matrix:routines:update', input),
-    run: input => ipcRenderer.invoke('matrix:routines:run', input),
-    delete: input => ipcRenderer.invoke('matrix:routines:delete', input),
-    runs: (principal, routineId) => ipcRenderer.invoke('matrix:routines:runs', principal, routineId),
-    ownerZone: () => ipcRenderer.invoke('matrix:routines:owner-zone')
+    read: fwd1('matrix:routines:read'),
+    create: fwd1('matrix:routines:create'),
+    update: fwd1('matrix:routines:update'),
+    run: fwd1('matrix:routines:run'),
+    delete: fwd1('matrix:routines:delete'),
+    runs: fwd2('matrix:routines:runs'),
+    ownerZone: fwd0('matrix:routines:owner-zone')
   },
   backgroundSweep: {
-    read: agentPrincipal =>
-      ipcRenderer.invoke(channel.ui, { kind: 'backgroundSweep', action: 'read', agentPrincipal }),
-    save: (agentPrincipal, write) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'backgroundSweep', action: 'save', agentPrincipal, write })
+    read: agentPrincipal => ui('backgroundSweep', { action: 'read', agentPrincipal }),
+    save: (agentPrincipal, write) => ui('backgroundSweep', { action: 'save', agentPrincipal, write })
   },
   nativeApps: {
-    list: refresh => ipcRenderer.invoke(MATRIX_NATIVE_APPS.list, refresh),
-    launch: request => ipcRenderer.invoke(MATRIX_NATIVE_APPS.launch, request),
-    end: id => ipcRenderer.invoke(MATRIX_NATIVE_APPS.end, id),
-    openArrangementSettings: () => ipcRenderer.invoke(MATRIX_NATIVE_APPS.settings),
-    readiness: (roomId, refresh) => ipcRenderer.invoke(MATRIX_NATIVE_APPS.readiness, roomId, refresh),
-    onEnded: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, id: string) => listener(id)
-      ipcRenderer.on(MATRIX_NATIVE_APPS.ended, receive)
-
-      return () => ipcRenderer.removeListener(MATRIX_NATIVE_APPS.ended, receive)
-    }
+    list: fwd1(MATRIX_NATIVE_APPS.list),
+    launch: fwd1(MATRIX_NATIVE_APPS.launch),
+    end: fwd1(MATRIX_NATIVE_APPS.end),
+    openArrangementSettings: fwd0(MATRIX_NATIVE_APPS.settings),
+    readiness: fwd2(MATRIX_NATIVE_APPS.readiness),
+    onEnded: onIpc<string>(MATRIX_NATIVE_APPS.ended)
   },
   petDisplay: createMatrixPetDisplayBridge(),
   pets: {
-    read: target => ipcRenderer.invoke(channel.ui, { kind: 'petRead', target }),
-    write: (target, revision, pet) => ipcRenderer.invoke(channel.ui, { kind: 'petWrite', target, revision, pet }),
-    catalog: target => ipcRenderer.invoke(channel.ui, { kind: 'petCatalog', target }),
-    beginVisit: target => ipcRenderer.invoke(channel.ui, { kind: 'petVisit', target }),
-    choosePhoto: () => ipcRenderer.invoke(channel.ui, { kind: 'petPhoto' }),
-    generate: input => ipcRenderer.invoke(channel.ui, { kind: 'petGenerate', input }),
-    hatch: input => ipcRenderer.invoke(channel.ui, { kind: 'petHatch', input }),
-    adoptPending: target => ipcRenderer.invoke(channel.ui, { kind: 'petAdoptPending', target }),
-    recovery: target => ipcRenderer.invoke(channel.ui, { kind: 'petRecovery', target }),
-    retryPending: target => ipcRenderer.invoke(channel.ui, { kind: 'petRetryPending', target }),
-    discardPending: target => ipcRenderer.invoke(channel.ui, { kind: 'petDiscardPending', target }),
-    cancel: operationId => ipcRenderer.invoke(channel.ui, { kind: 'petCancel', operationId }),
-    onHatchProgress: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, progress: unknown) => listener(progress as never)
-      ipcRenderer.on('matrix:pet:hatch-progress', receive)
-
-      return () => ipcRenderer.removeListener('matrix:pet:hatch-progress', receive)
-    },
+    read: target => ui('petRead', { target }),
+    write: (target, revision, pet) => ui('petWrite', { target, revision, pet }),
+    catalog: target => ui('petCatalog', { target }),
+    beginVisit: target => ui('petVisit', { target }),
+    choosePhoto: uiAction('petPhoto'),
+    generate: input => ui('petGenerate', { input }),
+    hatch: input => ui('petHatch', { input }),
+    adoptPending: target => ui('petAdoptPending', { target }),
+    recovery: target => ui('petRecovery', { target }),
+    retryPending: target => ui('petRetryPending', { target }),
+    discardPending: target => ui('petDiscardPending', { target }),
+    cancel: operationId => ui('petCancel', { operationId }),
+    onHatchProgress: onIpc<never>('matrix:pet:hatch-progress'),
     // Fire and forget: main validates the closed line and writes it to main.log.
-    diagnostic: line => {
-      void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'petDiagnostic', value: line })).catch(() => {})
-    }
+    diagnostic: uiFire('petDiagnostic')
   },
   pages: {
-    open: input => ipcRenderer.invoke(MATRIX_PAGES_IPC.open, input),
-    setBounds: input => ipcRenderer.invoke(MATRIX_PAGES_IPC.bounds, input),
-    setVisibility: input => ipcRenderer.invoke(MATRIX_PAGES_IPC.visibility, input),
-    focus: viewId => ipcRenderer.invoke(MATRIX_PAGES_IPC.focus, viewId),
-    close: viewId => ipcRenderer.invoke(MATRIX_PAGES_IPC.close, viewId),
-    onState: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, state: MatrixPagesState) => listener(state)
-      ipcRenderer.on(MATRIX_PAGES_IPC.state, receive)
-
-      return () => {
-        ipcRenderer.removeListener(MATRIX_PAGES_IPC.state, receive)
-      }
-    }
+    open: fwd1(MATRIX_PAGES_IPC.open),
+    setBounds: fwd1(MATRIX_PAGES_IPC.bounds),
+    setVisibility: fwd1(MATRIX_PAGES_IPC.visibility),
+    focus: fwd1(MATRIX_PAGES_IPC.focus),
+    close: fwd1(MATRIX_PAGES_IPC.close),
+    onState: onIpc<MatrixPagesState>(MATRIX_PAGES_IPC.state)
   },
   apps: {
-    onReturn: listener => {
-      ipcRenderer.on('matrix:apps:return', listener)
-
-      return () => {
-        ipcRenderer.removeListener('matrix:apps:return', listener)
-      }
-    },
-    refresh: () => invoke('appsRefresh'),
-    menu: appId => ipcRenderer.invoke(channel.ui, { kind: 'appMenu', appId }),
-    history: (appId, cursor) => ipcRenderer.invoke(channel.ui, { kind: 'appHistory', appId, cursor: cursor ?? null }),
+    onReturn: onIpcVoid('matrix:apps:return'),
+    refresh: uiAction('appsRefresh'),
+    menu: appId => ui('appMenu', { appId }),
+    history: (appId, cursor) => ui('appHistory', { appId, cursor: cursor ?? null }),
     connection: (appId, action, options) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'appConnection',
+      ui('appConnection', {
         appId,
         action,
         ...(options?.autoConfirm === true ? { autoConfirm: true } : {}),
@@ -1249,77 +1039,61 @@ const bridge: MatrixUiBridge = {
         // The management dialog's binding: main refuses (`not_sent`) when its state differs.
         ...(options?.expect ? { expect: options.expect } : {})
       }),
-    connectionStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appConnectionStatus', appId }),
-    chat: (appId, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appChat', appId, locale }),
-    group: (appId, name, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appGroup', appId, name, locale }),
-    botInvite: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotInvite', appId, roomId }),
-    withdraw: appId => ipcRenderer.invoke(channel.ui, { kind: 'appWithdraw', appId }),
-    botStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotStatus', appId }),
-    botConsent: (appId, disclosureVersion, locale) => ipcRenderer.invoke(channel.ui, { kind: 'appBotConsent', appId, disclosureVersion, locale }),
-    botRevoke: (appId, expect) => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId, ...(expect ? { expect } : {}) }),
-    botOutcome: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotOutcome', appId, roomId, eventId }),
-    botApiMedia: input => ipcRenderer.invoke(channel.ui, { kind: 'appBotMedia', ...input }),
-    botChips: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotChips', appId, roomId }),
+    connectionStatus: appId => ui('appConnectionStatus', { appId }),
+    chat: (appId, locale) => ui('appChat', { appId, locale }),
+    group: (appId, name, locale) => ui('appGroup', { appId, name, locale }),
+    botInvite: (appId, roomId) => ui('appBotInvite', { appId, roomId }),
+    withdraw: appId => ui('appWithdraw', { appId }),
+    botStatus: appId => ui('appBotStatus', { appId }),
+    botConsent: (appId, disclosureVersion, locale) => ui('appBotConsent', { appId, disclosureVersion, locale }),
+    botRevoke: (appId, expect) => ui('appBotRevoke', { appId, ...(expect ? { expect } : {}) }),
+    botOutcome: (appId, roomId, eventId) => ui('appBotOutcome', { appId, roomId, eventId }),
+    botApiMedia: input => ui('appBotMedia', { ...input }),
+    botChips: (appId, roomId) => ui('appBotChips', { appId, roomId }),
     botChipsDismiss: (appId, input) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'appBotChipsDismiss',
+      ui('appBotChipsDismiss', {
         appId,
         roomId: input.roomId,
         instanceId: input.instanceId,
         expectedRevision: input.expectedRevision
       }),
-    botIntakeSetup: (appId, target) => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSetup', appId, intakeTarget: target }),
+    botIntakeSetup: (appId, target) => ui('appBotIntakeSetup', { appId, intakeTarget: target }),
     botIntakeBegin: (appId, target, intakeLifetime) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeBegin', appId, intakeTarget: target, intakeLifetime }),
-    botIntakeCancel: intakeLifetime => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeCancel', intakeLifetime }),
+      ui('appBotIntakeBegin', { appId, intakeTarget: target, intakeLifetime }),
+    botIntakeCancel: intakeLifetime => ui('appBotIntakeCancel', { intakeLifetime }),
     botIntakeStatus: (appId, target, intakeLifetime) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeStatus', appId, intakeTarget: target, ...(intakeLifetime ? { intakeLifetime } : {}) }),
+      ui('appBotIntakeStatus', { appId, intakeTarget: target, ...(intakeLifetime ? { intakeLifetime } : {}) }),
     botIntakeSubmit: (appId, values, target, draft, intakeLifetime) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSubmit', appId, values, intakeTarget: target, intakeLifetime, ...(draft ? { intakeDraft: draft } : {}) }),
+      ui('appBotIntakeSubmit', {
+        appId,
+        values,
+        intakeTarget: target,
+        intakeLifetime,
+        ...(draft ? { intakeDraft: draft } : {})
+      }),
     send: (appId, roomId, body, locale, replyTo, quote) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'appSend', appId, roomId, body, locale, replyTo, quote }),
-    invoke: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appInvoke', appId, roomId, eventId }),
+      ui('appSend', { appId, roomId, body, locale, replyTo, quote }),
+    invoke: (appId, roomId, eventId) => ui('appInvoke', { appId, roomId, eventId }),
     view: {
-      open: input => ipcRenderer.invoke(APP_VIEW_IPC.open, input),
-      setBounds: input => ipcRenderer.invoke(APP_VIEW_IPC.bounds, input),
-      setVisibility: input => ipcRenderer.invoke(APP_VIEW_IPC.visibility, input),
-      focus: id => ipcRenderer.invoke(APP_VIEW_IPC.focus, id),
-      back: id => ipcRenderer.invoke(APP_VIEW_IPC.back, id),
-      forward: id => ipcRenderer.invoke(APP_VIEW_IPC.forward, id),
-      external: id => ipcRenderer.invoke(APP_VIEW_IPC.external, id),
-      reload: id => ipcRenderer.invoke(APP_VIEW_IPC.reload, id),
-      close: id => ipcRenderer.invoke(APP_VIEW_IPC.close, id),
-      onState: listener => {
-        const receive = (_event: Electron.IpcRendererEvent, state: AppViewState) => listener(state)
-        ipcRenderer.on(APP_VIEW_IPC.state, receive)
-
-        return () => {
-          ipcRenderer.removeListener(APP_VIEW_IPC.state, receive)
-        }
-      }
+      open: fwd1(APP_VIEW_IPC.open),
+      setBounds: fwd1(APP_VIEW_IPC.bounds),
+      setVisibility: fwd1(APP_VIEW_IPC.visibility),
+      focus: fwd1(APP_VIEW_IPC.focus),
+      back: fwd1(APP_VIEW_IPC.back),
+      forward: fwd1(APP_VIEW_IPC.forward),
+      external: fwd1(APP_VIEW_IPC.external),
+      reload: fwd1(APP_VIEW_IPC.reload),
+      close: fwd1(APP_VIEW_IPC.close),
+      onState: onIpc<AppViewState>(APP_VIEW_IPC.state)
     }
   },
   consumerBrowser: {
-    onPopup: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, payload: ConsumerBrowserPopup) => listener(payload)
-      ipcRenderer.on(CONSUMER_BROWSER_IPC.popup, receive)
-
-      return () => {
-        ipcRenderer.removeListener(CONSUMER_BROWSER_IPC.popup, receive)
-      }
-    },
-    onNotice: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, payload: ConsumerBrowserNotice) => listener(payload)
-      ipcRenderer.on(CONSUMER_BROWSER_IPC.state, receive)
-
-      return () => {
-        ipcRenderer.removeListener(CONSUMER_BROWSER_IPC.state, receive)
-      }
-    },
-    prepare: input => ipcRenderer.invoke(CONSUMER_BROWSER_IPC.prepare, input),
-    release: partition => ipcRenderer.invoke(CONSUMER_BROWSER_IPC.release, partition)
+    onPopup: onIpc<ConsumerBrowserPopup>(CONSUMER_BROWSER_IPC.popup),
+    onNotice: onIpc<ConsumerBrowserNotice>(CONSUMER_BROWSER_IPC.state),
+    prepare: fwd1(CONSUMER_BROWSER_IPC.prepare),
+    release: fwd1(CONSUMER_BROWSER_IPC.release)
   },
-  windowFacts: () => ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.facts),
+  windowFacts: fwd0(MATRIX_WINDOW_CHANNELS.facts),
   onDocumentClose: prepare => {
     const receive = (_event: Electron.IpcRendererEvent, id: unknown, updating: unknown) => {
       if (typeof id !== 'string') {
@@ -1338,14 +1112,8 @@ const bridge: MatrixUiBridge = {
 
     return () => ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.prepareDocumentClose, receive)
   },
-  onDocumentCloseReleased: release => {
-    const receive = () => release()
-
-    ipcRenderer.on(MATRIX_WINDOW_CHANNELS.documentCloseReleased, receive)
-
-    return () => ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.documentCloseReleased, receive)
-  },
-  setWindowAppearance: appearance => ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.setAppearance, appearance),
+  onDocumentCloseReleased: onIpcVoid(MATRIX_WINDOW_CHANNELS.documentCloseReleased),
+  setWindowAppearance: fwd1(MATRIX_WINDOW_CHANNELS.setAppearance),
   setWindowMode: async mode => {
     const result = await ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.setMode, mode)
 
@@ -1353,63 +1121,55 @@ const bridge: MatrixUiBridge = {
       throw new Error('matrix_window_mode_unavailable')
     }
   },
-  subscribeWindow: listener => {
-    const receive = (_event: Electron.IpcRendererEvent, facts: MatrixWindowFacts) => listener(facts)
-    ipcRenderer.on(MATRIX_WINDOW_CHANNELS.factsChanged, receive)
-
-    return () => {
-      ipcRenderer.removeListener(MATRIX_WINDOW_CHANNELS.factsChanged, receive)
-    }
-  },
+  subscribeWindow: onIpc<MatrixWindowFacts>(MATRIX_WINDOW_CHANNELS.factsChanged),
   terminals: {
-    open: (roomId, id) => ipcRenderer.invoke(channel.ui, { kind: 'terminalOpen', roomId, id }),
-    close: (roomId, id) => ipcRenderer.invoke(channel.ui, { kind: 'terminalClose', roomId, id }),
-    read: (roomId, id) => ipcRenderer.invoke(channel.ui, { kind: 'terminalRead', roomId, id }),
-    respond: (roomId, id, result) => ipcRenderer.invoke(channel.ui, { kind: 'terminalRespond', roomId, id, result }),
-    subscribe: listener => {
-      const receive = (_event: Electron.IpcRendererEvent, value: Parameters<typeof listener>[0]) => listener(value)
-      ipcRenderer.on(channel.terminal, receive)
-
-      return () => ipcRenderer.removeListener(channel.terminal, receive)
-    }
+    open: (roomId, id) => ui('terminalOpen', { roomId, id }),
+    close: (roomId, id) => ui('terminalClose', { roomId, id }),
+    read: (roomId, id) => ui('terminalRead', { roomId, id }),
+    respond: (roomId, id, result) => ui('terminalRespond', { roomId, id, result }),
+    subscribe: onIpc(channel.terminal)
   },
-  snapshot: () => invoke('snapshot'),
-  signIn: (method, language) => ipcRenderer.invoke(channel.ui, { kind: 'signIn', method, language }),
-  repairOwnerDevice: method => ipcRenderer.invoke(channel.ui, { kind: 'repairOwnerDevice', method }),
-  cancelOwnerDeviceRepair: () => ipcRenderer.invoke(channel.ui, { kind: 'cancelOwnerDeviceRepair' }),
-  cancelSignIn: () => invoke('cancelSignIn'),
-  signOut: options => ipcRenderer.invoke(channel.ui, { kind: 'signOut', forgetKey: options?.forgetKey === true }),
-  retry: () => invoke('retry'),
-  endDeviceSession: deviceId => ipcRenderer.invoke(channel.ui, { kind: 'endDeviceSession', deviceId }),
-  dismissNewSignIn: deviceId => ipcRenderer.invoke(channel.ui, { kind: 'newSignInDismiss', deviceId }),
-  document: (roomId, action) => ipcRenderer.invoke(channel.ui, { kind: 'document', roomId, action }),
-  previewDocument: roomId => ipcRenderer.invoke(channel.ui, { kind: 'previewDocument', roomId }),
-  closeDocumentPreview: token => ipcRenderer.invoke(channel.ui, { kind: 'closeDocumentPreview', token }),
+  ...channelActions(channel.ui, {
+    snapshot: 'snapshot',
+    cancelSignIn: 'cancelSignIn',
+    cancelOwnerDeviceRepair: 'cancelOwnerDeviceRepair',
+    retry: 'retry',
+    readDomain: 'readDomain',
+    cancelDomain: 'cancelDomain',
+    enrollment: 'enrollment',
+    repairDeviceAccess: 'repairDeviceAccess',
+    enrollHermes: 'enrollHermes',
+    setupAssistant: 'setupAssistant',
+    revokeHermes: 'revokeHermes',
+    retryReadiness: 'retryReadiness',
+    openStorageSettings: 'openStorageSettings',
+    openTopUp: 'openTopUp',
+    openAgents: 'openAgents',
+    useAtumModel: 'useAtumModel'
+  }),
+  signIn: (method, language) => ui('signIn', { method, language }),
+  repairOwnerDevice: method => ui('repairOwnerDevice', { method }),
+  signOut: options => ui('signOut', { forgetKey: options?.forgetKey === true }),
+  endDeviceSession: deviceId => ui('endDeviceSession', { deviceId }),
+  dismissNewSignIn: deviceId => ui('newSignInDismiss', { deviceId }),
+  document: (roomId, action) => ui('document', { roomId, action }),
+  previewDocument: roomId => ui('previewDocument', { roomId }),
+  closeDocumentPreview: token => ui('closeDocumentPreview', { token }),
   textDocument: {
-    read: token => ipcRenderer.invoke(channel.ui, { kind: 'textDocument', action: 'read', token }),
-    write: (token, input) => ipcRenderer.invoke(channel.ui, { kind: 'textDocument', action: 'write', token, input }),
-    recoveryRead: token => ipcRenderer.invoke(channel.ui, { kind: 'textDocument', action: 'recoveryRead', token }),
-    recoveryWrite: (token, input) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'textDocument', action: 'recoveryWrite', token, input }),
-    recoveryDiscard: (token, draftRevision) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'textDocument', action: 'recoveryDiscard', token, draftRevision })
+    read: token => ui('textDocument', { action: 'read', token }),
+    write: (token, input) => ui('textDocument', { action: 'write', token, input }),
+    recoveryRead: token => ui('textDocument', { action: 'recoveryRead', token }),
+    recoveryWrite: (token, input) => ui('textDocument', { action: 'recoveryWrite', token, input }),
+    recoveryDiscard: (token, draftRevision) => ui('textDocument', { action: 'recoveryDiscard', token, draftRevision })
   },
   pdf: {
-    show: (token, bounds) => ipcRenderer.invoke(channel.ui, { kind: 'pdfShow', token, bounds }),
-    hide: token => ipcRenderer.invoke(channel.ui, { kind: 'pdfHide', token }),
-    close: token => ipcRenderer.invoke(channel.ui, { kind: 'pdfClose', token })
+    show: (token, bounds) => ui('pdfShow', { token, bounds }),
+    hide: token => ui('pdfHide', { token }),
+    close: token => ui('pdfClose', { token })
   },
-  readDomain: () => invoke('readDomain'),
-  cancelDomain: () => invoke('cancelDomain'),
-  enrollment: () => invoke('enrollment'),
-  repairDeviceAccess: () => invoke('repairDeviceAccess'),
-  enrollHermes: () => invoke('enrollHermes'),
-  setupAssistant: () => invoke('setupAssistant'),
-  revokeHermes: () => invoke('revokeHermes'),
-  connectHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'connectHermes', roomId }),
+  connectHermes: roomId => ui('connectHermes', { roomId }),
   sendAssistant: (roomId, body, locale, transactionId, replyTo) =>
-    ipcRenderer.invoke(channel.ui, {
-      kind: 'sendAssistant',
+    ui('sendAssistant', {
       roomId,
       body,
       locale,
@@ -1418,12 +1178,9 @@ const bridge: MatrixUiBridge = {
     }),
   // S1: this Mac's device service and moving an agent to the cloud (main asks the owner natively).
   cloudAgent: (request: MatrixCloudAgentRequest) =>
-    ipcRenderer.invoke(channel.ui, {
-      kind: 'cloudAgent',
+    ui('cloudAgent', {
       action: request.action,
-      ...(request.action === 'moveToCloud' || request.action === 'serviceStatus'
-        ? { principal: request.principal }
-        : {}),
+      ...(request.action === 'moveToCloud' || request.action === 'serviceStatus' ? { principal: request.principal } : {}),
       ...(request.action === 'stopTurn' ? { roomId: request.roomId, eventId: request.eventId } : {}),
       ...(request.action === 'stopSchedule' ? { roomId: request.roomId, schedule: request.schedule } : {}),
       ...(request.action === 'trialAccept'
@@ -1431,19 +1188,17 @@ const bridge: MatrixUiBridge = {
         : {})
     }),
   executionPolicy: {
-    read: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'executionPolicy', action: 'read', agentPrincipal })
+    read: agentPrincipal => ui('executionPolicy', { action: 'read', agentPrincipal })
   },
   agentDesk: {
     control: (agentPrincipal, request) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'agentControl',
+      ui('agentControl', {
         agentPrincipal,
         action: request.action,
         ...(request.action === 'routine_on' || request.action === 'routine_off' ? { job: request.job } : {})
       }),
     read: (agentPrincipal, request) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'agentDesk',
+      ui('agentDesk', {
         agentPrincipal,
         read: request.read,
         ...(request.read === 'schedule' && request.summary ? { summary: true } : {}),
@@ -1451,87 +1206,48 @@ const bridge: MatrixUiBridge = {
       })
   },
   agentHome: {
-    read: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'read', agentPrincipal }),
-    preflight: (agentPrincipal, target, model) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'preflight', agentPrincipal, target, model }),
+    read: agentPrincipal => ui('agentHome', { action: 'read', agentPrincipal }),
+    preflight: (agentPrincipal, target, model) => ui('agentHome', { action: 'preflight', agentPrincipal, target, model }),
     move: (agentPrincipal, preflightId, acceptCheckpointLoss) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'agentHome',
-        action: 'move',
-        agentPrincipal,
-        preflightId,
-        acceptCheckpointLoss: acceptCheckpointLoss === true
-      }),
-    cancel: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'cancel', agentPrincipal }),
-    model: (agentPrincipal, model) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'agentHome', action: 'model', agentPrincipal, model })
+      ui('agentHome', { action: 'move', agentPrincipal, preflightId, acceptCheckpointLoss: acceptCheckpointLoss === true }),
+    cancel: agentPrincipal => ui('agentHome', { action: 'cancel', agentPrincipal }),
+    model: (agentPrincipal, model) => ui('agentHome', { action: 'model', agentPrincipal, model })
   },
   modelDestinations: {
-    read: agentPrincipal => ipcRenderer.invoke(channel.ui, { kind: 'modelDestinations', action: 'read', agentPrincipal }),
+    read: agentPrincipal => ui('modelDestinations', { action: 'read', agentPrincipal }),
     write: (agentPrincipal, destination, model) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'modelDestinations',
-        action: 'write',
-        agentPrincipal,
-        destination,
-        model
-      }),
+      ui('modelDestinations', { action: 'write', agentPrincipal, destination, model }),
     writeSubscription: (agentPrincipal, source, model, effort) =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'modelDestinations',
-        action: 'writeSubscription',
-        agentPrincipal,
-        source,
-        model,
-        effort
-      }),
-    cap: (agentPrincipal, dailyProtons) =>
-      ipcRenderer.invoke(channel.ui, { kind: 'modelDestinations', action: 'cap', agentPrincipal, dailyProtons })
+      ui('modelDestinations', { action: 'writeSubscription', agentPrincipal, source, model, effort }),
+    cap: (agentPrincipal, dailyProtons) => ui('modelDestinations', { action: 'cap', agentPrincipal, dailyProtons })
   },
-  retryReadiness: () => ipcRenderer.invoke(channel.ui, { kind: 'retryReadiness' }),
-  reconnectAgent: principal => ipcRenderer.invoke(channel.ui, { kind: 'reconnectAgent', principal }),
-  openStorageSettings: () => ipcRenderer.invoke(channel.ui, { kind: 'openStorageSettings' }),
-  icloudKeychain: enabled => ipcRenderer.invoke(channel.ui, { kind: 'icloudKeychain', enabled: enabled === true }),
+  reconnectAgent: principal => ui('reconnectAgent', { principal }),
+  icloudKeychain: enabled => ui('icloudKeychain', { enabled: enabled === true }),
   // Isolated local security sheet (C4B-1 §3.1): normal UI sends only open/cancel intent.
   securitySheet: {
-    open: (intent: MatrixSecuritySheetIntent) => ipcRenderer.invoke(channel.ui, { kind: 'securitySheetOpen', intent }),
-    cancel: () => invoke('securitySheetCancel')
+    open: (intent: MatrixSecuritySheetIntent) => ui('securitySheetOpen', { intent }),
+    cancel: uiAction('securitySheetCancel')
   },
   ...(uiDisplayPort ? { displayPort: uiDisplayPort } : {}),
   firstRun: {
     start: input =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'firstRunStart',
-        locale: input.locale,
-        ending: input.ending,
-        ...(input.roomId ? { roomId: input.roomId } : {})
-      }),
-    allow: input =>
-      ipcRenderer.invoke(channel.ui, {
-        kind: 'firstRunAllow',
-        locale: input.locale,
-        ...(input.roomId ? { roomId: input.roomId } : {})
-      }),
-    decline: () => invoke('firstRunDecline'),
-    finish: () => invoke('firstRunFinish')
+      ui('firstRunStart', { locale: input.locale, ending: input.ending, ...(input.roomId ? { roomId: input.roomId } : {}) }),
+    allow: input => ui('firstRunAllow', { locale: input.locale, ...(input.roomId ? { roomId: input.roomId } : {}) }),
+    decline: uiAction('firstRunDecline'),
+    finish: uiAction('firstRunFinish')
   },
-  openTopUp: () => ipcRenderer.invoke(channel.ui, { kind: 'openTopUp' }),
-  cancelHermes: roomId => ipcRenderer.invoke(channel.ui, { kind: 'cancelHermes', roomId }),
-  createAgent: (name, persona, hireConfirmed) => ipcRenderer.invoke(channel.ui, { kind: 'createAgent', name, persona, hireConfirmed }),
-  importAgent: (name, hireConfirmed) => ipcRenderer.invoke(channel.ui, { kind: 'importAgent', name, hireConfirmed }),
-  openAgents: () => ipcRenderer.invoke(channel.ui, { kind: 'openAgents' }),
-  hireAgent: (name, listingId, hireConfirmed) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'hireAgent', name, listingId, hireConfirmed }),
-  retireAgent: principal => ipcRenderer.invoke(channel.ui, { kind: 'retireAgent', principal }),
-  renewAgent: assistantId => ipcRenderer.invoke(channel.ui, { kind: 'renewAgent', assistantId }),
-  useAtumModel: () => ipcRenderer.invoke(channel.ui, { kind: 'useAtumModel' }),
-  command: (command: MatrixCommand) => ipcRenderer.invoke(channel.ui, { kind: 'command', command }),
-  attend: roomId => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'attend', roomId } }),
-  typing: (roomId, typing) =>
-    ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'typing', roomId, typing } }),
-  cacheRoster: rows => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'cacheRoster', rows } }),
-  openLink: url => ipcRenderer.invoke(channel.ui, { kind: 'openLink', url }),
-  openSourceNotices: title => ipcRenderer.invoke(channel.ui, { kind: 'openSourceNotices', title }),
+  cancelHermes: roomId => ui('cancelHermes', { roomId }),
+  createAgent: (name, persona, hireConfirmed) => ui('createAgent', { name, persona, hireConfirmed }),
+  importAgent: (name, hireConfirmed) => ui('importAgent', { name, hireConfirmed }),
+  hireAgent: (name, listingId, hireConfirmed) => ui('hireAgent', { name, listingId, hireConfirmed }),
+  retireAgent: principal => ui('retireAgent', { principal }),
+  renewAgent: assistantId => ui('renewAgent', { assistantId }),
+  command: (command: MatrixCommand) => ui('command', { command }),
+  attend: roomId => ui('command', { command: { kind: 'attend', roomId } }),
+  typing: (roomId, typing) => ui('command', { command: { kind: 'typing', roomId, typing } }),
+  cacheRoster: rows => ui('command', { command: { kind: 'cacheRoster', rows } }),
+  openLink: url => ui('openLink', { url }),
+  openSourceNotices: title => ui('openSourceNotices', { title }),
   // Post-C4B-1 host-domain snapshot subscription (no legacy human chat relay over main IPC).
   subscribe: listener => {
     if (!uiDisplayPort) {

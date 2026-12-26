@@ -3,7 +3,6 @@ import {
   EventType,
   type MatrixClient,
   type MatrixEvent,
-  Method,
   Preset,
   type Room,
   RoomEvent
@@ -21,6 +20,7 @@ import {
   parseMatrixFounderChatRecord
 } from '../../../shared/matrix-founder'
 import { createMatrixSyncHealth, matrixSyncedAfter } from '../../../shared/matrix-sync-health'
+import { readAccountDataFromServer } from '../account-data-http'
 
 import { trustCrossSignedDevices } from './cross-signed-trust'
 
@@ -140,18 +140,7 @@ export function matrixFounderChat(
 
   /** The record as the server has it now (another device may have written it since). */
   async function serverRecord(): Promise<ServerRecord> {
-    const raw = await client.http
-      .authedRequest<unknown>(
-        Method.Get,
-        `/user/${encodeURIComponent(me())}/account_data/${encodeURIComponent(MATRIX_FOUNDER_CHAT_MARKER)}`
-      )
-      .catch(error => {
-        if ((error as { errcode?: string })?.errcode === 'M_NOT_FOUND') {
-          return undefined
-        }
-
-        throw error
-      })
+    const raw = await readAccountDataFromServer(client, MATRIX_FOUNDER_CHAT_MARKER, { userId: me() })
 
     if (raw === undefined) {
       return { state: 'absent' }

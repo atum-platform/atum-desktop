@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 /**
  * Durable hand-off between two owned Atum agents.
  *
@@ -124,126 +126,134 @@ export const AGENT_TASK_TEXT_MAX_BYTES = 40_000
 export const AGENT_TASK_RESULT_MAX_BYTES = 32_768
 const MAX_NAME_CHARS = 4_096
 
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function exact(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every(key => allowed.includes(key))
-}
+const utf8Encoder = new TextEncoder()
 
 function text(value: unknown, maximum = AGENT_TASK_TEXT_MAX_BYTES): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && new TextEncoder().encode(value).byteLength <= maximum
+  return typeof value === 'string' && value.trim().length > 0 && utf8Encoder.encode(value).byteLength <= maximum
 }
 
 function timestamp(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 0
 }
 
+const zUuid = z.string().regex(UUID)
+const zMatrixUser = z.string().regex(MATRIX_USER)
+const zTimestamp = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zTaskText = z.custom<string>(val => text(val))
+const zTaskMessageKind = z.enum(['start', 'accepted', 'running', 'completed', 'failed', 'stopped', 'stop', 'steer'])
+const zTaskState = z.enum(['pending', 'accepted', 'running', 'completed', 'failed', 'stopped', 'expired'])
+const zTaskError = z.enum(['denied', 'invalid', 'missing', 'unavailable'])
+const zTaskEventId = z.string().max(1_024).regex(MATRIX_EVENT)
+
+const AgentTaskRequestSchema = z.discriminatedUnion('operation', [
+  z.strictObject({
+    operation: z.literal('list'),
+    request_id: z.unknown().optional(),
+    turn_id: z.unknown().optional()
+  }),
+  z.strictObject({
+    operation: z.literal('start'),
+    target: zUuid,
+    prompt: zTaskText,
+    timeoutMinutes: z.number().int().min(1).max(30).optional(),
+    request_id: z.unknown().optional(),
+    turn_id: z.unknown().optional()
+  }),
+  z.strictObject({
+    operation: z.literal('read'),
+    taskId: zUuid,
+    text: z.undefined().optional(),
+    request_id: z.unknown().optional(),
+    turn_id: z.unknown().optional()
+  }),
+  z.strictObject({
+    operation: z.literal('stop'),
+    taskId: zUuid,
+    text: z.undefined().optional(),
+    request_id: z.unknown().optional(),
+    turn_id: z.unknown().optional()
+  }),
+  z.strictObject({
+    operation: z.literal('steer'),
+    taskId: zUuid,
+    text: zTaskText,
+    request_id: z.unknown().optional(),
+    turn_id: z.unknown().optional()
+  })
+])
+
 /** Model-facing request validation at the native/controller boundary. */
 export function agentTaskRequest(value: unknown): AgentTaskRequest | undefined {
-  if (!object(value) || typeof value.operation !== 'string') {return undefined}
+  const parsed = AgentTaskRequestSchema.safeParse(value)
 
-  if (value.operation === 'list') {
-    return exact(value, ['operation', 'request_id', 'turn_id']) ? { operation: 'list' } : undefined
-  }
-
-  if (value.operation === 'start') {
-    if (
-      !exact(value, ['operation', 'target', 'prompt', 'timeoutMinutes', 'request_id', 'turn_id']) ||
-      typeof value.target !== 'string' ||
-      !UUID.test(value.target) ||
-      !text(value.prompt) ||
-      (value.timeoutMinutes !== undefined &&
-        (!Number.isSafeInteger(value.timeoutMinutes) || Number(value.timeoutMinutes) < 1 || Number(value.timeoutMinutes) > 30))
-    ) {
-      return undefined
-    }
-
-    return {
-      operation: 'start',
-      target: value.target,
-      prompt: value.prompt,
-      ...(value.timeoutMinutes === undefined ? {} : { timeoutMinutes: Number(value.timeoutMinutes) })
-    }
-  }
-
-  if (
-    !['read', 'stop', 'steer'].includes(value.operation) ||
-    !exact(value, ['operation', 'taskId', 'text', 'request_id', 'turn_id']) ||
-    typeof value.taskId !== 'string' ||
-    !UUID.test(value.taskId)
-  ) {
+  if (!parsed.success) {
     return undefined
   }
 
-  if (value.operation === 'steer') {
-    return text(value.text)
-      ? { operation: 'steer', taskId: value.taskId, text: value.text }
-      : undefined
+  const row = parsed.data
+
+  switch (row.operation) {
+    case 'list':
+      return { operation: 'list' }
+    case 'start':
+      return {
+        operation: 'start',
+        target: row.target,
+        prompt: row.prompt,
+        ...(row.timeoutMinutes === undefined ? {} : { timeoutMinutes: row.timeoutMinutes })
+      }
+    case 'steer':
+      return { operation: 'steer', taskId: row.taskId, text: row.text }
+    case 'read':
+    case 'stop':
+      return { operation: row.operation, taskId: row.taskId }
   }
-
-  if (value.text !== undefined) {return undefined}
-
-  return { operation: value.operation as 'read' | 'stop', taskId: value.taskId }
 }
+
+const AgentTaskBindingWireSchema = z
+  .strictObject({
+    v: z.literal(1),
+    task_id: zUuid,
+    owner: zMatrixUser,
+    origin_principal: zUuid,
+    origin_user: zMatrixUser,
+    target_principal: zUuid,
+    target_user: zMatrixUser,
+    main_principal: zUuid,
+    main_user: zMatrixUser,
+    created_at: zTimestamp,
+    expires_at: zTimestamp
+  })
+  .refine(
+    row =>
+      row.expires_at > row.created_at &&
+      row.expires_at - row.created_at <= 30 * 60_000 &&
+      row.origin_principal !== row.target_principal &&
+      row.origin_user !== row.target_user
+  )
 
 /** Strict immutable room binding from m.room.create. */
 export function agentTaskBinding(value: unknown): AgentTaskBinding | undefined {
-  if (
-    !object(value) ||
-    !exact(value, [
-      'v',
-      'task_id',
-      'owner',
-      'origin_principal',
-      'origin_user',
-      'target_principal',
-      'target_user',
-      'main_principal',
-      'main_user',
-      'created_at',
-      'expires_at'
-    ]) ||
-    value.v !== 1 ||
-    typeof value.task_id !== 'string' ||
-    !UUID.test(value.task_id) ||
-    typeof value.owner !== 'string' ||
-    !MATRIX_USER.test(value.owner) ||
-    typeof value.origin_principal !== 'string' ||
-    !UUID.test(value.origin_principal) ||
-    typeof value.origin_user !== 'string' ||
-    !MATRIX_USER.test(value.origin_user) ||
-    typeof value.target_principal !== 'string' ||
-    !UUID.test(value.target_principal) ||
-    typeof value.target_user !== 'string' ||
-    !MATRIX_USER.test(value.target_user) ||
-    typeof value.main_principal !== 'string' ||
-    !UUID.test(value.main_principal) ||
-    typeof value.main_user !== 'string' ||
-    !MATRIX_USER.test(value.main_user) ||
-    !timestamp(value.created_at) ||
-    !timestamp(value.expires_at) ||
-    value.expires_at <= value.created_at ||
-    value.expires_at - value.created_at > 30 * 60_000 ||
-    value.origin_principal === value.target_principal ||
-    value.origin_user === value.target_user
-  ) {
+  const parsed = AgentTaskBindingWireSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
+  const row = parsed.data
+
   return {
     v: 1,
-    taskId: value.task_id,
-    owner: value.owner,
-    originPrincipal: value.origin_principal,
-    originUser: value.origin_user,
-    targetPrincipal: value.target_principal,
-    targetUser: value.target_user,
-    mainPrincipal: value.main_principal,
-    mainUser: value.main_user,
-    createdAt: value.created_at,
-    expiresAt: value.expires_at
+    taskId: row.task_id,
+    owner: row.owner,
+    originPrincipal: row.origin_principal,
+    originUser: row.origin_user,
+    targetPrincipal: row.target_principal,
+    targetUser: row.target_user,
+    mainPrincipal: row.main_principal,
+    mainUser: row.main_user,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at
   }
 }
 
@@ -279,30 +289,20 @@ export function agentTaskBindingWire(value: AgentTaskBinding): Record<string, un
   }
 }
 
+const AgentTaskMessageWireSchema = z.strictObject({
+  v: z.literal(1),
+  task_id: zUuid,
+  kind: zTaskMessageKind,
+  at: zTimestamp
+})
+
 /** Strict io.atum.agent_task message envelope; its words stay in the normal Matrix body. */
 export function agentTaskMessage(value: unknown): AgentTaskMessage | undefined {
-  if (
-    !object(value) ||
-    !exact(value, ['v', 'task_id', 'kind', 'at']) ||
-    value.v !== 1 ||
-    typeof value.task_id !== 'string' ||
-    !UUID.test(value.task_id) ||
-    ![
-      'start',
-      'accepted',
-      'running',
-      'completed',
-      'failed',
-      'stopped',
-      'stop',
-      'steer'
-    ].includes(String(value.kind)) ||
-    !timestamp(value.at)
-  ) {
-    return undefined
-  }
+  const parsed = AgentTaskMessageWireSchema.safeParse(value)
 
-  return { v: 1, taskId: value.task_id, kind: value.kind as AgentTaskMessageKind, at: value.at }
+  return parsed.success
+    ? { v: 1, taskId: parsed.data.task_id, kind: parsed.data.kind, at: parsed.data.at }
+    : undefined
 }
 
 export function agentTaskMessageWire(taskId: string, kind: AgentTaskMessageKind, at: number): Record<string, unknown> {
@@ -385,22 +385,33 @@ export function agentTaskEventId(value: unknown): value is string {
   return typeof value === 'string' && MATRIX_EVENT.test(value) && value.length <= 1_024
 }
 
+const AgentTaskStartPointerSchema = z.strictObject({
+  v: z.literal(1),
+  task_id: zUuid,
+  event_id: zTaskEventId
+})
+
 /** Immutable recovery pointer stored as room state after the start message is accepted. */
 export function agentTaskStartPointer(value: unknown): { taskId: string; eventId: string } | undefined {
-  if (!object(value) || !exact(value, ['v', 'task_id', 'event_id']) || value.v !== 1
-    || typeof value.task_id !== 'string' || !UUID.test(value.task_id)
-    || !agentTaskEventId(value.event_id)) {return undefined}
-  return { taskId: value.task_id, eventId: value.event_id }
+  const parsed = AgentTaskStartPointerSchema.safeParse(value)
+
+  return parsed.success ? { taskId: parsed.data.task_id, eventId: parsed.data.event_id } : undefined
 }
+
+const AgentTaskCoordinatorWireSchema = z.strictObject({
+  v: z.literal(1),
+  task_id: zUuid,
+  principal: zUuid,
+  user: zMatrixUser
+})
 
 /** Current Main for an existing task, written only by the owner account in room state. */
 export function agentTaskCoordinator(value: unknown): AgentTaskCoordinator | undefined {
-  if (!object(value) || !exact(value, ['v', 'task_id', 'principal', 'user']) || value.v !== 1
-    || typeof value.task_id !== 'string' || !UUID.test(value.task_id)
-    || typeof value.principal !== 'string' || !UUID.test(value.principal)
-    || typeof value.user !== 'string' || !MATRIX_USER.test(value.user)) {return undefined}
+  const parsed = AgentTaskCoordinatorWireSchema.safeParse(value)
 
-  return { v: 1, taskId: value.task_id, principal: value.principal, user: value.user }
+  return parsed.success
+    ? { v: 1, taskId: parsed.data.task_id, principal: parsed.data.principal, user: parsed.data.user }
+    : undefined
 }
 
 export function agentTaskCoordinatorWire(value: AgentTaskCoordinator): Record<string, unknown> {
@@ -432,43 +443,58 @@ export function agentTaskCoordinatedBinding(
   return { ...binding, mainPrincipal: coordinator.principal, mainUser: coordinator.user }
 }
 
+const AgentTaskSummarySchema = z
+  .strictObject({
+    taskId: zUuid,
+    originPrincipal: zUuid,
+    originName: z.string().max(MAX_NAME_CHARS),
+    targetPrincipal: zUuid,
+    targetName: z.string().max(MAX_NAME_CHARS),
+    state: zTaskState,
+    createdAt: zTimestamp,
+    expiresAt: zTimestamp,
+    updatedAt: zTimestamp,
+    result: z
+      .string()
+      .refine(val => utf8Encoder.encode(val).byteLength <= AGENT_TASK_RESULT_MAX_BYTES)
+      .optional(),
+    control: z.enum(['stop_requested', 'steer_sent']).optional()
+  })
+  .refine(row => row.expiresAt > row.createdAt && row.expiresAt - row.createdAt <= 30 * 60_000)
+
+const AgentTaskResultSchema = z.union([
+  z.strictObject({ error: zTaskError }),
+  z.strictObject({
+    originPrincipal: zUuid,
+    originIsMain: z.boolean(),
+    task: AgentTaskSummarySchema,
+    tasks: z.undefined().optional()
+  }),
+  z.strictObject({
+    originPrincipal: zUuid,
+    originIsMain: z.boolean(),
+    tasks: z.array(AgentTaskSummarySchema).max(100),
+    task: z.undefined().optional()
+  })
+])
+
 /** Validate model-facing task results before they return to Hermes. */
 export function agentTaskResult(value: unknown): AgentTaskResult | undefined {
-  if (object(value) && exact(value, ['error']) && ['denied', 'invalid', 'missing', 'unavailable'].includes(String(value.error))) {
-    return { error: value.error as AgentTaskError }
-  }
-  if (!object(value) || !exact(value, ['originPrincipal', 'originIsMain', 'task', 'tasks']) ||
-      typeof value.originPrincipal !== 'string' || !UUID.test(value.originPrincipal) || typeof value.originIsMain !== 'boolean') {
+  const parsed = AgentTaskResultSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const summary = (input: unknown): AgentTaskSummary | undefined => {
-    if (!object(input) || !exact(input, [
-      'taskId', 'originPrincipal', 'originName', 'targetPrincipal', 'targetName', 'state', 'createdAt', 'expiresAt',
-      'updatedAt', 'result', 'control'
-    ]) || typeof input.taskId !== 'string' || !UUID.test(input.taskId) ||
-      typeof input.originPrincipal !== 'string' || !UUID.test(input.originPrincipal) ||
-      typeof input.originName !== 'string' || input.originName.length > MAX_NAME_CHARS ||
-      typeof input.targetPrincipal !== 'string' || !UUID.test(input.targetPrincipal) ||
-      typeof input.targetName !== 'string' || input.targetName.length > MAX_NAME_CHARS ||
-      !['pending', 'accepted', 'running', 'completed', 'failed', 'stopped', 'expired'].includes(String(input.state)) ||
-      !timestamp(input.createdAt) || !timestamp(input.expiresAt) || !timestamp(input.updatedAt) ||
-      input.expiresAt <= input.createdAt || input.expiresAt - input.createdAt > 30 * 60_000 ||
-      (input.result !== undefined &&
-        (typeof input.result !== 'string' || new TextEncoder().encode(input.result).byteLength > AGENT_TASK_RESULT_MAX_BYTES)) ||
-      (input.control !== undefined && !['stop_requested', 'steer_sent'].includes(String(input.control)))) {return undefined}
-    return input as unknown as AgentTaskSummary
+  const data = parsed.data
+
+  if ('error' in data) {
+    return { error: data.error }
   }
 
-  if (value.task !== undefined && value.tasks === undefined) {
-    const task = summary(value.task)
-    return task ? { originPrincipal: value.originPrincipal, originIsMain: value.originIsMain, task } : undefined
+  if ('task' in data && data.task !== undefined) {
+    return { originPrincipal: data.originPrincipal, originIsMain: data.originIsMain, task: data.task }
   }
-  if (Array.isArray(value.tasks) && value.task === undefined && value.tasks.length <= 100) {
-    const tasks = value.tasks.map(summary)
-    return tasks.every(Boolean)
-      ? { originPrincipal: value.originPrincipal, originIsMain: value.originIsMain, tasks: tasks as AgentTaskSummary[] }
-      : undefined
-  }
-  return undefined
+
+  return { originPrincipal: data.originPrincipal, originIsMain: data.originIsMain, tasks: data.tasks! }
 }

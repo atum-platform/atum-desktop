@@ -68,6 +68,20 @@ describe('provider fixture conformance', () => {
   }
 })
 
+it.each(['__proto__', 'constructor', 'prototype'])('rejects unexpected map key %s before decoding', key => {
+  const status = load<{ destinations: Record<string, unknown> }>(`${vendor.path}/fixtures/status-working.response.json`)
+  const selection = load<{ inventory: Record<string, unknown> }>(`${vendor.path}/fixtures/selection-default-cloud.case.json`)
+
+  expect(parseExecutionStatusSnapshot({
+    ...status,
+    destinations: { ...status.destinations, [key]: status.destinations.cloud }
+  })).toBeNull()
+  expect(executionContractAccepts('selection.case', {
+    ...selection,
+    inventory: { ...selection.inventory, [key]: selection.inventory.cloud }
+  })).toBe(false)
+})
+
 it('projects only ordered logical destinations and never exposes raw runtime authority', () => {
   const status = parseExecutionStatusSnapshot(load(`${vendor.path}/fixtures/status-working.response.json`))!
   expect(executionDestinationViews(status)).toEqual([

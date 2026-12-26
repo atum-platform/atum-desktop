@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
@@ -20,7 +19,7 @@ import {
   type MatrixGuestSetResult
 } from '../../shared/matrix-guest-intro'
 
-import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
+import { createAccountFencedStore } from './account-fenced-store'
 import {
   isTransientReadError,
   listReadFailure,
@@ -83,81 +82,37 @@ const EMPTY_SLICE: AssistantGuestSlice = {
   updatingByKey: {}
 }
 
-let generationCounter = 0
-let handleGenerationSeen = matrixHandleAccount().generation
-let bridgeOverride: MatrixGuestIntroBridge | undefined
 const inFlightLists = new Map<string, Promise<MatrixGuestListResult>>()
 const inFlightIntros = new Set<string>()
 const inFlightUpdates = new Set<string>()
 
-function defaultBridge(): MatrixGuestIntroBridge | undefined {
-  if (bridgeOverride) {
-    return bridgeOverride
+const guestIntroStore = createAccountFencedStore<
+  { byAssistant: Readonly<Record<string, AssistantGuestSlice>> },
+  MatrixGuestIntroBridge
+>({
+  initialSlice: () => ({ byAssistant: {} }),
+  resolveDefaultBridge: () => (typeof window === 'undefined' ? undefined : window.atumMatrix?.guestIntro),
+  syncWithHandles: true,
+  onReset: () => {
+    inFlightLists.clear()
+    inFlightIntros.clear()
+    inFlightUpdates.clear()
   }
-
-  try {
-    return typeof window === 'undefined' ? undefined : window.atumMatrix?.guestIntro
-  } catch {
-    return undefined
-  }
-}
-
-export const $matrixGuestIntro = atom<MatrixGuestIntroStoreState>({
-  owner: matrixHandleAccount().owner,
-  deviceId: '',
-  generation: generationCounter,
-  byAssistant: {}
 })
 
-function resetStore(owner: string, deviceId: string, handleGeneration: number): number {
-  generationCounter += 1
-  handleGenerationSeen = handleGeneration
-  inFlightLists.clear()
-  inFlightIntros.clear()
-  inFlightUpdates.clear()
-  $matrixGuestIntro.set({
-    owner,
-    deviceId,
-    generation: generationCounter,
-    byAssistant: {}
-  })
+export const $matrixGuestIntro = guestIntroStore.$store
 
-  return generationCounter
+function defaultBridge(): MatrixGuestIntroBridge | undefined {
+  return guestIntroStore.bridge()
 }
 
 function syncWithHandleAccount(): MatrixGuestIntroStoreState {
-  const account = matrixHandleAccount()
-
-  if (handleGenerationSeen !== account.generation) {
-    resetStore(account.owner, '', account.generation)
-  }
-
-  return $matrixGuestIntro.get()
+  return guestIntroStore.sync()
 }
-
-$matrixHandles.listen(() => {
-  void syncWithHandleAccount()
-})
-
-$matrixHandleDirectoryEnabled.listen(enabled => {
-  if (!enabled) {
-    const account = matrixHandleAccount()
-    const current = $matrixGuestIntro.get()
-    resetStore(account.owner, current.deviceId, account.generation)
-  }
-})
 
 /** Binds the guest-intro store to the signed-in account (`userId` + `deviceId`). */
 export function bindMatrixGuestIntroOwner(identity: MatrixIdentity | null | undefined): number {
-  const current = syncWithHandleAccount()
-  const nextOwner = identity?.userId ?? ''
-  const nextDeviceId = identity?.deviceId ?? ''
-
-  if (current.owner !== nextOwner || current.deviceId !== nextDeviceId) {
-    return resetStore(nextOwner, nextDeviceId, matrixHandleAccount().generation)
-  }
-
-  return current.generation
+  return guestIntroStore.bindOwner(identity)
 }
 
 function sliceFor(state: MatrixGuestIntroStoreState, assistantId: string): AssistantGuestSlice {
@@ -169,21 +124,13 @@ function updateSlice(
   assistantId: string,
   updater: (slice: AssistantGuestSlice) => AssistantGuestSlice
 ): void {
-  const current = $matrixGuestIntro.get()
-
-  if (current.generation !== generation) {
-    return
-  }
-
-  const prev = sliceFor(current, assistantId)
-
-  $matrixGuestIntro.set({
+  guestIntroStore.update(generation, current => ({
     ...current,
     byAssistant: {
       ...current.byAssistant,
-      [assistantId]: updater(prev)
+      [assistantId]: updater(sliceFor(current, assistantId))
     }
-  })
+  }))
 }
 
 function upsertGuestContact(
@@ -197,7 +144,7 @@ function upsertGuestContact(
 }
 
 function identityForState(state: MatrixGuestIntroStoreState): MatrixIdentity | undefined {
-  return state.owner && state.deviceId ? { userId: state.owner, deviceId: state.deviceId } : undefined
+  return guestIntroStore.identity(state)
 }
 
 /** Loads `GET /api/matrix/v1/agents/[assistantId]/guests` with explicit loading/ready/disabled/error states. */
@@ -782,6 +729,6 @@ export function useMatrixGuestIntro(
 export function resetMatrixGuestIntroStoreForTest(options?: {
   bridge?: MatrixGuestIntroBridge
 }): void {
-  bridgeOverride = options?.bridge
-  resetStore('', '', matrixHandleAccount().generation)
+  guestIntroStore.setBridgeOverride(options?.bridge)
+  guestIntroStore.reset()
 }

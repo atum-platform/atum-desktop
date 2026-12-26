@@ -1,4 +1,6 @@
-import { type AccountDataEvents, EventType, type MatrixClient, Method, type Room } from 'matrix-js-sdk'
+import { type AccountDataEvents, EventType, type MatrixClient, type Room } from 'matrix-js-sdk'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 export function matrixInvitationSender(client: MatrixClient, room: Room): string | undefined {
   if (room.getMyMembership() !== 'invite') {
@@ -30,17 +32,11 @@ export async function changeIgnoredUser(client: MatrixClient, userId: string, ig
   // getAccountDataFromServer uses the sync cache after initial sync. Read the
   // server here so a second local edit cannot overwrite an unreceived echo.
   // Matrix account data is still last-write-wins across devices, not CAS.
-  const path = `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${EventType.IgnoredUserList}`
-
-  const content = await client.http
-    .authedRequest<AccountDataEvents[EventType.IgnoredUserList]>(Method.Get, path)
-    .catch(error => {
-      if (error?.errcode === 'M_NOT_FOUND') {
-        return { ignored_users: {} }
-      }
-
-      throw error
-    })
+  const raw = await readAccountDataFromServer<AccountDataEvents[EventType.IgnoredUserList]>(
+    client,
+    EventType.IgnoredUserList
+  )
+  const content = raw === undefined ? { ignored_users: {} } : raw
 
   if (
     !content ||

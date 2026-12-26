@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
@@ -21,8 +20,8 @@ import {
   PEER_BOT_MAX_DEPTH_DEFAULT
 } from '../../shared/matrix-peer-bots'
 
+import { createAccountFencedStore } from './account-fenced-store'
 import { agentRuntimePrincipal } from './agent-runtime-principal'
-import { $matrixHandleDirectoryEnabled, $matrixHandles, matrixHandleAccount } from './person-handles'
 import {
   isTransientReadError,
   listReadFailure,
@@ -96,9 +95,6 @@ const EMPTY_SLICE: AssistantPeerBotsSlice = {
   roomActions: {}
 }
 
-let generationCounter = 0
-let handleGenerationSeen = matrixHandleAccount().generation
-let bridgeOverride: MatrixPeerBotBridge | undefined
 let uuidGenerator: () => string = () => globalThis.crypto.randomUUID()
 
 const inFlightLists = new Map<string, Promise<MatrixPeerBotResponse>>()
@@ -114,76 +110,35 @@ function bumpMutationEpoch(): number {
   return mutationEpoch
 }
 
-function defaultBridge(): MatrixPeerBotBridge | undefined {
-  if (bridgeOverride) {
-    return bridgeOverride
+const peerBotsStore = createAccountFencedStore<
+  { byAssistant: Readonly<Record<string, AssistantPeerBotsSlice>> },
+  MatrixPeerBotBridge
+>({
+  initialSlice: () => ({ byAssistant: {} }),
+  resolveDefaultBridge: () => (typeof window === 'undefined' ? undefined : window.atumMatrix?.peerBots),
+  syncWithHandles: true,
+  onReset: () => {
+    rosterPrincipals = undefined
+    inFlightLists.clear()
+    mutationEpoch = 0
+    inFlightProposes.clear()
+    inFlightRoomActions.clear()
   }
-
-  try {
-    return typeof window === 'undefined' ? undefined : window.atumMatrix?.peerBots
-  } catch {
-    return undefined
-  }
-}
-
-export const $matrixPeerBots = atom<MatrixPeerBotsStoreState>({
-  owner: matrixHandleAccount().owner,
-  deviceId: '',
-  generation: generationCounter,
-  byAssistant: {}
 })
 
-function resetStore(owner: string, deviceId: string, handleGeneration: number): number {
-  generationCounter += 1
-  handleGenerationSeen = handleGeneration
-  rosterPrincipals = undefined
-  inFlightLists.clear()
-  mutationEpoch = 0
-  inFlightProposes.clear()
-  inFlightRoomActions.clear()
-  $matrixPeerBots.set({
-    owner,
-    deviceId,
-    generation: generationCounter,
-    byAssistant: {}
-  })
-
-  return generationCounter
-}
+export const $matrixPeerBots = peerBotsStore.$store
 
 function syncWithHandleAccount(): MatrixPeerBotsStoreState {
-  const account = matrixHandleAccount()
-
-  if (handleGenerationSeen !== account.generation) {
-    resetStore(account.owner, '', account.generation)
-  }
-
-  return $matrixPeerBots.get()
+  return peerBotsStore.sync()
 }
 
-$matrixHandles.listen(() => {
-  void syncWithHandleAccount()
-})
-
-$matrixHandleDirectoryEnabled.listen(enabled => {
-  if (!enabled) {
-    const account = matrixHandleAccount()
-    const current = $matrixPeerBots.get()
-    resetStore(account.owner, current.deviceId, account.generation)
-  }
-})
+function defaultBridge(): MatrixPeerBotBridge | undefined {
+  return peerBotsStore.bridge()
+}
 
 /** Binds the peer-bots store to the signed-in account (`userId` + `deviceId`). */
 export function bindMatrixPeerBotsOwner(identity: MatrixIdentity | null | undefined): number {
-  const current = syncWithHandleAccount()
-  const nextOwner = identity?.userId ?? ''
-  const nextDeviceId = identity?.deviceId ?? ''
-
-  if (current.owner !== nextOwner || current.deviceId !== nextDeviceId) {
-    return resetStore(nextOwner, nextDeviceId, matrixHandleAccount().generation)
-  }
-
-  return current.generation
+  return peerBotsStore.bindOwner(identity)
 }
 
 function sliceFor(state: MatrixPeerBotsStoreState, assistantId: string): AssistantPeerBotsSlice {
@@ -195,25 +150,17 @@ function updateSlice(
   assistantId: string,
   updater: (slice: AssistantPeerBotsSlice) => AssistantPeerBotsSlice
 ): void {
-  const current = $matrixPeerBots.get()
-
-  if (current.generation !== generation) {
-    return
-  }
-
-  const prev = sliceFor(current, assistantId)
-
-  $matrixPeerBots.set({
+  peerBotsStore.update(generation, current => ({
     ...current,
     byAssistant: {
       ...current.byAssistant,
-      [assistantId]: updater(prev)
+      [assistantId]: updater(sliceFor(current, assistantId))
     }
-  })
+  }))
 }
 
 function identityForState(state: MatrixPeerBotsStoreState): MatrixIdentity | undefined {
-  return state.owner && state.deviceId ? { userId: state.owner, deviceId: state.deviceId } : undefined
+  return peerBotsStore.identity(state)
 }
 
 function existingRoomsOf(list: PeerBotListState): readonly MatrixPeerBotRoom[] | undefined {
@@ -1410,7 +1357,7 @@ export function resetMatrixPeerBotsStoreForTest(options?: {
   bridge?: MatrixPeerBotBridge
   uuid?: () => string
 }): void {
-  bridgeOverride = options?.bridge
+  peerBotsStore.setBridgeOverride(options?.bridge)
   uuidGenerator = options?.uuid ?? (() => globalThis.crypto.randomUUID())
-  resetStore('', '', matrixHandleAccount().generation)
+  peerBotsStore.reset()
 }

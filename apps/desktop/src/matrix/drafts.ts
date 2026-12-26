@@ -1,4 +1,4 @@
-import { EventType, type MatrixClient, Method, type Room } from 'matrix-js-sdk'
+import { EventType, type MatrixClient, type Room } from 'matrix-js-sdk'
 
 import type { MatrixIdentity } from '../../shared/matrix'
 import {
@@ -18,6 +18,8 @@ import {
   parseMatrixDraftTarget
 } from '../../shared/matrix-drafts'
 import { matrixTargetAccountDataType } from '../../shared/matrix-target-account-data'
+
+import { readAccountDataFromServer } from './account-data-http'
 
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
@@ -62,18 +64,7 @@ export function matrixDrafts(
 ) {
   let tail = Promise.resolve()
 
-  const fresh = (eventType: string) => client.http
-    .authedRequest<unknown>(
-      Method.Get,
-      `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${eventType}`
-    )
-    .catch(error => {
-      if (error?.errcode === 'M_NOT_FOUND') {
-        return undefined
-      }
-
-      throw error
-    })
+  const fresh = (eventType: string) => readAccountDataFromServer(client, eventType)
 
   const legacy = () => parseMatrixDrafts(client.getAccountData(MATRIX_DRAFTS_ACCOUNT_DATA)?.getContent())
 

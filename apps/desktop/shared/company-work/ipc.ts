@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import {
   COMPANY_WORK_CURSOR_TOKEN_RE,
   COMPANY_WORK_CUSTODY_ATTESTATION,
@@ -361,34 +363,6 @@ export interface MatrixCompanyWorkBridge {
   designationTarget?(companyId: string, companyProjectId: string): Promise<CompanyWorkDesignationTarget | null>
 }
 
-const SEAL_REASONS = new Set(['release', 'work_off', 'custodian_lost', 'company_closed'])
-const DESIGNATE_KEYS = new Set([
-  'kind',
-  'company',
-  'companyProject',
-  'workProjectId',
-  'workspaceDigest',
-  'rootDigest',
-  'custodyAttestation'
-])
-const RESUME_KEYS = new Set([
-  'kind',
-  'company',
-  'companyProject',
-  'designation',
-  'workProjectId',
-  'workspaceDigest',
-  'rootDigest',
-  'custodyAttestation'
-])
-const CLEANUP_EXEC_KEYS = new Set(['kind', 'homeId', 'designation', 'transition', 'cleanupKind'])
-const DESIGNATION_TARGET_KEYS = new Set(['kind', 'companyId', 'companyProjectId'])
-const TEAMMATE_COMPANY_KEYS = new Set(['kind', 'companyId'])
-const TEAMMATE_THREAD_KEYS = new Set(['kind', 'companyId', 'threadId', 'cursor'])
-const TEAMMATE_DIFF_KEYS = new Set(['kind', 'companyId', 'threadId', 'turn'])
-const TEAMMATE_REPLY_KEYS = new Set(['kind', 'companyId', 'threadId', 'text', 'clientRequestId'])
-const TEAMMATE_DENY_KEYS = new Set(['kind', 'companyId', 'threadId', 'requestId', 'clientRequestId'])
-const TEAMMATE_STOP_KEYS = new Set(['kind', 'companyId', 'threadId', 'runId', 'clientRequestId'])
 const RESERVED_G_ACP_IPC_KINDS = new Set([
   'allowOnce',
   'allow_once',
@@ -400,6 +374,104 @@ const RESERVED_G_ACP_IPC_KINDS = new Set([
   'teammateQuestionAnswer'
 ])
 const MAX_IPC_REPLY_CHARS = 65_536
+
+const zCompanyWorkUuid = z.custom<string>(isCompanyWorkUuid)
+const zOpaqueId = z.string().regex(COMPANY_WORK_OPAQUE_ID_RE)
+const zSha256Hex = z.string().regex(COMPANY_WORK_SHA256_HEX_RE)
+const zCursorToken = z.string().regex(COMPANY_WORK_CURSOR_TOKEN_RE)
+const zPositiveSafeInt = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
+const zSealReason = z.enum(['release', 'work_off', 'custodian_lost', 'company_closed'])
+const zCleanupKind = z.enum(['seal', 'erase'])
+const zCustodyAttestation = z.literal(COMPANY_WORK_CUSTODY_ATTESTATION)
+
+const MatrixCompanyWorkRequestSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('hostStatus'), companyId: zCompanyWorkUuid.optional() }),
+  z.strictObject({ kind: z.literal('syncHost') }),
+  z.strictObject({ kind: z.literal('readPersonalFloor') }),
+  z.strictObject({ kind: z.literal('drainPersonalFloor') }),
+  z.strictObject({ kind: z.literal('acceptPersonalFloor') }),
+  z.strictObject({ kind: z.literal('sealHost'), reason: zSealReason.optional() }),
+  z.strictObject({ kind: z.literal('cleanupStatus'), homeId: zCompanyWorkUuid.optional() }),
+  z.strictObject({
+    kind: z.literal('designateHost'),
+    company: zCompanyWorkUuid,
+    companyProject: zCompanyWorkUuid,
+    workProjectId: zOpaqueId,
+    workspaceDigest: zSha256Hex,
+    rootDigest: zSha256Hex,
+    custodyAttestation: zCustodyAttestation
+  }),
+  z.strictObject({
+    kind: z.literal('resumeHost'),
+    company: zCompanyWorkUuid,
+    companyProject: zCompanyWorkUuid,
+    designation: zCompanyWorkUuid,
+    workProjectId: zOpaqueId,
+    workspaceDigest: zSha256Hex,
+    rootDigest: zSha256Hex,
+    custodyAttestation: zCustodyAttestation
+  }),
+  z.strictObject({
+    kind: z.literal('executeCleanup'),
+    homeId: zCompanyWorkUuid,
+    designation: zCompanyWorkUuid,
+    transition: zPositiveSafeInt,
+    cleanupKind: zCleanupKind
+  }),
+  z.strictObject({
+    kind: z.literal('designationTarget'),
+    companyId: zCompanyWorkUuid,
+    companyProjectId: zCompanyWorkUuid
+  }),
+  z.strictObject({ kind: z.literal('teammateSummary'), companyId: zCompanyWorkUuid }),
+  z.strictObject({ kind: z.literal('teammateRoster'), companyId: zCompanyWorkUuid }),
+  z.strictObject({ kind: z.literal('teammateThreads'), companyId: zCompanyWorkUuid }),
+  z.strictObject({
+    kind: z.literal('teammateThread'),
+    companyId: zCompanyWorkUuid,
+    threadId: zOpaqueId,
+    cursor: zCursorToken.optional()
+  }),
+  z.strictObject({
+    kind: z.literal('teammateDiff'),
+    companyId: zCompanyWorkUuid,
+    threadId: zOpaqueId,
+    turn: zPositiveSafeInt
+  }),
+  z.strictObject({
+    kind: z.literal('teammateReply'),
+    companyId: zCompanyWorkUuid,
+    threadId: zOpaqueId,
+    text: z.string().min(1).max(MAX_IPC_REPLY_CHARS),
+    clientRequestId: zCompanyWorkUuid
+  }),
+  z.strictObject({
+    kind: z.literal('teammateDeny'),
+    companyId: zCompanyWorkUuid,
+    threadId: zOpaqueId,
+    requestId: zOpaqueId,
+    clientRequestId: zCompanyWorkUuid
+  }),
+  z.strictObject({
+    kind: z.literal('teammateStop'),
+    companyId: zCompanyWorkUuid,
+    threadId: zOpaqueId,
+    runId: zOpaqueId,
+    clientRequestId: zCompanyWorkUuid
+  })
+])
+
+function stripUndefinedKeys<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {}
+
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v
+    }
+  }
+
+  return out as T
+}
 
 /**
  * Detect any IPC payload attempting reserved Binding Gate G-ACP kinds (`AllowOnce`, `Answer`)
@@ -425,323 +497,7 @@ export function isReservedCompanyWorkIpcAttempt(value: unknown): boolean {
 
 /** Strict fail-closed parser for `MATRIX_COMPANY_WORK_IPC.request` payloads. */
 export function parseMatrixCompanyWorkRequest(value: unknown): MatrixCompanyWorkRequest | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
-  }
+  const parsed = MatrixCompanyWorkRequestSchema.safeParse(value)
 
-  const row = value as Record<string, unknown>
-  const keys = Object.keys(row)
-
-  switch (row.kind) {
-    case 'hostStatus': {
-      if (!keys.every(k => k === 'kind' || k === 'companyId')) {
-        return null
-      }
-
-      if (row.companyId !== undefined) {
-        if (!isCompanyWorkUuid(row.companyId)) {
-          return null
-        }
-
-        return { kind: 'hostStatus', companyId: row.companyId }
-      }
-
-      return { kind: 'hostStatus' }
-    }
-
-    case 'syncHost':
-    case 'readPersonalFloor':
-    case 'drainPersonalFloor':
-    case 'acceptPersonalFloor':
-      return keys.length === 1 ? { kind: row.kind } : null
-
-    case 'sealHost': {
-      if (!keys.every(k => k === 'kind' || k === 'reason')) {
-        return null
-      }
-
-      if (row.reason !== undefined && (typeof row.reason !== 'string' || !SEAL_REASONS.has(row.reason))) {
-        return null
-      }
-
-      return {
-        kind: 'sealHost',
-        ...(row.reason !== undefined
-          ? { reason: row.reason as 'release' | 'work_off' | 'custodian_lost' | 'company_closed' }
-          : {})
-      }
-    }
-
-    case 'cleanupStatus': {
-      if (!keys.every(k => k === 'kind' || k === 'homeId')) {
-        return null
-      }
-
-      if (row.homeId !== undefined) {
-        if (!isCompanyWorkUuid(row.homeId)) {
-          return null
-        }
-
-        return { kind: 'cleanupStatus', homeId: row.homeId }
-      }
-
-      return { kind: 'cleanupStatus' }
-    }
-
-    case 'designateHost': {
-      if (keys.length !== DESIGNATE_KEYS.size || !keys.every(k => DESIGNATE_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.company) ||
-        !isCompanyWorkUuid(row.companyProject) ||
-        typeof row.workProjectId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.workProjectId) ||
-        typeof row.workspaceDigest !== 'string' ||
-        !COMPANY_WORK_SHA256_HEX_RE.test(row.workspaceDigest) ||
-        typeof row.rootDigest !== 'string' ||
-        !COMPANY_WORK_SHA256_HEX_RE.test(row.rootDigest) ||
-        row.custodyAttestation !== COMPANY_WORK_CUSTODY_ATTESTATION
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'designateHost',
-        company: row.company,
-        companyProject: row.companyProject,
-        workProjectId: row.workProjectId,
-        workspaceDigest: row.workspaceDigest,
-        rootDigest: row.rootDigest,
-        custodyAttestation: COMPANY_WORK_CUSTODY_ATTESTATION
-      }
-    }
-
-    case 'resumeHost': {
-      if (keys.length !== RESUME_KEYS.size || !keys.every(k => RESUME_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.company) ||
-        !isCompanyWorkUuid(row.companyProject) ||
-        !isCompanyWorkUuid(row.designation) ||
-        typeof row.workProjectId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.workProjectId) ||
-        typeof row.workspaceDigest !== 'string' ||
-        !COMPANY_WORK_SHA256_HEX_RE.test(row.workspaceDigest) ||
-        typeof row.rootDigest !== 'string' ||
-        !COMPANY_WORK_SHA256_HEX_RE.test(row.rootDigest) ||
-        row.custodyAttestation !== COMPANY_WORK_CUSTODY_ATTESTATION
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'resumeHost',
-        company: row.company,
-        companyProject: row.companyProject,
-        designation: row.designation,
-        workProjectId: row.workProjectId,
-        workspaceDigest: row.workspaceDigest,
-        rootDigest: row.rootDigest,
-        custodyAttestation: COMPANY_WORK_CUSTODY_ATTESTATION
-      }
-    }
-
-    case 'executeCleanup': {
-      if (keys.length !== CLEANUP_EXEC_KEYS.size || !keys.every(k => CLEANUP_EXEC_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.homeId) ||
-        !isCompanyWorkUuid(row.designation) ||
-        typeof row.transition !== 'number' ||
-        !Number.isSafeInteger(row.transition) ||
-        row.transition < 1 ||
-        (row.cleanupKind !== 'seal' && row.cleanupKind !== 'erase')
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'executeCleanup',
-        homeId: row.homeId,
-        designation: row.designation,
-        transition: row.transition,
-        cleanupKind: row.cleanupKind
-      }
-    }
-
-    case 'designationTarget': {
-      if (keys.length !== DESIGNATION_TARGET_KEYS.size || !keys.every(k => DESIGNATION_TARGET_KEYS.has(k))) {
-        return null
-      }
-
-      if (!isCompanyWorkUuid(row.companyId) || !isCompanyWorkUuid(row.companyProjectId)) {
-        return null
-      }
-
-      return {
-        kind: 'designationTarget',
-        companyId: row.companyId,
-        companyProjectId: row.companyProjectId
-      }
-    }
-
-    case 'teammateSummary':
-    case 'teammateRoster':
-    case 'teammateThreads': {
-      if (keys.length !== TEAMMATE_COMPANY_KEYS.size || !keys.every(k => TEAMMATE_COMPANY_KEYS.has(k))) {
-        return null
-      }
-
-      if (!isCompanyWorkUuid(row.companyId)) {
-        return null
-      }
-
-      return {
-        kind: row.kind,
-        companyId: row.companyId
-      }
-    }
-
-    case 'teammateThread': {
-      if (!keys.every(k => TEAMMATE_THREAD_KEYS.has(k)) || !keys.includes('companyId') || !keys.includes('threadId')) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.companyId) ||
-        typeof row.threadId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId)
-      ) {
-        return null
-      }
-
-      if (row.cursor !== undefined) {
-        if (typeof row.cursor !== 'string' || !COMPANY_WORK_CURSOR_TOKEN_RE.test(row.cursor)) {
-          return null
-        }
-
-        return {
-          kind: 'teammateThread',
-          companyId: row.companyId,
-          threadId: row.threadId,
-          cursor: row.cursor
-        }
-      }
-
-      return {
-        kind: 'teammateThread',
-        companyId: row.companyId,
-        threadId: row.threadId
-      }
-    }
-
-    case 'teammateDiff': {
-      if (keys.length !== TEAMMATE_DIFF_KEYS.size || !keys.every(k => TEAMMATE_DIFF_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.companyId) ||
-        typeof row.threadId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
-        typeof row.turn !== 'number' ||
-        !Number.isSafeInteger(row.turn) ||
-        row.turn < 1
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'teammateDiff',
-        companyId: row.companyId,
-        threadId: row.threadId,
-        turn: row.turn
-      }
-    }
-
-    case 'teammateReply': {
-      if (keys.length !== TEAMMATE_REPLY_KEYS.size || !keys.every(k => TEAMMATE_REPLY_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.companyId) ||
-        typeof row.threadId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
-        typeof row.text !== 'string' ||
-        row.text.length === 0 ||
-        row.text.length > MAX_IPC_REPLY_CHARS ||
-        !isCompanyWorkUuid(row.clientRequestId)
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'teammateReply',
-        companyId: row.companyId,
-        threadId: row.threadId,
-        text: row.text,
-        clientRequestId: row.clientRequestId
-      }
-    }
-
-    case 'teammateDeny': {
-      if (keys.length !== TEAMMATE_DENY_KEYS.size || !keys.every(k => TEAMMATE_DENY_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.companyId) ||
-        typeof row.threadId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
-        typeof row.requestId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.requestId) ||
-        !isCompanyWorkUuid(row.clientRequestId)
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'teammateDeny',
-        companyId: row.companyId,
-        threadId: row.threadId,
-        requestId: row.requestId,
-        clientRequestId: row.clientRequestId
-      }
-    }
-
-    case 'teammateStop': {
-      if (keys.length !== TEAMMATE_STOP_KEYS.size || !keys.every(k => TEAMMATE_STOP_KEYS.has(k))) {
-        return null
-      }
-
-      if (
-        !isCompanyWorkUuid(row.companyId) ||
-        typeof row.threadId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.threadId) ||
-        typeof row.runId !== 'string' ||
-        !COMPANY_WORK_OPAQUE_ID_RE.test(row.runId) ||
-        !isCompanyWorkUuid(row.clientRequestId)
-      ) {
-        return null
-      }
-
-      return {
-        kind: 'teammateStop',
-        companyId: row.companyId,
-        threadId: row.threadId,
-        runId: row.runId,
-        clientRequestId: row.clientRequestId
-      }
-    }
-
-    default:
-      return null
-  }
+  return parsed.success ? stripUndefinedKeys(parsed.data) : null
 }

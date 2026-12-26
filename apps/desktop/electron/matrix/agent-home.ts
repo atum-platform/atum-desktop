@@ -25,7 +25,18 @@
  * or another agent is bound to are never candidates. Two or more candidates: nothing is adopted.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import path from 'node:path'
 
 import { matrixHermesHome } from './hermes-runtime'
@@ -157,12 +168,29 @@ export function readMatrixAgentHomesStrict(profiles: string): MatrixAgentHomeInd
   }
 }
 
-function writeMatrixAgentHomes(profiles: string, index: MatrixAgentHomeIndex): void {
-  mkdirSync(profiles, { recursive: true, mode: 0o700 })
-  const file = path.join(profiles, MATRIX_AGENT_HOMES_FILE)
+function writeFileAtomicFsyncSync(file: string, content: string): void {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const staged = `${file}.${randomUUID()}.tmp`
-  writeFileSync(staged, `${JSON.stringify(index)}\n`, { mode: 0o600 })
-  renameSync(staged, file)
+
+  try {
+    const fd = openSync(staged, 'wx', 0o600)
+
+    try {
+      writeFileSync(fd, content)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+
+    renameSync(staged, file)
+  } catch (error) {
+    rmSync(staged, { force: true })
+    throw error
+  }
+}
+
+function writeMatrixAgentHomes(profiles: string, index: MatrixAgentHomeIndex): void {
+  writeFileAtomicFsyncSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`)
 }
 
 /**
@@ -483,24 +511,26 @@ function adoptionCandidate(
     return {}
   }
 
-  const matches = names
-    .map(name => path.join(input.profiles, name))
-    .filter(home => home !== current && !taken.has(path.resolve(home)))
-    .filter(home => {
-      const evidence = matrixAgentHomeEvidence(home)
+  const inspected = names.map(name => {
+    const home = path.join(input.profiles, name)
 
-      return (
+    return { home, evidence: matrixAgentHomeEvidence(home) }
+  })
+
+  const matches = inspected
+    .filter(
+      ({ home, evidence }) =>
+        home !== current &&
+        !taken.has(path.resolve(home)) &&
         evidence.soul?.sha256 === own.soul!.sha256 &&
         evidence.soul.mtimeMs < own.soul!.mtimeMs &&
         matrixAgentHomeHasContent(evidence)
-      )
-    })
+    )
+    .map(({ home }) => home)
 
   // The same persona in a third home (another agent's, or a retained one) means the bytes
   // don't single this agent out either: refuse rather than guess.
-  const sharing = names
-    .map(name => path.join(input.profiles, name))
-    .filter(home => matrixAgentHomeEvidence(home).soul?.sha256 === own.soul!.sha256).length
+  const sharing = inspected.filter(({ evidence }) => evidence.soul?.sha256 === own.soul!.sha256).length
 
   if (matches.length === 1 && sharing > 2) {
     return { ambiguous: sharing - 1 }
