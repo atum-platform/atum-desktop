@@ -67,10 +67,11 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
-import { readDomainJson } from '../domain'
+import { z } from 'zod'
 
 import { agentHomeSealKeyId, SEALING_ROOT_VERSION, type SealKey } from './archive-seal'
-import { AGENT_HOME_WIRE_HEADER, AGENT_HOME_WIRE_VERSION, type HomeOperation, isSha256, isUuid } from './contract'
+import { type HomeOperation, isSha256, isUuid } from './contract'
+import { detailReason, shellHomeJsonCall } from './platform-client'
 import { abortableSleep, trustedTusUrl, type TusOptions, tusUpload } from './tus'
 
 export type ArchiveFailure =
@@ -130,7 +131,7 @@ export interface ArchiveSigner {
 
 const MAX_ARCHIVE_BYTES = 2_147_483_648
 
-const sha256File = async (file: string): Promise<{ bytes: number; sha256: string }> => {
+export const sha256File = async (file: string): Promise<{ bytes: number; sha256: string }> => {
   const hash = createHash('sha256')
   let bytes = 0
 
@@ -229,7 +230,6 @@ export interface ShellArchiveOptions {
 
 const ARCHIVE_TIMEOUT_MS = 10 * 60_000
 const CALL_TIMEOUT_MS = 20_000
-const RESPONSE_LIMIT_BYTES = 64 * 1024
 /** An upload attempt lives 90 s on the platform; this Mac stops using it a little before. */
 const ATTEMPT_MS = 90_000
 const ATTEMPT_MARGIN_MS = 3_000
@@ -243,28 +243,13 @@ const TUS_MAX_CHUNK_BYTES = 64 * 1024 * 1024
 const OBJECT_BUCKET = 'atum-messaging-v1'
 const SHA256_HEX = /^[0-9a-f]{64}$/u
 const B64U_43 = /^[A-Za-z0-9_-]{43}$/u
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+const UPLOAD_PATH_RE =
+  /^agent-home\/v2[.]1\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/generations\/[1-9][0-9]{0,15}\/[0-9a-f-]{36}[.][0-9a-f-]{36}[.]sealed$/u
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
-
-/** The row has exactly these keys: the platform's schemas are all `.strict`, and so is this reading of them. */
-function exactly(row: Record<string, unknown>, keys: readonly string[]): boolean {
-  const have = Object.keys(row).sort()
-
-  return have.length === keys.length && [...keys].sort().every((key, index) => have[index] === key)
-}
-
-const wholeNumber = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= max
-
-/** The closed reason a Shell error body names (`{error, details: {reason}}`), or null. */
-function reasonOf(body: unknown): string | null {
-  const details = body && typeof body === 'object' ? (body as { details?: unknown }).details : undefined
-  const reason = details && typeof details === 'object' ? (details as { reason?: unknown }).reason : undefined
-
-  return typeof reason === 'string' ? reason : null
-}
+const zWhole = (max = Number.MAX_SAFE_INTEGER) => z.number().int().min(1).max(max)
+const zSha256 = z.string().regex(SHA256_HEX)
+const zUuid = z.string().regex(UUID_RE)
 
 /** The platform's `Retry-After` in milliseconds when it is a sensible number of seconds. */
 function retryAfterMs(header: string | null): number | null {
@@ -303,7 +288,7 @@ export function failureOf(status: number, json: boolean, reason: string | null =
 }
 
 type Call =
-  | { ok: true; value: Record<string, unknown> }
+  | { ok: true; value: unknown }
   | { ok: false; failure: ArchiveFailure; reason: string | null; retryAfterMs: number | null }
 
 /** One signed call to the Shell, shared by the store and the key source. */
@@ -342,63 +327,26 @@ class ShellCalls {
       return { ok: false, failure: signed, reason: null, retryAfterMs: null }
     }
 
-    let status = 0
-    let value: unknown
-    let json = false
-    let retry: string | null = null
+    const res = await shellHomeJsonCall(this.options, input.agent, `/${input.route}`, signed.body, bounded, CALL_TIMEOUT_MS)
 
-    try {
-      const response = await this.options.request(
-        (accessToken, resource) =>
-          (this.options.fetch ?? fetch)(`${resource}/agents/${encodeURIComponent(input.agent)}/home/${input.route}`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              Accept: 'application/json',
-              'Content-Type': 'application/json',
-              [AGENT_HOME_WIRE_HEADER]: AGENT_HOME_WIRE_VERSION
-            },
-            body: JSON.stringify(signed.body),
-            cache: 'no-store',
-            credentials: 'omit',
-            redirect: 'error',
-            signal: bounded
-          }),
-        bounded
-      )
-
-      status = response.status
-      retry = response.headers.get('retry-after')
-      json = Boolean(response.headers.get('content-type')?.startsWith('application/json'))
-
-      if (json) {
-        try {
-          value = await readDomainJson(response, RESPONSE_LIMIT_BYTES)
-        } catch {
-          return { ok: false, failure: { ok: false, kind: 'unavailable' }, reason: null, retryAfterMs: null }
-        }
-      } else {
-        // A route that is not there answers with its framework's page, not JSON.
-        await response.body?.cancel().catch(() => {})
-      }
-    } catch (error) {
+    if (res.ok === false) {
       return {
         ok: false,
-        failure: { ok: false, kind: error instanceof Error && error.message === 'matrix_s1_authentication' ? 'unauthorized' : 'unavailable' },
+        failure: { ok: false, kind: res.kind === 'unauthorized' ? 'unauthorized' : 'unavailable' },
         reason: null,
         retryAfterMs: null
       }
     }
 
-    if (status === 200) {
-      const row = record(value)
-
-      return row ? { ok: true, value: row } : { ok: false, failure: { ok: false, kind: 'unavailable' }, reason: null, retryAfterMs: null }
+    if (res.status === 200) {
+      return res.value && typeof res.value === 'object' && !Array.isArray(res.value)
+        ? { ok: true, value: res.value }
+        : { ok: false, failure: { ok: false, kind: 'unavailable' }, reason: null, retryAfterMs: null }
     }
 
-    const reason = reasonOf(value)
+    const reason = detailReason(res.value)
 
-    return { ok: false, failure: failureOf(status, json, reason), reason, retryAfterMs: retryAfterMs(retry) }
+    return { ok: false, failure: failureOf(res.status, res.json, reason), reason, retryAfterMs: retryAfterMs(res.retryAfter) }
   }
 }
 
@@ -415,52 +363,55 @@ interface BeginUpload {
 
 type Begun = BeginUpload | { kind: 'stored'; bytes: number; sha256: string }
 
+const BeginResponseSchema = z.discriminatedUnion('outcome', [
+  z.strictObject({
+    outcome: z.literal('stored'),
+    checkpointId: zUuid,
+    generation: zWhole(),
+    bytes: zWhole(MAX_ARCHIVE_BYTES),
+    sha256: zSha256,
+    rootVersion: z.literal(1)
+  }),
+  z.strictObject({
+    outcome: z.literal('upload'),
+    checkpointId: zUuid,
+    generation: zWhole(),
+    rootVersion: z.literal(1),
+    upload: z
+      .strictObject({
+        protocol: z.literal('tus'),
+        endpoint: z.string(),
+        bucket: z.literal(OBJECT_BUCKET),
+        path: z.string().regex(UPLOAD_PATH_RE),
+        token: z.string().regex(/^[A-Za-z0-9._-]{8,4096}$/u),
+        attemptId: zUuid,
+        expiresAt: zWhole(),
+        chunkBytes: z.number().int().min(TUS_MIN_CHUNK_BYTES).max(TUS_MAX_CHUNK_BYTES),
+        headers: z.strictObject({
+          'x-signature': z.string(),
+          'x-upsert': z.literal('false')
+        })
+      })
+      .refine(u => u.headers['x-signature'] === u.token)
+  })
+])
+
 /** The answer to `begin`, read as strictly as the platform writes it, and for the checkpoint that was asked about. */
-function parseBegin(value: Record<string, unknown>, expect: ArchiveTarget & { checkpointId: string }): Begun | null {
-  if (value.checkpointId !== expect.checkpointId || value.generation !== expect.generation || value.rootVersion !== 1) {
+function parseBegin(value: unknown, expect: ArchiveTarget & { checkpointId: string }): Begun | null {
+  const parsed = BeginResponseSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.checkpointId !== expect.checkpointId || parsed.data.generation !== expect.generation) {
     return null
   }
 
-  if (value.outcome === 'stored') {
-    return exactly(value, ['outcome', 'checkpointId', 'generation', 'bytes', 'sha256', 'rootVersion']) &&
-      wholeNumber(value.bytes, MAX_ARCHIVE_BYTES) &&
-      typeof value.sha256 === 'string' &&
-      SHA256_HEX.test(value.sha256)
-      ? { kind: 'stored', bytes: value.bytes, sha256: value.sha256 }
-      : null
+  if (parsed.data.outcome === 'stored') {
+    return { kind: 'stored', bytes: parsed.data.bytes, sha256: parsed.data.sha256 }
   }
 
-  const upload = record(value.upload)
-
-  if (value.outcome !== 'upload' || !exactly(value, ['outcome', 'checkpointId', 'generation', 'rootVersion', 'upload']) || !upload) {
-    return null
-  }
-
-  const headers = record(upload.headers)
-  // The object path is the server's, built from this very home, generation and checkpoint: anything else is not an upload for this checkpoint.
-  const folder = `agent-home/v2.1/`
+  const { upload } = parsed.data
   const tail = `/${expect.agent}/${expect.homeId}/generations/${expect.generation}/${expect.checkpointId}.`
 
-  if (
-    !exactly(upload, ['protocol', 'endpoint', 'bucket', 'path', 'token', 'attemptId', 'expiresAt', 'chunkBytes', 'headers']) ||
-    upload.protocol !== 'tus' ||
-    typeof upload.endpoint !== 'string' ||
-    upload.bucket !== OBJECT_BUCKET ||
-    typeof upload.path !== 'string' ||
-    !upload.path.startsWith(folder) ||
-    !upload.path.includes(tail) ||
-    !/^agent-home\/v2[.]1\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/generations\/[1-9][0-9]{0,15}\/[0-9a-f-]{36}[.][0-9a-f-]{36}[.]sealed$/u.test(upload.path) ||
-    typeof upload.token !== 'string' ||
-    !/^[A-Za-z0-9._-]{8,4096}$/u.test(upload.token) ||
-    !isUuid(upload.attemptId) ||
-    !wholeNumber(upload.expiresAt) ||
-    !wholeNumber(upload.chunkBytes, TUS_MAX_CHUNK_BYTES) ||
-    upload.chunkBytes < TUS_MIN_CHUNK_BYTES ||
-    !headers ||
-    !exactly(headers, ['x-signature', 'x-upsert']) ||
-    headers['x-signature'] !== upload.token ||
-    headers['x-upsert'] !== 'false'
-  ) {
+  if (!upload.path.includes(tail)) {
     return null
   }
 
@@ -476,44 +427,45 @@ function parseBegin(value: Record<string, unknown>, expect: ArchiveTarget & { ch
   }
 }
 
+const StoredResponseSchema = z.strictObject({
+  outcome: z.literal('stored'),
+  bytes: zWhole(MAX_ARCHIVE_BYTES),
+  sha256: zSha256,
+  rootVersion: z.literal(1)
+})
+
 /** The answer to `finalize`. */
-function parseStored(value: Record<string, unknown>): { bytes: number; sha256: string } | null {
-  return value.outcome === 'stored' &&
-    exactly(value, ['outcome', 'bytes', 'sha256', 'rootVersion']) &&
-    value.rootVersion === 1 &&
-    wholeNumber(value.bytes, MAX_ARCHIVE_BYTES) &&
-    typeof value.sha256 === 'string' &&
-    SHA256_HEX.test(value.sha256)
-    ? { bytes: value.bytes, sha256: value.sha256 }
+function parseStored(value: unknown): { bytes: number; sha256: string } | null {
+  const parsed = StoredResponseSchema.safeParse(value)
+
+  return parsed.success ? { bytes: parsed.data.bytes, sha256: parsed.data.sha256 } : null
+}
+
+const DownloadResponseSchema = z.strictObject({
+  url: z.string().refine(trustedTusUrl),
+  expiresAt: zWhole(),
+  bytes: zWhole(MAX_ARCHIVE_BYTES),
+  sha256: zSha256,
+  manifestSha256: zSha256,
+  rootVersion: z.literal(1)
+})
+
+/** The answer to `download`: a link this Mac will follow, and what must arrive through it. */
+function parseDownload(value: unknown) {
+  const parsed = DownloadResponseSchema.safeParse(value)
+
+  return parsed.success
+    ? { url: parsed.data.url, bytes: parsed.data.bytes, sha256: parsed.data.sha256, manifestSha256: parsed.data.manifestSha256 }
     : null
 }
 
-interface Download {
-  url: string
-  bytes: number
-  sha256: string
-  manifestSha256: string
-}
-
-/** The answer to `download`: a link this Mac will follow, and what must arrive through it. */
-function parseDownload(value: Record<string, unknown>): Download | null {
-  if (
-    !exactly(value, ['url', 'expiresAt', 'bytes', 'sha256', 'manifestSha256', 'rootVersion']) ||
-    value.rootVersion !== 1 ||
-    typeof value.url !== 'string' ||
-    !trustedTusUrl(value.url) ||
-    !wholeNumber(value.expiresAt) ||
-    !wholeNumber(value.bytes, MAX_ARCHIVE_BYTES) ||
-    typeof value.sha256 !== 'string' ||
-    !SHA256_HEX.test(value.sha256) ||
-    typeof value.manifestSha256 !== 'string' ||
-    !SHA256_HEX.test(value.manifestSha256)
-  ) {
-    return null
-  }
-
-  return { url: value.url, bytes: value.bytes, sha256: value.sha256, manifestSha256: value.manifestSha256 }
-}
+const SealKeyResponseSchema = z.strictObject({
+  v: z.literal(1),
+  rootVersion: z.literal(SEALING_ROOT_VERSION),
+  homeId: zUuid,
+  keyId: z.string(),
+  key: z.string().regex(B64U_43)
+})
 
 export class ShellArchiveStore extends ShellCalls implements HomeArchiveStore {
   private signalFor(signal: AbortSignal): AbortSignal {
@@ -814,27 +766,19 @@ export class ShellSealKeySource extends ShellCalls implements HomeSealKeySource 
         return asked.failure
       }
 
-      const body = asked.value
-      // 32 bytes as the platform writes them: 43 characters of unpadded base64url, nothing looser.
-      const key = typeof body.key === 'string' && B64U_43.test(body.key) ? Buffer.from(body.key, 'base64url') : null
+      const parsed = SealKeyResponseSchema.safeParse(asked.value)
 
-      // `keyId` names (root version, owner, agent, home) and is not the key's digest, so it cannot be checked against the
-      // key. It is recomputed from the tuple and must be exactly that: a key the platform named for another owner, agent,
-      // home or root version is not this home's key, whatever else is right about the answer. The seal then writes it into
-      // every archive's header and opens only an archive that carries it; the AEAD tag binds the home and the generation.
-      if (
-        !exactly(body, ['v', 'rootVersion', 'homeId', 'keyId', 'key']) ||
-        body.v !== 1 ||
-        body.rootVersion !== SEALING_ROOT_VERSION ||
-        body.homeId !== input.homeId ||
-        body.keyId !== expected ||
-        !key ||
-        key.length !== 32
-      ) {
+      if (!parsed.success || parsed.data.homeId !== input.homeId || parsed.data.keyId !== expected) {
         return { ok: false, kind: 'unavailable' }
       }
 
-      return { ok: true, value: { keyId: body.keyId, key } }
+      const key = Buffer.from(parsed.data.key, 'base64url')
+
+      if (key.length !== 32) {
+        return { ok: false, kind: 'unavailable' }
+      }
+
+      return { ok: true, value: { keyId: parsed.data.keyId, key } }
     } catch {
       return { ok: false, kind: 'unavailable' }
     }

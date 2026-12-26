@@ -1,23 +1,17 @@
+import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statfsSync,
-  statSync
-} from 'node:fs'
-import { join } from 'node:path'
+import { constants, existsSync, statfsSync, statSync } from 'node:fs'
+import { copyFile, lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
 
 import type { WebContents } from 'electron'
 import semver from 'semver'
 
 import type { WorkIncarnation, WorkStartOptions } from '../sidecar/process'
 
-import { readJson, writeFileDurably } from './files'
+import { readJson, syncDirectory, writeFileDurably } from './files'
 import type { WorkSessionPaths } from './paths'
 import { redactPairingSecrets, WorkSessionError } from './redact'
 import type { ResetCoordinator } from './reset'
@@ -117,14 +111,45 @@ interface Manifest {
   files: { name: string; sha256: string; size: number }[]
 }
 
-function sha256File(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex')
+async function sha256FileAsync(path: string, copy?: { size: number }): Promise<string> {
+  const hash = createHash('sha256')
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+
+  try {
+    const info = await file.stat()
+
+    if (!info.isFile()) {throw new WorkSessionError('work_file_invalid')}
+
+    if (copy) {
+      if (info.size !== copy.size) {throw new WorkSessionError('work_snapshot_corrupt')}
+      await file.sync()
+    }
+    for await (const chunk of file.createReadStream({ autoClose: false })) {
+      hash.update(chunk as Buffer)
+    }
+
+    return hash.digest('hex')
+  } finally {
+    await file.close()
+  }
 }
 
 export async function verifyPinDigest(pin: PinRef): Promise<void> {
   const executable = join(pin.resources, 'work-runtime', 't3')
 
-  if (!pin.sha256 || !existsSync(executable) || sha256File(executable) !== pin.sha256) {
+  if (!pin.sha256) {
+    throw new WorkSessionError('work_pin_unverified')
+  }
+
+  let digest: string
+
+  try {
+    digest = await sha256FileAsync(executable)
+  } catch {
+    throw new WorkSessionError('work_pin_unverified')
+  }
+
+  if (digest !== pin.sha256) {
     throw new WorkSessionError('work_pin_unverified')
   }
 }
@@ -194,7 +219,9 @@ export class UpdateDriver {
    * is touched by it, so a caller can answer a refusal without closing a view or restarting the server.
    */
   preflight(target: PinRef): Promise<Refusal | undefined> {
-    return this.running ? Promise.resolve({ outcome: 'refused', reason: 'in_progress' }) : this.checks(target)
+    return this.running || this.deps.coordinator.pending()
+      ? Promise.resolve({ outcome: 'refused', reason: 'in_progress' })
+      : this.checks(target)
   }
 
   private async checks(target: PinRef): Promise<Refusal | undefined> {
@@ -224,7 +251,38 @@ export class UpdateDriver {
     return undefined
   }
 
-  async update(target: PinRef, planned?: WorkUpdateSelection): Promise<UpdateOutcome> {
+  /**
+   * Reclaims transient, regenerable npm tarballs under `<home>/caches/npm` when disk space is tight.
+   * Never touches sibling files in `caches/`, `userdata/`, `secrets/`, or `update/`, and never follows symlinks.
+   */
+  async reclaimTransientCaches(): Promise<number> {
+    const { paths } = this.deps
+    const root = dirname(paths.work)
+    const cwd = join(paths.home, 'caches', 'npm')
+
+    try {
+      // Check the child's actual working directory after chdir. Only the parent of the
+      // account root may contain system aliases (e.g. macOS /var). All operations stay
+      // relative to that pinned directory, even if a parent is replaced during cleanup.
+      const expected = join(await realpath(dirname(root)), basename(root), 'work', 'server', 'caches', 'npm')
+      const { stdout } = await promisify(execFile)('/bin/sh', ['-c', `
+        cd -P . && [ "$PWD" = "$1" ] || exit 1
+        /usr/bin/du -skx .
+        /usr/bin/find -P . -xdev -mindepth 1 \\( -type f -o -type d -o -type l \\) -delete
+        /usr/bin/du -skx .
+      `, 'work-cache', expected], { cwd, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' } })
+      const [before, after] = stdout.trim().split('\n').map(line => Number.parseInt(line, 10))
+      const bytes = (before - after) * 1024
+      if (bytes > 0) {this.deps.log?.('update_reclaimed_npm_cache')}
+
+      return bytes > 0 ? bytes : 0
+    } catch {
+      // Missing, redirected, locked or partially cleaned cache. The disk check decides.
+      return 0
+    }
+  }
+
+  async update(target: PinRef, planned?: WorkUpdateSelection, beforeStop?: () => Promise<void>): Promise<UpdateOutcome> {
     const { deps } = this
 
     // Taken before the first await: a second call during the checks is refused as in progress.
@@ -235,22 +293,25 @@ export class UpdateDriver {
     this.running = true
 
     try {
-      // The pin running today is the baseline a later downgrade is refused against, even when this call is refused.
-      this.adopt(deps.currentPin())
-      const refusal = await this.checks(target)
+      return await deps.coordinator.exclusive(async (): Promise<UpdateOutcome> => {
+        if (deps.coordinator.pending()) {return { outcome: 'refused', reason: 'in_progress' }}
+        // A shipped upgrade has a newer binary than the committed version. Only the
+        // committed version is eligible to run again after rollback.
+        const running = deps.currentPin()
+        this.adopt(running)
+        const committed = this.readState()?.pin ?? running.version
+        const previous = running.version === committed ? running : undefined
+        const refusal = await this.checks(target)
+        if (refusal?.reason === 'insufficient_space') {
+          await this.reclaimTransientCaches()
+          if (!this.enoughSpace()) {return refusal}
+        } else if (refusal) {
+          return refusal
+        }
 
-      if (refusal) {
-        return refusal
-      }
-
-      const running = deps.currentPin()
-      // The committed runtime and the binary this build ships are different things on an installed upgrade: durable state names
-      // the older committed version, `currentPin()` already returns the newly shipped binary. Only when they are the same version
-      // is the previous binary available to start again.
-      const committed = this.readState()?.pin ?? running.version
-      const previous = running.version === committed ? running : undefined
-
-      return await deps.coordinator.exclusive(() => this.run({ fromVersion: committed, previous }, target, planned))
+        await beforeStop?.()
+        return this.run({ fromVersion: committed, previous }, target, planned)
+      })
     } finally {
       this.running = false
     }
@@ -267,14 +328,14 @@ export class UpdateDriver {
       const marker = this.deps.coordinator.markers.read()
 
       if (!marker) {
-        rmSync(this.deps.paths.snapshot, { recursive: true, force: true })
+        await rm(this.deps.paths.snapshot, { recursive: true, force: true })
 
         return 'clean'
       }
 
       if (marker.restore === 'none' || marker.restore === 'done') {
         // The snapshot was never completed, or the restore already finished.
-        rmSync(this.deps.paths.snapshot, { recursive: true, force: true })
+        await rm(this.deps.paths.snapshot, { recursive: true, force: true })
 
         return 'reset_only'
       }
@@ -283,16 +344,17 @@ export class UpdateDriver {
         // Crashed after the commit was recorded, before the marker was cleared.
         // The reset still runs (one re-pair); nothing is restored.
         this.deps.coordinator.markers.advance('done')
-        rmSync(this.deps.paths.snapshot, { recursive: true, force: true })
+        await rm(this.deps.paths.snapshot, { recursive: true, force: true })
 
         return 'committed'
       }
 
+      await this.deps.coordinator.assertStopped()
       this.deps.coordinator.markers.advance('started')
-      this.restoreSnapshot(marker.snapshotId)
+      await this.restoreSnapshot(marker.snapshotId)
       this.deps.coordinator.markers.advance('done')
       // The restore is complete and recorded: the snapshot holds plain-text rows and is no longer needed.
-      rmSync(this.deps.paths.snapshot, { recursive: true, force: true })
+      await rm(this.deps.paths.snapshot, { recursive: true, force: true })
 
       return 'restored'
     })
@@ -312,7 +374,7 @@ export class UpdateDriver {
     // 2. Snapshot the stopped home. The manifest is written last; the marker
     //    moves to `pending` only once the snapshot is durable.
     const snapshotId = planned?.id ?? randomUUID()
-    this.takeSnapshot(snapshotId, current.fromVersion, target.version)
+    await this.takeSnapshot(snapshotId, current.fromVersion, target.version)
     coordinator.markers.advance('pending', snapshotId)
     log('update_snapshot_taken')
 
@@ -371,7 +433,7 @@ export class UpdateDriver {
     }
 
     coordinator.markers.clear()
-    rmSync(paths.snapshot, { recursive: true, force: true })
+    await rm(paths.snapshot, { recursive: true, force: true })
     log('update_committed')
 
     return { outcome: 'committed', pin: target, host, incarnation }
@@ -390,11 +452,12 @@ export class UpdateDriver {
     const { coordinator } = deps
     const marker = coordinator.markers.read()
 
-    await failed.stop().catch(() => undefined)
+    await failed.stop()
+    await coordinator.assertStopped()
     coordinator.markers.advance('started')
-    this.restoreSnapshot(marker?.snapshotId)
+    await this.restoreSnapshot(marker?.snapshotId)
     coordinator.markers.advance('done')
-    rmSync(deps.paths.snapshot, { recursive: true, force: true })
+    await rm(deps.paths.snapshot, { recursive: true, force: true })
     await coordinator.finish()
     deps.log?.('update_rolled_back')
 
@@ -413,62 +476,96 @@ export class UpdateDriver {
 
   private enoughSpace(): boolean {
     const { paths } = this.deps
-    mkdirSync(paths.work, { recursive: true, mode: 0o700 })
 
     const size = SQLITE_FILES.reduce((sum, name) => {
       const file = join(paths.userdata, name)
 
-      return sum + (existsSync(file) ? statSync(file).size : 0)
+      return sum + (statSync(file, { throwIfNoEntry: false })?.size ?? 0)
     }, 0)
 
-    return (this.deps.freeBytes ?? defaultFreeBytes)(paths.work) >= size * 2 + SPACE_MARGIN
+    // Probe the containing volume without creating a home during read-only preflight.
+    let volume = paths.work
+    while (!existsSync(volume) && dirname(volume) !== volume) {volume = dirname(volume)}
+
+    return (this.deps.freeBytes ?? defaultFreeBytes)(volume) >= size * 2 + SPACE_MARGIN
   }
 
-  private takeSnapshot(id: string, from: string, to: string): void {
+  private async takeSnapshot(id: string, from: string, to: string): Promise<void> {
     const { paths } = this.deps
-    rmSync(paths.snapshot, { recursive: true, force: true })
-    mkdirSync(paths.snapshot, { recursive: true, mode: 0o700 })
+    await rm(paths.snapshot, { recursive: true, force: true })
+    await mkdir(paths.snapshot, { recursive: true, mode: 0o700 })
     const files: Manifest['files'] = []
 
-    for (const name of SQLITE_FILES) {
-      const source = join(paths.userdata, name)
+    try {
+      for (const name of SQLITE_FILES) {
+        const source = join(paths.userdata, name)
+        const info = await lstat(source).catch(error => {
+          if (error.code !== 'ENOENT') {throw error}
+          return undefined
+        })
+        if (!info) {continue}
+        if (!info.isFile()) {throw new WorkSessionError('work_snapshot_failed')}
 
-      if (existsSync(source)) {
         const target = join(paths.snapshot, name)
-        copyFileSync(source, target)
-        files.push({ name, sha256: sha256File(target), size: statSync(target).size })
+        await copyFile(source, target, constants.COPYFILE_EXCL)
+        files.push({ name, sha256: await sha256FileAsync(target, info), size: info.size })
       }
-    }
 
-    const manifest: Manifest = { id, from, to, files }
-    writeFileDurably(join(paths.snapshot, 'manifest.json'), JSON.stringify(manifest))
+      const manifest: Manifest = { id, from, to, files }
+      writeFileDurably(join(paths.snapshot, 'manifest.json'), JSON.stringify(manifest))
+      syncDirectory(paths.update)
+    } catch (error) {
+      // No pending marker yet. Drop incomplete copies now so a low-disk retry can proceed.
+      await rm(paths.snapshot, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
   }
 
-  /** Idempotent: removes the live files first, so a stale WAL never meets a restored main file. */
-  private restoreSnapshot(snapshotId: string | undefined): void {
+  /** Stage and verify the entire set before changing live files. The marker covers every rename. */
+  private async restoreSnapshot(snapshotId: string | undefined): Promise<void> {
     const { paths } = this.deps
     const manifest = readJson(join(paths.snapshot, 'manifest.json')) as Manifest | undefined
 
-    if (!manifest || manifest.id !== snapshotId) {
+    if (!snapshotId || !manifest || manifest.id !== snapshotId) {
       throw new WorkSessionError('work_snapshot_missing')
     }
 
-    for (const entry of manifest.files) {
-      if (sha256File(join(paths.snapshot, entry.name)) !== entry.sha256) {
-        throw new WorkSessionError('work_snapshot_corrupt')
+    // An omitted file must never be interpreted as an instruction to erase the live database.
+    const unlisted = new Set<string>(SQLITE_FILES)
+
+    if (!Array.isArray(manifest.files) || manifest.files.some(entry => !unlisted.delete(entry?.name)) ||
+        (await readdir(paths.snapshot)).some(name => unlisted.has(name))) {
+      throw new WorkSessionError('work_snapshot_corrupt')
+    }
+
+    await mkdir(paths.userdata, { recursive: true, mode: 0o700 })
+    const staged = new Map<string, string>()
+
+    try {
+      for (const entry of manifest.files) {
+        const source = join(paths.snapshot, entry.name)
+        const info = await lstat(source).catch(() => undefined)
+        if (!info?.isFile() || info.size !== entry.size) {throw new WorkSessionError('work_snapshot_corrupt')}
+        const temporary = join(paths.userdata, `${entry.name}.restore`)
+        await rm(temporary, { force: true })
+        staged.set(entry.name, temporary)
+        await copyFile(source, temporary, constants.COPYFILE_EXCL)
+        if (await sha256FileAsync(temporary, entry) !== entry.sha256) {
+          throw new WorkSessionError('work_snapshot_corrupt')
+        }
       }
-    }
 
-    for (const name of SQLITE_FILES) {
-      rmSync(join(paths.userdata, name), { force: true })
-    }
-
-    mkdirSync(paths.userdata, { recursive: true, mode: 0o700 })
-
-    for (const entry of manifest.files) {
-      const temporary = join(paths.userdata, `${entry.name}.restore`)
-      copyFileSync(join(paths.snapshot, entry.name), temporary)
-      renameSync(temporary, join(paths.userdata, entry.name))
+      for (const name of SQLITE_FILES) {
+        const temporary = staged.get(name)
+        const live = join(paths.userdata, name)
+        if (temporary) {await rename(temporary, live)}
+        else {await rm(live, { force: true })} // Never combine an old WAL with a restored database.
+      }
+      syncDirectory(paths.userdata)
+    } finally {
+      for (const temporary of staged.values()) {
+        await rm(temporary, { force: true }).catch(() => undefined)
+      }
     }
   }
 

@@ -2750,6 +2750,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     activeRelay?.invalidate()
     peerSession?.publication.resume()
     forcePeerPublication = true
+    if (!host.current() && host.enabled()) {
+      surface.retryHeadlessIfNeeded()
+    }
     // Only a verified publication can send online, even if the wake beat Wi-Fi.
     refreshWorkPublication()
     refreshPeerHost()

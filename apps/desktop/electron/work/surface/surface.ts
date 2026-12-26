@@ -1,3 +1,4 @@
+import { constants as osConstants } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import type { AccountConnectionsView } from '../../../shared/account-connections'
@@ -36,6 +37,7 @@ import {
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
+import { safeReasonCode } from '../session/redact'
 import type { OpenOwnerView } from '../session/session'
 import type { WorkAccess, WorkSettingsRouteOptions, WorkSettingsRouting } from '../sidecar/host'
 import type { WorkIncarnation } from '../sidecar/process'
@@ -82,6 +84,8 @@ export interface WorkSurfaceOptions {
   canPrewarm?(): boolean
   /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
   bootstrapV2?(): boolean
+  /** Backoff delay (ms) for retrying failed headless Work startup (`attempt` is 0-indexed). */
+  headlessRetryDelayMs?(attempt: number): number
   getSurfaceMode?(): Promise<WorkSurfaceModeSnapshot | null>
   getSidebar?(): WorkSidebarSnapshot | null
   getAttention?(): WorkAttentionSnapshot | null
@@ -117,6 +121,8 @@ export interface WorkSurfaceOptions {
 /** A run must last this long before a crash resets the reconnect backoff (matches the sidecar). */
 const HEALTHY_RUN_MS = 60_000
 const PREWARM_CHECK_MS = 2_000
+const HEADLESS_RETRY_BASE_MS = 15_000
+const HEADLESS_RETRY_MAX_MS = 300_000
 const COLD_START_RETRY_MS = 250
 const COLD_START_RETRY_ERRORS = new Set([
   'work_start_failed', 'work_desktop_control_unavailable', 'work_listener_unavailable'
@@ -165,6 +171,8 @@ export class WorkSurface {
   private guest?: MatrixWorkGuest
   private openingGuest?: AbortController
   private prewarmTimer?: ReturnType<typeof setTimeout>
+  private headlessRetryTimer?: ReturnType<typeof setTimeout>
+  private headlessFailures = 0
   private recoveryTimer?: ReturnType<typeof setTimeout>
   private recovering = false
   private recoveryFailures = 0
@@ -193,6 +201,7 @@ export class WorkSurface {
   /** Main calls this when an account's Work is built (parts) or torn down (undefined): sign-out, switch. */
   attach(parts: WorkSurfaceParts | undefined): void {
     clearTimeout(this.prewarmTimer)
+    this.cancelHeadlessRetry()
     this.planLimits = undefined
     this.cancelRecovery()
     this.generation++
@@ -207,6 +216,97 @@ export class WorkSurface {
     this.publish()
 
     if (parts) {this.schedulePrewarm(0)}
+  }
+
+  /**
+   * Immediately retries a previously failed headless startup that is currently waiting in backoff
+   * (e.g., on system wake or network reconnect). No-op if headless already started, never failed,
+   * or a view is open or opening.
+   */
+  retryHeadlessIfNeeded(): void {
+    const parts = this.parts
+
+    if (!parts?.enabled() || this.headlessStarted || this.view || this.opening || this.headlessRetryTimer === undefined) {
+      return
+    }
+
+    if (!this.shouldUseHeadless(parts)) {
+      this.cancelHeadlessRetry()
+
+      return
+    }
+
+    if (this.options.canPrewarm?.() === false) {
+      return
+    }
+
+    this.cancelHeadlessRetry()
+    this.startHeadless(parts, this.generation)
+  }
+
+  private shouldUseHeadless(parts: WorkSurfaceParts): boolean {
+    return (this.options.bootstrapV2 ? this.options.bootstrapV2() : isWorkBootstrapV2Enabled()) &&
+      Boolean(parts.startHeadless)
+  }
+
+  private cancelHeadlessRetry(): void {
+    clearTimeout(this.headlessRetryTimer)
+    this.headlessRetryTimer = undefined
+    this.headlessFailures = 0
+  }
+
+  private headlessRetryDelayMs(attempt: number): number {
+    return this.options.headlessRetryDelayMs?.(attempt) ??
+      Math.min(HEADLESS_RETRY_MAX_MS, HEADLESS_RETRY_BASE_MS * 2 ** Math.min(attempt, 5))
+  }
+
+  private scheduleHeadlessRetry(generation: number, delayMs: number): void {
+    clearTimeout(this.headlessRetryTimer)
+    this.headlessRetryTimer = setTimeout(() => {
+      this.headlessRetryTimer = undefined
+      const parts = this.parts
+
+      if (generation !== this.generation || !parts?.enabled() || this.headlessStarted || this.view || this.opening) {
+        return
+      }
+
+      if (this.options.canPrewarm?.() === false) {
+        this.scheduleHeadlessRetry(generation, PREWARM_CHECK_MS)
+
+        return
+      }
+
+      if (!this.shouldUseHeadless(parts)) {
+        return
+      }
+
+      this.startHeadless(parts, generation)
+    }, delayMs)
+    this.headlessRetryTimer.unref?.()
+  }
+
+  private startHeadless(parts: WorkSurfaceParts, generation: number): void {
+    if (!parts.startHeadless || this.headlessStarted || this.view || this.opening || this.headlessRetryTimer !== undefined) {return}
+
+    this.headlessStarted = true
+
+    void parts.startHeadless().then(
+      () => {
+        if (generation === this.generation) {
+          this.cancelHeadlessRetry()
+        }
+      },
+      (error: unknown) => {
+        if (generation !== this.generation || this.phase !== 'idle') {return}
+
+        this.headlessStarted = false
+        this.options.log?.(`[work-surface] headless_start_failed ${headlessFailureCode(error)}`)
+
+        if (this.parts === parts && parts.enabled() && !this.headlessStarted && !this.view && !this.opening) {
+          this.scheduleHeadlessRetry(generation, this.headlessRetryDelayMs(this.headlessFailures++))
+        }
+      }
+    )
   }
 
   /**
@@ -227,19 +327,8 @@ export class WorkSurface {
         return
       }
 
-      const useHeadless = (this.options.bootstrapV2 ? this.options.bootstrapV2() : isWorkBootstrapV2Enabled()) &&
-        Boolean(parts.startHeadless)
-
-      if (useHeadless && parts.startHeadless) {
-        if (this.headlessStarted) {return}
-        this.headlessStarted = true
-        const generation = this.generation
-        void parts.startHeadless().catch(() => {
-          if (generation === this.generation) {
-            this.headlessStarted = false
-            this.options.log?.('[work-surface] headless_start_failed')
-          }
-        })
+      if (this.shouldUseHeadless(parts)) {
+        this.startHeadless(parts, this.generation)
 
         return
       }
@@ -251,21 +340,13 @@ export class WorkSurface {
 
   /** A verified first welcome needs the catalog before the startup wait expires. */
   startForFirstRun(): void {
-    if (this.phase === 'idle' && this.parts?.enabled() && this.options.canPrewarm?.() !== false) {
-      clearTimeout(this.prewarmTimer)
-      const useHeadless = (this.options.bootstrapV2 ? this.options.bootstrapV2() : isWorkBootstrapV2Enabled()) &&
-        Boolean(this.parts.startHeadless)
+    const parts = this.parts
 
-      if (useHeadless && this.parts.startHeadless) {
-        if (this.headlessStarted) {return}
-        this.headlessStarted = true
-        const generation = this.generation
-        void this.parts.startHeadless().catch(() => {
-          if (generation === this.generation) {
-            this.headlessStarted = false
-            this.options.log?.('[work-surface] headless_start_failed')
-          }
-        })
+    if (this.phase === 'idle' && parts?.enabled() && this.options.canPrewarm?.() !== false) {
+      clearTimeout(this.prewarmTimer)
+
+      if (this.shouldUseHeadless(parts)) {
+        this.startHeadless(parts, this.generation)
 
         return
       }
@@ -920,8 +1001,12 @@ export class WorkSurface {
     }
 
     if (!on) {
+      // Invalidate in-flight startup even if Work is re-enabled before it settles.
+      this.generation++
       this.beginNavigation()
       clearTimeout(this.prewarmTimer)
+      this.cancelHeadlessRetry()
+      this.headlessStarted = false
       this.cancelRecovery()
       this.closeView()
       this.phase = 'idle'
@@ -1021,6 +1106,7 @@ export class WorkSurface {
 
   open(options?: { retryUnavailable?: boolean }): Promise<void> {
     clearTimeout(this.prewarmTimer)
+    this.cancelHeadlessRetry()
     const parts = this.parts
 
     if (this.phase === 'ready' || (this.phase === 'unavailable' && !this.recovering && !options?.retryUnavailable)) {
@@ -1202,6 +1288,20 @@ export class WorkSurface {
   private publish(): void {
     this.options.publish(this.projection())
   }
+}
+
+function headlessFailureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string') {
+    if (Object.hasOwn(osConstants.errno, code)) {return code}
+    if (code.startsWith('work_') && safeReasonCode(code)) {return code}
+  }
+
+  if (error instanceof Error && error.message.startsWith('work_') && safeReasonCode(error.message)) {
+    return error.message
+  }
+
+  return 'unknown'
 }
 
 function isExplicitWorkConsentRequiredError(error: unknown): boolean {

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import type { ExecutionDeviceName } from '../../shared/execution-policy'
 import {
   MATRIX_DEFAULT_MODEL,
@@ -141,149 +143,121 @@ export interface MatrixModelDestinationsScope {
   generation: number
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
-  )
-}
-
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value)
-
-  return actual.length === keys.length && actual.every(key => keys.includes(key))
-}
-
-function integer(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function alias(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length <= 40 && ALIAS.test(value) ? value : undefined
-}
-
-function modelRef(value: unknown): string | undefined {
-  return typeof value === 'string' && [...value].length >= 1 && [...value].length <= 200 && MODEL_REF.test(value)
-    ? value
-    : undefined
-}
-
-function managedEffort(value: unknown): MatrixManagedEffort | undefined {
-  return MANAGED_EFFORTS.find(effort => effort === value)
-}
-
-function productEffort(value: unknown): MatrixProductEffort | undefined {
-  return PRODUCT_EFFORTS.find(effort => effort === value)
-}
+const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zUuid = z.string().regex(UUID)
+const zSha256 = z.string().regex(SHA256)
+const zAlias = z.string().max(40).regex(ALIAS)
+const zModelRef = z
+  .string()
+  .regex(MODEL_REF)
+  .refine(v => [...v].length >= 1 && [...v].length <= 200)
+const zFreeModelRef = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}:free$/u)
+const zManagedEffort = z.enum(MANAGED_EFFORTS)
+const zProductEffort = z.enum(PRODUCT_EFFORTS)
+const zMacDestination = z.string().min(5).max(132).regex(MAC) as unknown as z.ZodType<`mac:${string}`>
+const zDestination = z.union([z.literal('cloud'), zMacDestination])
+const zOwnKey = z.string().regex(OWN_KEY) as unknown as z.ZodType<`own_key:${string}`>
+const zProfile = z.enum([
+  MATRIX_MODEL_DESTINATIONS_PROFILE,
+  MATRIX_MODEL_DESTINATIONS_PROFILE_14,
+  MATRIX_MODEL_DESTINATIONS_PROFILE_15
+])
 
 function destinationId(value: unknown): 'cloud' | `mac:${string}` | undefined {
-  if (value === 'cloud') {
-    return 'cloud'
-  }
+  const parsed = zDestination.safeParse(value)
 
-  return typeof value === 'string' && value.length >= 5 && value.length <= 132 && MAC.test(value)
-    ? (value as `mac:${string}`)
-    : undefined
+  return parsed.success ? parsed.data : undefined
 }
+
+const DestinationChoiceSchema: z.ZodType<MatrixDestinationChoice> = z.union([
+  z.strictObject({ destination: zDestination, source: z.literal('atum'), model: zAlias, effort: zManagedEffort }),
+  z.strictObject({
+    destination: z.literal('cloud'),
+    source: z.enum(['opencode_go', 'chatgpt_plan']),
+    model: zModelRef,
+    effort: zManagedEffort
+  }),
+  z.strictObject({
+    destination: z.literal('cloud'),
+    source: z.literal('openrouter_free'),
+    model: zFreeModelRef,
+    effort: zManagedEffort
+  }),
+  z.strictObject({
+    destination: zMacDestination,
+    source: z.literal('chatgpt_plan'),
+    model: zModelRef,
+    effort: zProductEffort
+  }),
+  z.strictObject({
+    destination: zMacDestination,
+    source: zOwnKey,
+    model: zModelRef,
+    effort: zProductEffort
+  })
+]) as z.ZodType<MatrixDestinationChoice>
 
 /** One destination choice, exactly one of the contract's four shapes and no extra key. */
 export function parseMatrixDestinationChoice(value: unknown): MatrixDestinationChoice | undefined {
-  if (!record(value)) {
-    return undefined
-  }
+  const parsed = DestinationChoiceSchema.safeParse(value)
 
-  const destination = destinationId(value.destination)
-
-  if (!destination) {
-    return undefined
-  }
-
-  if (value.source === 'atum') {
-    const model = alias(value.model)
-    const effort = managedEffort(value.effort)
-
-    if (!model || !effort || !exact(value, ['destination', 'source', 'model', 'effort'])) {
-      return undefined
-    }
-
-    return { destination, source: 'atum', model, effort }
-  }
-
-  if (value.source === 'opencode_go' || value.source === 'openrouter_free' || (value.source === 'chatgpt_plan' && destination === 'cloud')) {
-    const model = value.source === 'openrouter_free'
-      ? typeof value.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}:free$/u.test(value.model) ? value.model : undefined
-      : modelRef(value.model)
-
-    const effort = managedEffort(value.effort)
-
-    if (destination !== 'cloud' || !model || !effort || !exact(value, ['destination', 'source', 'model', 'effort'])) {
-      return undefined
-    }
-
-    return { destination, source: value.source, model, effort }
-  }
-
-  if (destination === 'cloud') {
-    return undefined
-  }
-
-  const model = modelRef(value.model)
-  const effort = productEffort(value.effort)
-
-  if (!model || !effort || !exact(value, ['destination', 'source', 'model', 'effort'])) {
-    return undefined
-  }
-
-  if (value.source === 'chatgpt_plan') {
-    return { destination, source: 'chatgpt_plan', model, effort }
-  }
-
-  if (typeof value.source === 'string' && OWN_KEY.test(value.source)) {
-    return { destination, source: value.source as `own_key:${string}`, model, effort }
-  }
-
-  return undefined
+  return parsed.success ? parsed.data : undefined
 }
 
-const DAILY_STATES = ['normal', 'warning', 'exhausted'] as const
-const DAILY_NOTICES = ['none', 'eighty_percent', 'exhausted'] as const
+const SpendSchema = z
+  .strictObject({
+    day: z.string().regex(DAY),
+    usedProtons: zSafeNonNegInt,
+    state: z.enum(['normal', 'warning', 'exhausted']),
+    notice: z.enum(['none', 'eighty_percent', 'exhausted'])
+  })
+  .refine(
+    s =>
+      (s.state === 'normal' && s.notice === 'none') ||
+      (s.state === 'warning' && s.notice === 'eighty_percent') ||
+      (s.state === 'exhausted' && s.notice === 'exhausted')
+  )
 
-function dailySpend(value: unknown, dailyProtons: number): MatrixModelDestinationSnapshot['spend'] | undefined {
-  if (!record(value) || !exact(value, ['day', 'usedProtons', 'state', 'notice'])) {
-    return undefined
-  }
+const SnapshotSchema: z.ZodType<MatrixModelDestinationSnapshot> = z
+  .strictObject({
+    profile: zProfile,
+    agentPrincipal: zUuid,
+    revision: zSafeNonNegInt,
+    policyDigest: zSha256,
+    recommended: z.strictObject({ source: z.literal('atum'), model: zAlias, effort: zManagedEffort }),
+    choices: z
+      .array(DestinationChoiceSchema)
+      .max(65)
+      .refine(rows => new Set(rows.map(c => c.destination)).size === rows.length),
+    dailyCap: z.strictObject({
+      dailyProtons: zSafeNonNegInt,
+      timeZone: z.literal(DAILY_CAP.timeZone),
+      warningPercent: z.literal(DAILY_CAP.warningPercent),
+      counts: z.literal(DAILY_CAP.counts)
+    }),
+    spend: SpendSchema
+  })
+  .refine(row => {
+    const sub = row.choices.find(
+      c => c.destination === 'cloud' && (c.source === 'opencode_go' || c.source === 'chatgpt_plan' || c.source === 'openrouter_free')
+    )
 
-  const state = DAILY_STATES.find(each => each === value.state)
-  const notice = DAILY_NOTICES.find(each => each === value.notice)
+    if (
+      (sub?.source === 'opencode_go' || sub?.source === 'openrouter_free') !==
+        (row.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_14) ||
+      (sub?.source === 'chatgpt_plan') !== (row.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_15) ||
+      (!sub && row.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE)
+    ) {
+      return false
+    }
 
-  if (
-    typeof value.day !== 'string' ||
-    !DAY.test(value.day) ||
-    !integer(value.usedProtons) ||
-    !state ||
-    !notice ||
-    (state === 'normal' && notice !== 'none') ||
-    (state === 'warning' && notice !== 'eighty_percent') ||
-    (state === 'exhausted' && notice !== 'exhausted')
-  ) {
-    return undefined
-  }
+    const cap = BigInt(row.dailyCap.dailyProtons)
+    const used = BigInt(row.spend.usedProtons)
+    const threshold = (cap * 80n + 99n) / 100n
+    const expected = cap === 0n ? 'normal' : used >= cap ? 'exhausted' : used >= threshold ? 'warning' : 'normal'
 
-  // The snapshot's own invariant: below 80% is normal, from 80% below the cap is warning,
-  // at or above the cap is exhausted, and an uncapped agent is always normal.
-  const cap = BigInt(dailyProtons)
-  const used = BigInt(value.usedProtons)
-  const threshold = (cap * 80n + 99n) / 100n
-  const expected = cap === 0n ? 'normal' : used >= cap ? 'exhausted' : used >= threshold ? 'warning' : 'normal'
-
-  if (state !== expected) {
-    return undefined
-  }
-
-  return { day: value.day, usedProtons: value.usedProtons, state, notice }
-}
+    return row.spend.state === expected
+  })
 
 /**
  * The destination snapshot, strictly. Every top-level and nested key must be the contract's
@@ -294,131 +268,37 @@ export function parseMatrixModelDestinationSnapshot(
   value: unknown,
   agentPrincipal: string
 ): MatrixModelDestinationSnapshot | undefined {
-  if (
-    !record(value) ||
-    !exact(value, ['profile', 'agentPrincipal', 'revision', 'policyDigest', 'recommended', 'choices', 'dailyCap', 'spend']) ||
-    (value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE && value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE_14 &&
-      value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE_15) ||
-    value.agentPrincipal !== agentPrincipal ||
-    !UUID.test(agentPrincipal) ||
-    !integer(value.revision) ||
-    typeof value.policyDigest !== 'string' ||
-    !SHA256.test(value.policyDigest)
-  ) {
-    return undefined
-  }
+  const parsed = SnapshotSchema.safeParse(value)
 
-  if (
-    !record(value.recommended) ||
-    !exact(value.recommended, ['source', 'model', 'effort']) ||
-    value.recommended.source !== 'atum'
-  ) {
-    return undefined
-  }
-
-  const recommendedModel = alias(value.recommended.model)
-  const recommendedEffort = managedEffort(value.recommended.effort)
-
-  if (!recommendedModel || !recommendedEffort) {
-    return undefined
-  }
-
-  if (!Array.isArray(value.choices) || value.choices.length > 65) {
-    return undefined
-  }
-
-  const choices: MatrixDestinationChoice[] = []
-  const destinations = new Set<string>()
-
-  for (const raw of value.choices) {
-    const choice = parseMatrixDestinationChoice(raw)
-
-    if (!choice || destinations.has(choice.destination)) {
-      return undefined
-    }
-
-    destinations.add(choice.destination)
-    choices.push(choice)
-  }
-
-  const subscription = choices.find(choice => choice.destination === 'cloud' &&
-    (choice.source === 'opencode_go' || choice.source === 'chatgpt_plan' || choice.source === 'openrouter_free'))
-
-  // The platform states 1.4 exactly while the agent has a subscription choice; the two must
-  // never drift apart, or an older reader would silently ignore a live source.
-  if ((subscription?.source === 'opencode_go' || subscription?.source === 'openrouter_free') !== (value.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_14) ||
-      (subscription?.source === 'chatgpt_plan') !== (value.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_15) ||
-      (!subscription && value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE)) {
-    return undefined
-  }
-
-  if (
-    !record(value.dailyCap) ||
-    !exact(value.dailyCap, ['dailyProtons', 'timeZone', 'warningPercent', 'counts']) ||
-    !integer(value.dailyCap.dailyProtons) ||
-    value.dailyCap.timeZone !== DAILY_CAP.timeZone ||
-    value.dailyCap.warningPercent !== DAILY_CAP.warningPercent ||
-    value.dailyCap.counts !== DAILY_CAP.counts
-  ) {
-    return undefined
-  }
-
-  const spend = dailySpend(value.spend, value.dailyCap.dailyProtons)
-
-  if (!spend) {
-    return undefined
-  }
-
-  return {
-    profile: value.profile,
-    agentPrincipal,
-    revision: value.revision,
-    policyDigest: value.policyDigest,
-    recommended: { source: 'atum', model: recommendedModel, effort: recommendedEffort },
-    choices,
-    dailyCap: {
-      dailyProtons: value.dailyCap.dailyProtons,
-      timeZone: DAILY_CAP.timeZone,
-      warningPercent: DAILY_CAP.warningPercent,
-      counts: DAILY_CAP.counts
-    },
-    spend
-  }
+  return parsed.success && parsed.data.agentPrincipal === agentPrincipal ? parsed.data : undefined
 }
 
 /** A Proton count the contract accepts: a whole number from 0 (no limit) upward. */
 export function parseMatrixDailyProtons(value: unknown): number | undefined {
-  return integer(value) ? value : undefined
+  const parsed = zSafeNonNegInt.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
-/** The cap body this client sends, checked against the contract before it leaves main. */
-export function parseMatrixModelDailyCapWrite(
-  value: unknown
-): MatrixModelDailyCapWriteRequest | undefined {
-  if (
-    !record(value) ||
-    !exact(value, ['profile', 'requestId', 'expectedRevision', 'dailyProtons']) ||
-    ![MATRIX_MODEL_DESTINATIONS_PROFILE, MATRIX_MODEL_DESTINATIONS_PROFILE_14,
-      MATRIX_MODEL_DESTINATIONS_PROFILE_15].includes(value.profile as MatrixModelDestinationsProfile) ||
-    typeof value.requestId !== 'string' ||
-    !UUID.test(value.requestId) ||
-    !integer(value.expectedRevision)
-  ) {
-    return undefined
-  }
-
-  const dailyProtons = parseMatrixDailyProtons(value.dailyProtons)
-
-  if (dailyProtons === undefined) {
-    return undefined
-  }
-
-  return {
+const DailyCapWriteSchema = z
+  .strictObject({
+    profile: zProfile,
+    requestId: zUuid,
+    expectedRevision: zSafeNonNegInt,
+    dailyProtons: zSafeNonNegInt
+  })
+  .transform((row): MatrixModelDailyCapWriteRequest => ({
     profile: MATRIX_MODEL_DESTINATIONS_PROFILE,
-    requestId: value.requestId,
-    expectedRevision: value.expectedRevision,
-    dailyProtons
-  }
+    requestId: row.requestId,
+    expectedRevision: row.expectedRevision,
+    dailyProtons: row.dailyProtons
+  }))
+
+/** The cap body this client sends, checked against the contract before it leaves main. */
+export function parseMatrixModelDailyCapWrite(value: unknown): MatrixModelDailyCapWriteRequest | undefined {
+  const parsed = DailyCapWriteSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 /**
@@ -438,38 +318,26 @@ export function matrixModelDailyCapWrite(
   })
 }
 
+const DestinationsWriteSchema: z.ZodType<MatrixModelDestinationsWriteRequest> = z
+  .strictObject({
+    profile: zProfile,
+    requestId: zUuid,
+    expectedRevision: zSafeNonNegInt,
+    policyDigest: zSha256,
+    choice: DestinationChoiceSchema
+  })
+  .refine(
+    row =>
+      (row.choice.source === 'opencode_go' || row.choice.source === 'openrouter_free') ===
+        (row.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_14) &&
+      (row.choice.source === 'chatgpt_plan') === (row.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_15)
+  )
+
 /** The body this client sends, checked against the contract before it leaves main. */
-export function parseMatrixModelDestinationsWrite(
-  value: unknown
-): MatrixModelDestinationsWriteRequest | undefined {
-  if (
-    !record(value) ||
-    !exact(value, ['profile', 'requestId', 'expectedRevision', 'policyDigest', 'choice']) ||
-    (value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE && value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE_14 &&
-      value.profile !== MATRIX_MODEL_DESTINATIONS_PROFILE_15) ||
-    typeof value.requestId !== 'string' ||
-    !UUID.test(value.requestId) ||
-    !integer(value.expectedRevision) ||
-    typeof value.policyDigest !== 'string' ||
-    !SHA256.test(value.policyDigest)
-  ) {
-    return undefined
-  }
+export function parseMatrixModelDestinationsWrite(value: unknown): MatrixModelDestinationsWriteRequest | undefined {
+  const parsed = DestinationsWriteSchema.safeParse(value)
 
-  const choice = parseMatrixDestinationChoice(value.choice)
-
-  if (!choice || (choice.source === 'opencode_go' || choice.source === 'openrouter_free') !== (value.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_14) ||
-      (choice.source === 'chatgpt_plan') !== (value.profile === MATRIX_MODEL_DESTINATIONS_PROFILE_15)) {
-    return undefined
-  }
-
-  return {
-    profile: value.profile,
-    requestId: value.requestId,
-    expectedRevision: value.expectedRevision,
-    policyDigest: value.policyDigest,
-    choice
-  }
+  return parsed.success ? parsed.data : undefined
 }
 
 /**

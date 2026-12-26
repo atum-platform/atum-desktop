@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import { type AtumPersonalPet, parsePersonalPet, parsePetBundle } from '../../shared/atum-account-pets'
 import { type AtumPetBinding, parsePetBinding } from '../../shared/atum-account-preferences'
 import {
@@ -253,9 +255,53 @@ export async function createMatrixAgent(
   }
 }
 
-/** A listing id the platform accepts (`open/agents/researcher`): 1–128 characters. */
-function listingId(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 1 && value.length <= 128
+const zUuid = z.string().regex(UUID)
+const zSha256 = z.string().regex(SHA256)
+const zListingId = z.string().min(1).max(128)
+const zMatrixUser = z.string().max(1024).regex(/^@[^:]+:.+$/u)
+const zCloudPlacement = z.enum(['placed', 'pending_trust', 'capacity', 'no_access', 'consent_mismatch'])
+
+const HireSchema = z.object({
+  state: z.enum(['active', 'paused']),
+  price_protons: z.number().int(),
+  period_end: z.string().optional(),
+  renewal_error: z.enum(['insufficient_protons']).nullable().optional()
+})
+
+const OpenAgentRowSchema = z.object({
+  listingId: zListingId,
+  displayName: z.string().transform(s => s.trim()).refine(s => s.length > 0 && Array.from(s).length <= 40),
+  title: z.unknown().optional(),
+  summary: z.unknown().optional(),
+  glyph: z.string().max(16).optional(),
+  skills: z.unknown().optional(),
+  seatPriceProtons: z.number().int().min(0),
+  hireRequired: z.boolean()
+})
+
+const RetireResponseSchema = z.object({
+  id: z.string(),
+  status: z.literal('retired'),
+  sessionCleanup: z.enum(['complete', 'pending', 'unconfirmed'])
+})
+
+const PersonalPetsListSchema = z.strictObject({ pets: z.array(z.unknown()).max(500) })
+const PersonalPetPublishResponseSchema = z.strictObject({ pet: z.unknown() })
+const RefusalBodySchema = z.object({
+  details: z.object({
+    reason: z.string().optional(),
+    hire: z.object({ price_protons: z.number(), price_micro_protons: z.number().optional() }).optional()
+  }).optional()
+})
+
+const listingId = (value: unknown): value is string => zListingId.safeParse(value).success
+
+function tryInvalid<T>(fn: () => T): T {
+  try {
+    return fn()
+  } catch {
+    throw invalid()
+  }
 }
 
 /** A localized catalog string: `{ vi, en, ... }` or one plain string. Unusable values drop. */
@@ -289,39 +335,27 @@ export async function listMatrixOpenAgents(
   }
 
   return value.flatMap(row => {
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+    const parsed = OpenAgentRowSchema.safeParse(row)
+
+    if (!parsed.success) {
       return []
     }
 
-    const each = row as Record<string, unknown>
-    const displayName = typeof each.displayName === 'string' ? each.displayName.trim() : ''
-    const price = each.seatPriceProtons
-
-    if (
-      !listingId(each.listingId) ||
-      !displayName ||
-      Array.from(displayName).length > 40 ||
-      !Number.isSafeInteger(price) ||
-      Number(price) < 0 ||
-      typeof each.hireRequired !== 'boolean'
-    ) {
-      return []
-    }
-
+    const each = parsed.data
     const title = localizedText(each.title)
     const summary = localizedText(each.summary)
 
     return [
       {
         listingId: each.listingId,
-        displayName,
+        displayName: each.displayName,
         ...(title ? { title } : {}),
         ...(summary ? { summary } : {}),
-        ...(typeof each.glyph === 'string' && each.glyph.length <= 16 ? { glyph: each.glyph } : {}),
+        ...(each.glyph !== undefined ? { glyph: each.glyph } : {}),
         skills: Array.isArray(each.skills)
           ? each.skills.filter((skill): skill is string => typeof skill === 'string')
           : [],
-        seatPriceProtons: Number(price),
+        seatPriceProtons: each.seatPriceProtons,
         hireRequired: each.hireRequired
       }
     ]
@@ -336,21 +370,15 @@ export async function retireMatrixAgent(
   signal: AbortSignal
 ): Promise<MatrixAgentRetirement> {
   const id = agentId(assistantId)
-  const row = object(await requestJson(resource, grant, `/agents/${id}`, { method: 'DELETE' }, signal))
+  const parsed = RetireResponseSchema.safeParse(
+    await requestJson(resource, grant, `/agents/${id}`, { method: 'DELETE' }, signal)
+  )
 
-  if (
-    row.id !== assistantId ||
-    row.status !== 'retired' ||
-    !['complete', 'pending', 'unconfirmed'].includes(row.sessionCleanup as string)
-  ) {
+  if (!parsed.success || parsed.data.id !== assistantId) {
     throw invalid()
   }
 
-  return {
-    id: assistantId,
-    status: 'retired',
-    sessionCleanup: row.sessionCleanup as MatrixAgentRetirement['sessionCleanup']
-  }
+  return parsed.data
 }
 
 /** Reads one owner-scoped definition without ever exposing the resource or grant to a renderer. */
@@ -605,13 +633,9 @@ function parseDefinitionSnapshot(value: unknown, expectedAssistantId: string): M
 
 /** A value this client does not know (or none) is absent: an older platform, or nothing to say. */
 function parseCloudPlacement(value: unknown): MatrixAgentCloudPlacement | undefined {
-  return value === 'placed' ||
-    value === 'pending_trust' ||
-    value === 'capacity' ||
-    value === 'no_access' ||
-    value === 'consent_mismatch'
-    ? value
-    : undefined
+  const parsed = zCloudPlacement.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 /** Keep record validation in the portability parser; this only projects the domain principal. */
@@ -630,58 +654,46 @@ function parseAgentRecord(value: unknown, label?: string, allowRetired = false):
     throw invalid()
   }
 
-  if (
-    row.matrixUser !== undefined &&
-    (typeof row.matrixUser !== 'string' || !/^@[^:]+:.+$/u.test(row.matrixUser) || row.matrixUser.length > 1024)
-  ) {
+  if (row.matrixUser !== undefined && !zMatrixUser.safeParse(row.matrixUser).success) {
     throw invalid()
   }
 
-  const hire = parseHire(row.hire)
-  // The outcome may be absent on the next server instance. Only a known outcome can
-  // start the retry or end it before its bounded budget is exhausted.
-  const cloudSignupPending = row.cloud_signup === 'pending_trust' || row.cloud_signup === 'capacity'
-    ? true
-    : row.cloud_signup === 'placed' || row.cloud_signup === 'no_offer' || row.cloud_signup === 'consent_mismatch'
-      ? false
-      : undefined
-  const managedSignupRoomId = typeof row.roomId === 'string' && /^![^\s\p{Cc}]{1,1023}$/u.test(row.roomId)
-    ? row.roomId
-    : cloudSignupPending === true ? null : undefined
+  const parsedHire = HireSchema.safeParse(row.hire)
+  const hire: MatrixAgentHire | undefined = parsedHire.success
+    ? {
+        state: parsedHire.data.state,
+        price_protons: parsedHire.data.price_protons,
+        ...(parsedHire.data.period_end !== undefined ? { period_end: parsedHire.data.period_end } : {}),
+        ...(parsedHire.data.renewal_error !== undefined ? { renewal_error: parsedHire.data.renewal_error } : {})
+      }
+    : undefined
+
+  const cloudSignupPending =
+    row.cloud_signup === 'pending_trust' || row.cloud_signup === 'capacity'
+      ? true
+      : row.cloud_signup === 'placed' || row.cloud_signup === 'no_offer' || row.cloud_signup === 'consent_mismatch'
+        ? false
+        : undefined
+  const managedSignupRoomId =
+    typeof row.roomId === 'string' && /^![^\s\p{Cc}]{1,1023}$/u.test(row.roomId)
+      ? row.roomId
+      : cloudSignupPending === true
+        ? null
+        : undefined
 
   return {
     ...assistant,
     principal: row.principal,
     ...(typeof row.matrixUser === 'string' ? { matrixUser: row.matrixUser } : {}),
-    // A value this client does not know reads as local: the platform's fences decide anyway.
     ...(row.answering === 'cloud' || row.answering === 'local' ? { answering: row.answering } : {}),
     ...(row.runtime === 'hermes' ? { runtime: 'hermes' as const } : {}),
     ...(assistant.isDefault && cloudSignupPending !== undefined ? { cloudSignupPending } : {}),
-    ...(assistant.isDefault && (row.runtime === 'hermes' || cloudSignupPending !== undefined) && managedSignupRoomId !== undefined
+    ...(assistant.isDefault &&
+    (row.runtime === 'hermes' || cloudSignupPending !== undefined) &&
+    managedSignupRoomId !== undefined
       ? { managedSignupRoomId }
       : {}),
     ...(hire === undefined ? {} : { hire })
-  }
-}
-
-/** The hire seat projection, or undefined when the row carries none. */
-function parseHire(value: unknown): MatrixAgentHire | undefined {
-  if (value === undefined || value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return undefined
-  }
-  const row = value as Record<string, unknown>
-  if (row.state !== 'active' && row.state !== 'paused') {
-    return undefined
-  }
-  if (!Number.isSafeInteger(row.price_protons)) {
-    return undefined
-  }
-  return {
-    state: row.state as 'active' | 'paused',
-    price_protons: row.price_protons as number,
-    ...(typeof row.period_end === 'string' ? { period_end: row.period_end } : {}),
-    ...(row.renewal_error === 'insufficient_protons' || row.renewal_error === null
-      ? { renewal_error: row.renewal_error as 'insufficient_protons' | null } : {})
   }
 }
 
@@ -781,14 +793,13 @@ export async function listMatrixPersonalPets(
   grant: NativeGrant,
   signal: AbortSignal
 ): Promise<AtumPersonalPet[]> {
-  const value = await requestJson(resource, grant, '/pets', {}, signal, 256 * 1024)
-  const row = object(value)
+  const parsed = PersonalPetsListSchema.safeParse(await requestJson(resource, grant, '/pets', {}, signal, 256 * 1024))
 
-  if (!Array.isArray(row.pets) || row.pets.length > 500 || Object.keys(row).some(key => key !== 'pets')) {
+  if (!parsed.success) {
     throw invalid()
   }
 
-  const pets = row.pets.map(entry => {
+  const pets = parsed.data.pets.map(entry => {
     try {
       return parsePersonalPet(entry)
     } catch {
@@ -870,7 +881,7 @@ export async function publishMatrixPersonalPet(
     throw invalid()
   }
 
-  const row = object(
+  const parsed = PersonalPetPublishResponseSchema.safeParse(
     await requestJson(
       resource,
       grant,
@@ -891,18 +902,22 @@ export async function publishMatrixPersonalPet(
     )
   )
 
-  if (Object.keys(row).some(key => key !== 'pet')) {
+  if (!parsed.success) {
     throw invalid()
   }
+
   let pet: AtumPersonalPet
+
   try {
-    pet = parsePersonalPet(row.pet)
+    pet = parsePersonalPet(parsed.data.pet)
   } catch {
     throw invalid()
   }
+
   if (pet.content_sha256 !== bundle.sha256 || pet.deleted_at !== null) {
     throw invalid()
   }
+
   return pet
 }
 
@@ -938,19 +953,21 @@ async function requestJson(
     throw unavailable()
   }
 
+  const err = (code: MatrixAgentDefinitionErrorCode, refusal?: MatrixAgentRefusalDetails) =>
+    new MatrixAgentDefinitionError(code, refusal)
+
   if (response.status === 401 || response.status === 403) {
     await response.body?.cancel().catch(() => {})
-    throw denied()
+    throw err('denied')
   }
 
   if (response.status === 404) {
     await response.body?.cancel().catch(() => {})
-    throw missing()
+    throw err('missing')
   }
 
   if (response.status === 409) {
-    // A closed refusal may carry details (a hire price, say). The body is read once.
-    throw conflict(await refusalDetails(response))
+    throw err('conflict', await refusalDetails(response))
   }
 
   if (response.status === 400 || response.status === 422) {
@@ -960,7 +977,7 @@ async function requestJson(
 
   if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
     await response.body?.cancel().catch(() => {})
-    throw unavailable()
+    throw err('unavailable')
   }
 
   try {
@@ -973,7 +990,7 @@ async function requestJson(
     signal.throwIfAborted()
 
     if (deadline.aborted) {
-      throw unavailable()
+      throw err('unavailable')
     }
 
     throw invalid()
@@ -981,19 +998,12 @@ async function requestJson(
 }
 
 function endpoint(resource: string, path: string): string {
-  let url: URL
-
-  try {
-    url = new URL(resource)
-  } catch {
-    throw invalid()
-  }
+  const url = tryInvalid(() => new URL(resource))
 
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
     throw invalid()
   }
 
-  // A path may carry a fixed query of its own (`/agents?catalog=open`); the resource never does.
   const [pathname, query] = path.split('?', 2)
   url.pathname = `${url.pathname.replace(/\/+$/u, '')}${pathname}`
 
@@ -1004,49 +1014,14 @@ function endpoint(resource: string, path: string): string {
   return url.href
 }
 
-function agentId(value: string): string {
-  if (!uuid(value)) {
-    throw invalid()
-  }
-
-  return encodeURIComponent(value)
-}
-
-function skillHash(value: string): string {
-  if (!SHA256.test(value)) {
-    throw invalid()
-  }
-
-  return value
-}
-
-function revision(value: unknown, zero = false): number {
-  if (!Number.isSafeInteger(value) || Number(value) < (zero ? 0 : 1)) {
-    throw invalid()
-  }
-
-  return Number(value)
-}
-
-function parseBundle(value: unknown): AtumSkillBundle {
-  try {
-    return parseSkillBundle(value)
-  } catch {
-    throw invalid()
-  }
-}
-
-function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw invalid()
-  }
-
-  return value as Record<string, unknown>
-}
-
-function uuid(value: unknown): value is string {
-  return typeof value === 'string' && UUID.test(value)
-}
+const agentId = (value: string): string => (uuid(value) ? encodeURIComponent(value) : (() => { throw invalid() })())
+const skillHash = (value: string): string => (zSha256.safeParse(value).success ? value : (() => { throw invalid() })())
+const revision = (value: unknown, zero = false): number =>
+  Number.isSafeInteger(value) && Number(value) >= (zero ? 0 : 1) ? Number(value) : (() => { throw invalid() })()
+const parseBundle = (value: unknown): AtumSkillBundle => tryInvalid(() => parseSkillBundle(value))
+const object = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : (() => { throw invalid() })()
+const uuid = (value: unknown): value is string => zUuid.safeParse(value).success
 
 /** Match Shell/Marketplace UTF-16 limits before charging. Names reject C0;
  * descriptions allow normal whitespace but never NUL or malformed UTF-16. */
@@ -1071,39 +1046,32 @@ function validPetText(value: string, maximumCharacters: number, maximumBytes: nu
   }
 }
 
-function denied(refusal?: MatrixAgentRefusalDetails): MatrixAgentDefinitionError {
-  return new MatrixAgentDefinitionError('denied', refusal)
-}
-
-function conflict(refusal?: MatrixAgentRefusalDetails): MatrixAgentDefinitionError {
-  return new MatrixAgentDefinitionError('conflict', refusal)
-}
-
-function missing(): MatrixAgentDefinitionError {
-  return new MatrixAgentDefinitionError('missing')
-}
-
-function unavailable(): MatrixAgentDefinitionError {
-  return new MatrixAgentDefinitionError('unavailable')
-}
-
 /** The closed refusal details a refusal body carries, read at most once. */
 async function refusalDetails(response: Response): Promise<MatrixAgentRefusalDetails | undefined> {
   try {
-    const body = await response.json() as { details?: { reason?: string; hire?: { price_protons?: number; price_micro_protons?: number } } }
-    const { reason, hire } = body?.details ?? {}
-    if (hire !== undefined && typeof hire.price_protons === 'number') {
-      return { reason, hire: { price_protons: hire.price_protons, ...(typeof hire.price_micro_protons === 'number' ? { price_micro_protons: hire.price_micro_protons } : {}) } }
+    const details = RefusalBodySchema.safeParse(await response.json()).data?.details
+
+    if (!details) {
+      return undefined
     }
-    if (reason !== undefined) {
-      return { reason }
+
+    const { reason, hire } = details
+
+    if (hire !== undefined) {
+      return {
+        reason,
+        hire: {
+          price_protons: hire.price_protons,
+          ...(hire.price_micro_protons !== undefined ? { price_micro_protons: hire.price_micro_protons } : {})
+        }
+      }
     }
+
+    return reason !== undefined ? { reason } : undefined
   } catch {
-    // no details: the refusal still means what the status said
+    return undefined
   }
-  return undefined
 }
 
-function invalid(): MatrixAgentDefinitionError {
-  return new MatrixAgentDefinitionError('invalid')
-}
+const invalid = (): MatrixAgentDefinitionError => new MatrixAgentDefinitionError('invalid')
+const unavailable = (): MatrixAgentDefinitionError => new MatrixAgentDefinitionError('unavailable')

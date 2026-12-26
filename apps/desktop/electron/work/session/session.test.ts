@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -230,6 +231,103 @@ describe('account switch and switch-back', () => {
 })
 
 describe('update through the session', () => {
+  it('reserves the home before preflight and reclaims once without letting another update wipe credentials', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const next = new FakeHost(home, events, '0.1.12')
+    const target = { version: '0.1.12', resources: '/p2' }
+    const npm = join(home.paths.home, 'caches', 'npm')
+    const tarball = join(npm, 'runtime.tgz')
+    mkdirSync(npm, { recursive: true })
+    writeFileSync(tarball, 'payload')
+    const clearPartition = vi.fn(async () => { expect(existsSync(tarball)).toBe(false) })
+    let release!: () => void
+    const verified = new Promise<void>(resolve => { release = resolve })
+    const verifyPin = vi.fn(() => verified)
+    const session = new WorkSession({
+      account: () => account, host, clearPartition,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => ({ version: '0.1.11', resources: '/p1' }),
+        hostFor: () => next,
+        freeBytes: () => existsSync(tarball) ? 0 : 1e12,
+        verifyPin
+      }
+    })
+
+    const first = session.update(target)
+    await vi.waitFor(() => expect(verifyPin).toHaveBeenCalledOnce())
+    const second = session.update(target)
+    const held = session.held()
+    await expect(session.start()).rejects.toThrow('work_update_in_progress')
+    release()
+    const outcomes = await Promise.all([first, second])
+    expect(held).toBe(true)
+    expect(outcomes).toMatchObject([{ outcome: 'committed' }, { outcome: 'refused', reason: 'in_progress' }])
+    expect(clearPartition).toHaveBeenCalledOnce()
+    expect(next.starts).toBe(1)
+    expect(session.held()).toBe(false)
+  })
+
+  it('does not start a trial for an outgoing account after the asynchronous snapshot', async () => {
+    const { entry } = lab(['A', 'B'])
+    const { account, home, host } = entry('A')
+    let active = account
+    const next = new FakeHost(home, [], '0.1.12')
+    const session = new WorkSession({
+      account: () => active, host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      clearPartition: async () => undefined,
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => ({ version: '0.1.11', resources: '/p1' }),
+        hostFor: () => next,
+        freeBytes: () => 1e12,
+        verifyPin: async () => undefined,
+        log: event => {
+          if (event === 'update_reset_before_snapshot') {active = entry('B').account}
+        }
+      }
+    })
+
+    await expect(session.update({ version: '0.1.12', resources: '/p2' })).rejects.toThrow('work_account_changed')
+    expect(next.starts).toBe(0)
+    await session.retire(account)
+    expect(existsSync(home.paths.marker)).toBe(false)
+    expect(existsSync(home.paths.snapshot)).toBe(false)
+  })
+
+  it('stops a trial that commits during sign-out before resetting its home', async () => {
+    const { entry } = lab()
+    const { account, home, host } = entry('A')
+    const next = new FakeHost(home, [], '0.1.12')
+    let prepare!: () => void
+    const prepared = new Promise<void>(resolve => { prepare = resolve })
+    next.trialMode = () => ({ prepared, commit: async () => undefined })
+    const session = new WorkSession({
+      account: () => account, host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      clearPartition: async () => undefined,
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => ({ version: '0.1.11', resources: '/p1' }),
+        hostFor: () => next,
+        freeBytes: () => 1e12,
+        verifyPin: async () => undefined
+      }
+    })
+
+    const updating = session.update({ version: '0.1.12', resources: '/p2' })
+    await vi.waitFor(() => expect(next.starts).toBe(1))
+    const retiring = session.retire(account, 'sign-out')
+    prepare()
+    await Promise.all([updating, retiring])
+    expect(next.current()).toBeUndefined()
+    expect(home.running).toBe(false)
+    expect(existsSync(home.paths.marker)).toBe(false)
+  })
+
   it('closes the view and clears the partition first, then pairs the committed pin from its own grant', async () => {
     const { entry, cleared, events } = lab()
     const { account, home, host } = entry('A')
@@ -578,6 +676,53 @@ describe('W1a view-state recovery ordering and scoped wipes', () => {
     await expect(session.start()).rejects.toMatchObject({ code: 'work_update_insufficient_space' })
     expect(cleared).toEqual([])
     expect(v2.starts).toBe(0)
+  })
+
+  it('shipped-pin start() reclaims work/server/caches/npm on insufficient_space, logs update_reclaimed_npm_cache, and succeeds when space becomes sufficient', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.53')
+    let shipped = { version: '0.1.52', resources: '/p1' }
+    const logs: string[] = []
+    const cachesDir = join(home.paths.home, 'caches')
+    const npmDir = join(cachesDir, 'npm')
+    const tarball = join(npmDir, 'codex-cache.tgz')
+    const antigravity = join(cachesDir, 'antigravity.json')
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      clearPartition: async () => undefined,
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => shipped,
+        hostFor: pin => (pin.version === '0.1.53' ? v2 : host),
+        freeBytes: () => (existsSync(tarball) ? 1024 : 1e12),
+        verifyPin: async () => undefined,
+        log: event => void logs.push(event)
+      }
+    })
+
+    // First launch adopts 0.1.52 baseline.
+    await session.start()
+    await host.stop()
+
+    // Populate transient npm cache + sibling cache file.
+    mkdirSync(npmDir, { recursive: true })
+    writeFileSync(tarball, 'z'.repeat(4096))
+    writeFileSync(antigravity, '{"ok":true}')
+
+    // Shipped 0.1.53 initially hits insufficient_space, reclaims caches/npm, re-checks free space, and commits.
+    shipped = { version: '0.1.53', resources: '/p2' }
+    const incarnation = await session.start()
+
+    expect(incarnation.home).toBe(home.paths.home)
+    expect(v2.starts).toBe(1)
+    expect(logs).toContain('update_reclaimed_npm_cache')
+    expect(existsSync(tarball)).toBe(false)
+    expect(readFileSync(antigravity, 'utf8')).toBe('{"ok":true}')
+    expect(existsSync(home.paths.database)).toBe(true)
   })
 
   it('refreshes prepareViewStateRecovery on same-process restart instead of latching stale initial capture', async () => {
