@@ -80,21 +80,54 @@ def _pending_files(subsystem: str) -> list:
     return list(d.glob("*.json")) if d.exists() else []
 
 
+from approval.write_policy_hooks import (
+    WriteStagingRefused,
+    extract_staged_provenance,
+    open_write_effect,
+    resolve_staging_provenance,
+    staging_refusal_message,
+)
+
+# Backwards-compatible alias for write-staging policy refusals.
+MemoryStagingRefused = WriteStagingRefused
+
+
+def extract_staged_memory_source(record: Optional[dict[str, Any]]):
+    """Extract and validate stamped origin provenance from a staged write record before replay."""
+    return extract_staged_provenance(record)
+
+
 def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str) -> dict[str, Any]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
+    memory_source = resolve_staging_provenance(subsystem)
+    effect, refusal = open_write_effect("memory" if subsystem == MEMORY else "skill")
+    if refusal:
+        raise MemoryStagingRefused(staging_refusal_message())
     pid = uuid.uuid4().hex[:8]
-    record = {
+    record: dict[str, Any] = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
         "summary": (summary or "").strip(), "origin": origin or "foreground",
         "created_at": time.time(), "payload": payload,
     }
+    if memory_source is not None:
+        record["memory_source"] = memory_source
+    outcome = "failed"
     try:
+        if effect is not None and not effect.check_deadline():
+            outcome = "refused"
+            raise MemoryStagingRefused(staging_refusal_message())
         atomic_json_write(_pending_path(subsystem, pid), record)
+        outcome = "committed"
+    except MemoryStagingRefused:
+        raise
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write: %s", subsystem, e, exc_info=True)
+    finally:
+        if effect is not None:
+            effect.close(outcome)
     return record
 
 

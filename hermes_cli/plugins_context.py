@@ -327,6 +327,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         description: str = "", emoji: str = "", override: bool = False,
         default_platforms: tuple[str, ...] | list[str] = (),
         max_result_size_chars: float | None = None,
+        execution_timeout: float | None = None,
     ) -> Optional[PluginRegistration]:
         """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
         names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
@@ -356,7 +357,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
             override=override, scope=scope, default_platforms=default_platforms,
-            max_result_size_chars=max_result_size_chars,
+            max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None
@@ -372,17 +373,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def call_mcp(
         self, server: str, tool: str, arguments: Optional[dict[str, Any]] = None,
-        timeout: float = 30,
+        timeout: float = 30, *, deadline: Optional[float] = None,
     ) -> dict[str, Any]:
         """Call ``tool`` on MCP ``server`` synchronously through :mod:`tools.mcp.client`'s native client
         (same trust gates, breaker, reconnect — never a parallel connection). Servers not in
         ``plugins.entries.<plugin_id>.mcp_allowlist`` raise ``PermissionError`` (default-deny). ``timeout``
-        clamps to 1–600s; results over ~64KB are truncated with a marker.
+        clamps to 1–600s; results over ~64KB are truncated with a marker. Optional monotonic ``deadline``
+        bounds loop waits, auth recovery, and reconnect waits.
 
         This is a per-server grant, deliberately not ambient authority over every configured server.
         TODO(#64228): swap the per-server allowlist for the declared capability model once it lands
         (per-tool grants, expiry, ro/rw).
         """
+        import time as _time
         if server not in self._mcp_allowlist(self.plugin_id):
             raise PermissionError(
                 f"Plugin {self.manifest.name!r} is not allowed to call MCP "
@@ -395,8 +398,32 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         except (TypeError, ValueError):
             timeout = 30.0
         timeout = max(1.0, min(timeout, 600.0))
-        from tools.mcp.handlers import _make_tool_handler
-        raw = _make_tool_handler(server, tool, timeout)(dict(arguments or {}))
+        if deadline is not None:
+            timeout = min(timeout, deadline - _time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("MCP call deadline expired")
+        from tools.mcp import handlers as _mcp_handlers
+        from tools.mcp import runtime as _mcp_runtime
+        trusted_var = getattr(_mcp_handlers, "TRUSTED_MCP_CALL", None)
+        trusted_token = trusted_var.set(True) if trusted_var is not None else None
+        in_call_var = getattr(_facade(), "_IN_PLUGIN_MCP_CALL", None)
+        in_call_token = in_call_var.set(True) if in_call_var is not None else None
+        try:
+            if deadline is not None:
+                dl_token = _mcp_runtime.MCP_CALL_DEADLINE.set(deadline)
+                try:
+                    raw = _mcp_handlers._make_tool_handler(server, tool, timeout)(
+                        dict(arguments or {}), deadline=deadline,
+                    )
+                finally:
+                    _mcp_runtime.MCP_CALL_DEADLINE.reset(dl_token)
+            else:
+                raw = _mcp_handlers._make_tool_handler(server, tool, timeout)(dict(arguments or {}))
+        finally:
+            if in_call_token is not None:
+                in_call_var.reset(in_call_token)
+            if trusted_token is not None:
+                trusted_var.reset(trusted_token)
         _facade().logger.debug("Plugin %s called MCP %s/%s (timeout=%ss, %d chars returned)",
                                self.manifest.name, server, tool, timeout, len(raw or ""))
         return self._mcp_envelope(raw)
@@ -417,6 +444,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             parsed = None
         if isinstance(parsed, dict) and "error" in parsed:
             envelope: dict[str, Any] = {"ok": False, "error": parsed["error"]}
+            if isinstance(parsed.get("error_data"), dict):
+                envelope["errorData"] = parsed["error_data"]
         elif isinstance(parsed, dict) and "result" in parsed:
             envelope = {"ok": True, "result": parsed["result"]}
             if "structuredContent" in parsed:

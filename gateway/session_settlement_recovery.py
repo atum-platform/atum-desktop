@@ -1,10 +1,11 @@
 """Fence an unsettled claim in a live owner without inventing a terminal result."""
 import asyncio
 import logging
+import sqlite3
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
-from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
+from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
 from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,9 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
+    if captured_result.get('partial') and captured_result.get('provider_recovery_status'):
+        complete['partial'] = True
+        complete['text'] = complete['content'] = captured_result.get('final_response') or ''
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final
@@ -170,6 +174,118 @@ def owner_stop_notice(captured, outcome, row=None):
             from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
             return AUTOMATION_INTERRUPTED_NOTICE
     return notice
+
+
+def _suspended(authority, live):
+    """The route's session is suspended (``/stop``, the stuck-loop breaker) or has no entry."""
+    entry = authority.runner.session_store.lookup_by_session_key(live.route)
+    return entry is None or bool(entry.suspended)
+
+
+def replay_of_suspended(authority, live, row):
+    """A replayed claim whose session was suspended since (the stuck-loop breaker at boot) settles
+    interrupted without running: a replay never reopens a session Hermes suspended."""
+    return row.get('reclaimed') is True and _suspended(authority, live)
+
+
+async def _claimable_again(authority, live, row):
+    """Whether the FIFO could claim this row again: its session is not suspended and it passes the
+    preflight every queued native row must pass."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_envelope import check_native_route
+    if _suspended(authority, live):
+        return False
+    try:
+        await check_native_route(
+            authority.runner, row['payload'],
+            authority.physical_target(SessionRef(authority.profile_id, row['target_session_id'])),
+            live.source, authority.runner._adapter_for_source(live.source))
+    except Exception:
+        return False
+    return True
+
+
+def _owner_stop_unanswered(row, captured):
+    """A person's chat message whose turn this gateway's own restart/shutdown interrupted before
+    anything reached the chat."""
+    from gateway.run import _INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN
+    from gateway.session_unattended_unknown import is_unattended
+    result = (captured or {}).get('result') or {}
+    issuer = _INTERRUPT_TOOL_REASON_GATEWAY_SHUTDOWN.replace(' ', '_')
+    return (result.get('interrupted') is True
+            and result.get('turn_exit_reason') in (f'interrupted_by_system({issuer})',
+                                                   f'interrupted_during_api_call({issuer})')
+            and not result.get('already_sent') and not result.get('output_delivered')
+            and 'native_text_v1' in row['payload'] and not is_unattended(row))
+
+
+def _requeue_interrupted_in_store(store, *, epoch: int, row: dict, transfers=None) -> bool:
+    """Return this owner's started claim to its FIFO place once, migrating across persistence.authority."""
+    requeue_method = getattr(getattr(store, 'admissions', None), 'requeue_interrupted', None)
+    if callable(requeue_method):
+        return bool(requeue_method(epoch=epoch, row=row, transfers=transfers))
+    try:
+        from persistence.authority.admissions import requeue_interrupted_input
+        return bool(requeue_interrupted_input(store, epoch=epoch, row=row, _transfers=transfers))
+    except ImportError:
+        pass
+    from persistence.sqlite.authority._runtime import (
+        _admission, _epoch, _retire_admission_workers, refused, settle_steer_transfers,
+    )
+    holder = store.admissions._store.holder() if hasattr(store, 'admissions') else store
+
+    def write(conn):
+        _epoch(conn, epoch)
+        current = _admission(conn, row['admission_id'])
+        if (row.get('reclaimed') is not False or current['status'] != 'started'
+                or current['owner_epoch'] != epoch or current['generation'] != row['generation']):
+            return False
+        _retire_admission_workers(conn, current, epoch)
+        conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=NULL WHERE admission_id=?",
+                     (row['admission_id'],))
+        settle_steer_transfers(conn, epoch=epoch, generation=row['generation'], transfers=transfers,
+                               outcome='interrupted')
+        conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
+        return True
+
+    with refused():
+        return bool(holder._execute_write(write))
+
+
+async def requeue_owner_interrupted(authority, live, row, captured):
+    """Instead of settling such a turn ``interrupted``, return it to its FIFO place once."""
+    if not (_owner_stop_unanswered(row, captured) and await _claimable_again(authority, live, row)):
+        return False
+    from gateway.session_runtime_workers import track_mutation
+    admission_id = row['admission_id']
+    handed_back = {**row, 'status': 'queued'}
+
+    def write():
+        return _requeue_interrupted_in_store(
+            authority_persistence(authority), epoch=authority.epoch, row=row,
+            transfers=_transfers(authority, live, row))
+
+    def unmask(_done):
+        with live.event_stream.lock:
+            if live.settling.get(admission_id) is handed_back:
+                del live.settling[admission_id]
+    with live.event_stream.lock:
+        if getattr(authority, 'stopped_claims', {}).get(row['target_session_id']) == (row['generation'], admission_id):
+            return False
+        live.settling[admission_id] = handed_back
+    writer = track_mutation(authority, asyncio.to_thread(write))
+    writer.add_done_callback(unmask)
+    try:
+        requeued = await asyncio.shield(writer)
+    except (OSError, sqlite3.Error, *STORE_FAILURES, AuthorityRefusal) as exc:
+        logger.warning('Admission %s could not be requeued for the restart (%r); settling interrupted',
+                       admission_id, exc)
+        return False
+    if requeued:
+        authority.pending_results.pop(admission_id, None)
+        logger.info('Admission %s on session %s was interrupted by the gateway stopping; '
+                    'queued to run after the restart', admission_id, row['target_session_id'])
+    return requeued
 
 
 def gateway_refusal_boundary(captured, outcome):
@@ -356,7 +472,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
     delivery (or a failed attempt), tracked separately so it cannot delay the FIFO.
     """
     admission_id = row['admission_id']
-    settled, discarded = None, False
+    settled, discarded, requeued = None, False, False
     try:
         settlement = {}
         try:
@@ -364,8 +480,10 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             # not stall every other session. Publication takes the stream lock only after
             # the write commits; this owner also outlives a cancelled drain.
             captured = authority.pending_results.get(admission_id)
+            requeued = await requeue_owner_interrupted(authority, live, row, captured)
             try:
-                await settle_with_retry(authority, live, ref, row, response, outcome, captured, settlement)
+                if not requeued:
+                    await settle_with_retry(authority, live, ref, row, response, outcome, captured, settlement)
             finally:
                 if 'settled' in settlement:
                     settled, response = settlement['settled'], settlement['response']
@@ -446,16 +564,26 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 live.event_stream.execution = {}
                 live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
+                if hasattr(authority, 'stopped_claims'):
+                    authority.stopped_claims.pop(ref.session_id, None)
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
             authority.pending_steers.pop(ref.session_id, None)
             authority.adopted.pop(ref.session_id, None)
             from gateway.session_queued_controls import publish_transfers
+            steer_snapshot = None
+            with live.event_stream.lock:
+                _steer_entry = getattr(authority, 'steer_transfers', {}).get(ref.session_id)
+                if _steer_entry is not None and _steer_entry[0] == row['generation']:
+                    steer_snapshot = tuple(_steer_entry[1])
             try:
                 publish_transfers(authority, ref, row['generation'])
-            except Exception:
+            except Exception as pub_exc:
                 logger.exception(
                     'Transfer publication after admission %s failed', admission_id)
+                if steer_snapshot and hasattr(authority, '_fail_admission_waiters'):
+                    for _steer_aid in steer_snapshot:
+                        authority._fail_admission_waiters(_steer_aid, pub_exc)
             if settled is None or discarded:
                 # Uncommitted (unknown or discarded): the user is not told an answer the FIFO lost.
                 authority.pending_deliveries.pop(admission_id, None)
@@ -466,9 +594,16 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             waiter_replies(authority).pop(admission_id, None)
             # Taken on every exit, so a turn that never settled leaves no reset for a later one.
             reset = authority.deferred_resets.pop(live.route, None)
-        await authority._run_deferred_reset(live.route, reset)
         from gateway.session_ingress import deliver_settled, fire_post_delivery
-        await deliver_settled(authority, admission_id)
+        if requeued:
+            await deliver_settled(authority, admission_id)
+            return True
+        await authority._run_deferred_reset(live.route, reset)
+        native_receipt = row if (
+            settled is not None and settled['outcome'] in ('failed', 'interrupted')
+            and 'native_text_v1' in row['payload']
+        ) else None
+        await deliver_settled(authority, admission_id, native_receipt=native_receipt)
         await fire_post_delivery(authority, admission_id)
         for sibling in row.get('batch_ids', ()):
             # Only the head sends the answer. Release every other adapter waiting for this turn.
@@ -477,6 +612,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             drop_producer_turn(authority, sibling)
             await authority._resolve_settled_waiter(sibling, None)
         await authority._resolve_settled_waiter(admission_id, response)
+        if hasattr(authority, '_await_native_publication') and not await authority._await_native_publication(ref, live, row):
+            return False
         return True
     finally:
         # A resolution that raced this drain handed its collection here (``_resolved_unknown``):

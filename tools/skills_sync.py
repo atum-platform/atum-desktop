@@ -14,10 +14,11 @@ import os
 import shutil
 import stat
 import sys
+import threading
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 # Force UTF-8 stdout/stderr: GBK-style Windows locales can't encode the glyphs
 # printed here (✓ ↑ →), and install.ps1 parses this script's stdout as UTF-8.
@@ -212,6 +213,125 @@ def _write_manifest(entries: dict[str, str], manifest_file: Path | None = None) 
     return True
 
 
+_RETIRED_SKILLS_LOCK = threading.RLock()
+_RETIRED_BUNDLED_SKILLS: set[str] = set()
+_RETIRED_SKILL_MIGRATORS: list[Any] = []
+
+
+def register_retired_bundled_skills(paths: Iterable[str]) -> None:
+    """Register relative bundled skill paths (e.g. ``category/name``) to exclude from seeding/listing."""
+    with _RETIRED_SKILLS_LOCK:
+        for item in paths:
+            if isinstance(item, str) and item.strip():
+                _RETIRED_BUNDLED_SKILLS.add(item.strip().strip("/"))
+
+
+def unregister_retired_bundled_skills(paths: Iterable[str]) -> None:
+    """Remove previously registered retired bundled skill paths."""
+    with _RETIRED_SKILLS_LOCK:
+        for item in paths:
+            _RETIRED_BUNDLED_SKILLS.discard(str(item).strip().strip("/"))
+
+
+def register_retired_skill_migrator(migrator: Any) -> None:
+    """Register a migrator handling exact retired bundled skill replacements.
+
+    Supported optional methods on *migrator*:
+    - ``try_replace(st, skill_name, skill_src, dest, bundled_hash, publish_fn) -> bool``
+    - ``should_repair_manifest(relative_posix, user_hash, bundled_hash) -> bool``
+    """
+    with _RETIRED_SKILLS_LOCK:
+        if migrator is not None and migrator not in _RETIRED_SKILL_MIGRATORS:
+            _RETIRED_SKILL_MIGRATORS.append(migrator)
+
+
+def unregister_retired_skill_migrator(migrator: Any) -> None:
+    """Remove a previously registered retired-skill migrator."""
+    with _RETIRED_SKILLS_LOCK:
+        if migrator in _RETIRED_SKILL_MIGRATORS:
+            _RETIRED_SKILL_MIGRATORS.remove(migrator)
+
+
+def _is_retired_bundled_path(relative_dir: Path) -> bool:
+    with _RETIRED_SKILLS_LOCK:
+        return relative_dir.as_posix() in _RETIRED_BUNDLED_SKILLS
+
+
+def is_retired_skill_copy(skills_root: Path, relative_md: str) -> bool:
+    """Hide a pristine copy of a retired bundled skill while preserving user edits."""
+    rel = Path(relative_md).parent
+    if not _is_retired_bundled_path(rel):
+        return False
+    origin = _read_manifest(skills_root / ".bundled_manifest").get(rel.name)
+    if not origin:
+        return False
+    try:
+        return dir_hash(skills_root / rel) == origin
+    except OSError:
+        return False
+
+
+def compute_skill_tree_fingerprint(directory: Path) -> str | None:
+    """Prove a whole skill directory tree, failing closed on links, special files or read errors."""
+    entries: dict[str, bytes] = {}
+    pending = [directory]
+    while pending:
+        item = pending.pop()
+        mode = item.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            return None
+        if item != directory and _is_runtime_cache(item, directory):
+            continue
+        relative = item.relative_to(directory).as_posix()
+        if stat.S_ISDIR(mode):
+            pending.extend(item.iterdir())
+            if item != directory:
+                entries[relative + "/"] = b""
+        else:
+            with item.open("rb") as stream:
+                entries[relative] = hashlib.file_digest(stream, "sha256").digest()
+    digest = hashlib.sha256()
+    for relative, content_hash in sorted(entries.items()):
+        digest.update(relative.encode() + b"\0" + content_hash)
+    return digest.hexdigest()
+
+
+def _try_retired_skill_migrators(
+    st: _SyncState, skill_name: str, skill_src: Path, dest: Path, bundled_hash: str,
+) -> bool:
+    with _RETIRED_SKILLS_LOCK:
+        migrators = tuple(_RETIRED_SKILL_MIGRATORS)
+    for migrator in migrators:
+        replace_fn = getattr(migrator, "try_replace", None)
+        if not callable(replace_fn):
+            continue
+        try:
+            if replace_fn(st, skill_name, skill_src, dest, bundled_hash, _publish_skill_update):
+                return True
+        except Exception as exc:
+            st.say(f"  ! Could not migrate retired {skill_name}: {exc}")
+    return False
+
+
+def _should_repair_migrated_manifest(dest: Path, user_hash: str, bundled_hash: str) -> bool:
+    if user_hash != bundled_hash:
+        return False
+    with _RETIRED_SKILLS_LOCK:
+        migrators = tuple(_RETIRED_SKILL_MIGRATORS)
+    if not migrators:
+        return False
+    relative = _rel_skills_posix(dest)
+    for migrator in migrators:
+        repair_fn = getattr(migrator, "should_repair_manifest", None)
+        if callable(repair_fn):
+            try:
+                if repair_fn(relative, user_hash, bundled_hash):
+                    return True
+            except Exception:
+                logger.debug("retired skill migrator should_repair_manifest failed", exc_info=True)
+    return False
+
+
 def _discover_bundled_skills(bundled_dir: Path) -> list[tuple[str, Path]]:
     """``(skill_name, skill_dir)`` per SKILL.md under the bundled dir. Exclusions are evaluated
     relative to the bundled tree: the install prefix itself may contain ``venv``/``site-packages``
@@ -221,7 +341,8 @@ def _discover_bundled_skills(bundled_dir: Path) -> list[tuple[str, Path]]:
     return [
         (read_skill_name(md, md.parent.name), md.parent)
         for md in bundled_dir.rglob("SKILL.md")
-        if not is_excluded_skill_path(md.relative_to(bundled_dir), root=bundled_dir)]
+        if not is_excluded_skill_path(md.relative_to(bundled_dir), root=bundled_dir)
+        and not _is_retired_bundled_path(md.parent.relative_to(bundled_dir))]
 
 
 def _compute_relative_dest(
@@ -505,8 +626,10 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
     if origin_hash and bundled_hash == origin_hash:  # bundled unchanged: skip without hashing the user copy
         st.skipped += 1
         return
-    if not origin_hash:  # v1 migration: baseline from user's copy (can't tell edit from upstream)
-        st.manifest[skill_name] = dir_hash(dest)
+    user_hash = dir_hash(dest)
+    if not origin_hash or _should_repair_migrated_manifest(dest, user_hash, bundled_hash):
+        # v1 migration: baseline from user's copy (or repair manifest provenance after migration).
+        st.manifest[skill_name] = user_hash
         st.skipped += 1
         return
     additions = local_reference_additions(
@@ -517,6 +640,13 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
         st.say(f"  ~ {skill_name} (user-modified, skipping)")
         return
     # Bundled changed; owned bytes are pristine and additions have no upstream collision.
+    _publish_skill_update(st, skill_name, skill_src, dest, bundled_hash, additions)
+
+
+def _publish_skill_update(
+    st: _SyncState, skill_name: str, skill_src: Path, dest: Path, bundled_hash: str,
+    additions=(),
+) -> None:
     try:
         _replace_skill_dir(skill_src, dest, additions)
     except OSError as e:
@@ -581,6 +711,8 @@ def _sync_skills_locked(quiet: bool = False) -> dict:
             st.relocated.append(skill_name)
         if skill_name in external_index:
             _defer_to_external(st, skill_name, dest, bundled_hash)
+        elif _try_retired_skill_migrators(st, skill_name, skill_src, dest, bundled_hash):
+            continue
         elif skill_name not in st.manifest:
             _install_new_skill(st, skill_name, skill_src, dest, bundled_hash)
         elif dest.exists():

@@ -26,12 +26,13 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
     would have no tenant to send to."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
     send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
+    ack_kwargs: dict[str, Any] = {}
     delay = 1
     while True:
         try:
             obligation_id = await adapter._record_delivery_obligation(
                 event, session_key, text_content, delivery_adapter, is_ephemeral_response,
-                routing_metadata=send_metadata)
+                routing_metadata=send_metadata, ack_kwargs=ack_kwargs)
             break
         except (OSError, sqlite3.Error, PersistenceError):
             # Keep the native marker while storage is unavailable. Retry the same
@@ -43,13 +44,27 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
         send_metadata = dict(send_metadata or {}, delivery_obligation_id=obligation_id)
     result = await send(delivery_adapter, obligation_id, send_metadata)
     if obligation_id is not None:
-        await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
+        await adapter._finalize_delivery_obligation(
+            obligation_id, result, event, delivery_adapter, **ack_kwargs)
     return result, delivery_adapter
 
 
 async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_content: str,
                               metadata: dict[str, Any], *, reply_to: Optional[str],
                               is_ephemeral_response: bool) -> "tuple[Any, Any]":
+    from gateway.platforms.base import _platform_delivery_policy
+
+    merged_metadata = dict(metadata or {})
+    source_platform = getattr(getattr(event, "source", None), "platform", None)
+    if (
+        getattr(event, "message_id", None) is not None
+        and _platform_delivery_policy(source_platform).get("include_source_event_id")
+    ):
+        merged_metadata["source_event_id"] = event.message_id
+    extra_send_metadata = getattr(event, "_platform_send_metadata", None)
+    if isinstance(extra_send_metadata, dict) and extra_send_metadata:
+        merged_metadata.update(extra_send_metadata)
+
     async def _send(delivery_adapter: Any, obligation_id: Optional[str],
                     send_metadata: dict[str, Any]) -> Any:
         logger.info("[%s] Sending response (%d chars) to %s", delivery_adapter.name,
@@ -61,7 +76,7 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         return result
 
-    return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,
+    return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=merged_metadata,
                                 is_ephemeral_response=is_ephemeral_response)
 
 
@@ -104,7 +119,8 @@ def reply_is_private(adapter: Any, event: Any) -> bool:
 
 async def record_final_obligation(adapter: Any, event: Any, session_key: str, text_content: str,
                             delivery_adapter: Any, is_ephemeral_response: bool,
-                            routing_metadata: Optional[dict[str, Any]] = None) -> Optional[str]:
+                            routing_metadata: Optional[dict[str, Any]] = None, *,
+                            ack_kwargs: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Ledger the final response BEFORE the send so a crash before platform ACK redelivers on
     next boot; best-effort, skips slash-command and ephemeral replies. Returns the obligation id
     or None."""
@@ -125,7 +141,7 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
         obligation_id = compute_obligation_id(
             session_key, str(_ledger_id or ""), text_content)
         platform_name = str(getattr(source.platform, "value", source.platform))
-        await asyncio.to_thread(
+        rerecord = await asyncio.to_thread(
             record_obligation, obligation_id=obligation_id, session_key=session_key,
             platform=platform_name,
             chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
@@ -133,7 +149,10 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
             adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
             routing_metadata=routing_metadata,
             **({"source_event_id": str(_ledger_id or "")} if platform_name == "matrix" else {}))
-        await asyncio.to_thread(mark_attempting, obligation_id)
+        if rerecord is not None and ack_kwargs is not None:
+            ack_kwargs["rerecord"] = rerecord
+        else:
+            await asyncio.to_thread(mark_attempting, obligation_id)
         return obligation_id
     except Exception:
         if str(getattr(event.source.platform, "value", event.source.platform)) == "matrix":
@@ -143,12 +162,20 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
 
 
 async def finalize_final_obligation(adapter: Any, obligation_id: str, result: Any, event: Any,
-                              delivery_adapter: Any) -> None:
+                              delivery_adapter: Any, *, rerecord: Any = None) -> None:
     """Mark the ledger row delivered/failed (best-effort). On ``send_path_degraded`` with a
     replacement adapter live, trigger another redelivery sweep (the watcher's may have run
     before this failure landed; atomic claiming keeps it idempotent). On any other rejection arm
     the runner's timed redelivery, so the reply goes out once the flood penalty or the retry
     backoff has passed instead of waiting for the next restart (#91653)."""
+    if rerecord is not None:
+        try:
+            from gateway.delivery_ledger import mark_delivered
+            if getattr(result, "success", False):
+                await asyncio.to_thread(mark_delivered, obligation_id, rerecord=rerecord)
+        except Exception:
+            logger.debug("delivery ledger update failed", exc_info=True)
+        return
     try:
         from gateway.dead_targets import classify_dead_error
         from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_failed

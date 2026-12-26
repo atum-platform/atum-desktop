@@ -14,6 +14,7 @@ import time
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,6 +34,9 @@ from tools.mcp.models import (
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
+
+# Optional monotonic deadline scoped to a single plugin MCP call (ContextVar-isolated).
+MCP_CALL_DEADLINE: ContextVar[Optional[float]] = ContextVar("mcp_call_deadline", default=None)
 _store = get_runtime_store()
 from tools.mcp import models as _models
 
@@ -123,6 +127,15 @@ def _running_loop() -> Optional[asyncio.AbstractEventLoop]:
 
 def _run_on_mcp_loop(coro_or_factory, timeout: float = 30):
     from agent.async_utils import safe_schedule_threadsafe  # health: allow PLC0415 -- avoid runtime<->agent startup import
+
+    dl = MCP_CALL_DEADLINE.get()
+    if dl is not None:
+        remaining_dl = dl - time.monotonic()
+        if remaining_dl <= 0:
+            if asyncio.iscoroutine(coro_or_factory):
+                coro_or_factory.close()
+            raise TimeoutError("MCP call deadline expired")
+        timeout = remaining_dl if timeout is None else min(float(timeout), remaining_dl)
 
     loop = _running_loop()
     if loop is None:
@@ -249,6 +262,12 @@ def _wait_for_server_session_ready(
     stop_on_failure_after: Optional[int] = None,
     abort_event: Optional[threading.Event] = None,
 ) -> bool:
+    dl = MCP_CALL_DEADLINE.get()
+    if dl is not None:
+        remaining_dl = dl - time.monotonic()
+        if remaining_dl <= 0:
+            return False
+        timeout = min(float(timeout), remaining_dl)
     step = 0.05
     iterations = max(1, int(max(float(timeout), 0.0) / step))
     for i in range(iterations):
@@ -316,6 +335,15 @@ def _signal_reconnect_and_wait(
     timeout: float = 15.0,
     stop_on_failure: bool = False,
 ) -> bool:
+    dl = MCP_CALL_DEADLINE.get()
+    if dl is not None:
+        remaining_dl = dl - time.monotonic()
+        if remaining_dl <= 0:
+            # Signal reconnect non-blockingly so background transport can heal without
+            # stalling past the caller's failover probe deadline.
+            _signal_reconnect(srv)
+            return False
+        timeout = min(float(timeout), remaining_dl)
     loop = _store.loop
     if loop is None or not loop.is_running():
         return False

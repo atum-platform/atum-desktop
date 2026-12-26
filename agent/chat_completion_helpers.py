@@ -991,6 +991,61 @@ class _InlineRequest:
         return client
 
 
+_CHAT_HELPER_HOOKS_LOCK = threading.RLock()
+_RESPONSE_METADATA_STAMPERS: list[Callable[[Any, Any], Any]] = []
+_FALLBACK_CANDIDATE_FILTERS: list[Callable[[Any, dict[str, Any], str, str], bool]] = []
+
+
+def register_response_metadata_stamper(stamper: Callable[[Any, Any], Any]) -> None:
+    """Register an error-isolated callback ``(response, request_client) -> response``."""
+    with _CHAT_HELPER_HOOKS_LOCK:
+        if callable(stamper) and stamper not in _RESPONSE_METADATA_STAMPERS:
+            _RESPONSE_METADATA_STAMPERS.append(stamper)
+
+
+def unregister_response_metadata_stamper(stamper: Callable[[Any, Any], Any]) -> None:
+    with _CHAT_HELPER_HOOKS_LOCK:
+        if stamper in _RESPONSE_METADATA_STAMPERS:
+            _RESPONSE_METADATA_STAMPERS.remove(stamper)
+
+
+def register_fallback_candidate_filter(predicate: Callable[[Any, dict[str, Any], str, str], bool]) -> None:
+    """Register ``(agent, entry, fb_provider, fb_model) -> bool``; returning False skips the candidate."""
+    with _CHAT_HELPER_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _FALLBACK_CANDIDATE_FILTERS:
+            _FALLBACK_CANDIDATE_FILTERS.append(predicate)
+
+
+def unregister_fallback_candidate_filter(predicate: Callable[[Any, dict[str, Any], str, str], bool]) -> None:
+    with _CHAT_HELPER_HOOKS_LOCK:
+        if predicate in _FALLBACK_CANDIDATE_FILTERS:
+            _FALLBACK_CANDIDATE_FILTERS.remove(predicate)
+
+
+def _apply_response_metadata_stampers(response: Any, client: Any) -> Any:
+    if response is None or client is None:
+        return response
+    with _CHAT_HELPER_HOOKS_LOCK:
+        stampers = tuple(_RESPONSE_METADATA_STAMPERS)
+    for stamper in stampers:
+        try:
+            updated = stamper(response, client)
+            if updated is not None:
+                response = updated
+        except Exception:
+            logger.debug("response_metadata_stamper failed", exc_info=True)
+    return response
+
+
+def _fallback_candidate_allowed(agent: Any, fb: dict[str, Any], fb_provider: str, fb_model: str) -> bool:
+    with _CHAT_HELPER_HOOKS_LOCK:
+        filters = tuple(_FALLBACK_CANDIDATE_FILTERS)
+    for pred in filters:
+        if not pred(agent, fb, fb_provider, fb_model):
+            return False
+    return True
+
+
 def direct_api_call(agent, api_kwargs: dict):
     """Run a non-streaming LLM call inline on the conversation thread (cron turns,
     delegated children — see ``should_use_direct_api_call``): no interrupt worker,
@@ -1041,7 +1096,7 @@ def direct_api_call(agent, api_kwargs: dict):
         request.mark_done()
         _reset_stale_streak(agent)
         succeeded = True
-        return response
+        return _apply_response_metadata_stampers(response, request.client)
     finally:
         request.stop_watchdogs()
         if getattr(agent, "_active_request_abort", None) is request.abort_hook:
@@ -1390,11 +1445,21 @@ def _consume_ephemeral_max_output(agent):
     return ephemeral_out
 
 
+def _prepare_messages_for_request(agent, api_messages, *, anthropic: bool = False):
+    """Preserve native image parts when a bound client declares native image support."""
+    accepts_native = getattr(getattr(agent, "client", None), "accepts_native_images", None)
+    if callable(accepts_native) and accepts_native() is True:
+        return api_messages
+    if anthropic:
+        return agent._prepare_anthropic_messages_for_api(api_messages)
+    return agent._prepare_messages_for_non_vision_model(api_messages)
+
+
 def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):
     ctx_len = getattr(agent, "context_compressor", None)
     ephemeral_out = _consume_ephemeral_max_output(agent)
     anthropic_kwargs = agent._get_transport().build_kwargs(model=agent.model,
-        messages=agent._prepare_anthropic_messages_for_api(api_messages), tools=tools_for_api,
+        messages=_prepare_messages_for_request(agent, api_messages, anthropic=True), tools=tools_for_api,
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
         reasoning_config=reasoning_config, is_oauth=agent._is_anthropic_oauth,
         preserve_dots=agent._anthropic_preserve_dots(),
@@ -1431,7 +1496,7 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
             logger.warning("%s⚠️ Failed to sanitize tool schemas for xAI: %s", getattr(agent, "log_prefix", ""), exc)
     ephemeral_out = _consume_ephemeral_max_output(agent)
     kwargs = agent._get_transport().build_kwargs(model=agent.model,
-        messages=agent._prepare_messages_for_non_vision_model(api_messages), tools=tools_for_api,
+        messages=_prepare_messages_for_request(agent, api_messages), tools=tools_for_api,
         reasoning_config=reasoning_config, session_id=getattr(agent, "session_id", None),
         cache_scope_id=cache_scope_id, base_url=agent.base_url, provider=getattr(agent, "provider", None),
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
@@ -1465,9 +1530,10 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
     from agent.reasoning_carriers import shape_wire_carriers
     api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url,
         provider=getattr(_profile, "name", None) or agent.provider, scope=agent)
-    # Strip image parts on both paths; registered providers used to bypass this.
+    # Strip image parts on both paths; registered providers used to bypass this,
+    # unless a bound client handles image attachments natively.
     compat = resolve_request_compat(**request_compat_inputs(agent, profile=_profile))
-    _common = dict(request_compat=compat, model=agent.model, messages=agent._prepare_messages_for_non_vision_model(api_messages),
+    _common = dict(request_compat=compat, model=agent.model, messages=_prepare_messages_for_request(agent, api_messages),
         tools=tools_for_api, base_url=agent.base_url, timeout=agent._resolved_api_call_timeout(),
         max_tokens=agent.max_tokens, ephemeral_max_output_tokens=_ephemeral_out,
         max_tokens_param_fn=agent._max_tokens_param, reasoning_config=reasoning_config,
@@ -1752,9 +1818,10 @@ def rewrite_prompt_model_identity(agent, model: str, provider: str) -> None:
     agent._cached_system_prompt = sp
 
 
-def _fallback_entry_key(fb: dict) -> tuple[str, str, str]:
-    return (str(fb.get("provider") or "").strip().lower(), str(fb.get("model") or "").strip(),
-            str(fb.get("base_url") or "").strip().rstrip("/"))
+def _fallback_entry_key(fb: dict) -> tuple:
+    from hermes_cli.fallback_config import _entry_identity
+
+    return _entry_identity(fb)
 
 
 def _fallback_entry_unavailable_without_network(agent, fb: dict) -> Optional[str]:
@@ -1870,7 +1937,7 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
     )
 
 
-def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
+def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str, api_key=None) -> bool:
     """True when every credential the candidate would use sits in an exhaustion cooldown longer
     than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
     turn the same way the primary just did (#89401). A short throttle still gets its chance."""
@@ -1883,15 +1950,16 @@ def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
             return False
     if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
         return False
+    if api_key is not None and not pool.entry_id_for_api_key(api_key):
+        return False
     until = pool.next_available_at(model=fb_model)
     return until is None or until - time.time() > 600
 
 
 def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider: str, fb_model: str, unavailable: set) -> bool:
-    """True when the entry is already unavailable, malformed, locally unusable, or resolves
-    to the backend that just failed (falling back to it would loop the failure)."""
+    """True when the entry is already unavailable, malformed or locally unusable."""
     if fb_key in unavailable:
-        logger.debug("Fallback skip: %s previously marked unavailable", fb_key)
+        logger.debug("Fallback skip: %s/%s previously marked unavailable", fb_provider, fb_model)
         return True
     if not fb_provider or not fb_model:
         return True
@@ -1899,28 +1967,32 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
     if _is_entitlement_rejected(agent, fb_provider, fb_model):
         logger.info("Fallback skip: %s/%s was rejected as unentitled for this account", fb_provider, fb_model)
         return True
-    if _candidate_pool_exhausted(agent, fb_provider, fb_model):
-        logger.warning("Fallback skip: %s/%s credential pool is exhausted (every entry in cooldown)", fb_provider, fb_model)
-        return True
     local_skip_reason = _fallback_entry_unavailable_without_network(agent, fb)
     if local_skip_reason:
         unavailable.add(fb_key)
         logger.warning("Fallback skip: %s/%s is not locally usable (%s); suppressing for this session", fb_provider, fb_model, local_skip_reason)
         return True
-    # Identity semantics (axes, shim aliases, credential surfaces, multi-endpoint pools)
-    # are owned by agent.backend_identity — do not re-implement comparisons here.
-    # Skip entries that resolve to the same backend that just failed — falling back to it loops the failure.
-    # See #22548, #62984, #70893.
-    from agent.backend_identity import BackendIdentity, should_skip_candidate
-    current_ident = BackendIdentity.build(provider=getattr(agent, "provider", ""),
-        model=getattr(agent, "model", ""), base_url=str(getattr(agent, "base_url", "") or ""))
-    fb_ident = BackendIdentity.build(provider=fb_provider, model=fb_model, base_url=(fb.get("base_url") or ""))
-    if should_skip_candidate(fb_ident, current_ident):
-        logger.warning(
-            "Fallback skip: chain entry %s/%s resolves to the same backend as the current one (%s)",
-            fb_provider, fb_model, current_ident.base_url or current_ident.provider)
-        return True
     return False
+
+
+def _accept_resolved_fallback(agent, entry, provider, model, base_url, client, explicit_key) -> bool:
+    from agent.backend_identity import BackendIdentity, should_skip_candidate
+
+    current = BackendIdentity.build(
+        provider=getattr(agent, "provider", ""),
+        model=getattr(agent, "model", ""),
+        base_url=str(getattr(agent, "base_url", "") or ""),
+    )
+    candidate = BackendIdentity.build(provider=provider, model=model, base_url=base_url)
+    independent_key = explicit_key and explicit_key != getattr(agent, "api_key", None)
+    if not independent_key and should_skip_candidate(candidate, current):
+        logger.warning("Fallback skip: chain entry %s/%s resolves to the same model deployment",
+                       entry.get("provider"), entry.get("model"))
+        return False
+    if not explicit_key and _candidate_pool_exhausted(agent, candidate.provider, model, getattr(client, "api_key", None)):
+        logger.warning("Fallback skip: %s/%s credential pool is exhausted", provider, model)
+        return False
+    return True
 
 
 def _update_fallback_context_compressor(agent) -> None:
@@ -2010,13 +2082,17 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             agent._unavailable_fallback_keys = set()
         unavailable = agent._unavailable_fallback_keys
         fb_provider = (fb.get("provider") or "").strip().lower()
-        fb_model = (fb.get("model") or "").strip()
+        fb_model = str(fb.get("model") or "").strip()
+        if not _fallback_candidate_allowed(agent, fb, fb_provider, fb_model):
+            continue
         if _should_skip_fallback_candidate(agent, fb, fb_key, fb_provider, fb_model, unavailable):
             continue
 
         try:
             from agent.route_binding import bind_route_entry
-            bound = bind_route_entry(agent, fb, fb_provider, fb_model)
+            bound = bind_route_entry(agent, fb, fb_provider, fb_model, accept=_accept_resolved_fallback)
+            if bound is False:
+                continue
             if bound is None:
                 logger.warning("Fallback to %s failed: provider not configured", fb_provider)
                 unavailable.add(fb_key)
@@ -2031,7 +2107,8 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             if cooldown_seconds is not None:
                 remaining = max(0, math.ceil(agent._rate_limited_until - hermes_time.deadline_clock()))
                 notice += f" Primary retry eligible in ~{remaining} s; recovery is not guaranteed."
-            announce_fallback_switch(agent, notice)
+            from agent.turn_recovery_autorecover import recovery_diagnostic
+            announce_fallback_switch(agent, recovery_diagnostic(notice, reason))
             # ``_fallback_activated`` is also reused by `/model --once` restoration; separate
             # provenance so the restore path only emits a recovery notice after a real fallback.
             agent._provider_fallback_active = True
@@ -3151,12 +3228,16 @@ class _StreamingCall(StreamingWaitMonitor):
         if self._stream_attempt_was_cancelled(stream_attempt_id):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
-            return self._adopt_final_response(stream.final_response)
+            return _apply_response_metadata_stampers(
+                self._adopt_final_response(stream.final_response),
+                self._attempt_request_client,
+            )
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
         response.metadata = response_metadata
+        _apply_response_metadata_stampers(response, self._attempt_request_client)
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.

@@ -8,11 +8,13 @@ import importlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 import psutil
@@ -88,6 +90,65 @@ _store = get_runtime_store()
 
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
+
+_CONN_HOOKS_LOCK = threading.RLock()
+_CREDENTIAL_WATCH_PATHS_PROVIDERS: list[Callable[[str], Iterable[Path]]] = []
+_MANAGED_AUTH_SERVER_PREDICATES: list[Callable[[str], bool]] = []
+
+
+def register_credential_watch_paths_provider(provider: Callable[[str], Iterable[Path]]) -> None:
+    """Register ``(server_name) -> Iterable[Path]`` adding extra credential files watched while parked."""
+    with _CONN_HOOKS_LOCK:
+        if callable(provider) and provider not in _CREDENTIAL_WATCH_PATHS_PROVIDERS:
+            _CREDENTIAL_WATCH_PATHS_PROVIDERS.append(provider)
+
+
+def unregister_credential_watch_paths_provider(provider: Callable[[str], Iterable[Path]]) -> None:
+    with _CONN_HOOKS_LOCK:
+        if provider in _CREDENTIAL_WATCH_PATHS_PROVIDERS:
+            _CREDENTIAL_WATCH_PATHS_PROVIDERS.remove(provider)
+
+
+def register_managed_auth_server_predicate(predicate: Callable[[str], bool]) -> None:
+    """Register ``(server_name) -> bool`` enabling credential-watch wakeups, 403 streamable-HTTP
+    parking, and proven-session auth grace cycles for managed-bearer MCP servers."""
+    with _CONN_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _MANAGED_AUTH_SERVER_PREDICATES:
+            _MANAGED_AUTH_SERVER_PREDICATES.append(predicate)
+
+
+def unregister_managed_auth_server_predicate(predicate: Callable[[str], bool]) -> None:
+    with _CONN_HOOKS_LOCK:
+        if predicate in _MANAGED_AUTH_SERVER_PREDICATES:
+            _MANAGED_AUTH_SERVER_PREDICATES.remove(predicate)
+
+
+def _is_managed_auth_server(server_name: Any) -> bool:
+    if _registration.is_redacted_mcp_server(server_name):
+        return True
+    with _CONN_HOOKS_LOCK:
+        preds = tuple(_MANAGED_AUTH_SERVER_PREDICATES)
+    for pred in preds:
+        try:
+            if pred(server_name):
+                return True
+        except Exception:
+            logger.debug("managed_auth_server_predicate failed", exc_info=True)
+    return False
+
+
+def _extra_credential_watch_paths(server_name: str) -> list[Path]:
+    out: list[Path] = []
+    with _CONN_HOOKS_LOCK:
+        providers = tuple(_CREDENTIAL_WATCH_PATHS_PROVIDERS)
+    for provider in providers:
+        try:
+            for item in provider(server_name) or ():
+                if item is not None:
+                    out.append(Path(item))
+        except Exception:
+            logger.debug("credential_watch_paths_provider failed", exc_info=True)
+    return out
 
 
 def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict, server_name: Optional[str] = None) -> bool:
@@ -549,6 +610,72 @@ class MCPServerTask:
             self._last_park_line = line
             logger.warning(msg, *args)
 
+    def _parked_retry_interval(self) -> float:
+        raw = self._config.get("parked_retry_interval")
+        if raw is None:
+            base = _models._PARKED_RETRY_INTERVAL
+        else:
+            try:
+                seconds = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                seconds = 0.0
+            if not isinstance(raw, bool) and math.isfinite(seconds) and seconds >= 1:
+                base = seconds
+            else:
+                base = _models._PARKED_RETRY_INTERVAL
+        streak = int(getattr(self, "_missing_credentials_streak", 0) or 0)
+        if streak > 1:
+            return min(base * (2 ** min(streak - 1, 10)), max(base, _models._PARKED_RETRY_INTERVAL))
+        return base
+
+    def _credential_inputs(self):
+        """Cheap change detection while parked. Never cache secret material."""
+        from hermes_cli.config import _load_config_cache_sig, get_config_path
+        from utils import file_signature
+
+        config = get_config_path()
+        paths = [config.with_name(".env"), *_extra_credential_watch_paths(self.name)]
+        signatures = []
+        for path in paths:
+            try:
+                signatures.append(file_signature(path.stat()))
+            except OSError:
+                signatures.append(None)
+        try:
+            signatures.append(_load_config_cache_sig(config))
+        except OSError:
+            signatures.append(None)
+        return signatures
+
+    async def _wait_parked(self, *, quiet: bool = False) -> str:
+        if quiet:
+            return await self._wait_for_reconnect_or_shutdown(timeout=None)
+        interval = self._next_park_probe_timeout()
+        watch_credentials = (
+            bool(getattr(self, "_missing_credentials_streak", 0))
+            or _is_managed_auth_server(self.name)
+        )
+        if not watch_credentials:
+            return await self._wait_for_reconnect_or_shutdown(timeout=interval)
+        before = self._credential_inputs()
+        deadline = time.monotonic() + interval
+        while True:
+            outcome = await self._wait_for_reconnect_or_shutdown(
+                timeout=min(1.0, max(0.0, deadline - time.monotonic())))
+            if outcome == "shutdown":
+                return outcome
+            changed = before != self._credential_inputs()
+            if outcome == "reconnect" and _is_managed_auth_server(self.name) and not changed:
+                now = time.monotonic()
+                if now < getattr(self, "_managed_probe_after", 0) and now < deadline:
+                    continue
+                self._managed_probe_after = now + min(5.0, interval)
+            if outcome == "reconnect" or changed:
+                self._missing_credentials_streak = 0
+                return outcome
+            if time.monotonic() >= deadline:
+                return outcome
+
     async def _park(self, revival_reason: str, quiet: bool = False) -> bool:
         self._was_parked = True
         self._park_reason = revival_reason
@@ -563,9 +690,7 @@ class MCPServerTask:
         self._reconnect_event.clear()
         paused = False
         while True:
-            outcome = await self._wait_for_reconnect_or_shutdown(
-                timeout=None if quiet else self._next_park_probe_timeout()
-            )
+            outcome = await self._wait_parked(quiet=quiet)
             if outcome == "shutdown":
                 return True
             if outcome == "self-probe" and not self._still_configured_enabled():
@@ -604,10 +729,10 @@ class MCPServerTask:
             return True
 
     def _next_park_probe_timeout(self) -> float:
-        base = _models._PARKED_RETRY_INTERVAL
+        base = self._parked_retry_interval()
         if self._parked_probe_failures <= 0:
             return base
-        return min(base * (2 ** self._parked_probe_failures), _models._PARKED_PROBE_BACKOFF_MAX)
+        return min(base * (2 ** self._parked_probe_failures), max(base, _models._PARKED_PROBE_BACKOFF_MAX))
 
     async def _prepare_run(self, config: dict) -> bool:
         self._config = config
@@ -675,9 +800,10 @@ class MCPServerTask:
         if not isinstance(fresh, dict) or "url" not in fresh or all(
             fresh.get(k) == config.get(k) for k in self._REMOTE_REBIND_KEYS
         ):
-            return config
+            return _mcp_config._require_rendered_remote(self.name, config)
+        fresh = _mcp_config._require_rendered_remote(self.name, fresh)
         logger.info(
-            "MCP server '%s': definition changed in config.yaml (%s -> %s); rebuilding with the new one",
+            "MCP server '%s': endpoint or auth changed (%s -> %s); rebuilding transport",
             self.name,
             config.get("url"),
             fresh.get("url"),
@@ -705,7 +831,8 @@ class MCPServerTask:
                 if rebuild:
                     scope_token = await _manager._install_owner_secret_scope()
                     try:
-                        config = _mcp_config._require_rendered_remote(self.name, self._refresh_remote_config(config))
+                        config = self._refresh_remote_config(config)
+                        self._missing_credentials_streak = 0
                     finally:
                         if scope_token is not None:
                             reset_secret_scope(scope_token)
@@ -761,11 +888,11 @@ class MCPServerTask:
             if self._reconnect_retries > _models._MAX_RECONNECT_RETRIES:
                 self._log_park(
                     "MCP server '%s': %d consecutive reconnects without a healthy session (rapid-drop budget "
-                    "exhausted), parking; will self-probe after %ds, backing off to 1h, until it recovers "
+                    "exhausted), parking; will self-probe after %gs, backing off to 1h, until it recovers "
                     "(state: degraded → parked)",
                     self.name,
                     _models._MAX_RECONNECT_RETRIES,
-                    _models._PARKED_RETRY_INTERVAL,
+                    self._parked_retry_interval(),
                 )
                 if not await self._park_and_rearm("from parked state", budget):
                     return False
@@ -802,6 +929,19 @@ class MCPServerTask:
         self._connect_failure_seq += 1
         root = _errors._unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root, server_name=self.name)
+        if getattr(root, "failure_class", None) == "missing_credentials":
+            self._missing_credentials_streak = int(getattr(self, "_missing_credentials_streak", 0) or 0) + 1
+            failure_class = "permanent"
+        else:
+            self._missing_credentials_streak = 0
+        rejected_status = self._http_rejection.get("status")
+        managed_auth_rejection = rejected_status == 401 or (
+            rejected_status == 403 and _is_managed_auth_server(self.name)
+        )
+        if (managed_auth_rejection and isinstance(root, ConnectionError)
+                and root.__cause__ is not None
+                and _errors._is_streamable_http_rejection(root.__cause__)):
+            failure_class = "permanent"
         if self._is_recycled_stdio():
             logger.warning(
                 "MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable while retrying: %s: %s",
@@ -821,11 +961,11 @@ class MCPServerTask:
         self._reconnect_retries += 1
         if self._reconnect_retries > _models._MAX_RECONNECT_RETRIES:
             self._log_park(
-                "MCP server '%s' failed after %d reconnection attempts, parking; will self-probe after %ds, "
+                "MCP server '%s' failed after %d reconnection attempts, parking; will self-probe after %gs, "
                 "backing off to 1h, until it recovers (state: degraded → parked): %s: %s",
                 self.name,
                 _models._MAX_RECONNECT_RETRIES,
-                _models._PARKED_RETRY_INTERVAL,
+                self._parked_retry_interval(),
                 type(root).__name__,
                 root,
             )
@@ -904,7 +1044,21 @@ class MCPServerTask:
         return not self._shutdown_event.is_set()
 
     async def _on_permanent_error(self, root: BaseException, budget: _RetryBudget) -> bool:
-        if _errors._is_auth_error(root, server_name=self.name) and self._session_proven and not self._permanent_grace_used:
+        rejected_status = self._http_rejection.get("status")
+        is_streamable_managed_auth = (
+            _is_managed_auth_server(self.name)
+            and rejected_status in (401, 403)
+            and (
+                isinstance(root, _errors.McpCredentialsRejectedError)
+                or (
+                    isinstance(root, ConnectionError)
+                    and root.__cause__ is not None
+                    and _errors._is_streamable_http_rejection(root.__cause__)
+                )
+            )
+        )
+        if ((_errors._is_auth_error(root, server_name=self.name) or is_streamable_managed_auth)
+                and self._session_proven and not self._permanent_grace_used):
             self._permanent_grace_used = True
             self.mark_suspect(f"auth error on proven session: {root}")
             logger.warning(
@@ -927,10 +1081,10 @@ class MCPServerTask:
             )
         else:
             self._log_park(
-                "MCP server '%s' hit a permanent error, parking without retries; will self-probe after %ds, backing "
+                "MCP server '%s' hit a permanent error, parking without retries; will self-probe after %gs, backing "
                 "off to 1h (state: connected → parked): %s: %s",
                 self.name,
-                _models._PARKED_RETRY_INTERVAL,
+                self._parked_retry_interval(),
                 type(root).__name__,
                 root,
             )

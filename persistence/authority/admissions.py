@@ -8,6 +8,7 @@ Owner-memory checks arrive as data: ``gate`` is the ``GateRefusal`` the caller d
 from __future__ import annotations
 
 import builtins
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
@@ -47,6 +48,8 @@ __all__ = [
     "UnheldMedia",
     "merged_wait",
     "raise_gate",
+    "requeue_checkpointed_input",
+    "requeue_interrupted_input",
     "steer_replayed",
     "wait_values",
     "wait_view",
@@ -524,3 +527,134 @@ class AdmissionRepository(Protocol):
     def retired_candidates(self, kind: Literal['media', 'spillover']) -> builtins.list[tuple[str, Any]]:
         """``(key, decoded value)`` of the durable retirement candidates of ``kind`` in key order."""
         ...
+
+
+def _resolve_sqlite_holder(db: Any) -> Any:
+    """Resolve a ``StoreHolder`` from a ``Persistence``, ``SQLiteStore``, repository, holder, or legacy ``SessionDB``."""
+    cur = db
+    for _ in range(4):
+        if hasattr(cur, "_execute_write"):
+            return cur
+        bound_fn = getattr(cur, "_bound_store", None)
+        if callable(bound_fn):
+            cur = bound_fn()
+            continue
+        holder_attr = getattr(cur, "holder", None)
+        if callable(holder_attr):
+            cur = holder_attr()
+            continue
+        if holder_attr is not None:
+            cur = holder_attr
+            continue
+        store = getattr(cur, "_store", None)
+        if store is not None and store is not cur:
+            cur = store
+            continue
+        break
+    raise TypeError(f"Unsupported persistence handle for admission requeue: {type(db).__name__}")
+
+
+def _row_field(row: Mapping[str, Any] | AdmissionRecord, key: str, default: Any = None) -> Any:
+    if isinstance(row, Mapping):
+        return row.get(key, default)
+    return getattr(row, key, default)
+
+
+def requeue_interrupted_input(
+    db: Any, *, epoch: int, row: Mapping[str, Any] | AdmissionRecord, _transfers: Any = None
+) -> bool:
+    """Return this owner's own started claim to its FIFO place, for the next owner to run once.
+
+    Only for a claim the owner itself cut short while stopping (never a crash-lost one, which
+    ``recover_session_inputs`` fences ``unknown``): the admission and request identity are kept
+    and the next claim takes a new generation. A steer it carried settles as under any ending
+    that is not ``completed``. At most once per admission: the queued row keeps this claim's
+    generation, the next claim reads it as ``reclaimed``, and a reclaimed claim is refused here, so
+    no admission is replayed across more than one restart. False when refused, or when the claim is
+    no longer this owner's started one."""
+    from persistence.sqlite.authority._runtime import (
+        _admission, _epoch, _retire_admission_workers, settle_steer_transfers,
+    )
+
+    holder = _resolve_sqlite_holder(db)
+    admission_id = _row_field(row, "admission_id")
+    generation = _row_field(row, "generation")
+    target_session_id = _row_field(row, "target_session_id")
+    reclaimed = _row_field(row, "reclaimed", None)
+
+    def write(conn: Any) -> bool:
+        _epoch(conn, epoch)
+        current = _admission(conn, admission_id)
+        if (reclaimed is not False or current["status"] != "started"
+                or current["owner_epoch"] != epoch or current["generation"] != generation):
+            return False
+        _retire_admission_workers(conn, current, epoch)
+        conn.execute(
+            "UPDATE session_admissions SET status='queued',owner_epoch=NULL WHERE admission_id=?",
+            (admission_id,),
+        )
+        settle_steer_transfers(
+            conn, epoch=epoch, generation=generation, transfers=_transfers, outcome="interrupted"
+        )
+        conn.execute(
+            "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?",
+            (target_session_id,),
+        )
+        return True
+
+    return holder._execute_write(write)
+
+
+def requeue_checkpointed_input(
+    db: Any, *, epoch: int, row: Mapping[str, Any] | AdmissionRecord,
+    checkpoint_key: str, checkpoint_raw: str,
+) -> bool:
+    """Requeue only an adapter-authenticated pending request, under native fences.
+
+    Keep the admission/request identity. The next FIFO claim obtains a new
+    generation; RequestCheckpoint still owns idempotent request replay.
+    """
+    from agent.request_checkpoint import checkpoint_key as native_key
+    from persistence.sqlite.authority._runtime import (
+        _admission, _epoch, _retire_admission_workers, _session,
+    )
+
+    holder = _resolve_sqlite_holder(db)
+    admission_id = _row_field(row, "admission_id")
+    generation = _row_field(row, "generation")
+    owner_epoch = _row_field(row, "owner_epoch")
+    target_session_id = _row_field(row, "target_session_id")
+    execution = "native.admission:" + admission_id
+
+    def write(conn: Any) -> bool:
+        _epoch(conn, epoch)
+        current = _admission(conn, admission_id)
+        session = _session(conn, current["target_session_id"])
+        saved = conn.execute("SELECT value FROM state_meta WHERE key=?", (checkpoint_key,)).fetchone()
+        try:
+            checkpoint = json.loads(checkpoint_raw)
+        except (ValueError, TypeError):
+            return False
+        if (current["status"] != "unknown" or current["generation"] != generation
+                or current["owner_epoch"] != owner_epoch
+                or current["target_session_id"] != target_session_id
+                or session["runtime_generation"] != generation
+                or saved is None or saved[0] != checkpoint_raw
+                or checkpoint_key != native_key(execution)
+                or checkpoint.get("execution_id") != execution
+                or checkpoint.get("phase") != "pending"
+                or not isinstance(checkpoint.get("payload"), dict)
+                or checkpoint.get("recoveries", 0) != 0):
+            return False
+        _retire_admission_workers(conn, current, current["owner_epoch"])
+        conn.execute(
+            "UPDATE session_admissions SET status='queued',owner_epoch=NULL WHERE admission_id=?",
+            (admission_id,),
+        )
+        conn.execute(
+            "UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?",
+            (target_session_id,),
+        )
+        return True
+
+    return holder._execute_write(write)

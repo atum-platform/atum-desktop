@@ -111,6 +111,73 @@ def _or_default(thunk, default, exc=(TypeError, ValueError)):
 DEFAULT_BUSY_TEXT_DEBOUNCE_SECONDS = 0.35
 DEFAULT_BUSY_TEXT_HARD_CAP_SECONDS = 1.0
 
+_BASE_HOOKS_LOCK = threading.RLock()
+_DELIVERY_METADATA_EXTENDERS: list = []
+_MEDIA_MERGE_OBSERVERS: list = []
+_PLATFORM_DELIVERY_POLICIES: dict[str, dict[str, Any]] = {}
+
+
+def register_delivery_metadata_extender(extender) -> None:
+    """Register ``(source, metadata) -> dict | None`` to attach extra routing metadata."""
+    with _BASE_HOOKS_LOCK:
+        if callable(extender) and extender not in _DELIVERY_METADATA_EXTENDERS:
+            _DELIVERY_METADATA_EXTENDERS.append(extender)
+
+
+def unregister_delivery_metadata_extender(extender) -> None:
+    with _BASE_HOOKS_LOCK:
+        if extender in _DELIVERY_METADATA_EXTENDERS:
+            _DELIVERY_METADATA_EXTENDERS.remove(extender)
+
+
+def register_media_merge_observer(observer) -> None:
+    """Register an error-isolated observer ``(target_event, absorbed_event, added_count, binding_lost) -> None``."""
+    with _BASE_HOOKS_LOCK:
+        if callable(observer) and observer not in _MEDIA_MERGE_OBSERVERS:
+            _MEDIA_MERGE_OBSERVERS.append(observer)
+
+
+def unregister_media_merge_observer(observer) -> None:
+    with _BASE_HOOKS_LOCK:
+        if observer in _MEDIA_MERGE_OBSERVERS:
+            _MEDIA_MERGE_OBSERVERS.remove(observer)
+
+
+def register_platform_delivery_policy(platform_name: str, policy: dict[str, Any]) -> None:
+    """Register per-platform delivery/outcome policy options (e.g. ``strict_media_notices``,
+    ``redact_media_failure_filename``, ``strict_processing_outcome``,
+    ``include_source_event_id``)."""
+    key = str(platform_name or "").strip().lower()
+    if key and isinstance(policy, dict):
+        with _BASE_HOOKS_LOCK:
+            _PLATFORM_DELIVERY_POLICIES[key] = dict(policy)
+
+
+def unregister_platform_delivery_policy(platform_name: str) -> None:
+    key = str(platform_name or "").strip().lower()
+    with _BASE_HOOKS_LOCK:
+        _PLATFORM_DELIVERY_POLICIES.pop(key, None)
+
+
+def _platform_delivery_policy(platform: Any) -> dict[str, Any]:
+    name = _platform_name(platform)
+    if not name:
+        return {}
+    with _BASE_HOOKS_LOCK:
+        return dict(_PLATFORM_DELIVERY_POLICIES.get(str(name).strip().lower(), {}))
+
+
+def _media_notice_attempted(result) -> bool:
+    """The sender already presented (or the warning policy hid) this item's failure notice."""
+    raw = getattr(result, "raw_response", None)
+    return isinstance(raw, dict) and bool(raw.get("media_notice_attempted") or raw.get("failure_notice_sent"))
+
+
+def _clear_queued_completion_handoff(event) -> None:
+    """Drop the request-scoped marker the runner sets when a queued event owns the final."""
+    with contextlib.suppress(AttributeError):
+        del event._queued_completion_owned_elsewhere
+
 
 def _thread_metadata_for_source(source, reply_to_message_id: str | None = None) -> dict | None:
     """Platform-aware thread metadata for adapter sends. Telegram DM topics route with
@@ -119,6 +186,15 @@ def _thread_metadata_for_source(source, reply_to_message_id: str | None = None) 
     thread_id = getattr(source, "thread_id", None)
     platform = _platform_name(getattr(source, "platform", None))
     metadata = {"thread_id": thread_id} if thread_id is not None else {}
+    with _BASE_HOOKS_LOCK:
+        extenders = tuple(_DELIVERY_METADATA_EXTENDERS)
+    for extender in extenders:
+        try:
+            extra = extender(source, metadata)
+            if isinstance(extra, dict):
+                metadata.update(extra)
+        except Exception:
+            logger.debug("delivery_metadata_extender failed", exc_info=True)
     # Slack workspace identity is routing state: carry it so a multi-workspace Socket Mode
     # gateway never falls back to its primary WebClient.
     scope_id = getattr(source, "scope_id", None) if platform == "slack" else None
@@ -1500,6 +1576,7 @@ class _ExtractedResponse:
     force_document_attachments: bool
     pre_extract: str
     staging_failed: bool = False
+    media_filtered: bool = False
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -1659,6 +1736,27 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         both_photo = existing_is_photo and incoming_is_photo
         incoming_has_media = bool(event.media_urls)
 
+        def _padded_event_ids(msg: MessageEvent) -> tuple[list[Optional[str]], bool]:
+            raw_ids = list(getattr(msg, "media_event_ids", []) or [])
+            msg_id = getattr(msg, "message_id", None)
+            if len(raw_ids) < len(msg.media_urls):
+                raw_ids.extend([msg_id] * (len(msg.media_urls) - len(raw_ids)))
+            lost = bool(getattr(msg, "_owner_event_binding_lost", False)) or any(not eid for eid in raw_ids)
+            return raw_ids, lost
+
+        def _note_merge(target: MessageEvent, absorbed: MessageEvent, *, binding_lost: bool = False) -> None:
+            added = 1 + int(getattr(absorbed, "_merged_owner_event_count", 0) or 0)
+            target._merged_owner_event_count = int(getattr(target, "_merged_owner_event_count", 0) or 0) + added
+            if binding_lost or getattr(absorbed, "_owner_event_binding_lost", False):
+                target._owner_event_binding_lost = True
+            with _BASE_HOOKS_LOCK:
+                observers = tuple(_MEDIA_MERGE_OBSERVERS)
+            for obs in observers:
+                try:
+                    obs(target, absorbed, added, bool(getattr(target, "_owner_event_binding_lost", False)))
+                except Exception:
+                    logger.debug("media_merge_observer failed", exc_info=True)
+
         incoming_inline_flags: list[Optional[bool]] = []
         if incoming_has_media:
             existing.media_text_inlined = pad_inline_flags(existing)
@@ -1666,11 +1764,17 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         # A photo burst always absorbs; otherwise merge only when media is involved on either
         # side. Captions merge in every absorbing case.
         if both_photo or existing.media_urls or incoming_has_media:
+            binding_lost = False
             if both_photo or incoming_has_media:
+                existing_event_ids, existing_lost = _padded_event_ids(existing)
+                incoming_event_ids, incoming_lost = _padded_event_ids(event)
+                binding_lost = existing_lost or incoming_lost
                 existing.extend_media(event)
+                existing.media_event_ids = existing_event_ids + incoming_event_ids
                 existing.media_text_inlined.extend(incoming_inline_flags)
             if event.text:
                 existing.text = BasePlatformAdapter._merge_caption(existing.text, event.text)
+            _note_merge(existing, event, binding_lost=binding_lost)
             existing.absorb_turn_input(event)
             existing.absorb_reply_context(event)  # on a conflict the slot keeps the first (#62088)
             if existing_is_photo or incoming_is_photo:
@@ -1683,6 +1787,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         if merge_text and both_text:
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
+            _note_merge(existing, event)
             existing.absorb_turn_input(event)
             existing.absorb_reply_context(event)
             return
@@ -1956,6 +2061,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Explicit /voice on|tts wins over off, then fall back to voice.auto_tts (#16007)."""
         return chat_id in self._auto_tts_enabled_chats or (
             chat_id not in self._auto_tts_disabled_chats and bool(self._auto_tts_default))
+
+    def register_intake_handler(self, handler):
+        """Consume an event before owner admission. Exceptions retain transport retry.
+
+        A consumer must durably finish its independent work before returning True.
+        This never authorizes a sender for the agent's session.
+        """
+        self._intake_handlers = [*getattr(self, "_intake_handlers", ()), handler]
+
+    async def intercept_intake(self, event) -> bool:
+        for handler in getattr(self, "_intake_handlers", ()):
+            if await handler(event) is True:
+                return True
+        return False
 
     def set_fatal_error_handler(self, handler: "Callable[[BasePlatformAdapter], Awaitable[None] | None]") -> None:
         self._fatal_error_handler = handler
@@ -3000,7 +3119,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         elif ext in _VIDEO_EXTS:
             text = _media_failure_text("video")
         else:
-            text = _media_failure_text(kind or "file", os.path.basename(media_path))
+            policy = _platform_delivery_policy(self.platform)
+            redact_name = bool(policy.get("redact_media_failure_filename") or policy.get("strict_media_notices"))
+            file_name = None if redact_name else os.path.basename(media_path)
+            text = _media_failure_text(kind or "file", file_name)
         try:
             notice = await self.emit_warning(chat_id, text, metadata=metadata)
             problem = None if notice is None or notice.success else notice.error
@@ -3981,16 +4103,17 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _record_delivery_obligation(
         self, event: MessageEvent, session_key: str, text_content: str,
         delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
-        routing_metadata: Optional[dict[str, Any]] = None,
+        routing_metadata: Optional[dict[str, Any]] = None, *,
+        ack_kwargs: Optional[dict[str, Any]] = None,
     ) -> Optional[str]:
         return await record_final_obligation(self, event, session_key, text_content, delivery_adapter,
-                                             is_ephemeral_response, routing_metadata)
+                                             is_ephemeral_response, routing_metadata, ack_kwargs=ack_kwargs)
 
     async def _finalize_delivery_obligation(
         self, obligation_id: str, result: Any, event: MessageEvent,
-        delivery_adapter: "BasePlatformAdapter") -> None:
+        delivery_adapter: "BasePlatformAdapter", *, rerecord: Any = None) -> None:
         """Settle a ledgered final from its send result (``base_delivery_ledger.finalize_final_obligation``)."""
-        await finalize_final_obligation(self, obligation_id, result, event, delivery_adapter)
+        await finalize_final_obligation(self, obligation_id, result, event, delivery_adapter, rerecord=rerecord)
 
     async def _deliver_media_attachments(
         self, event: MessageEvent, media_files: list, local_files: list, *,
@@ -4026,13 +4149,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not result.success:
                 logger.warning("[%s] Failed to send %s (%s): %s", self.name,
                                "media" if media_tag else "local file", ext, result.error)
-                if not (isinstance(result.raw_response, dict) and result.raw_response.get("failure_notice_sent")):
+                if not _media_notice_attempted(result):
                     await self._notify_media_delivery_failure(chat_id, path, is_voice=is_voice, metadata=metadata)
             return result
         queue = [(p, v, True) for p, v in media_files if v or not _as_image(p)]
         if queue:
             logger.info("[%s] Delivering %d non-image MEDIA attachment(s)", self.name, len(queue))
         queue += [(p, False, False) for p in local_files if not _as_image(p)]
+        strict_notices = bool(_platform_delivery_policy(self.platform).get("strict_media_notices"))
         for path, is_voice, media_tag in queue:
             if human_delay > 0:
                 await asyncio.sleep(human_delay)
@@ -4040,6 +4164,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 record_delivery(await _send_one(path, is_voice=is_voice, media_tag=media_tag))
             except Exception as err:
                 record_delivery(SendResult(success=False, error=str(err)))
+                if strict_notices:
+                    await self._notify_media_delivery_failure(chat_id, path, is_voice=is_voice, metadata=metadata)
                 if media_tag:
                     logger.warning("[%s] Error sending media: %s", self.name, err)
                 else:
@@ -4054,11 +4180,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         except Exception as batch_err:
             logger.warning("[%s] Error batching images: %s", self.name, batch_err, exc_info=True)
             result = SendResult(success=False, error=str(batch_err))
-        if result is not None and not result.success:
+        strict_notices = bool(_platform_delivery_policy(self.platform).get("strict_media_notices"))
+        raw = result.raw_response if (result is not None and isinstance(result.raw_response, dict)) else {}
+        image_results = raw.get("image_results") if strict_notices else None
+        if isinstance(image_results, list):
+            for item in image_results:
+                if isinstance(item, dict) and not item.get("success") and not item.get("notice_attempted"):
+                    await self._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
+        elif result is not None and not result.success:
             logger.warning("[%s] %d image(s) not delivered: %s", self.name, len(images), result.error)
-            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
-            if not (result.link_fallback or any(raw.get(k) for k in ("failure_notice_sent", "linked", "deferred"))):
-                await self._notify_media_delivery_failure(event.source.chat_id, "", kind="image", metadata=metadata)
+            if not (result.link_fallback or any(raw.get(k) for k in ("failure_notice_sent", "media_notice_attempted", "linked", "deferred"))):
+                await self._notify_media_delivery_failure(
+                    event.source.chat_id, "", kind=("" if strict_notices else "image"), metadata=metadata)
         record_delivery(result)  # a footer the captioned photo lost goes out on its own (#74547):
         await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
 
@@ -4136,6 +4269,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         live = self._final_delivery_adapter(event.source)
         human_delay = live._get_human_delay()
         images, media_files, local_files = extracted.images, extracted.media_files, extracted.local_files
+        if extracted.media_filtered and _platform_delivery_policy(self.platform).get("strict_media_notices"):
+            record_delivery(SendResult(success=False, error="media_filtered"))
+            await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
         if images:
             logger.info("[%s] Extracted %d image(s) to send as attachments", self.name, len(images))
             await live._send_image_batch(event, images, metadata, human_delay, record_delivery)
@@ -4173,7 +4309,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
+            requested_count = len(media_files)
             media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_filtered = len(media_files) < requested_count
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
@@ -4210,7 +4348,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
             staging_failed=len(media_files) + len(local_files) < before_staging,
-            local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
+            local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract,
+            media_filtered=media_filtered), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:
         """Run the turn's post-delivery slot; ``generation`` is read as its handler returns (#100061)."""
@@ -4249,12 +4388,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _process_message_in_task(self, event: MessageEvent, session_key: str) -> None:
         """Body of ``_process_message_background``."""
         delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
+        delivery_failed = False  # any requested item without a positive receipt
 
         def _record_delivery(result):
-            nonlocal delivery_attempted, delivery_succeeded
+            nonlocal delivery_attempted, delivery_succeeded, delivery_failed
             if result is not None:
                 delivery_attempted = True
-                delivery_succeeded = delivery_succeeded or bool(getattr(result, "success", False))
+                success = bool(getattr(result, "success", False))
+                delivery_succeeded |= success
+                delivery_failed |= not success
         from gateway.platforms.base_session_command import guard_under_commands  # the guard it was scheduled under
         interrupt_event = guard_under_commands(self._active_sessions.get(session_key)) or asyncio.Event()
         self._active_sessions.setdefault(session_key, interrupt_event)  # an in-flight command keeps its own
@@ -4268,6 +4410,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 raise RuntimeError("Message handler unavailable")
             await self._run_processing_hook("on_processing_start", event)
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
+            _clear_queued_completion_handoff(event)
             response = await handler(event)
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
@@ -4331,13 +4474,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
+            outcome = ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE
+            policy = _platform_delivery_policy(self.platform)
+            if policy.get("strict_processing_outcome"):
+                if getattr(event, "_queued_completion_owned_elsewhere", False) or (
+                    not response and not delivery_attempted
+                ):
+                    outcome = ProcessingOutcome.NO_RESPONSE
+                elif delivery_failed:
+                    outcome = ProcessingOutcome.FAILURE
             # Clean up the per-turn streaming-TTS flag.
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),
                 event=event) or "")
-            await self._run_processing_hook(
-                "on_processing_complete", event,
-                ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
+            await self._run_processing_hook("on_processing_complete", event, outcome)
             # Force-flush an unfired debounce timer so this task hands off to a fresh drain task.
             # Clear the Event BEFORE the stop-typing await so concurrent inbound sees a live guard.
             await self._flush_text_debounce_now(session_key)
@@ -4369,6 +4519,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             cleanup.close()
             await self._release_turn_marker(event)
             event._turn_marker_handoff = False  # a later run of this object clears its own marker
+            _clear_queued_completion_handoff(event)
             # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.
             await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
             await self._fire_post_delivery_callback(session_key, getattr(interrupt_event, "_hermes_run_generation", None) if generation is None else generation)

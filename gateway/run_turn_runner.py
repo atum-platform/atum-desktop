@@ -18,7 +18,7 @@ import threading
 import time
 from contextlib import suppress
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
@@ -40,6 +40,125 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+_TURN_RUNNER_HOOKS_LOCK = threading.RLock()
+_STREAM_SUPPRESSION_PREDICATES: list[Callable[[Any], bool]] = []
+_CACHED_HISTORY_REUSE_GUARDS: list[Callable[[Any], bool]] = []
+_BEFORE_CONVERSATION_HOOKS: list[Callable[[Any, Any, Any, Any, dict[str, Any]], Optional[dict[str, Any]]]] = []
+_AFTER_CONVERSATION_HOOKS: list[Callable[[Any, Any, Any, Any], None]] = []
+_EMPTY_RESPONSE_SUPPRESSORS: list[Callable[[Any, Any], bool]] = []
+
+
+def register_stream_suppression_predicate(predicate: Callable[[Any], bool]) -> None:
+    """Register ``(ctx) -> bool`` returning True to suppress live streaming/drafts for the turn."""
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _STREAM_SUPPRESSION_PREDICATES:
+            _STREAM_SUPPRESSION_PREDICATES.append(predicate)
+
+
+def unregister_stream_suppression_predicate(predicate: Callable[[Any], bool]) -> None:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if predicate in _STREAM_SUPPRESSION_PREDICATES:
+            _STREAM_SUPPRESSION_PREDICATES.remove(predicate)
+
+
+def register_cached_history_reuse_guard(guard: Callable[[Any], bool]) -> None:
+    """Register a fail-closed guard ``(ctx) -> bool`` evaluated before reusing cached agent history."""
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if callable(guard) and guard not in _CACHED_HISTORY_REUSE_GUARDS:
+            _CACHED_HISTORY_REUSE_GUARDS.append(guard)
+
+
+def unregister_cached_history_reuse_guard(guard: Callable[[Any], bool]) -> None:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if guard in _CACHED_HISTORY_REUSE_GUARDS:
+            _CACHED_HISTORY_REUSE_GUARDS.remove(guard)
+
+
+def register_before_conversation_hook(
+    hook: Callable[[Any, Any, Any, Any, dict[str, Any]], Optional[dict[str, Any]]],
+) -> None:
+    """Register ``(turn_runner, agent, ctx, api_message, kwargs) -> dict | None`` run before ``run_conversation``.
+
+    Supported return dict keys:
+    - ``{"short_circuit_result": dict}``: bypass ``agent.run_conversation`` and return this result.
+    - ``{"api_message": Any, "kwargs_update": dict}``: rewrite message / update kwargs.
+    """
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if callable(hook) and hook not in _BEFORE_CONVERSATION_HOOKS:
+            _BEFORE_CONVERSATION_HOOKS.append(hook)
+
+
+def unregister_before_conversation_hook(
+    hook: Callable[[Any, Any, Any, Any, dict[str, Any]], Optional[dict[str, Any]]],
+) -> None:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if hook in _BEFORE_CONVERSATION_HOOKS:
+            _BEFORE_CONVERSATION_HOOKS.remove(hook)
+
+
+def register_after_conversation_hook(hook: Callable[[Any, Any, Any, Any], None]) -> None:
+    """Register ``(turn_runner, agent, ctx, result) -> None`` run right after ``run_conversation``."""
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if callable(hook) and hook not in _AFTER_CONVERSATION_HOOKS:
+            _AFTER_CONVERSATION_HOOKS.append(hook)
+
+
+def unregister_after_conversation_hook(hook: Callable[[Any, Any, Any, Any], None]) -> None:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if hook in _AFTER_CONVERSATION_HOOKS:
+            _AFTER_CONVERSATION_HOOKS.remove(hook)
+
+
+def register_empty_response_suppressor(predicate: Callable[[Any, Any], bool]) -> None:
+    """Register ``(ctx, result) -> bool`` returning True to keep an empty response un-normalized."""
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _EMPTY_RESPONSE_SUPPRESSORS:
+            _EMPTY_RESPONSE_SUPPRESSORS.append(predicate)
+
+
+def unregister_empty_response_suppressor(predicate: Callable[[Any, Any], bool]) -> None:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        if predicate in _EMPTY_RESPONSE_SUPPRESSORS:
+            _EMPTY_RESPONSE_SUPPRESSORS.remove(predicate)
+
+
+def _stream_suppressed_by_hooks(ctx: Any) -> bool:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        preds = tuple(_STREAM_SUPPRESSION_PREDICATES)
+    for pred in preds:
+        try:
+            if pred(ctx):
+                return True
+        except Exception:
+            logger.debug("stream_suppression_predicate failed", exc_info=True)
+    return False
+
+
+def _cached_history_reuse_allowed(ctx: Any) -> bool:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        guards = tuple(_CACHED_HISTORY_REUSE_GUARDS)
+    if not guards:
+        return True
+    for guard in guards:
+        try:
+            if not guard(ctx):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _empty_response_suppressed(ctx: Any, result: Any) -> bool:
+    with _TURN_RUNNER_HOOKS_LOCK:
+        preds = tuple(_EMPTY_RESPONSE_SUPPRESSORS)
+    for pred in preds:
+        try:
+            if pred(ctx, result):
+                return True
+        except Exception:
+            logger.debug("empty_response_suppressor failed", exc_info=True)
+    return False
 
 
 async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
@@ -388,7 +507,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         # A voice-only Grok Voice hand-off: its text must never reach the bound channel, not even
         # as a streamed draft or commentary (the final send alone is too late to hold it back).
-        if ctx.mute_notification_reply or getattr(ctx, "voice_consult_silent", False):
+        if (ctx.mute_notification_reply or getattr(ctx, "voice_consult_silent", False)
+                or _stream_suppressed_by_hooks(ctx)):
             return None, None, None, False
         stream_consumer = None
         # The streaming-TTS consumer is created on the outer loop thread before run_sync launches;
@@ -1073,7 +1193,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # for a reused agent bound to this exact session_id.
         # Replacing the live transcript with that shorter copy causes immediate same-session amnesia. See
         # #50502.
-        if reused_cached_agent and getattr(agent, "session_id", None) == ctx.session_id:
+        if reused_cached_agent and _cached_history_reuse_allowed(ctx) and getattr(agent, "session_id", None) == ctx.session_id:
             selected = _select_cached_agent_history(agent_history, getattr(agent, "_session_messages", None))
             # Consecutive lagging turns per session (cleared on /new): one lag is a blip, a streak
             # is the #114266 write outage and must escalate past a repeating WARNING.
@@ -1245,6 +1365,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
+            with _TURN_RUNNER_HOOKS_LOCK:
+                before_hooks = tuple(_BEFORE_CONVERSATION_HOOKS)
+            for before_hook in before_hooks:
+                outcome = before_hook(self, agent, ctx, api_message, kwargs)
+                if not isinstance(outcome, dict):
+                    continue
+                if "short_circuit_result" in outcome:
+                    return outcome["short_circuit_result"]
+                if "api_message" in outcome:
+                    api_message = outcome["api_message"]
+                if isinstance(outcome.get("kwargs_update"), dict):
+                    kwargs.update(outcome["kwargs_update"])
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):
@@ -1296,6 +1428,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
                     agent._silence_marker_needs_reply = False
+            with _TURN_RUNNER_HOOKS_LOCK:
+                after_hooks = tuple(_AFTER_CONVERSATION_HOOKS)
+            for after_hook in after_hooks:
+                try:
+                    after_hook(self, agent, ctx, result)
+                except Exception:
+                    logger.debug("after_conversation_hook failed", exc_info=True)
             if captured is not None:
                 incoming = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
                 outgoing = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
@@ -1396,6 +1535,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
                 elif agent_session_id is not None:
+                    from approval.write_policy_hooks import notify_session_split
+                    notify_session_split(ctx.session_id, agent_session_id, ctx.source)
                     if runner.session_store.adopt_compression_child(ctx.session_key, ctx.session_id, agent_session_id):
                         runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
                         persisted = True
@@ -1537,8 +1678,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         — never os.environ["HERMES_SESSION_KEY"], which would misroute approvals across sessions.
         """
         from gateway.run import (
-            _current_max_iterations, _normalize_empty_agent_response, _reload_runtime_env_preserving_config_authority,
-            _sanitize_gateway_final_response,
+            _current_max_iterations, _gateway_surface_passes_raw_text, _normalize_empty_agent_response,
+            _reload_runtime_env_preserving_config_authority, _sanitize_gateway_final_response,
         )
         ctx = self._ctx
         runner = self._runner
@@ -1690,6 +1831,25 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 publish_usage(self, agent, record=True)  # turn end: the final API call's counters
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
+        recovery_status = None
+        if not _gateway_surface_passes_raw_text(ctx.source.platform):
+            from agent.turn_recovery_autorecover import PROVIDER_RECOVERY_INTERRUPTED, is_provider_outage
+
+            reason = result.get("failure_reason")
+            status = result.get("provider_recovery_status")
+            if result.get("interrupted") and reason == PROVIDER_RECOVERY_INTERRUPTED:
+                status = "stopped"
+            elif result.get("failed") and is_provider_outage(reason):
+                status = "failed"
+            if status and callable(getattr(
+                runner._delivery_adapter_for(ctx.source), "publish_settled_provider_recovery", None,
+            )):
+                recovery_status = status
+                result["provider_recovery_status"] = recovery_status
+                result["final_response"] = _sanitize_gateway_final_response(
+                    ctx.source.platform, result.get("assistant_partial") or "",
+                )
+                result["partial"] = bool(result["final_response"])
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)
         self._finish_stream_consumer(result, agent_history, stream_consumer)
         if _finite_viewer_turn() and getattr(agent, "_codex_session", None) is not None:
@@ -1749,6 +1909,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **usage,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
         }
+        if recovery_status:
+            return {"final_response": final_response, **common,
+                    "provider_recovery_status": recovery_status,
+                    "agent_persisted": _agent_persisted_flag(result, agent)}
         previewed = result.get("response_previewed", False)
         viewer_meta = {}
         if local_sinks is not None:
@@ -1764,6 +1928,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A machinery turn the model chose to leave unanswered (``notification_no_reply``) stays
         # empty: the delivery seam gates that silence by turn kind, and a "no response" notice
         # filled in here would reach the chat for a turn no human started (#135816).
+        if not final_response and _empty_response_suppressed(ctx, result):
+            return {"final_response": "", **common, "agent_persisted": _agent_persisted_flag(result, agent)}
         if not final_response and not is_intentional_silence_agent_result(result, final_response):
             final_response = _normalize_empty_agent_response(result, final_response or "", history_len=len(agent_history))
             final_response = _sanitize_gateway_final_response(ctx.source.platform, final_response)

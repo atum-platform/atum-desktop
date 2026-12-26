@@ -13,7 +13,8 @@ import json
 import logging
 import os
 import shlex
-from typing import Any, Literal, Optional, Union
+import threading
+from typing import Any, Callable, Literal, Optional, Union
 
 from agent.i18n import t
 from agent.prepared_compaction import hand_over
@@ -32,6 +33,66 @@ from gateway.slash_commands_branch_thread import (
 from gateway.slash_commands_status import history_unreadable
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
+
+_SLASH_HOOKS_LOCK = threading.RLock()
+_SLASH_SESSION_GUARDS: list[Callable[..., Any]] = []
+_RESUME_VISIBILITY_FILTERS: list[Callable[[str, Optional[dict[str, Any]]], bool]] = []
+
+
+def register_slash_session_guard(guard: Callable[..., Any]) -> None:
+    """Register sync/async ``(runner, source, event, command_name) -> bool`` evaluated before
+    reading session history in ``/retry``, ``/undo``, ``/compress``, and ``/branch``.
+
+    Returning True indicates the session rotated or was refused, so the command returns its
+    empty-history reply immediately.
+    """
+    with _SLASH_HOOKS_LOCK:
+        if callable(guard) and guard not in _SLASH_SESSION_GUARDS:
+            _SLASH_SESSION_GUARDS.append(guard)
+
+
+def unregister_slash_session_guard(guard: Callable[..., Any]) -> None:
+    with _SLASH_HOOKS_LOCK:
+        if guard in _SLASH_SESSION_GUARDS:
+            _SLASH_SESSION_GUARDS.remove(guard)
+
+
+def register_resume_visibility_filter(predicate: Callable[[str, Optional[dict[str, Any]]], bool]) -> None:
+    """Register a fail-closed filter ``(session_id, row) -> bool`` for ``/resume`` listing and selection."""
+    with _SLASH_HOOKS_LOCK:
+        if callable(predicate) and predicate not in _RESUME_VISIBILITY_FILTERS:
+            _RESUME_VISIBILITY_FILTERS.append(predicate)
+
+
+def unregister_resume_visibility_filter(predicate: Callable[[str, Optional[dict[str, Any]]], bool]) -> None:
+    with _SLASH_HOOKS_LOCK:
+        if predicate in _RESUME_VISIBILITY_FILTERS:
+            _RESUME_VISIBILITY_FILTERS.remove(predicate)
+
+
+async def _run_slash_session_guards(runner: Any, source: Any, event: Any, command_name: str) -> bool:
+    with _SLASH_HOOKS_LOCK:
+        guards = tuple(_SLASH_SESSION_GUARDS)
+    for guard in guards:
+        verdict = guard(runner, source, event, command_name)
+        if asyncio.iscoroutine(verdict):
+            verdict = await verdict
+        if verdict:
+            return True
+    return False
+
+
+def _resume_session_allowed_by_filters(session_id: str, row: Optional[dict[str, Any]] = None) -> bool:
+    with _SLASH_HOOKS_LOCK:
+        filters = tuple(_RESUME_VISIBILITY_FILTERS)
+    for pred in filters:
+        try:
+            if not pred(session_id, row):
+                return False
+        except Exception:
+            logger.warning("resume_visibility_filter raised for %s; failing closed", session_id, exc_info=True)
+            return False
+    return True
 
 # Bound on the off-loop agent cleanup during /new; past it the reset proceeds and the teardown
 # finishes (or leaks) in its worker thread rather than blocking the event loop.
@@ -333,6 +394,13 @@ class GatewaySessionCommandsMixin:
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
+        from gateway.turn_recovery import reset_route
+        from gateway.session_authorities import active_authority
+        from gateway.session_persistence import authority_persistence
+        authority = active_authority(self)
+        await reset_route(event, db=authority_persistence(authority) if authority else None)
+        if authority and hasattr(authority, "start_route_recovery"):
+            authority.start_route_recovery()
         await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
@@ -597,9 +665,11 @@ class GatewaySessionCommandsMixin:
     async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool) -> bool:
         """Whether a listing *row* belongs to the caller's origin (blocks cross-origin enumeration of
         ids/previews); Matrix is room-scoped, ``--all`` needs a configured admin everywhere."""
+        sid = str(row.get("id") or "")
+        if _RESUME_VISIBILITY_FILTERS and not await asyncio.to_thread(_resume_session_allowed_by_filters, sid, row):
+            return False
         if allow_all and self._resume_caller_is_admin(source):
             return True
-        sid = str(row.get("id") or "")
         if source.platform == Platform.MATRIX:
             return self._same_matrix_room(source, self._gateway_session_origin_for_id(sid))
         return await self._resume_target_allowed(source, sid, allow_override=False)
@@ -616,6 +686,8 @@ class GatewaySessionCommandsMixin:
         )
 
         source = event.source
+        if await _run_slash_session_guards(self, source, event, "retry"):
+            return t("gateway.retry.no_previous")
         session_entry = await self.async_session_store.get_or_create_session(source)
         # Under a session authority the rewrite commits in the re-send's own admission, fenced on
         # the active rows read here (before the transcript, so any later write fails the fence).
@@ -810,6 +882,8 @@ class GatewaySessionCommandsMixin:
         echoing the backed-up text; evicts the cached agent so the next turn rebuilds from the
         active-only transcript."""
         source = event.source
+        if await _run_slash_session_guards(self, source, event, "undo"):
+            return t("gateway.undo.nothing")
         n = 1
         raw_args = event.get_command_args().strip()
         if raw_args:
@@ -863,6 +937,8 @@ class GatewaySessionCommandsMixin:
         from agent.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
 
         source = event.source
+        if await _run_slash_session_guards(self, source, event, "compress"):
+            return t("gateway.compress.not_enough")
         session_entry = await self.async_session_store.get_or_create_session(source)
         try:
             history = await self.async_session_store.load_transcript(session_entry.session_id)
@@ -1020,6 +1096,8 @@ class GatewaySessionCommandsMixin:
         new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         detached = detached_route_of(source) is not None
         if new_session_id != session_entry.session_id:
+            from approval.write_policy_hooks import notify_session_split
+            notify_session_split(session_entry.session_id, new_session_id, source)
             if detached:
                 # Register the owner hint BEFORE persisting so secondary-profile by-id writes/reads
                 # resolve to the secondary profile's store rather than the launch home.
@@ -1255,8 +1333,8 @@ class GatewaySessionCommandsMixin:
             # Cron runs mint a session per tick, so an active scheduler buries human rows in both the
             # browse and search pages; they have their own surface (/cron, CLI ``--source cron``).
             limit=50 if search_query else 10, exclude_sources=["tool", "cron"])
-        if not cross_origin:
-            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
+        if not cross_origin or _RESUME_VISIBILITY_FILTERS:
+            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=cross_origin)]
         return rows[:10], cross_origin, scope_notice
 
     async def _resolve_resume_target(self, source, session_key: str, name: str, allow_all: bool,
@@ -1293,6 +1371,12 @@ class GatewaySessionCommandsMixin:
                                           allow_cross_room: bool) -> Optional[str]:
         """IDOR guard: a session id/title is a routing handle, not authority — bind /resume to the
         caller's own room (Matrix) or platform/user/chat (other adapters)."""
+        if _RESUME_VISIBILITY_FILTERS:
+            store = self.persistence
+            record = await store.aio.sessions.get(target_id) if store is not None else None
+            row = record.as_session_row() if record is not None else None
+            if not await asyncio.to_thread(_resume_session_allowed_by_filters, target_id, row):
+                return t("gateway.resume.matrix_blocked_no_origin", name=name)
         if source.platform == Platform.MATRIX:
             target_origin = self._gateway_session_origin_for_id(target_id)
             if self._same_matrix_room(source, target_origin) or allow_cross_room:
@@ -1438,6 +1522,8 @@ class GatewaySessionCommandsMixin:
         if (store := self.persistence) is None:
             return self._session_db_unavailable_reply()
         source = event.source
+        if await _run_slash_session_guards(self, source, event, "branch"):
+            return t("gateway.branch.no_conversation")
         session_key = self._session_key_for_source(source)
         current_entry = await self.async_session_store.get_or_create_session(source)
         try:
@@ -1447,6 +1533,8 @@ class GatewaySessionCommandsMixin:
         if not history:
             return t("gateway.branch.no_conversation")
         new_session_id = f"{_dt.now().strftime('%Y%m%d_%H%M%S')}_{_uuid.uuid4().hex[:6]}"
+        from approval.write_policy_hooks import notify_session_split
+        notify_session_split(current_entry.session_id, new_session_id, source)
         stay_here, branch_title = parse_branch_args(event.get_command_args())
         if not branch_title:
             current_title = await store.aio.sessions.get_title(current_entry.session_id)
