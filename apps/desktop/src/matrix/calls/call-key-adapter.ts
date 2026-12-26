@@ -142,21 +142,21 @@ export function createCallKeyAdapter(raw: CallRawClient, options: CallKeyAdapter
   /** Send steps 2–5. First sends, ledger retries and key echoes all take this one path. */
   async function deliver(type: string, content: ToDevicePayload, entries: readonly LedgerEntry[]) {
     const ready = (await ensureCallPeersReady(raw, entries)).filter(entry => entry.verdict === 'ready')
+    const readyKeys = new Set(ready.map(r => at(r.userId, r.deviceId)))
 
     const targets = [
-      ...(await authorized(
-        entries.filter(entry => ready.some(r => r.deviceId === entry.deviceId && r.userId === entry.userId))
-      ))
+      ...(await authorized(entries.filter(entry => readyKeys.has(at(entry.userId, entry.deviceId)))))
     ]
 
     if (!disposed && targets.length > 0) {
+      const targetsByKey = new Map(targets.map(e => [at(e.userId, e.deviceId), e]))
       const batch = await raw.getCrypto()!.encryptToDeviceMessages(type, targets, content)
 
       // Each recipient gets its own boundary: its final F-2 verdict, then synchronously disposal, the
       // same live membership instance and the newest payload, and its own `queueToDevice` call in the
       // same tick. A verdict is never reused across another recipient's await.
       for (const message of batch.batch) {
-        const entry = targets.find(e => e.userId === message.userId && e.deviceId === message.deviceId)
+        const entry = targetsByKey.get(at(message.userId, message.deviceId))
         const allowed = entry && (await authorized([entry])).has(entry)
 
         if (allowed && !disposed && current(entry) && ledger.get(at(entry.userId, entry.deviceId)) === entry) {

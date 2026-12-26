@@ -13,6 +13,8 @@
  * parsed draft with the platform's own canonical JSON. A draft whose digest is not the proposal's
  * is never offered for approval.
  */
+import { z } from 'zod'
+
 import { canonicalJson } from '../../../packages/device-protocol/canonical'
 
 /** The bridge contract every owner proposal request names (`X-Atum-Host-Bridge-Contract`). */
@@ -117,230 +119,6 @@ export type MatrixGoogleWriteActionAnswer =
   | { state: 'ok'; status: (typeof MATRIX_GOOGLE_WRITE_STATUS)[MatrixGoogleWriteAction] }
   | MatrixGoogleWriteFailure
 
-const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
-const DIGEST = /^[0-9a-f]{64}$/u
-const ROOM = /^![^\s,]{1,1023}$/u
-const ADDRESS = /^[^\s@,<>]{1,200}@[^\s@,<>]{1,200}$/u
-// RFC 3339 with an explicit offset: the instant Shell will write.
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u
-// In unicode mode a paired surrogate is one code point, so this matches only a lone one.
-const LONE_SURROGATE = /[\uD800-\uDFFF]/u
-
-const TEXT_MAX = 200_000
-const LINE_MAX = 2_000
-const LIST_MAX = 100
-/** More proposals than an owner could have open at once. */
-const PROPOSALS_MAX = 200
-
-function record(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-/** Exactly `required`, plus any of `optional`, and nothing else. */
-function keys(value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean {
-  return (
-    required.every(key => Object.hasOwn(value, key)) &&
-    Object.keys(value).every(key => required.includes(key) || optional.includes(key))
-  )
-}
-
-/** Lone surrogates cannot be digested canonically, so they are not a draft. */
-function text(value: unknown, max = TEXT_MAX): value is string {
-  return typeof value === 'string' && value.length <= max && !LONE_SURROGATE.test(value)
-}
-
-function line(value: unknown, max = LINE_MAX): value is string {
-  return text(value, max) && !/[\r\n\0]/u.test(value)
-}
-
-function filled(value: unknown): value is string {
-  return line(value) && value.trim() !== ''
-}
-
-function addresses(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= LIST_MAX && value.every(item => line(item, 254) && ADDRESS.test(item))
-}
-
-function size(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) >= 0
-}
-
-function attachment(value: unknown): value is MatrixGoogleWriteAttachment {
-  return (
-    record(value) &&
-    keys(value, ['filename', 'mimeType', 'size'], ['sha256']) &&
-    filled(value.filename) &&
-    line(value.mimeType) &&
-    size(value.size) &&
-    (value.sha256 === undefined || (typeof value.sha256 === 'string' && DIGEST.test(value.sha256)))
-  )
-}
-
-function forwarded(value: unknown): value is MatrixGoogleWriteForwarded {
-  return (
-    record(value) &&
-    keys(value, ['messageId', 'from', 'date', 'subject', 'quotePreview', 'quoteLength'], ['truncated']) &&
-    line(value.messageId) &&
-    line(value.from) &&
-    line(value.date) &&
-    line(value.subject) &&
-    text(value.quotePreview) &&
-    size(value.quoteLength) &&
-    (value.truncated === undefined || value.truncated === true)
-  )
-}
-
-function email(
-  value: Record<string, unknown>,
-  extra: { required?: readonly string[]; optional?: readonly string[] } = {}
-): value is Record<string, unknown> & MatrixGoogleWriteEmail {
-  if (
-    !keys(
-      value,
-      ['to', 'subject', 'body', 'quote', 'references', 'attachments', ...(extra.required ?? [])],
-      ['cc', 'bcc', 'threadId', 'inReplyTo', 'forwarded', ...(extra.optional ?? [])]
-    )
-  ) {
-    return false
-  }
-
-  const recipients = [value.to, value.cc ?? [], value.bcc ?? []]
-
-  return (
-    recipients.every(addresses) &&
-    recipients.some(list => (list as string[]).length > 0) &&
-    filled(value.subject) &&
-    text(value.body) &&
-    text(value.quote) &&
-    Array.isArray(value.references) &&
-    value.references.length <= LIST_MAX &&
-    value.references.every(item => line(item)) &&
-    Array.isArray(value.attachments) &&
-    value.attachments.length <= LIST_MAX &&
-    value.attachments.every(attachment) &&
-    (value.threadId === undefined || filled(value.threadId)) &&
-    (value.inReplyTo === undefined || filled(value.inReplyTo)) &&
-    (value.forwarded === undefined || forwarded(value.forwarded))
-  )
-}
-
-function instant(value: unknown): value is string {
-  return typeof value === 'string' && DATE_TIME.test(value) && Number.isFinite(Date.parse(value))
-}
-
-function calendar(value: Record<string, unknown>): value is Record<string, unknown> & MatrixGoogleWriteEvent {
-  const update = value.action === 'update_event'
-
-  return (
-    (value.action === 'create_event' || update) &&
-    keys(
-      value,
-      ['action', 'sourceId', 'title', 'start', 'end', ...(update ? ['eventId'] : [])],
-      ['location', 'description']
-    ) &&
-    filled(value.sourceId) &&
-    (!update || filled(value.eventId)) &&
-    filled(value.title) &&
-    instant(value.start) &&
-    instant(value.end) &&
-    (value.location === undefined || line(value.location)) &&
-    (value.description === undefined || text(value.description))
-  )
-}
-
-/** The draft exactly as given, or undefined for anything the card could not show faithfully. */
-export function parseMatrixGoogleWriteDraft(value: unknown): MatrixGoogleWriteDraft | undefined {
-  if (!record(value)) {
-    return undefined
-  }
-
-  // A calendar draft names its action; an email draft is Shell's resolved message and names none.
-  if (Object.hasOwn(value, 'action')) {
-    return calendar(value) ? value : undefined
-  }
-
-  return email(value) ? value : undefined
-}
-
-export function matrixGoogleWriteKind(draft: MatrixGoogleWriteDraft): MatrixGoogleWriteKind {
-  return 'action' in draft ? draft.action : 'send_email'
-}
-
-/** One entry of the pending list, or undefined for anything else (it then shows nothing). */
-export function parseMatrixGoogleWriteProposal(value: unknown): MatrixGoogleWriteProposal | undefined {
-  if (!record(value) || !keys(value, ['proposalId', 'operationId', 'agent', 'room', 'draft', 'digest', 'status'])) {
-    return undefined
-  }
-
-  const draft = parseMatrixGoogleWriteDraft(value.draft)
-
-  return typeof value.proposalId === 'string' &&
-    UUID.test(value.proposalId) &&
-    value.operationId === value.proposalId &&
-    typeof value.agent === 'string' &&
-    UUID.test(value.agent) &&
-    typeof value.room === 'string' &&
-    ROOM.test(value.room) &&
-    typeof value.digest === 'string' &&
-    DIGEST.test(value.digest) &&
-    value.status === 'awaiting_owner' &&
-    draft
-    ? { proposalId: value.proposalId, agent: value.agent, room: value.room, digest: value.digest, draft }
-    : undefined
-}
-
-/**
- * The pending list's body. A malformed entry is dropped on its own; only one proposal per agent
- * and room is kept (Shell retains one, so a second is a race and the first stands).
- */
-export function parseMatrixGoogleWriteProposalList(value: unknown): MatrixGoogleWriteProposal[] | undefined {
-  if (!record(value) || !keys(value, ['proposals']) || !Array.isArray(value.proposals) || value.proposals.length > PROPOSALS_MAX) {
-    return undefined
-  }
-
-  const seen = new Set<string>()
-
-  return value.proposals.flatMap(entry => {
-    const proposal = parseMatrixGoogleWriteProposal(entry)
-    const slot = proposal && matrixGoogleWriteSlot(proposal)
-
-    if (!proposal || !slot || seen.has(slot)) {
-      return []
-    }
-
-    seen.add(slot)
-
-    return [proposal]
-  })
-}
-
-/** The one-pending-proposal slot a proposal holds. */
-export function matrixGoogleWriteSlot(proposal: Pick<MatrixGoogleWriteProposal, 'agent' | 'room'>): string {
-  return `${proposal.agent}\n${proposal.room}`
-}
-
-/** Lowercase hex SHA-256 of the UTF-8 canonical JSON (the platform's `canonicalJson`). */
-export async function matrixGoogleWriteDigest(value: MatrixGoogleWriteDraft | MatrixGoogleWorkDraft): Promise<string> {
-  const bytes = new Uint8Array(
-    await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(value)))
-  )
-
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
-/** The action request's own shape, as main re-reads it from the window. */
-export function parseMatrixGoogleWriteActionInput(value: unknown): MatrixGoogleWriteActionInput | undefined {
-  return record(value) &&
-    keys(value, ['proposalId', 'digest', 'action']) &&
-    typeof value.proposalId === 'string' &&
-    UUID.test(value.proposalId) &&
-    typeof value.digest === 'string' &&
-    DIGEST.test(value.digest) &&
-    (value.action === 'delivered' || value.action === 'approve' || value.action === 'decline')
-    ? { proposalId: value.proposalId, digest: value.digest, action: value.action }
-    : undefined
-}
-
 /*
  * Work proposals (docs/google-write-confirmation.md, "Work"). The owner's own Work on this Mac can ask
  * for the same Google changes an assistant can, plus Gmail's mailbox, label and draft changes. Shell
@@ -405,95 +183,294 @@ export interface MatrixGoogleWorkProposal {
   draft: MatrixGoogleWorkDraft
 }
 
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
+const DIGEST = /^[0-9a-f]{64}$/u
+const ROOM = /^![^\s,]{1,1023}$/u
+const ADDRESS = /^[^\s@,<>]{1,200}@[^\s@,<>]{1,200}$/u
+// RFC 3339 with an explicit offset: the instant Shell will write.
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/u
+// In unicode mode a paired surrogate is one code point, so this matches only a lone one.
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u
 const GMAIL_ID = /^[A-Za-z0-9_-]{1,200}$/u
-const MAILBOX = new Set<string>(MATRIX_GOOGLE_MAILBOX_OPERATIONS)
+
+const TEXT_MAX = 200_000
+const LINE_MAX = 2_000
+const LIST_MAX = 100
 const LABELS_MAX = 10
+/** More proposals than an owner could have open at once. */
+const PROPOSALS_MAX = 200
 
-function gmailDraft(value: Record<string, unknown>): value is Record<string, unknown> & MatrixGoogleWriteGmailDraft {
-  const update = value.action === 'update_draft'
+const zUuid = z.string().regex(UUID)
+const zDigest = z.string().regex(DIGEST)
+const zRoom = z.string().regex(ROOM)
+const zGmailId = z.string().regex(GMAIL_ID)
+const zSize = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
 
-  return (
-    (value.action === 'create_draft' || update) &&
-    email(value, { required: ['action', 'sourceId', ...(update ? ['draftId'] : [])] }) &&
-    filled(value.sourceId) &&
-    (!update || (typeof value.draftId === 'string' && GMAIL_ID.test(value.draftId)))
-  )
+/** Lone surrogates cannot be digested canonically, so they are not a draft. */
+const zText = (max = TEXT_MAX) => z.string().max(max).refine(s => !LONE_SURROGATE.test(s))
+const zLine = (max = LINE_MAX) => zText(max).refine(s => !/[\r\n\0]/u.test(s))
+const zFilled = zLine().refine(s => s.trim() !== '')
+const zAddresses = z.array(zLine(254).regex(ADDRESS)).max(LIST_MAX)
+const zInstant = z.string().regex(DATE_TIME).refine(s => Number.isFinite(Date.parse(s)))
+
+const AttachmentSchema = z.strictObject({
+  filename: zFilled,
+  mimeType: zLine(),
+  size: zSize,
+  sha256: zDigest.optional()
+})
+
+const ForwardedSchema = z.strictObject({
+  messageId: zLine(),
+  from: zLine(),
+  date: zLine(),
+  subject: zLine(),
+  quotePreview: zText(),
+  quoteLength: zSize,
+  truncated: z.literal(true).optional()
+})
+
+const EmailBaseFields = {
+  to: zAddresses,
+  cc: zAddresses.optional(),
+  bcc: zAddresses.optional(),
+  subject: zFilled,
+  body: zText(),
+  quote: zText(),
+  references: z.array(zLine()).max(LIST_MAX),
+  threadId: zFilled.optional(),
+  inReplyTo: zFilled.optional(),
+  forwarded: ForwardedSchema.optional(),
+  attachments: z.array(AttachmentSchema).max(LIST_MAX)
+} as const
+
+const hasRecipients = (row: { to: string[]; cc?: string[]; bcc?: string[] }) =>
+  row.to.length > 0 || (row.cc?.length ?? 0) > 0 || (row.bcc?.length ?? 0) > 0
+
+const EmailSchema = z.strictObject(EmailBaseFields).refine(hasRecipients)
+
+const CreateEventSchema = z.strictObject({
+  action: z.literal('create_event'),
+  sourceId: zFilled,
+  title: zFilled,
+  start: zInstant,
+  end: zInstant,
+  location: zLine().optional(),
+  description: zText().optional()
+})
+
+const UpdateEventSchema = z.strictObject({
+  action: z.literal('update_event'),
+  sourceId: zFilled,
+  eventId: zFilled,
+  title: zFilled,
+  start: zInstant,
+  end: zInstant,
+  location: zLine().optional(),
+  description: zText().optional()
+})
+
+const CreateDraftSchema = z.strictObject({ action: z.literal('create_draft'), sourceId: zFilled, ...EmailBaseFields }).refine(hasRecipients)
+
+const UpdateDraftSchema = z
+  .strictObject({ action: z.literal('update_draft'), sourceId: zFilled, draftId: zGmailId, ...EmailBaseFields })
+  .refine(hasRecipients)
+
+const MAILBOX_UNLABELLED_OPS = [
+  'archive',
+  'unarchive',
+  'mark_read',
+  'mark_unread',
+  'star',
+  'unstar',
+  'trash',
+  'untrash'
+] as const
+
+const hasOneTarget = (row: { threadId?: string; messageId?: string }) =>
+  (row.threadId === undefined) !== (row.messageId === undefined)
+
+const MailboxSchema = z.union([
+  z
+    .strictObject({
+      action: z.literal('mailbox'),
+      sourceId: zFilled,
+      operation: z.enum(MAILBOX_UNLABELLED_OPS),
+      threadId: zGmailId.optional(),
+      messageId: zGmailId.optional()
+    })
+    .refine(hasOneTarget),
+  z
+    .strictObject({
+      action: z.literal('mailbox'),
+      sourceId: zFilled,
+      operation: z.enum(['add_labels', 'remove_labels']),
+      threadId: zGmailId.optional(),
+      messageId: zGmailId.optional(),
+      labels: z.array(zFilled.refine(s => s.length <= 225)).min(1).max(LABELS_MAX)
+    })
+    .refine(hasOneTarget)
+])
+
+const LabelSchema = z.strictObject({
+  action: z.literal('create_label'),
+  sourceId: zFilled,
+  name: zFilled.refine(s => s.length <= 225)
+})
+
+/** The draft exactly as given, or undefined for anything the card could not show faithfully. */
+export function parseMatrixGoogleWriteDraft(value: unknown): MatrixGoogleWriteDraft | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+
+  // A calendar draft names its action; an email draft is Shell's resolved message and names none.
+  const schema = Object.hasOwn(value, 'action') ? z.discriminatedUnion('action', [CreateEventSchema, UpdateEventSchema]) : EmailSchema
+
+  return schema.safeParse(value).success ? (value as MatrixGoogleWriteDraft) : undefined
 }
 
-function mailbox(value: Record<string, unknown>): value is Record<string, unknown> & MatrixGoogleWriteMailbox {
-  const labelled = value.operation === 'add_labels' || value.operation === 'remove_labels'
-
-  return (
-    keys(value, ['action', 'sourceId', 'operation', ...(labelled ? ['labels'] : [])], ['threadId', 'messageId']) &&
-    filled(value.sourceId) &&
-    typeof value.operation === 'string' &&
-    MAILBOX.has(value.operation) &&
-    // One conversation or one email, never both and never neither.
-    (value.threadId === undefined) !== (value.messageId === undefined) &&
-    (value.threadId === undefined || (typeof value.threadId === 'string' && GMAIL_ID.test(value.threadId))) &&
-    (value.messageId === undefined || (typeof value.messageId === 'string' && GMAIL_ID.test(value.messageId))) &&
-    (!labelled ||
-      (Array.isArray(value.labels) &&
-        value.labels.length >= 1 &&
-        value.labels.length <= LABELS_MAX &&
-        value.labels.every(label => filled(label) && (label as string).length <= 225)))
-  )
+export function matrixGoogleWriteKind(draft: MatrixGoogleWriteDraft): MatrixGoogleWriteKind {
+  return 'action' in draft ? draft.action : 'send_email'
 }
 
-function label(value: Record<string, unknown>): value is Record<string, unknown> & MatrixGoogleWriteLabel {
-  return keys(value, ['action', 'sourceId', 'name']) && filled(value.sourceId) && filled(value.name) && (value.name as string).length <= 225
+const WriteDraftSchema = z.custom<MatrixGoogleWriteDraft>(val => parseMatrixGoogleWriteDraft(val) !== undefined)
+
+const ProposalSchema = z
+  .strictObject({
+    proposalId: zUuid,
+    operationId: zUuid,
+    agent: zUuid,
+    room: zRoom,
+    draft: WriteDraftSchema,
+    digest: zDigest,
+    status: z.literal('awaiting_owner')
+  })
+  .refine(row => row.operationId === row.proposalId)
+  .transform((row): MatrixGoogleWriteProposal => ({
+    proposalId: row.proposalId,
+    agent: row.agent,
+    room: row.room,
+    digest: row.digest,
+    draft: row.draft
+  }))
+
+/** One entry of the pending list, or undefined for anything else (it then shows nothing). */
+export function parseMatrixGoogleWriteProposal(value: unknown): MatrixGoogleWriteProposal | undefined {
+  const parsed = ProposalSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
+}
+
+const ProposalListEnvelopeSchema = z.strictObject({
+  proposals: z.array(z.unknown()).max(PROPOSALS_MAX)
+})
+
+/**
+ * The pending list's body. A malformed entry is dropped on its own; only one proposal per agent
+ * and room is kept (Shell retains one, so a second is a race and the first stands).
+ */
+export function parseMatrixGoogleWriteProposalList(value: unknown): MatrixGoogleWriteProposal[] | undefined {
+  const parsed = ProposalListEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
+    return undefined
+  }
+
+  const seen = new Set<string>()
+
+  return parsed.data.proposals.flatMap(entry => {
+    const proposal = parseMatrixGoogleWriteProposal(entry)
+    const slot = proposal && matrixGoogleWriteSlot(proposal)
+
+    if (!proposal || !slot || seen.has(slot)) {
+      return []
+    }
+
+    seen.add(slot)
+
+    return [proposal]
+  })
+}
+
+/** The one-pending-proposal slot a proposal holds. */
+export function matrixGoogleWriteSlot(proposal: Pick<MatrixGoogleWriteProposal, 'agent' | 'room'>): string {
+  return `${proposal.agent}\n${proposal.room}`
+}
+
+/** Lowercase hex SHA-256 of the UTF-8 canonical JSON (the platform's `canonicalJson`). */
+export async function matrixGoogleWriteDigest(value: MatrixGoogleWriteDraft | MatrixGoogleWorkDraft): Promise<string> {
+  const bytes = new Uint8Array(
+    await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(value)))
+  )
+
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+const ActionInputSchema = z.strictObject({
+  proposalId: zUuid,
+  digest: zDigest,
+  action: z.enum(['delivered', 'approve', 'decline'])
+})
+
+/** The action request's own shape, as main re-reads it from the window. */
+export function parseMatrixGoogleWriteActionInput(value: unknown): MatrixGoogleWriteActionInput | undefined {
+  const parsed = ActionInputSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
+}
+
+const WorkActionDraftSchemas: Record<string, z.ZodType> = {
+  create_draft: CreateDraftSchema,
+  update_draft: UpdateDraftSchema,
+  mailbox: MailboxSchema,
+  create_label: LabelSchema
 }
 
 /** A Work draft exactly as given, or undefined for anything the card could not show faithfully. */
 export function parseMatrixGoogleWorkDraft(value: unknown): MatrixGoogleWorkDraft | undefined {
-  if (!record(value)) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return undefined
   }
 
-  switch (value.action) {
-    case 'create_draft':
+  const action = (value as Record<string, unknown>).action
 
-    case 'update_draft':
-      return gmailDraft(value) ? value : undefined
-
-    case 'mailbox':
-      return mailbox(value) ? value : undefined
-
-    case 'create_label':
-      return label(value) ? value : undefined
-
-    default:
-      return parseMatrixGoogleWriteDraft(value)
+  if (typeof action === 'string' && Object.hasOwn(WorkActionDraftSchemas, action)) {
+    return WorkActionDraftSchemas[action]!.safeParse(value).success ? (value as MatrixGoogleWorkDraft) : undefined
   }
+
+  return parseMatrixGoogleWriteDraft(value)
 }
 
 export function matrixGoogleWorkKind(draft: MatrixGoogleWorkDraft): MatrixGoogleWorkKind {
   return 'action' in draft ? draft.action : 'send_email'
 }
 
+const WorkDraftSchema = z.custom<MatrixGoogleWorkDraft>(val => parseMatrixGoogleWorkDraft(val) !== undefined)
+
+const WorkProposalSchema = z
+  .strictObject({
+    proposalId: zUuid,
+    operationId: zUuid,
+    agent: z.null(),
+    room: z.null(),
+    draft: WorkDraftSchema,
+    digest: zDigest,
+    status: z.literal('awaiting_owner'),
+    source: z.literal('work')
+  })
+  .refine(row => row.operationId === row.proposalId)
+  .transform((row): MatrixGoogleWorkProposal => ({
+    proposalId: row.proposalId,
+    digest: row.digest,
+    draft: row.draft
+  }))
+
 /** One Work entry of the owner list, or undefined for anything else (an agent's entry included). */
 export function parseMatrixGoogleWorkProposal(value: unknown): MatrixGoogleWorkProposal | undefined {
-  if (
-    !record(value) ||
-    !keys(value, ['proposalId', 'operationId', 'agent', 'room', 'draft', 'digest', 'status', 'source']) ||
-    value.source !== 'work' ||
-    value.agent !== null ||
-    value.room !== null
-  ) {
-    return undefined
-  }
+  const parsed = WorkProposalSchema.safeParse(value)
 
-  const draft = parseMatrixGoogleWorkDraft(value.draft)
-
-  return typeof value.proposalId === 'string' &&
-    UUID.test(value.proposalId) &&
-    value.operationId === value.proposalId &&
-    typeof value.digest === 'string' &&
-    DIGEST.test(value.digest) &&
-    value.status === 'awaiting_owner' &&
-    draft
-    ? { proposalId: value.proposalId, digest: value.digest, draft }
-    : undefined
+  return parsed.success ? parsed.data : undefined
 }
 
 /**
@@ -501,11 +478,13 @@ export function parseMatrixGoogleWorkProposal(value: unknown): MatrixGoogleWorkP
  * the last), so only the first well-formed one is kept; a second is a race and the first stands.
  */
 export function parseMatrixGoogleWorkProposalList(value: unknown): MatrixGoogleWorkProposal[] | undefined {
-  if (!record(value) || !keys(value, ['proposals']) || !Array.isArray(value.proposals) || value.proposals.length > PROPOSALS_MAX) {
+  const parsed = ProposalListEnvelopeSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  for (const entry of value.proposals) {
+  for (const entry of parsed.data.proposals) {
     const proposal = parseMatrixGoogleWorkProposal(entry)
 
     if (proposal) {

@@ -5,7 +5,8 @@
  * Main supplies the steps' effects (MatrixAgentLifecycleDeps); this module owns their order.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { EncryptedStore } from '../encrypted-store'
@@ -323,6 +324,7 @@ export class MatrixAgentLifecycle {
     // Capacity can recover while an unfinished local creation is on disk. The current
     // execution policy owns that decision. Keep any explicitly selected import pending.
     const capacityRecovered = created.cloudPlacement === 'capacity' && this.deps.isCloudOnly(created.principal)
+
     if (capacityRecovered && created.profileImport) {
       throw new Error('matrix_profile_import_unavailable')
     }
@@ -459,9 +461,9 @@ export async function seedMatrixAgentSoul(
   fallback?: MatrixAgentSoulFallback
 ): Promise<void> {
   const file = path.join(home, 'SOUL.md')
-  const existing = existsSync(file)
+  const existing = await fileExists(file)
 
-  if (existing && !(fallback && replaceable(file, fallback))) {
+  if (existing && !(fallback && (await replaceableAsync(file, fallback)))) {
     return
   }
 
@@ -485,30 +487,30 @@ export async function seedMatrixAgentSoul(
     return
   }
 
-  mkdirSync(home, { recursive: true, mode: 0o700 })
+  await mkdir(home, { recursive: true, mode: 0o700 })
 
   if (existing) {
     // Swapped in whole, and only while the file still says what was judged replaceable.
     const staged = path.join(home, `.SOUL.md.${process.pid}.${Date.now()}`)
-    writeFileSync(staged, `${text}\n`, { flag: 'wx', mode: 0o600 })
+    await writeFile(staged, `${text}\n`, { flag: 'wx', mode: 0o600 })
 
     try {
-      if (!replaceable(file, fallback!)) {
+      if (!(await replaceableAsync(file, fallback!))) {
         return
       }
 
-      renameSync(staged, file)
-      markSoulApplied(home, text)
+      await rename(staged, file)
+      await markSoulAppliedAsync(home, text)
     } finally {
-      rmSync(staged, { force: true })
+      await rm(staged, { force: true })
     }
 
     return
   }
 
   try {
-    writeFileSync(file, `${text}\n`, { flag: 'wx', mode: 0o600 })
-    markSoulApplied(home, text)
+    await writeFile(file, `${text}\n`, { flag: 'wx', mode: 0o600 })
+    await markSoulAppliedAsync(home, text)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
       throw error
@@ -530,6 +532,24 @@ function markSoulApplied(home: string, text: string) {
     writeFileSync(path.join(home, SOUL_APPLIED), `${soulDigest(text)}\n`, { mode: 0o600 })
   } catch {
     // Without the marker a later persona is simply not applied here (the safe direction).
+  }
+}
+
+async function markSoulAppliedAsync(home: string, text: string): Promise<void> {
+  try {
+    await writeFile(path.join(home, SOUL_APPLIED), `${soulDigest(text)}\n`, { mode: 0o600 })
+  } catch {
+    // Without the marker a later persona is simply not applied here (the safe direction).
+  }
+}
+
+async function fileExists(file: string): Promise<boolean> {
+  try {
+    await lstat(file)
+
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -564,6 +584,7 @@ export function replaceMatrixAgentSoul(home: string, expected: string, target: s
   }
 
   const text = target.replace(/\r\n?/gu, '\n').trim()
+
   if (!text) {
     return false
   }
@@ -638,6 +659,7 @@ export function reconcileMatrixAgentSoul(
     if (current.replace(/\r\n?/gu, '\n').trim() !== target) {
       replaceMatrixAgentSoul(home, current, target)
     }
+
     markSoulApplied(home, target)
 
     return 'matches'
@@ -678,11 +700,11 @@ export function reconcileMatrixAgentSoul(
 }
 
 /** A regular, small SOUL.md the fallback may replace; anything unreadable is kept. */
-function replaceable(file: string, fallback: MatrixAgentSoulFallback): boolean {
+async function replaceableAsync(file: string, fallback: MatrixAgentSoulFallback): Promise<boolean> {
   try {
-    const stats = lstatSync(file)
+    const stats = await lstat(file)
 
-    return stats.isFile() && stats.size <= 64 * 1024 && fallback.replaces(readFileSync(file, 'utf8'))
+    return stats.isFile() && stats.size <= 64 * 1024 && fallback.replaces(await readFile(file, 'utf8'))
   } catch {
     return false
   }

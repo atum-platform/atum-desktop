@@ -1,6 +1,7 @@
 /** `atum.pet-chat/1` (spec/pet-chat/v1, pinned bda64f81). One pet, one short chat
  * turn. The pet is a companion, never an assistant: the request carries only its
  * own ref, a message id, the owner's text and the locale. */
+import { z } from 'zod'
 
 export const ATUM_PET_CHAT_LOCALES = ['vi', 'en', 'ja', 'zh', 'zh-hant'] as const
 export const ATUM_PET_CHAT_BUNDLED_SLUGS = ['gigi', 'cookie', 'mochi', 'bailey'] as const
@@ -78,81 +79,101 @@ const PET_KEY =
 
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.]\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/u
 
-const FORBIDDEN = new Set([
-  'assistant_id',
-  'room_id',
-  'conversation_id',
-  'agent_id',
-  'principal',
-  'owner_id',
-  'owner_user_id',
-  'account_id',
-  'model',
-  'tools',
-  'tool_choice',
-  'system'
+const ERROR_CODES = [
+  'invalid_request',
+  'not_found',
+  'insufficient_protons',
+  'forbidden',
+  'rate_limited',
+  'temporarily_unavailable'
+] as const satisfies readonly AtumPetChatErrorCode[]
+
+const zUuid = z.string().regex(UUID)
+const zLocale = z.enum(ATUM_PET_CHAT_LOCALES)
+const zTimestamp = z.string().regex(TIMESTAMP).refine(s => Number.isFinite(Date.parse(s)))
+const zCount = z.number().int().min(0).max(ATUM_PET_CHAT_DAILY_CAP)
+const zDailyCap = z.literal(ATUM_PET_CHAT_DAILY_CAP)
+
+const zCpString = (min: number, max: number) =>
+  z.string().refine(s => {
+    const len = [...s].length
+
+    return len >= min && len <= max
+  })
+
+const PetChatRefSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('bundled'), slug: z.enum(ATUM_PET_CHAT_BUNDLED_SLUGS) }),
+  z.strictObject({ kind: z.literal('personal'), pet_id: zUuid })
 ])
 
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+const PetChatRequestSchema = z.strictObject({
+  ref: PetChatRefSchema,
+  message_id: zUuid,
+  message: zCpString(1, ATUM_PET_CHAT_MESSAGE_MAX),
+  locale: zLocale
+})
+
+const PetChatHistoryRequestSchema = z.strictObject({
+  ref: PetChatRefSchema
+})
+
+const PetChatTurnSchema = z.discriminatedUnion('role', [
+  z.strictObject({
+    role: z.literal('user'),
+    text: zCpString(1, ATUM_PET_CHAT_MESSAGE_MAX),
+    at: zTimestamp
+  }),
+  z.strictObject({
+    role: z.literal('pet'),
+    text: zCpString(1, ATUM_PET_CHAT_REPLY_MAX),
+    at: zTimestamp
+  })
+])
+
+const PetChatTurnsSchema = z.array(PetChatTurnSchema).max(ATUM_PET_CHAT_TURNS_MAX)
+
+const PetChatActionSchema = z
+  .discriminatedUnion('action', [
+    z.strictObject({ action: z.enum(['sit', 'lounge', 'sleep', 'jump', 'wave']) }),
+    z.strictObject({ action: z.literal('go'), place: z.literal('center') })
+  ])
+  .nullable()
+
+const PetChatReplySchema = z.object({
+  v: z.literal(1),
+  reply: zCpString(1, ATUM_PET_CHAT_REPLY_MAX),
+  action: PetChatActionSchema,
+  recent: PetChatTurnsSchema,
+  messages_today: zCount,
+  daily_cap: zDailyCap
+})
+
+const PetChatHistorySchema = z.object({
+  v: z.literal(1),
+  pet_key: z.string().regex(PET_KEY),
+  display_name: zCpString(1, 400),
+  personality: zCpString(0, ATUM_PET_CHAT_PERSONALITY_MAX),
+  memory_summary: zCpString(0, ATUM_PET_CHAT_MEMORY_MAX),
+  recent: PetChatTurnsSchema,
+  messages_today: zCount,
+  daily_cap: zDailyCap
+})
+
+const ErrorCodeSchema = z.enum(ERROR_CODES)
+const ErrorEnvelopeSchema = z.object({ error: z.object({ code: ErrorCodeSchema }) })
+
+function parseOrThrow<T>(schema: z.ZodType, value: unknown): T {
+  const parsed = schema.safeParse(value)
+
+  if (!parsed.success) {
     throw new Error('invalid_pet_chat')
   }
 
-  return value as Record<string, unknown>
-}
-
-function exactKeys(row: Record<string, unknown>, keys: readonly string[]) {
-  for (const key of Object.keys(row)) {
-    if (!keys.includes(key) || FORBIDDEN.has(key)) {
-      throw new Error('invalid_pet_chat')
-    }
-  }
-}
-
-function string(value: unknown, min: number, max: number): string {
-  if (typeof value !== 'string' || [...value].length < min || [...value].length > max) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return value
-}
-
-function uuid(value: unknown): string {
-  if (typeof value !== 'string' || !UUID.test(value)) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return value
-}
-
-function locale(value: unknown): AtumPetChatLocale {
-  if (typeof value !== 'string' || !ATUM_PET_CHAT_LOCALES.includes(value as AtumPetChatLocale)) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return value as AtumPetChatLocale
+  return parsed.data as T
 }
 
 export function parseAtumPetChatRef(value: unknown): AtumPetChatRef {
-  const row = record(value)
-
-  if (row.kind === 'bundled') {
-    exactKeys(row, ['kind', 'slug'])
-
-    if (!ATUM_PET_CHAT_BUNDLED_SLUGS.includes(row.slug as AtumPetChatBundledSlug)) {
-      throw new Error('invalid_pet_chat')
-    }
-
-    return { kind: 'bundled', slug: row.slug as AtumPetChatBundledSlug }
-  }
-
-  if (row.kind === 'personal') {
-    exactKeys(row, ['kind', 'pet_id'])
-
-    return { kind: 'personal', pet_id: uuid(row.pet_id) }
-  }
-
-  throw new Error('invalid_pet_chat')
+  return parseOrThrow<AtumPetChatRef>(PetChatRefSchema, value)
 }
 
 export function atumPetChatRefKey(ref: AtumPetChatRef): string {
@@ -160,158 +181,37 @@ export function atumPetChatRefKey(ref: AtumPetChatRef): string {
 }
 
 export function parseAtumPetChatRequest(value: unknown): AtumPetChatRequest {
-  const row = record(value)
-  exactKeys(row, ['ref', 'message_id', 'message', 'locale'])
-
-  return {
-    ref: parseAtumPetChatRef(row.ref),
-    message_id: uuid(row.message_id),
-    message: string(row.message, 1, ATUM_PET_CHAT_MESSAGE_MAX),
-    locale: locale(row.locale)
-  }
+  return parseOrThrow<AtumPetChatRequest>(PetChatRequestSchema, value)
 }
 
 export function parseAtumPetChatHistoryRequest(value: unknown): AtumPetChatHistoryRequest {
-  const row = record(value)
-  exactKeys(row, ['ref'])
-
-  return { ref: parseAtumPetChatRef(row.ref) }
+  return parseOrThrow<AtumPetChatHistoryRequest>(PetChatHistoryRequestSchema, value)
 }
 
 export function parseAtumPetChatTurn(value: unknown): AtumPetChatTurn {
-  const row = record(value)
-  exactKeys(row, ['role', 'text', 'at'])
-
-  if (row.role !== 'user' && row.role !== 'pet') {
-    throw new Error('invalid_pet_chat')
-  }
-
-  if (typeof row.at !== 'string' || !TIMESTAMP.test(row.at) || !Number.isFinite(Date.parse(row.at))) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return {
-    role: row.role,
-    text: string(row.text, 1, row.role === 'user' ? ATUM_PET_CHAT_MESSAGE_MAX : ATUM_PET_CHAT_REPLY_MAX),
-    at: row.at
-  }
+  return parseOrThrow<AtumPetChatTurn>(PetChatTurnSchema, value)
 }
 
 export function parseAtumPetChatTurns(value: unknown): AtumPetChatTurn[] {
-  if (!Array.isArray(value) || value.length > ATUM_PET_CHAT_TURNS_MAX) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return value.map(parseAtumPetChatTurn)
+  return parseOrThrow<AtumPetChatTurn[]>(PetChatTurnsSchema, value)
 }
 
 export function parseAtumPetChatAction(value: unknown): AtumPetChatAction | null {
-  if (value === null) {
-    return null
-  }
-
-  const row = record(value)
-
-  if (row.action === 'go') {
-    exactKeys(row, ['action', 'place'])
-
-    if (row.place !== 'center') {
-      throw new Error('invalid_pet_chat')
-    }
-
-    return { action: 'go', place: 'center' }
-  }
-
-  exactKeys(row, ['action'])
-
-  if (!['sit', 'lounge', 'sleep', 'jump', 'wave'].includes(row.action as string)) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return { action: row.action as 'sit' | 'lounge' | 'sleep' | 'jump' | 'wave' }
-}
-
-function count(value: unknown): number {
-  if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) > ATUM_PET_CHAT_DAILY_CAP) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return Number(value)
-}
-
-function dailyCap(value: unknown): typeof ATUM_PET_CHAT_DAILY_CAP {
-  if (value !== ATUM_PET_CHAT_DAILY_CAP) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return ATUM_PET_CHAT_DAILY_CAP
+  return parseOrThrow<AtumPetChatAction | null>(PetChatActionSchema, value)
 }
 
 export function parseAtumPetChatReply(value: unknown): AtumPetChatReply {
-  const row = record(value)
-
-  if (row.v !== 1 || !('action' in row)) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return {
-    v: 1,
-    reply: string(row.reply, 1, ATUM_PET_CHAT_REPLY_MAX),
-    action: parseAtumPetChatAction(row.action),
-    recent: parseAtumPetChatTurns(row.recent),
-    messages_today: count(row.messages_today),
-    daily_cap: dailyCap(row.daily_cap)
-  }
+  return parseOrThrow<AtumPetChatReply>(PetChatReplySchema, value)
 }
 
 export function parseAtumPetChatHistory(value: unknown): AtumPetChatHistory {
-  const row = record(value)
-
-  if (row.v !== 1 || typeof row.pet_key !== 'string' || !PET_KEY.test(row.pet_key)) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  if (typeof row.personality !== 'string' || [...row.personality].length > ATUM_PET_CHAT_PERSONALITY_MAX) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  if (typeof row.memory_summary !== 'string' || [...row.memory_summary].length > ATUM_PET_CHAT_MEMORY_MAX) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return {
-    v: 1,
-    pet_key: row.pet_key,
-    display_name: string(row.display_name, 1, 400),
-    personality: row.personality,
-    memory_summary: row.memory_summary,
-    recent: parseAtumPetChatTurns(row.recent),
-    messages_today: count(row.messages_today),
-    daily_cap: dailyCap(row.daily_cap)
-  }
+  return parseOrThrow<AtumPetChatHistory>(PetChatHistorySchema, value)
 }
 
-const ERROR_CODES: readonly AtumPetChatErrorCode[] = [
-  'invalid_request',
-  'not_found',
-  'insufficient_protons',
-  'forbidden',
-  'rate_limited',
-  'temporarily_unavailable'
-]
-
 export function parseAtumPetChatError(value: unknown): AtumPetChatErrorCode {
-  const row = record(value)
-  const error = record(row.error)
-  const code = error.code
-
-  if (typeof code !== 'string' || !ERROR_CODES.includes(code as AtumPetChatErrorCode)) {
-    throw new Error('invalid_pet_chat')
-  }
-
-  return code as AtumPetChatErrorCode
+  return parseOrThrow<{ error: { code: AtumPetChatErrorCode } }>(ErrorEnvelopeSchema, value).error.code
 }
 
 export function isAtumPetChatErrorCode(value: unknown): value is AtumPetChatErrorCode {
-  return typeof value === 'string' && ERROR_CODES.includes(value as AtumPetChatErrorCode)
+  return ErrorCodeSchema.safeParse(value).success
 }

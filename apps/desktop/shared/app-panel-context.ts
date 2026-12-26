@@ -4,9 +4,9 @@
  *
  * `route_id` and `path` are observed by the host. `entity` is the app's own page speaking. All of
  * it is a hint: it proves nothing about identity or permission, and no reader may act on it alone.
- *
- * Dependency-free on purpose: the guest preload bundles this file.
  */
+import { z } from 'zod'
+
 export const APP_PANEL_CONTEXT_PROFILE = 'atum.panel-context/1'
 export const APP_PANEL_CONTEXT_NEGOTIATION_HEADER = 'Atum-Panel-Context-Profile'
 /** The key on the person's own `m.room.message` in the app's bot DM. */
@@ -32,6 +32,7 @@ const LABEL_MARKUP = /[<>]|:\/\//
 const LABEL_TOKEN = /[A-Za-z0-9_-]{32,}/
 const NONCE = /^[A-Za-z0-9-]{16,64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const VIEW_ID = /^[A-Za-z0-9_-]{1,64}$/
 
 export interface AppPanelEntity {
   kind: string
@@ -82,160 +83,146 @@ export interface AppPanelContextGrant {
   launchPath: string | null
 }
 
-type Fields = Record<string, unknown>
+const utf8Encoder = new TextEncoder()
 
-/** A plain JSON object with every required key and nothing outside `required` + `optional`. */
-function fields(value: unknown, required: readonly string[], optional: readonly string[] = []): Fields | null {
+/** Plain JSON object (works across structured-clone realms, refuses class instances & symbol keys). */
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null
+    return false
   }
 
   const prototype: unknown = Object.getPrototypeOf(value)
 
   // A structured clone from another realm has a foreign `Object.prototype`; both end one step up.
   if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
-    return null
-  }
-
-  const keys = Reflect.ownKeys(value)
-
-  return keys.length <= required.length + optional.length &&
-    keys.every(key => typeof key === 'string' && (required.includes(key) || optional.includes(key))) &&
-    required.every(key => keys.includes(key))
-    ? (value as Fields)
-    : null
-}
-
-function matches(value: unknown, pattern: RegExp, maximum: number): value is string {
-  return typeof value === 'string' && value.length <= maximum && pattern.test(value)
-}
-
-function fits(value: unknown): boolean {
-  return new TextEncoder().encode(JSON.stringify(value)).length <= APP_PANEL_CONTEXT_MAX_BYTES
-}
-
-export function isAppPanelContextPath(value: unknown): value is string {
-  return (
-    matches(value, PATH, PATH_MAX_BYTES) && !value.split('/').some(segment => segment === '.' || segment === '..')
-  )
-}
-
-export function isAppPanelContextLabel(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length < 1 || value.length > LABEL_MAX_SCALARS * 2) {
     return false
   }
 
-  return (
-    [...value].length <= LABEL_MAX_SCALARS &&
-    !LABEL_HIDDEN.test(value) &&
-    !LABEL_MARKUP.test(value) &&
-    !LABEL_TOKEN.test(value) &&
-    value.normalize('NFC') === value
-  )
+  return Reflect.ownKeys(value).every(key => typeof key === 'string')
 }
+
+const strictJsonObject = <T extends z.ZodRawShape>(shape: T) =>
+  z.custom<Record<string, unknown>>(isPlainJsonObject).pipe(z.strictObject(shape))
+
+function fits(value: unknown): boolean {
+  return utf8Encoder.encode(JSON.stringify(value)).length <= APP_PANEL_CONTEXT_MAX_BYTES
+}
+
+const zPath = z
+  .string()
+  .max(PATH_MAX_BYTES)
+  .regex(PATH)
+  .refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'))
+
+const zLabel = z
+  .string()
+  .min(1)
+  .max(LABEL_MAX_SCALARS * 2)
+  .refine(
+    value =>
+      [...value].length <= LABEL_MAX_SCALARS &&
+      !LABEL_HIDDEN.test(value) &&
+      !LABEL_MARKUP.test(value) &&
+      !LABEL_TOKEN.test(value) &&
+      value.normalize('NFC') === value
+  )
+
+export function isAppPanelContextPath(value: unknown): value is string {
+  return zPath.safeParse(value).success
+}
+
+export function isAppPanelContextLabel(value: unknown): value is string {
+  return zLabel.safeParse(value).success
+}
+
+const EntitySchema = strictJsonObject({
+  kind: z.string().max(32).regex(ENTITY_KIND),
+  id: z.string().max(64).regex(ENTITY_ID),
+  label: zLabel.exactOptional()
+}).transform((row): AppPanelEntity => ({
+  kind: row.kind,
+  id: row.id,
+  ...(row.label !== undefined ? { label: row.label } : {})
+}))
+
+const FocusSchema = strictJsonObject({
+  path: zPath,
+  entity: EntitySchema.exactOptional()
+}).transform((row): AppPanelGuestFocus => ({
+  path: row.path,
+  ...(row.entity !== undefined ? { entity: row.entity } : {})
+}))
+
+const GuestContextSchema = strictJsonObject({
+  profile: z.literal(APP_PANEL_GUEST_PROFILE),
+  type: z.literal('context'),
+  nonce: z.string().max(64).regex(NONCE),
+  context: FocusSchema
+}).refine(fits)
+
+const GuestHelloSchema = strictJsonObject({
+  profile: z.literal(APP_PANEL_GUEST_PROFILE),
+  type: z.literal('hello')
+})
+
+const ContextContentSchema = strictJsonObject({
+  v: z.literal(1),
+  app_id: z.string().length(36).regex(UUID),
+  surface: z.literal('panel'),
+  route_id: z.string().max(64).regex(ROUTE_ID),
+  path: zPath.exactOptional(),
+  entity: EntitySchema.exactOptional()
+})
+  .refine(row => !(row.entity !== undefined && row.path === undefined))
+  .transform((row): AppPanelContextContent => ({
+    v: 1,
+    app_id: row.app_id,
+    surface: 'panel',
+    route_id: row.route_id,
+    ...(row.path !== undefined ? { path: row.path } : {}),
+    ...(row.entity !== undefined ? { entity: row.entity } : {})
+  }))
+  .refine(fits)
+
+const ContextIntentSchema = strictJsonObject({
+  appId: z.string().length(36).regex(UUID),
+  viewId: z.string().max(64).regex(VIEW_ID),
+  revision: z.string().max(64).regex(NONCE)
+})
+
+const GrantMarkerSchema = strictJsonObject({
+  profile: z.literal(APP_PANEL_CONTEXT_PROFILE)
+})
 
 export function parseAppPanelEntity(value: unknown): AppPanelEntity | null {
-  const entity = fields(value, ['kind', 'id'], ['label'])
+  const parsed = EntitySchema.safeParse(value)
 
-  if (!entity || !matches(entity.kind, ENTITY_KIND, 32) || !matches(entity.id, ENTITY_ID, 64)) {
-    return null
-  }
-
-  if (!('label' in entity)) {
-    return { kind: entity.kind, id: entity.id }
-  }
-
-  return isAppPanelContextLabel(entity.label) ? { kind: entity.kind, id: entity.id, label: entity.label } : null
-}
-
-function parseFocus(value: unknown): AppPanelGuestFocus | null {
-  const focus = fields(value, ['path'], ['entity'])
-
-  if (!focus || !isAppPanelContextPath(focus.path)) {
-    return null
-  }
-
-  if (!('entity' in focus)) {
-    return { path: focus.path }
-  }
-
-  const entity = parseAppPanelEntity(focus.entity)
-
-  return entity ? { path: focus.path, entity } : null
+  return parsed.success ? parsed.data : null
 }
 
 /** One page message, whole or not at all. The nonce's currency is main's to check. */
 export function parseAppPanelGuestContext(value: unknown): AppPanelGuestContextMessage | null {
-  const body = fields(value, ['profile', 'type', 'nonce', 'context'])
+  const parsed = GuestContextSchema.safeParse(value)
 
-  if (
-    !body ||
-    body.profile !== APP_PANEL_GUEST_PROFILE ||
-    body.type !== 'context' ||
-    !matches(body.nonce, NONCE, 64)
-  ) {
-    return null
-  }
-
-  const context = parseFocus(body.context)
-
-  if (!context) {
-    return null
-  }
-
-  const message = { profile: APP_PANEL_GUEST_PROFILE, type: 'context', nonce: body.nonce, context } as const
-
-  return fits(message) ? message : null
+  return parsed.success ? (parsed.data as AppPanelGuestContextMessage) : null
 }
 
 export function isAppPanelGuestHello(value: unknown): boolean {
-  const body = fields(value, ['profile', 'type'])
-
-  return body?.profile === APP_PANEL_GUEST_PROFILE && body.type === 'hello'
+  return GuestHelloSchema.safeParse(value).success
 }
 
 /** Strict reader of the Matrix value. Any fault drops the whole hint, never the message. */
 export function parseAppPanelContextContent(value: unknown): AppPanelContextContent | null {
-  const body = fields(value, ['v', 'app_id', 'surface', 'route_id'], ['path', 'entity'])
+  const parsed = ContextContentSchema.safeParse(value)
 
-  if (
-    !body ||
-    body.v !== 1 ||
-    !matches(body.app_id, UUID, 36) ||
-    body.surface !== 'panel' ||
-    !matches(body.route_id, ROUTE_ID, 64) ||
-    ('entity' in body && !('path' in body))
-  ) {
-    return null
-  }
-
-  const focus = 'path' in body ? parseFocus('entity' in body ? { path: body.path, entity: body.entity } : { path: body.path }) : {}
-
-  if (!focus) {
-    return null
-  }
-
-  const content: AppPanelContextContent = {
-    v: 1,
-    app_id: body.app_id,
-    surface: 'panel',
-    route_id: body.route_id,
-    ...focus
-  }
-
-  return fits(content) ? content : null
+  return parsed.success ? parsed.data : null
 }
 
 /** The renderer's intent: exactly three opaque strings, or nothing. */
 export function parseAppPanelContextIntent(value: unknown): AppPanelContextIntent | null {
-  const body = fields(value, ['appId', 'viewId', 'revision'])
+  const parsed = ContextIntentSchema.safeParse(value)
 
-  return body &&
-    matches(body.appId, UUID, 36) &&
-    matches(body.viewId, /^[A-Za-z0-9_-]{1,64}$/, 64) &&
-    matches(body.revision, NONCE, 64)
-    ? { appId: body.appId, viewId: body.viewId, revision: body.revision }
-    : null
+  return parsed.success ? parsed.data : null
 }
 
 export interface AppPanelContextRoute {
@@ -376,7 +363,7 @@ export function decodeAppPanelContextGrant(
     return null
   }
 
-  if (fields(value, ['profile'])?.profile !== APP_PANEL_CONTEXT_PROFILE) {
+  if (!GrantMarkerSchema.safeParse(value).success) {
     log?.('panel_context ignored reason=invalid')
 
     return null

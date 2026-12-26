@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { AppManageRoles } from '../app-manage'
 import type { AppPanelPages } from '../app-panel'
 import type { AppPanelContextGrant } from '../app-panel-context'
@@ -32,6 +34,8 @@ const SEMVER_PATTERN = /^\d+\.\d+\.\d+$/
 const APP_LOCAL_PATH_PATTERN = /^\/(?:[A-Za-z0-9._~!$&'()*+,;=:@-]+(?:\/[A-Za-z0-9._~!$&'()*+,;=:@-]+)*\/?)?$/
 const LAUNCH_CODE_PATTERN = /^[A-Za-z0-9_-]{43,86}$/
 const ORIGIN_HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/
+const LAUNCH_EXPIRES_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+const START_PARAM_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 /** The platform's launch refusal vocabulary (`details.launch_error`). */
 export const APP_LAUNCH_REFUSALS = [
@@ -139,64 +143,46 @@ export function appViewTransportFailure(value: unknown): AppViewTransportFailure
   return candidate as AppViewTransportFailure
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
-}
-
-function text(value: unknown, maximum: number): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= maximum ? value : null
-}
-
 function protocolError(code: 'app_manifest_invalid' | 'app_launch_invalid'): never {
   throw new AppSurfaceError(code, 200)
 }
 
-function localizedText(value: unknown): { vi: string; en: string } | null {
-  const body = record(value)
-  const vi = body ? text(body.vi, 120) : null
-  const en = body ? text(body.en, 120) : null
+const zNonEmpty = (max: number) => z.string().min(1).max(max)
 
-  return body && vi && en && Object.keys(body).length === 2 ? { vi, en } : null
-}
+const LocalizedTextSchema = z.strictObject({
+  vi: zNonEmpty(120),
+  en: zNonEmpty(120)
+})
 
-function appLocalPath(value: unknown): string | null {
-  const path = typeof value === 'string' && value.length <= 512 ? value : null
+const zAppLocalPath = z
+  .string()
+  .max(512)
+  .regex(APP_LOCAL_PATH_PATTERN)
+  .refine(path => {
+    if (path.split('/').some(segment => segment === '.' || segment === '..')) {
+      return false
+    }
 
-  if (
-    !path ||
-    !APP_LOCAL_PATH_PATTERN.test(path) ||
-    path.split('/').some(segment => segment === '.' || segment === '..')
-  ) {
-    return null
-  }
+    try {
+      const resolved = new URL(path, 'https://sentinel.invalid')
 
-  try {
-    const resolved = new URL(path, 'https://sentinel.invalid')
-
-    return resolved.origin === 'https://sentinel.invalid' &&
-      resolved.pathname === path &&
-      !resolved.search &&
-      !resolved.hash
-      ? path
-      : null
-  } catch {
-    return null
-  }
-}
+      return resolved.origin === 'https://sentinel.invalid' && resolved.pathname === path && !resolved.search && !resolved.hash
+    } catch {
+      return false
+    }
+  })
 
 export function safeWebOriginText(value: unknown): string | null {
-  const raw = text(value, 2048)
-
-  if (!raw) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) {
     return null
   }
 
   try {
-    const parsed = new URL(raw)
+    const parsed = new URL(value)
     const finalLabel = parsed.hostname.split('.').at(-1) ?? ''
 
     return parsed.protocol === 'https:' &&
-      parsed.origin === raw &&
+      parsed.origin === value &&
       !parsed.username &&
       !parsed.password &&
       ORIGIN_HOSTNAME_PATTERN.test(parsed.hostname) &&
@@ -210,166 +196,125 @@ export function safeWebOriginText(value: unknown): string | null {
   }
 }
 
-function parseManifestRoute(value: unknown): AppManifestRoute {
-  const route = record(value)
-  const id = route ? text(route.id, 64) : null
-  const label = route ? localizedText(route.label) : null
-  const icon = route ? text(route.icon, 64) : null
-  const path = route ? appLocalPath(route.path) : null
-  const placements = route && Array.isArray(route.placements) ? route.placements : null
-  const session = route?.session
+const zSafeWebOrigin = z.string().transform((v, ctx) => {
+  const origin = safeWebOriginText(v)
 
-  if (
-    !id ||
-    !ROUTE_ID_PATTERN.test(id) ||
-    !label ||
-    !icon ||
-    !ICON_NAME_PATTERN.test(icon) ||
-    !path ||
-    !placements ||
-    placements.length < 1 ||
-    placements.length > 2 ||
-    placements.some(placement => placement !== 'menu' && placement !== 'composer') ||
-    new Set(placements).size !== placements.length ||
-    (session !== 'required' && session !== 'none')
-  ) {
-    return protocolError('app_manifest_invalid')
+  if (!origin) {
+    ctx.addIssue({ code: 'custom', message: 'invalid_web_origin' })
+
+    return z.NEVER
   }
 
-  return { id, label, icon, path, placements: placements as Array<'menu' | 'composer'>, session }
-}
+  return origin
+})
+
+const zUuidLower = z.string().length(36).regex(UUID_PATTERN).transform(s => s.toLowerCase())
+
+const ManifestRouteSchema = z.object({
+  id: zNonEmpty(64).regex(ROUTE_ID_PATTERN),
+  label: LocalizedTextSchema,
+  icon: zNonEmpty(64).regex(ICON_NAME_PATTERN),
+  path: zAppLocalPath,
+  placements: z
+    .array(z.enum(['menu', 'composer']))
+    .min(1)
+    .max(2)
+    .refine(list => new Set(list).size === list.length),
+  session: z.enum(['required', 'none'])
+})
+
+const ManifestLaunchSchema = z
+  .strictObject({
+    profile: z.enum([APP_LAUNCH_PROFILE, APP_LAUNCH_V2_PROFILE]),
+    path: zAppLocalPath
+  })
+  .nullable()
+
+const ManifestEmbedSchema = z
+  .strictObject({
+    profile: z.literal('atum.panel/1'),
+    chrome: z.literal('host')
+  })
+  .nullable()
+  .optional()
+
+const AppManifestSchema = z
+  .object({
+    profile: z.literal(REMOTE_APP_MANIFEST_PROFILE),
+    manifest_version: zNonEmpty(32).regex(SEMVER_PATTERN),
+    app: z.object({
+      id: zUuidLower,
+      slug: zNonEmpty(64).regex(APP_ID_PATTERN),
+      app_version_id: zUuidLower,
+      name: LocalizedTextSchema,
+      verified: z.boolean(),
+      availability: z.enum(['available', 'unavailable', 'incompatible'])
+    }),
+    link: z
+      .object({
+        mode: z.enum(['none', 'external_account']),
+        state: z.enum(['never_linked', 'linked', 'unlinked'])
+      })
+      .refine(link => link.mode !== 'none' || link.state === 'never_linked'),
+    launch: ManifestLaunchSchema,
+    embed: ManifestEmbedSchema,
+    routes: z
+      .array(ManifestRouteSchema)
+      .max(32)
+      .refine(routes => new Set(routes.map(r => r.id)).size === routes.length)
+  })
+  .refine(m => m.launch !== null || !m.routes.some(route => route.session === 'required'))
+  .transform(({ embed, ...rest }): AppManifest => ({
+    ...(rest as AppManifest),
+    ...(embed === undefined ? {} : { embed })
+  }))
 
 export function parseAppManifest(value: unknown): AppManifest {
-  const body = record(value)
-  const app = body ? record(body.app) : null
-  const link = body ? record(body.link) : null
-  const launch = body ? (body.launch === null ? null : record(body.launch)) : undefined
-  const routes = body && Array.isArray(body.routes) && body.routes.length <= 32 ? body.routes : null
-  const manifestVersion = body ? text(body.manifest_version, 32) : null
-  const appId = app ? text(app.id, 36) : null
-  const slug = app ? text(app.slug, 64) : null
-  const versionId = app ? text(app.app_version_id, 36) : null
-  const name = app ? localizedText(app.name) : null
-  const availability = app?.availability
-  const linkMode = link?.mode
-  const linkState = link?.state
+  const parsed = AppManifestSchema.safeParse(value)
 
-  if (
-    !body ||
-    body.profile !== REMOTE_APP_MANIFEST_PROFILE ||
-    !manifestVersion ||
-    !SEMVER_PATTERN.test(manifestVersion) ||
-    !app ||
-    !appId ||
-    !UUID_PATTERN.test(appId) ||
-    !slug ||
-    !APP_ID_PATTERN.test(slug) ||
-    !versionId ||
-    !UUID_PATTERN.test(versionId) ||
-    !name ||
-    typeof app.verified !== 'boolean' ||
-    (availability !== 'available' && availability !== 'unavailable' && availability !== 'incompatible') ||
-    !link ||
-    (linkMode !== 'none' && linkMode !== 'external_account') ||
-    (linkState !== 'never_linked' && linkState !== 'linked' && linkState !== 'unlinked') ||
-    (linkMode === 'none' && linkState !== 'never_linked') ||
-    launch === undefined ||
-    !routes
-  ) {
+  if (!parsed.success) {
     return protocolError('app_manifest_invalid')
   }
 
-  let launchDeclaration: AppManifest['launch'] = null
-
-  if (launch !== null) {
-    const launchPath = appLocalPath(launch.path)
-
-    if ((launch.profile !== APP_LAUNCH_PROFILE && launch.profile !== APP_LAUNCH_V2_PROFILE) || !launchPath || Object.keys(launch).length !== 2) {
-      return protocolError('app_manifest_invalid')
-    }
-
-    launchDeclaration = { profile: launch.profile, path: launchPath }
-  }
-
-  const embed = record(body.embed)
-
-  if (body.embed != null && (!embed || embed.profile !== 'atum.panel/1' || embed.chrome !== 'host' || Object.keys(embed).length !== 2)) {
-    return protocolError('app_manifest_invalid')
-  }
-
-  const parsedRoutes = routes.map(parseManifestRoute)
-
-  if (
-    new Set(parsedRoutes.map(route => route.id)).size !== parsedRoutes.length ||
-    (launchDeclaration === null && parsedRoutes.some(route => route.session === 'required'))
-  ) {
-    return protocolError('app_manifest_invalid')
-  }
-
-  return {
-    profile: REMOTE_APP_MANIFEST_PROFILE,
-    manifest_version: manifestVersion,
-    app: {
-      id: appId.toLowerCase(),
-      slug,
-      app_version_id: versionId.toLowerCase(),
-      name,
-      verified: app.verified,
-      availability
-    },
-    link: { mode: linkMode, state: linkState },
-    launch: launchDeclaration,
-    ...(body.embed === undefined ? {} : { embed: embed ? { profile: 'atum.panel/1' as const, chrome: 'host' as const } : null }),
-    routes: parsedRoutes
-  }
+  return parsed.data
 }
 
-function parseNetworkOrigins(value: unknown): AppNetworkOrigin[] {
-  if (value === undefined) {
-    return []
-  }
+const NetworkOriginsSchema = z
+  .array(
+    z.object({
+      origin: zSafeWebOrigin,
+      kinds: z.tuple([z.literal('connect')]).transform((): Array<'connect'> => ['connect'])
+    })
+  )
+  .max(MAX_APP_NETWORK_ORIGINS)
+  .refine(list => new Set(list.map(entry => entry.origin)).size === list.length)
+  .optional()
 
-  if (!Array.isArray(value) || value.length > MAX_APP_NETWORK_ORIGINS) {
-    return protocolError('app_manifest_invalid')
-  }
-
-  const parsed = value.map(entry => {
-    const item = record(entry)
-    const origin = safeWebOriginText(item?.origin)
-    const kinds = item?.kinds
-
-    if (!origin || !Array.isArray(kinds) || kinds.length !== 1 || kinds[0] !== 'connect') {
-      return protocolError('app_manifest_invalid')
-    }
-
-    return { origin, kinds: ['connect'] as Array<'connect'> }
-  })
-
-  if (new Set(parsed.map(entry => entry.origin)).size !== parsed.length) {
-    return protocolError('app_manifest_invalid')
-  }
-
-  return parsed
-}
+const ManifestResponseEnvelopeSchema = z.object({
+  web_origin: zSafeWebOrigin,
+  manifest: AppManifestSchema,
+  network_origins: NetworkOriginsSchema,
+  participant_ref: z.unknown().optional(),
+  participant: z.unknown().optional()
+})
 
 export function parseAppManifestResponse(value: unknown): AppManifestResponse {
-  const body = record(value)
-  const origin = body ? safeWebOriginText(body.web_origin) : null
+  const parsed = ManifestResponseEnvelopeSchema.safeParse(value)
 
-  if (!body || !origin) {
+  if (!parsed.success) {
     return protocolError('app_manifest_invalid')
   }
 
-  const manifest = parseAppManifest(body.manifest)
+  const { web_origin, manifest, network_origins, participant_ref, participant: rawParticipant } = parsed.data
   let participantFields: Pick<AppManifestResponse, 'participantRef' | 'participant'> = {}
 
-  if (body.participant_ref !== undefined || body.participant !== undefined) {
-    if (body.participant_ref === null && body.participant === null) {
+  if (participant_ref !== undefined || rawParticipant !== undefined) {
+    if (participant_ref === null && rawParticipant === null) {
       participantFields = { participantRef: null, participant: null }
     } else {
       try {
-        const ref = parseParticipantRef(body.participant_ref)
-        const participant = parseParticipantSnapshot(body.participant)
+        const ref = parseParticipantRef(participant_ref)
+        const participant = parseParticipantSnapshot(rawParticipant)
 
         if (
           ref.kind !== 'app' ||
@@ -390,34 +335,38 @@ export function parseAppManifestResponse(value: unknown): AppManifestResponse {
 
   return {
     manifest,
-    web_origin: origin,
-    network_origins: parseNetworkOrigins(body.network_origins),
+    web_origin,
+    network_origins: (network_origins ?? []) as AppNetworkOrigin[],
     ...participantFields
   }
 }
+
+const LaunchIssueSchema = z.strictObject({
+  launch_url: zNonEmpty(2048),
+  expires_at: zNonEmpty(64).regex(LAUNCH_EXPIRES_PATTERN)
+})
 
 export function parseAppLaunchIssue(
   value: unknown,
   expected: { webOrigin: string; launchPath: string }
 ): AppLaunchIssue {
-  const body = record(value)
-  const raw = body ? text(body.launch_url, 2048) : null
-  const expiresAt = body ? text(body.expires_at, 64) : null
+  const parsed = LaunchIssueSchema.safeParse(value)
 
-  if (!body || !raw || !expiresAt || Object.keys(body).length !== 2) {
+  if (!parsed.success) {
     return protocolError('app_launch_invalid')
   }
 
   let url: URL
 
   try {
-    url = new URL(raw)
+    url = new URL(parsed.data.launch_url)
   } catch {
     return protocolError('app_launch_invalid')
   }
 
   const keys = Array.from(url.searchParams.keys())
   const code = url.searchParams.get('code')
+  const expiresMs = Date.parse(parsed.data.expires_at)
 
   if (
     url.protocol !== 'https:' ||
@@ -429,21 +378,14 @@ export function parseAppLaunchIssue(
     keys.length !== 1 ||
     keys[0] !== 'code' ||
     !code ||
-    !LAUNCH_CODE_PATTERN.test(code)
+    !LAUNCH_CODE_PATTERN.test(code) ||
+    !Number.isFinite(expiresMs)
   ) {
-    return protocolError('app_launch_invalid')
-  }
-
-  const expiresMs = Date.parse(expiresAt)
-
-  if (!Number.isFinite(expiresMs) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expiresAt)) {
     return protocolError('app_launch_invalid')
   }
 
   return { launchUrl: url.toString(), expiresAt: expiresMs }
 }
-
-const START_PARAM_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 /**
  * `atum.bot-api/1.2` route buttons: the bot's `start_param` rides only as a fragment on a launch
@@ -529,18 +471,25 @@ export interface BotPanelStatus {
   binding_revision: number
 }
 
-export function parseBotPanelStatus(value: unknown): BotPanelStatus | null {
-  if (value === null) {return null}
-  const body = record(value)
+const BotPanelStatusSchema = z.strictObject({
+  profile: z.literal('atum.bot-panel-status/1'),
+  attempt_id: z.string().regex(UUID_PATTERN),
+  state: z.enum(['pending', 'linked', 'unlinked', 'expired']),
+  binding_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+})
 
-  if (!body || Object.keys(body).length !== 4 || body.profile !== 'atum.bot-panel-status/1'
-    || typeof body.attempt_id !== 'string' || !UUID_PATTERN.test(body.attempt_id)
-    || !['pending', 'linked', 'unlinked', 'expired'].includes(String(body.state))
-    || !Number.isSafeInteger(body.binding_revision) || Number(body.binding_revision) < 0) {
+export function parseBotPanelStatus(value: unknown): BotPanelStatus | null {
+  if (value === null) {
+    return null
+  }
+
+  const parsed = BotPanelStatusSchema.safeParse(value)
+
+  if (!parsed.success) {
     throw new AppSurfaceError('app_panel_status_invalid')
   }
 
-  return body as unknown as BotPanelStatus
+  return parsed.data
 }
 
 export function requiresPlatformConnection(link: AppManifest['link']): boolean {
