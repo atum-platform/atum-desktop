@@ -809,7 +809,12 @@ class GatewayStartupMixin:
             if started < cutoff:
                 continue
             platform_name = str(getattr(origin.platform, "value", origin.platform))
-            committed = await asyncio.to_thread(self._crash_left_committed_failed_notice, key, session_id, token)
+            notice_fn = getattr(self, "_crash_left_committed_failed_notice", None)
+            committed = (
+                await asyncio.to_thread(notice_fn, key, session_id, token)
+                if callable(notice_fn)
+                else None
+            )
             if committed is not None:
                 text, message_ref = committed
                 obligation_id = compute_obligation_id(key, message_ref, text)
@@ -846,48 +851,26 @@ class GatewayStartupMixin:
         reference are stored atomically with the admission result."""
         if not token or self.session_store is None:
             return None
-        holder = None
+        db_ref = None
         get_persistence = getattr(self.session_store, "_persistence_for_key", None)
         if callable(get_persistence):
-            store = get_persistence(session_key)
-            if store is not None:
-                admissions_store = getattr(getattr(store, "admissions", None), "_store", None)
-                holder_fn = getattr(admissions_store, "holder", None)
-                holder = holder_fn() if callable(holder_fn) else None
-        if holder is None:
+            db_ref = get_persistence(session_key)
+        if db_ref is None:
             get_db = getattr(self.session_store, "_db_for_key", None)
-            holder = get_db(session_key) if callable(get_db) else None
-        if holder is None or not hasattr(holder, "_read_ctx"):
+            db_ref = get_db(session_key) if callable(get_db) else None
+        if db_ref is None:
             return None
         import json
         from gateway.platforms.base import _strip_media_directives
-        from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX, load_result
+        from persistence.authority.admissions import find_committed_failed_notice
         try:
-            with holder._read_ctx() as conn:
-                row = conn.execute(
-                    """SELECT sa.admission_id, sa.payload_json, sm.value
-                       FROM session_admissions sa
-                       JOIN state_meta sm ON sm.key = ? || sa.admission_id
-                       WHERE sa.status = 'terminal'
-                         AND sa.outcome = 'failed'
-                         AND json_extract(sm.value, '$.result.active_turn_token') = ?
-                       ORDER BY sa.seq DESC
-                       LIMIT 1""",
-                    (RESULT_PREFIX, token),
-                ).fetchone()
+            found = find_committed_failed_notice(db_ref, token)
         except Exception:
             logger.debug("Crash-left admission notice lookup failed for %s", session_key, exc_info=True)
             return None
-        if row is None:
+        if found is None:
             return None
-        admission_id, payload_json, raw_value = row[0], row[1], row[2]
-        try:
-            loaded = load_result(raw_value)
-        except Exception:
-            return None
-        result = loaded.get("result") if isinstance(loaded, dict) else None
-        if not isinstance(result, dict) or result.get("active_turn_token") != token:
-            return None
+        admission_id, payload_json, result = found
         raw_text = result.get("final_response")
         if not isinstance(raw_text, str):
             return None

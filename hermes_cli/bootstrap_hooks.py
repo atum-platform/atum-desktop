@@ -65,12 +65,37 @@ def _resolve_optional_module(module_name: str) -> Optional[Any]:
     return mod
 
 
+def _bootstrap_suppressed() -> bool:
+    """True when safe-worker mode or plugin discovery suppression forbids probing custom modules."""
+    from utils import env_var_enabled
+
+    if env_var_enabled("HERMES_SAFE_MODE"):
+        return True
+    try:
+        from agent.safe_worker_policy import safe_worker_enabled
+
+        if safe_worker_enabled():
+            return True
+    except Exception:
+        pass
+    try:
+        from hermes_cli.plugins_discovery import plugin_discovery_suppressed
+
+        if plugin_discovery_suppressed():
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def get_runtime_extension_module() -> Optional[Any]:
     """Return the optional process-level runtime extension module if installed, else ``None``.
 
     Checks ``HERMES_BOOTSTRAP_MODULE`` first, then optional ``plugins.runtime``.
     A broken installed module raises so policy hooks are never silently dropped.
     """
+    if _bootstrap_suppressed():
+        return None
     configured = (os.environ.get("HERMES_BOOTSTRAP_MODULE") or "").strip()
     if configured:
         module = _resolve_optional_module(configured)
@@ -89,6 +114,8 @@ def run_bootstrap_hooks(*, bootstrap_only: bool = False, strict: bool = False) -
     propagate so fail-closed startup/turn policies cannot be bypassed silently.
     When *strict* is False, errors are logged and isolated.
     """
+    if _bootstrap_suppressed():
+        return
     try:
         mod = get_runtime_extension_module()
     except Exception:

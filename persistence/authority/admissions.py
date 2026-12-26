@@ -661,3 +661,38 @@ def requeue_checkpointed_input(
         return True
 
     return holder._execute_write(write)
+
+
+def find_committed_failed_notice(
+    db: Any, token: str,
+) -> tuple[str, str, str] | None:
+    """Return ``(admission_id, payload_json, result_dict)`` for a committed terminal/failed notice."""
+    if not token:
+        return None
+    try:
+        holder = _resolve_sqlite_holder(db)
+    except Exception:
+        return None
+    if not hasattr(holder, "_read_ctx"):
+        return None
+    from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX, load_result
+    with holder._read_ctx() as conn:
+        row = conn.execute(
+            """SELECT sa.admission_id, sa.payload_json, sm.value
+               FROM session_admissions sa
+               JOIN state_meta sm ON sm.key = ? || sa.admission_id
+               WHERE sa.status = 'terminal'
+                 AND sa.outcome = 'failed'
+                 AND json_extract(sm.value, '$.result.active_turn_token') = ?
+               ORDER BY sa.seq DESC
+               LIMIT 1""",
+            (RESULT_PREFIX, token),
+        ).fetchone()
+    if row is None:
+        return None
+    admission_id, payload_json, raw_value = row[0], row[1], row[2]
+    loaded = load_result(raw_value)
+    result = loaded.get("result") if isinstance(loaded, dict) else None
+    if not isinstance(result, dict) or result.get("active_turn_token") != token:
+        return None
+    return admission_id, payload_json, result

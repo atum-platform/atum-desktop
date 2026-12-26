@@ -1222,7 +1222,7 @@ def max_retries_exhausted_result(
         _print_billing_or_entitlement_guidance,
     )
     from agent.system_prompt import atum_instructions_enabled
-    from agent.turn_recovery_autorecover import is_provider_recovery, recovery_diagnostic
+    from agent.turn_recovery_autorecover import is_provider_recovery
 
     from gateway.warning_notifications import TerminalFailureText  # the chat filter drops its copy
     agent._flush_status_buffer()
@@ -1248,13 +1248,12 @@ def max_retries_exhausted_result(
             _print_billing_or_entitlement_guidance(agent, **_billing_kw)
     elif is_rate_limited:
         _reset = reset_hint(api_error)
-        agent._emit_diagnostic_status(recovery_diagnostic(
+        agent._emit_diagnostic_status(TerminalFailureText(
             f"❌ Rate limited after {attempts} {'attempt' if attempts == 1 else 'retries'} — {_final_summary}"
-            f"{f' (resets in {_reset})' if _reset else ''}", classified.reason,
+            f"{f' (resets in {_reset})' if _reset else ''}"
         ))
     else:
-        status = f"❌ API failed after {attempts} retries — {_final_summary}"
-        agent._emit_diagnostic_status(recovery_diagnostic(status, classified.reason))
+        agent._emit_diagnostic_status(TerminalFailureText(f"❌ API failed after {attempts} retries — {_final_summary}"))
     _vlines(agent, f"   💀 Final error: {_final_summary}")
     _welcome_hint = _welcome_tier_guidance(classified, model=model, in_chat=False)
     if _welcome_hint:

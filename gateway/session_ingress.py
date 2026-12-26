@@ -348,7 +348,7 @@ def pause_notice(authority, ref, reason):
     if reason == 'unknown_execution':
         from gateway.session_authority import admission_row
         from gateway.turn_recovery import publication_pending
-        store = authority_persistence(authority)
+        store = authority_persistence(authority) if hasattr(authority, 'persistence') else None
         if store is not None and any(
             record.status == 'unknown' and publication_pending(store, admission_row(record))
             for record in store.admissions.list(session_id=ref.session_id)

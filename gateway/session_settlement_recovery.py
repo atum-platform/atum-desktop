@@ -1,7 +1,6 @@
 """Fence an unsettled claim in a live owner without inventing a terminal result."""
 import asyncio
 import logging
-import sqlite3
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
@@ -29,7 +28,6 @@ def _transfers(authority, live, row):
 
 async def recover_failed_settlement(authority, row):
     from persistence.core.errors import CorruptStoreError, StoreReplaced
-    from hermes_state import StateDbCorruptError, StateDbReplacedError
     # A full disk or held SQLite writer may also block the recovery stamp. Retain this owner
     # and its captured result until the storage fence can commit; never manufacture a reply.
     # A full disk does not clear on its own: double the wait per attempt up to the cap and say so
@@ -40,7 +38,7 @@ async def recover_failed_settlement(authority, row):
             from gateway.session_runtime_workers import track_mutation
             writer = track_mutation(authority, asyncio.to_thread(_mark_unknown, authority, row))
             return await asyncio.shield(writer)
-        except (CorruptStoreError, StoreReplaced, StateDbCorruptError, StateDbReplacedError):
+        except (CorruptStoreError, StoreReplaced):
             raise
         except (OSError, *STORE_FAILURES) as exc:
             if not is_disk_full_error(exc):
@@ -221,36 +219,12 @@ def _owner_stop_unanswered(row, captured):
 
 
 def _requeue_interrupted_in_store(store, *, epoch: int, row: dict, transfers=None) -> bool:
-    """Return this owner's started claim to its FIFO place once, migrating across persistence.authority."""
+    """Return this owner's started claim to its FIFO place once via persistence.authority."""
     requeue_method = getattr(getattr(store, 'admissions', None), 'requeue_interrupted', None)
     if callable(requeue_method):
         return bool(requeue_method(epoch=epoch, row=row, transfers=transfers))
-    try:
-        from persistence.authority.admissions import requeue_interrupted_input
-        return bool(requeue_interrupted_input(store, epoch=epoch, row=row, _transfers=transfers))
-    except ImportError:
-        pass
-    from persistence.sqlite.authority._runtime import (
-        _admission, _epoch, _retire_admission_workers, refused, settle_steer_transfers,
-    )
-    holder = store.admissions._store.holder() if hasattr(store, 'admissions') else store
-
-    def write(conn):
-        _epoch(conn, epoch)
-        current = _admission(conn, row['admission_id'])
-        if (row.get('reclaimed') is not False or current['status'] != 'started'
-                or current['owner_epoch'] != epoch or current['generation'] != row['generation']):
-            return False
-        _retire_admission_workers(conn, current, epoch)
-        conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=NULL WHERE admission_id=?",
-                     (row['admission_id'],))
-        settle_steer_transfers(conn, epoch=epoch, generation=row['generation'], transfers=transfers,
-                               outcome='interrupted')
-        conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
-        return True
-
-    with refused():
-        return bool(holder._execute_write(write))
+    from persistence.authority.admissions import requeue_interrupted_input
+    return bool(requeue_interrupted_input(store, epoch=epoch, row=row, _transfers=transfers))
 
 
 async def requeue_owner_interrupted(authority, live, row, captured):
@@ -278,7 +252,7 @@ async def requeue_owner_interrupted(authority, live, row, captured):
     writer.add_done_callback(unmask)
     try:
         requeued = await asyncio.shield(writer)
-    except (OSError, sqlite3.Error, *STORE_FAILURES, AuthorityRefusal) as exc:
+    except (OSError, *STORE_FAILURES, AuthorityRefusal) as exc:
         logger.warning('Admission %s could not be requeued for the restart (%r); settling interrupted',
                        admission_id, exc)
         return False
@@ -604,7 +578,10 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             settled is not None and settled['outcome'] in ('failed', 'interrupted')
             and 'native_text_v1' in row['payload']
         ) else None
-        await deliver_settled(authority, admission_id, native_receipt=native_receipt)
+        if native_receipt is not None:
+            await deliver_settled(authority, admission_id, native_receipt=native_receipt)
+        else:
+            await deliver_settled(authority, admission_id)
         await fire_post_delivery(authority, admission_id)
         for sibling in row.get('batch_ids', ()):
             # Only the head sends the answer. Release every other adapter waiting for this turn.
