@@ -8,7 +8,7 @@ import { CompanyAIAvatar } from '../company-ai-status'
 import { MatrixPersonAvatar } from '../member-avatar'
 import { matrixAgo, matrixDayLabel, matrixNewDay } from '../message-time'
 import { useMinuteNow } from '../minute-clock'
-import { mobileChatCopy } from '../mobile-copy'
+import { matrixChatMicroCopy } from '../mobile-setup-copy'
 import { matrixThreadCopy } from '../thread-copy'
 
 /** Kept as re-exports for the existing Team Space call sites. */
@@ -66,7 +66,7 @@ export function TeamSpaceDayDivider({
     )
   }
 
-  const newLabel = mobileChatCopy[locale].readMarker
+  const newLabel = matrixChatMicroCopy[locale].readMarker
 
   return (
     <DividerLine
@@ -105,7 +105,7 @@ export function teamSpaceFirstUnreadMessageId(
  * jump target without adding another floating control to the transcript. */
 export function TeamSpaceNewMessagesDivider({ flat = true, onJump }: { flat?: boolean; onJump(): void }) {
   const { locale } = useI18n()
-  const label = mobileChatCopy[locale].readMarker
+  const label = matrixChatMicroCopy[locale].readMarker
 
   return (
     <DividerLine aria-label={label} className="my-1" data-divider-emphasis data-team-space-new-messages flat={flat}>

@@ -482,7 +482,7 @@ describe('recovery from a genuine account or chat launch gate', () => {
     expect(steps.querySelector('li[data-state="failed"]')?.textContent).toContain('Signing you in…')
 
     fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }))
-    expect(screen.getByRole('textbox', { name: 'Send feedback' })).toBeTruthy()
+    expect(await screen.findByRole('textbox', { name: 'Send feedback' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))

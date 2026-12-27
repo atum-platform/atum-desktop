@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
 import { matrixScheduledPostsBridge, type MatrixScheduledPostsBridge } from '../../../shared/matrix-team-space-scheduled'
+import { startVisibleInterval } from '../visible-interval'
 
 /** Whether the Shell serves scheduled posts, as main last answered; read again after five minutes. */
 export const $scheduledPostsServed = atom<{ served: boolean; at: number; scope?: string } | undefined>(undefined)
@@ -50,13 +51,15 @@ export function useScheduledPostsBridge(value: unknown, enabled = true, scope?: 
 
     const check = () => void checkScheduledPosts(bridge, Date.now, scope)
     check()
-    const timer = setInterval(check, RECHECK_MS)
+    const stop = startVisibleInterval(check, RECHECK_MS)
     window.addEventListener('focus', check)
 
     return () => {
-      clearInterval(timer)
+      stop()
       window.removeEventListener('focus', check)
     }
+    // `served.at` restarts the wait from each answer (and asks at once after an invalidation): a timer left
+    // running from mount ticks just before the answer turns five minutes old and skips every other recheck.
   }, [bridge, scope, served?.at])
 
   return bridge && served?.served && served.scope === scope ? bridge : undefined

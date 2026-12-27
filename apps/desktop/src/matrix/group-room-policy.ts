@@ -13,6 +13,7 @@ import type { GroupPolicyChange, GroupPolicyRead } from '../../shared/room-parti
 
 import { groupAssistantRecipients } from './group-assistants'
 import { runMatrixCommand } from './text-document-actions'
+import { startVisibleInterval } from './visible-interval'
 
 interface PolicyState {
   value?: GroupPolicyRead
@@ -23,7 +24,7 @@ interface PolicyState {
 export const $groupRoomPolicies = atom<Record<string, PolicyState>>({})
 const requests = new Map<string, Promise<unknown>>()
 const refreshed = new Map<string, number>()
-const consumers = new Map<string, { count: number; timer: number }>()
+const consumers = new Map<string, { count: number; stop: () => void }>()
 
 const put = (key: string, value: PolicyState) => {
   if (consumers.has(key)) {
@@ -107,7 +108,7 @@ export function useGroupRoomPolicy(room: MatrixRoom, snapshot: MatrixSnapshot) {
       return
     }
 
-    const entry = consumers.get(key) ?? { count: 0, timer: window.setInterval(() => void refresh(), 30_000) }
+    const entry = consumers.get(key) ?? { count: 0, stop: startVisibleInterval(() => void refresh(), 30_000) }
     entry.count++
     consumers.set(key, entry)
     void refresh()
@@ -119,7 +120,7 @@ export function useGroupRoomPolicy(room: MatrixRoom, snapshot: MatrixSnapshot) {
         return
       }
 
-      window.clearInterval(entry.timer)
+      entry.stop()
       consumers.delete(key)
       refreshed.delete(key)
       const { [key]: retired, ...current } = $groupRoomPolicies.get()

@@ -7,6 +7,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readSync,
   realpathSync,
@@ -53,8 +54,7 @@ import {
   matrixDriveFolderProblem,
   matrixDrivePrepareFolder,
   matrixDriveResolveDirectory,
-  matrixDriveRootEnrolled,
-  openMatrixDriveMarker
+  matrixDriveRootEnrolled
 } from './drive-folder'
 import { executeNativeDriveImport } from './drive-import-native'
 import { searchDriveNames } from './drive-search'
@@ -342,6 +342,8 @@ export class MatrixDrive {
   private busy = false
   private listing = 0
   private cleanup: Promise<boolean> = Promise.resolve(true)
+  private pendingTransition: Promise<void> = Promise.resolve()
+  private autoChecking?: { key: string; revision: number }
   private disconnecting?: Promise<MatrixDriveView>
   private disconnectBeganChanged = false
   private setupRetries = 0
@@ -428,23 +430,67 @@ export class MatrixDrive {
     return { issuer: this.owner!.issuer, subject: this.owner!.subject, origin: this.engine!.origin }
   }
 
-  /** Why the saved folder can't become a new Drive folder; undefined when it still can. */
-  private savedFolderProblem(): MatrixDriveProblem | undefined {
+  private trackTransition(task: () => Promise<void>): Promise<void> {
+    const next = this.pendingTransition.then(task, task).catch(() => {})
+    this.pendingTransition = next
+
+    return next
+  }
+
+  /** Synchronous marker open used only by synchronous `bindingSpace` / `importTarget` guards. */
+  private openBindingMarkerSync(root: string): number | null {
+    const file = path.join(root, '.atum-drive-binding.json')
+
+    if (!lstatSync(file).isFile()) {
+      return null
+    }
+
+    const handle = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+
     try {
-      return matrixDriveFolderProblem(this.root(false), this.identity())
+      if (fstatSync(handle).isFile()) {
+        return handle
+      }
+    } catch {
+      // Treated as not a regular file below.
+    }
+
+    closeSync(handle)
+
+    return null
+  }
+
+  private hasSavedBindingMarkerSync(): boolean {
+    if (!this.binding || !this.owner || !this.engine) {
+      return false
+    }
+
+    try {
+      this.bindingSpace(this.binding, this.owner)
+
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Why the saved folder can't become a new Drive folder; undefined when it still can. */
+  private async savedFolderProblem(): Promise<MatrixDriveProblem | undefined> {
+    try {
+      return await matrixDriveFolderProblem(this.root(false), this.identity())
     } catch {
       return 'folder_unavailable'
     }
   }
 
-  private savedFolderEnrolled(): boolean {
-    return Boolean(this.binding && matrixDriveRootEnrolled(this.binding.root, this.identity()))
+  private async savedFolderEnrolled(): Promise<boolean> {
+    return Boolean(this.binding && (await matrixDriveRootEnrolled(this.binding.root, this.identity())))
   }
 
   /** A valid owner marker at the saved path never overrides the filesystem identity the person
    * approved. A replacement carrying a copied marker waits for explicit re-selection instead. */
-  private savedFolderIdentityChanged(): boolean {
-    if (!this.binding || !this.owner || !this.engine || !this.savedFolderEnrolled()) {
+  private async savedFolderIdentityChanged(): Promise<boolean> {
+    if (!this.binding || !this.owner || !this.engine) {
       return false
     }
 
@@ -453,7 +499,7 @@ export class MatrixDrive {
 
       return false
     } catch {
-      return true
+      return await this.savedFolderEnrolled()
     }
   }
 
@@ -489,7 +535,7 @@ export class MatrixDrive {
     return change === 'marker' ? !this.onlyMarkerMissing() : change === 'identity' || change === 'missing'
   }
 
-  private rebindOwnDefaultFolder(): boolean {
+  private async rebindOwnDefaultFolder(revision = this.revision): Promise<boolean> {
     const binding = this.binding
     const folder = this.options.defaultFolder
 
@@ -500,9 +546,11 @@ export class MatrixDrive {
       return false
     }
 
-    const directory = matrixDriveResolveDirectory(folder)
+    const directory = await matrixDriveResolveDirectory(folder)
 
-    if (!directory || directory.root !== binding.root) { return false }
+    if (!this.current(revision) || !directory || directory.root !== binding.root || this.binding !== binding) {
+      return false
+    }
 
     this.binding = { root: directory.root, dev: directory.dev, ino: directory.ino }
     this.rootRebinds += 1
@@ -537,14 +585,37 @@ export class MatrixDrive {
     })
   }
 
-  private waitForFolderRecovery(source: 'launch' | 'connect' | 'runtime'): boolean {
-    const change = this.savedRootChange()
-    const rebound = change === 'identity' && this.rebindOwnDefaultFolder()
-    const first = !rebound && this.problem !== 'folder_changed'
+  private canAutoRebindDefault(change: 'identity' | 'missing' | 'marker' | undefined): boolean {
+    const binding = this.binding
+    const folder = this.options.defaultFolder
+
+    return Boolean(
+      change === 'identity' &&
+      binding &&
+      folder &&
+      this.rootRebinds === 0 &&
+      binding.root === path.resolve(folder)
+    )
+  }
+
+  private beginFolderRecovery(): void {
     this.clearLocalBrowseState()
     this.clearFacts()
     const child = this.detachEngine()
     this.state = 'disconnected'
+    child?.kill('SIGTERM')
+  }
+
+  private finishFolderRecovery(
+    source: 'launch' | 'connect' | 'runtime',
+    change: 'identity' | 'missing' | 'marker' | undefined,
+    rebound: boolean,
+    alreadyBegun = false
+  ): boolean {
+    const first = !rebound && this.problem !== 'folder_changed'
+    if (!alreadyBegun) {
+      this.beginFolderRecovery()
+    }
 
     if (rebound) {
       this.problem = undefined
@@ -556,10 +627,33 @@ export class MatrixDrive {
       }
     }
 
-    child?.kill('SIGTERM')
     if (rebound && source === 'runtime') { this.reconnectAfterRebind() }
 
     return rebound
+  }
+
+  private async waitForFolderRecovery(
+    source: 'launch' | 'connect' | 'runtime',
+    revision = this.revision,
+    alreadyBegun = false
+  ): Promise<boolean> {
+    const change = this.savedRootChange()
+
+    if (!this.canAutoRebindDefault(change)) {
+      return this.finishFolderRecovery(source, change, false, alreadyBegun)
+    }
+
+    if (!alreadyBegun) {
+      this.beginFolderRecovery()
+    }
+
+    const rebound = await this.rebindOwnDefaultFolder(revision)
+
+    if (!this.current(revision)) {
+      return false
+    }
+
+    return this.finishFolderRecovery(source, change, rebound, true)
   }
 
   private refuseFolder(problem: MatrixDriveProblem, source: 'picker' | 'default' | 'saved' | 'engine'): MatrixDriveView {
@@ -684,37 +778,83 @@ export class MatrixDrive {
 
   private finishActivation(): void {
     const key = this.key
+    const revision = this.revision
 
-    if (key && this.engine) {
+    const scheduleLaunchConnect = () => {
+      if (
+        this.binding &&
+        this.engine &&
+        this.state !== 'error' &&
+        !this.problem &&
+        this.options.store.getItem('drive-enabled:' + key) === 'yes'
+      ) {
+        queueMicrotask(() => {
+          if (this.current(revision) && !this.busy && !this.disconnecting && this.state === 'disconnected') {
+            this.connectInBackground('launch', revision)
+          }
+        })
+      }
+    }
+
+    if (!key || !this.engine) {
+      this.publish()
+
+      return
+    }
+
+    const needsUnusedCleanup = Boolean(this.binding && this.options.store.getItem('drive-enabled:' + key) !== 'yes')
+    let needsIdentityCheck = false
+
+    if (this.binding) {
+      try {
+        this.root(false)
+      } catch {
+        needsIdentityCheck = true
+      }
+    }
+
+    if (!needsUnusedCleanup && !needsIdentityCheck) {
+      this.restoreAutomaticStop()
+      this.publish()
+      scheduleLaunchConnect()
+
+      return
+    }
+
+    this.restoreAutomaticStop()
+    this.publish()
+
+    void this.trackTransition(async () => {
+      if (!this.current(revision) || this.key !== key || !this.engine) {
+        return
+      }
+
       // A first run that ended (a quit, a crash) before Drive set the folder up leaves nothing
       // bound: nothing reconnects into it, and an empty ~/Atum/Drive is not left behind.
       if (this.binding && this.options.store.getItem('drive-enabled:' + key) !== 'yes') {
-        this.releaseUnusedDefault()
+        await this.releaseUnusedDefault(revision)
       }
 
-      if (this.binding && this.savedFolderIdentityChanged()) {
-        this.waitForFolderRecovery('launch')
+      if (!this.current(revision) || this.key !== key || !this.engine) {
+        return
+      }
+
+      if (this.binding && (await this.savedFolderIdentityChanged())) {
+        if (!this.current(revision)) {
+          return
+        }
+
+        await this.waitForFolderRecovery('launch', revision)
+      }
+
+      if (!this.current(revision) || this.key !== key || !this.engine) {
+        return
       }
 
       this.restoreAutomaticStop()
-    }
-
-    this.publish()
-    const revision = this.revision
-
-    if (
-      this.binding &&
-      this.engine &&
-      this.state !== 'error' &&
-      !this.problem &&
-      this.options.store.getItem('drive-enabled:' + key) === 'yes'
-    ) {
-      queueMicrotask(() => {
-        if (this.current(revision) && !this.busy && !this.disconnecting && this.state === 'disconnected') {
-          this.connectInBackground('launch', revision)
-        }
-      })
-    }
+      this.publish()
+      scheduleLaunchConnect()
+    })
   }
 
   private canAutoStart(key: string, respectOff: boolean): boolean {
@@ -758,6 +898,10 @@ export class MatrixDrive {
     }
 
     const revision = this.revision
+    if (this.autoChecking?.key === key && this.autoChecking.revision === revision) {
+      return
+    }
+
     const start = (why: string) => {
       this.autoDecided = key
       this.timers.clear('autoRetry')
@@ -765,25 +909,55 @@ export class MatrixDrive {
       this.connectInBackground('automatic', revision)
     }
 
-    if (this.enrolledHere()) { start('set up here before'); return }
-    if (this.autoWaiting.key === key && Date.now() < this.autoWaiting.until) { return }
+    this.autoChecking = { key, revision }
 
-    this.autoWaiting = { key, until: Date.now() + MATRIX_DRIVE_OPEN_RECHECK_MS }
-    const open = this.options.open ? this.options.open().catch(() => false) : Promise.resolve(true)
+    void (async () => {
+      try {
+        await this.pendingTransition
 
-    void open.then(isOpen => {
-      if (!isOpen) {
-        this.log("first connect waits: Drive's server has not answered yet")
-
-        if (!this.disposed && this.autoDecided !== key) {
-          this.timers.set('autoRetry', MATRIX_DRIVE_OPEN_RECHECK_MS, () => this.autoConnect())
+        if (!this.current(revision) || !this.canAutoStart(key, false)) {
+          return
         }
 
-        return
-      }
+        if (await this.enrolledHere()) {
+          if (this.current(revision) && this.canAutoStart(key, false)) {
+            start('set up here before')
+          }
 
-      if (this.current(revision) && this.canAutoStart(key, false)) { start('Drive is open') }
-    })
+          return
+        }
+
+        if (!this.current(revision) || !this.canAutoStart(key, false)) {
+          return
+        }
+
+        if (this.autoWaiting.key === key && Date.now() < this.autoWaiting.until) {
+          return
+        }
+
+        this.autoWaiting = { key, until: Date.now() + MATRIX_DRIVE_OPEN_RECHECK_MS }
+        const open = this.options.open ? this.options.open().catch(() => false) : Promise.resolve(true)
+        const isOpen = await open
+
+        if (!isOpen) {
+          this.log("first connect waits: Drive's server has not answered yet")
+
+          if (!this.disposed && this.autoDecided !== key) {
+            this.timers.set('autoRetry', MATRIX_DRIVE_OPEN_RECHECK_MS, () => this.autoConnect())
+          }
+
+          return
+        }
+
+        if (this.current(revision) && this.canAutoStart(key, false)) {
+          start('Drive is open')
+        }
+      } finally {
+        if (this.autoChecking?.key === key && this.autoChecking.revision === revision) {
+          this.autoChecking = undefined
+        }
+      }
+    })()
   }
 
   async prepareChainedAuthorization(): Promise<string | undefined> {
@@ -874,7 +1048,7 @@ export class MatrixDrive {
    * `~/Atum/Drive` when none is saved, carries the engine's binding for this owner and Drive. Only
    * says whether to try; the connect checks the folder again before it binds or starts anything.
    */
-  private enrolledHere(): boolean {
+  private async enrolledHere(): Promise<boolean> {
     if (this.binding) {
       return this.savedFolderEnrolled()
     }
@@ -885,8 +1059,8 @@ export class MatrixDrive {
       return Boolean(
         folder &&
         path.isAbsolute(folder) &&
-        !lstatSync(folder).isSymbolicLink() &&
-        matrixDriveRootEnrolled(realpathSync(folder), this.identity())
+        !(await lstat(folder)).isSymbolicLink() &&
+        (await matrixDriveRootEnrolled(await realpath(folder), this.identity()))
       )
     } catch {
       return false
@@ -940,14 +1114,15 @@ export class MatrixDrive {
     this.log(`automatic stop restored ${stop} problem=${problem}`)
   }
 
-  private releaseUnusedDefault(): void {
+  private async releaseUnusedDefault(revision = this.revision, allowDisposed = false): Promise<void> {
     const binding = this.binding
     const folder = this.options.defaultFolder
 
     if (!binding || !folder || !path.isAbsolute(folder) || !this.owner || !this.key || !this.engine) { return }
 
     try {
-      if (this.savedFolderEnrolled()) { return }
+      if (await this.savedFolderEnrolled()) { return }
+      if ((!allowDisposed && !this.current(revision)) || this.binding !== binding) { return }
       const stat = lstatSync(folder)
 
       if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(folder) !== binding.root ||
@@ -960,6 +1135,7 @@ export class MatrixDrive {
       return
     }
 
+    if ((!allowDisposed && !this.current(revision)) || this.binding !== binding) { return }
     this.binding = undefined
     this.clearFacts()
     this.options.store.setItem('drive-root:' + this.key, '')
@@ -1055,8 +1231,23 @@ export class MatrixDrive {
           this.root()
         } catch (error) {
           if (isRootChanged(error)) {
-            this.waitForFolderRecovery('runtime')
+            const change = this.savedRootChange()
+
+            if (!this.canAutoRebindDefault(change)) {
+              this.finishFolderRecovery('runtime', change, false)
+              this.publish()
+
+              return
+            }
+
+            this.beginFolderRecovery()
             this.publish()
+
+            void this.trackTransition(async () => {
+              if (!this.current(revision)) { return }
+              await this.waitForFolderRecovery('runtime', revision, true)
+              if (this.current(revision)) { this.publish() }
+            })
 
             return
           }
@@ -1182,7 +1373,7 @@ export class MatrixDrive {
     let handle: number | null
 
     try {
-      handle = openMatrixDriveMarker(binding.root)
+      handle = this.openBindingMarkerSync(binding.root)
     } catch {
       throw new Error('matrix_drive_root_changed')
     }
@@ -1286,7 +1477,24 @@ export class MatrixDrive {
       return
     }
 
-    this.waitForFolderRecovery('runtime')
+    const change = this.savedRootChange()
+
+    if (!this.canAutoRebindDefault(change)) {
+      this.finishFolderRecovery('runtime', change, false)
+
+      return
+    }
+
+    // Stop the engine and drop the listing now, before the rebind is queued. Every caller publishes
+    // next, and publishing looks the folder up again: left for the queued step, that second look would
+    // queue a second recovery, which finds the folder already rebound and asks the person to choose.
+    const revision = this.revision
+    this.beginFolderRecovery()
+    void this.trackTransition(async () => {
+      if (!this.current(revision)) { return }
+      await this.waitForFolderRecovery('runtime', revision, true)
+      if (this.current(revision)) { this.publish() }
+    })
   }
 
   /** The person picked the saved folder itself while only its owner marker is missing. */
@@ -1531,11 +1739,19 @@ export class MatrixDrive {
     const revision = this.revision
     const listing = ++this.listing
 
+    await this.pendingTransition
+
+    if (!this.current(revision) || listing !== this.listing) {
+      return this.view
+    }
+
     const wasBrowsable = Boolean(this.view.canBrowseLocally || this.rows.size)
     const root = this.localBrowseRoot()
 
     if (!root) {
-      if (wasBrowsable) {
+      await this.pendingTransition
+
+      if (wasBrowsable && this.current(revision)) {
         this.publish()
       }
 
@@ -1614,7 +1830,8 @@ export class MatrixDrive {
         this.root()
       } catch {
         this.invalidateLocalRoot()
-        this.publish()
+        await this.pendingTransition
+        if (this.current(revision)) { this.publish() }
 
         return this.view
       }
@@ -1644,7 +1861,8 @@ export class MatrixDrive {
           this.options.changed(this.view)
         } catch {
           this.invalidateLocalRoot()
-          this.publish()
+          await this.pendingTransition
+          if (this.current(revision)) { this.publish() }
         }
       }
     }
@@ -1761,14 +1979,27 @@ export class MatrixDrive {
     }
 
     if (!this.recoveryDue || this.disposed || this.busy || this.disconnecting ||
-      this.state !== 'error' || !this.key || !this.savedFolderEnrolled() ||
+      this.state !== 'error' || !this.key ||
       this.options.store.getItem('drive-enabled:' + this.key) !== 'yes' ||
       this.recoveryAttempts >= MATRIX_DRIVE_MAX_RECOVERY_ATTEMPTS ||
       (!immediate && Date.now() < this.recoveryAt)) {return}
 
-    this.recoveryAttempts += 1
-    this.recoveryAt = Date.now() + 15_000
-    void this.connect('launch').catch(() => {})
+    const revision = this.revision
+    const key = this.key
+
+    void this.savedFolderEnrolled().then(enrolled => {
+      if (!enrolled || !this.current(revision) || !this.recoveryDue || this.disposed || this.busy ||
+        this.disconnecting || this.state !== 'error' || this.key !== key ||
+        this.options.store.getItem('drive-enabled:' + key) !== 'yes' ||
+        this.recoveryAttempts >= MATRIX_DRIVE_MAX_RECOVERY_ATTEMPTS ||
+        (!immediate && Date.now() < this.recoveryAt)) {
+        return
+      }
+
+      this.recoveryAttempts += 1
+      this.recoveryAt = Date.now() + 15_000
+      void this.connect('launch').catch(() => {})
+    })
   }
 
   /** Turn Drive on: `~/Atum/Drive` (made when missing), never a folder picker. */
@@ -1778,7 +2009,18 @@ export class MatrixDrive {
     if (mode !== 'retry') {
       this.stopSetupRetry()
       // A retry carries on the connect it retries; any other connect says for itself.
-      this.unattended = mode === 'launch' || (mode === 'automatic' && this.savedFolderEnrolled())
+      if (mode === 'automatic') {
+        const revision = this.revision
+        const enrolled = await this.savedFolderEnrolled()
+
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
+
+        this.unattended = enrolled
+      } else {
+        this.unattended = mode === 'launch'
+      }
     }
 
     if (turnedOn(mode)) {
@@ -1853,7 +2095,7 @@ export class MatrixDrive {
       return view
     }
 
-    this.endFirstConnect()
+    await this.endFirstConnectAsync()
 
     return this.publish()
   }
@@ -1864,14 +2106,14 @@ export class MatrixDrive {
    * Turn on says why and the first run just waits. Only "Choose another folder…" opens the picker,
    * where a folder with files gets an "Atum Drive" folder inside it (`matrixDriveChosenRoot`).
    */
-  private defaultChoice(): MatrixDriveFolderChoice {
+  private async defaultChoice(): Promise<MatrixDriveFolderChoice> {
     const folder = this.options.defaultFolder
 
     if (!folder || !path.isAbsolute(folder)) {
       return { problem: 'folder_unavailable' }
     }
 
-    const prepared = matrixDrivePrepareFolder(folder, this.identity(), { parents: true })
+    const prepared = await matrixDrivePrepareFolder(folder, this.identity(), { parents: true })
 
     if ('problem' in prepared) {
       this.log(`default folder skipped problem=${prepared.problem}`)
@@ -1888,6 +2130,15 @@ export class MatrixDrive {
 
   private async connectOnce(mode: ConnectMode): Promise<MatrixDriveView | { cancelled: true }> {
     this.activate()
+
+    if (this.disposed) {
+      throw new Error('matrix_drive_unavailable')
+    }
+
+    const initialRevision = this.revision
+    await this.pendingTransition
+    if (this.disposed) { throw new Error('matrix_drive_unavailable') }
+    if (!this.current(initialRevision)) { throw new Error('matrix_drive_cancelled') }
 
     // Consent belongs to the owner at the click, even if bundle verification takes seconds.
     if (!this.engine && this.engineReady) {
@@ -1908,29 +2159,37 @@ export class MatrixDrive {
       throw new Error('matrix_drive_unavailable')
     }
 
-    if (this.binding && this.savedFolderIdentityChanged()) {
-      this.waitForFolderRecovery('connect')
-    }
-
-    const recoveringChangedFolder = this.problem === 'folder_changed'
-
-    // A changed inode is never accepted by retrying. The person's only safe continuations are an
-    // explicit picker choice (including deliberately choosing the same path again) or Disconnect.
-    if (recoveringChangedFolder && mode !== 'choose') {
-      return this.publish()
-    }
-
-    if (turnedOn(mode)) {
-      // The person's own Turn on: Drive may turn itself on here again from now on.
-      this.clearAutomaticStop()
-    }
-
     this.busy = true
     const revision = this.revision
     // The identity the engine pins in its start frame; a renewed token must still resolve to it.
     const pinnedOwner = { issuer: this.owner.issuer, subject: this.owner.subject }
 
     try {
+      if (this.binding && (await this.savedFolderIdentityChanged())) {
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
+
+        await this.waitForFolderRecovery('connect', revision)
+      }
+
+      if (!this.current(revision)) {
+        throw new Error('matrix_drive_cancelled')
+      }
+
+      const recoveringChangedFolder = this.problem === 'folder_changed'
+
+      // A changed inode is never accepted by retrying. The person's only safe continuations are an
+      // explicit picker choice (including deliberately choosing the same path again) or Disconnect.
+      if (recoveringChangedFolder && mode !== 'choose') {
+        return this.publish()
+      }
+
+      if (turnedOn(mode)) {
+        // The person's own Turn on: Drive may turn itself on here again from now on.
+        this.clearAutomaticStop()
+      }
+
       await this.cleanup
 
       if (!this.current(revision)) {
@@ -1938,6 +2197,8 @@ export class MatrixDrive {
       }
 
       let chosen: string | undefined
+      let cachedSavedProblem: MatrixDriveProblem | undefined
+      let checkedSavedProblem = false
 
       if (mode === 'choose') {
         const selected = await this.options.chooseFolder()
@@ -1957,7 +2218,11 @@ export class MatrixDrive {
 
         // Checked before anything is saved or started: a folder the engine would refuse is never
         // bound, and the page says what to choose instead.
-        if (this.pickedSavedRootWithoutMarker(selected) && this.savedFolderProblem() === 'folder_not_empty') {
+        if (this.pickedSavedRootWithoutMarker(selected) && (await this.savedFolderProblem()) === 'folder_not_empty') {
+          if (!this.current(revision)) {
+            throw new Error('matrix_drive_cancelled')
+          }
+
           // The saved folder itself, holding the files Drive already syncs, with only its hidden
           // owner marker missing. The engine takes only an empty folder, so a nested "Atum Drive"
           // inside it would sync a different, empty folder while these files stayed behind. The
@@ -1965,7 +2230,15 @@ export class MatrixDrive {
           return this.refuseFolder('folder_not_empty', 'picker')
         }
 
-        const choice = matrixDriveChosenRoot(selected, this.identity(), { defaultFolder: this.options.defaultFolder })
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
+
+        const choice = await matrixDriveChosenRoot(selected, this.identity(), { defaultFolder: this.options.defaultFolder })
+
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
 
         if ('problem' in choice) {
           if (recoveringChangedFolder) {
@@ -1990,11 +2263,24 @@ export class MatrixDrive {
               : 'saved folder replaced by a chosen folder'
           )
         }
-      } else if (this.binding && !this.savedFolderEnrolled() && this.savedFolderProblem() === 'folder_unavailable') {
-        // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
-        // its own `~/Atum/Drive` instead of asking for a folder.
-        this.forgetSavedFolder()
-        this.log('saved folder unavailable; using the default folder')
+      } else if (this.binding && !this.hasSavedBindingMarkerSync()) {
+        cachedSavedProblem = await this.savedFolderProblem()
+        checkedSavedProblem = true
+
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
+
+        if (cachedSavedProblem === 'folder_unavailable') {
+          // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
+          // its own `~/Atum/Drive` instead of asking for a folder.
+          this.forgetSavedFolder()
+          this.log('saved folder unavailable; using the default folder')
+        }
+      }
+
+      if (!this.current(revision)) {
+        throw new Error('matrix_drive_cancelled')
       }
 
       if (this.options.store.getItem('drive-cleanup:' + this.key)) {
@@ -2013,7 +2299,11 @@ export class MatrixDrive {
         let root = chosen
 
         if (!root) {
-          const choice = this.defaultChoice()
+          const choice = await this.defaultChoice()
+
+          if (!this.current(revision)) {
+            throw new Error('matrix_drive_cancelled')
+          }
 
           if ('problem' in choice) {
             if (mode === 'automatic' || mode === 'retry' || mode === 'chained') {
@@ -2035,7 +2325,11 @@ export class MatrixDrive {
 
         // The identity bound is the one of the directory that was validated: a path swapped
         // between the checks is refused, never bound with the inode it had before.
-        const directory = matrixDriveResolveDirectory(root)
+        const directory = await matrixDriveResolveDirectory(root)
+
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
 
         if (directory?.root !== root) {
           return this.refuseFolder('folder_unavailable', mode === 'choose' ? 'picker' : 'default')
@@ -2046,10 +2340,14 @@ export class MatrixDrive {
         this.clearLocalBrowseState()
         this.binding = { root, dev: directory.dev, ino: directory.ino }
         this.options.store.setItem('drive-root:' + this.key, JSON.stringify(this.binding))
-      } else if (!this.savedFolderEnrolled()) {
+      } else if (!this.hasSavedBindingMarkerSync()) {
         // A folder saved by an earlier build, or one that changed since: never enrolled, so a
         // refusal frees it rather than retrying the same folder forever.
-        const problem = this.savedFolderProblem()
+        const problem = checkedSavedProblem ? cachedSavedProblem : await this.savedFolderProblem()
+
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
 
         if (problem) {
           return this.refuseFolder(problem, 'saved')
@@ -2283,11 +2581,12 @@ export class MatrixDrive {
               if (this.credential) { throw new Error('credential_refused') }
 
               const first = authorized === undefined
+              const enrolled = this.hasSavedBindingMarkerSync()
               const hold =
                 this.signInHeld ||
                 (first &&
                   (mode === 'launch' ||
-                    (mode === 'automatic' && this.savedFolderEnrolled()) ||
+                    (mode === 'automatic' && enrolled) ||
                     (mode === 'retry' && this.unattended)))
 
               if (first && !hold && (mode === 'automatic' || mode === 'retry' || mode === 'chained')) {
@@ -2305,7 +2604,7 @@ export class MatrixDrive {
                 if (!this.signInHeld) {
                   this.signInHeld = true
                   this.log(
-                    `sign-in needed at launch; browser waits for the person account=${this.savedFolderEnrolled() ? 'kept' : 'none'}`
+                    `sign-in needed at launch; browser waits for the person account=${enrolled ? 'kept' : 'none'}`
                   )
                 }
               } else if (chained && chained.revision === revision && !chained.timedOut) {
@@ -2331,7 +2630,7 @@ export class MatrixDrive {
 
               settleRenewals(next)
 
-              if (next === 'error' && (stage !== 'connected' || !this.savedFolderEnrolled())) {
+              if (next === 'error' && (stage !== 'connected' || !this.hasSavedBindingMarkerSync())) {
                 throw new Error('engine_error')
               }
 
@@ -2417,17 +2716,59 @@ export class MatrixDrive {
   }
 
   private explain(stage: ConnectStage, reason: string, exit?: string, since?: number): void {
-    if (reason === 'root_changed' && (stage === 'connected' || this.savedFolderEnrolled()) && this.savedRootChanged()) {
-      const rebound = this.waitForFolderRecovery('runtime')
-      this.log(`connect failed stage=${stage} reason=${reason} problem=${rebound ? 'none' : 'folder_changed'}`)
-      this.publish()
+    const enrolled = this.hasSavedBindingMarkerSync()
+
+    if (reason === 'root_changed' && (stage === 'connected' || enrolled) && this.savedRootChanged()) {
+      const change = this.savedRootChange()
+
+      if (!this.canAutoRebindDefault(change)) {
+        const rebound = this.finishFolderRecovery('runtime', change, false)
+        this.log(`connect failed stage=${stage} reason=${reason} problem=${rebound ? 'none' : 'folder_changed'}`)
+        this.publish()
+
+        return
+      }
+
+      const revision = this.revision
+      this.beginFolderRecovery()
+      void this.trackTransition(async () => {
+        if (!this.current(revision)) { return }
+        const rebound = await this.waitForFolderRecovery('runtime', revision, true)
+        if (!this.current(revision)) { return }
+        this.log(`connect failed stage=${stage} reason=${reason} problem=${rebound ? 'none' : 'folder_changed'}`)
+        this.publish()
+      })
 
       return
     }
 
     const failedAt = Date.now()
-    const unenrolled = stage === 'start' && Boolean(this.binding) && !this.savedFolderEnrolled()
-    const folder = unenrolled ? (this.savedFolderProblem() ?? (reason === 'engine_error' ? 'folder_refused' : undefined)) : undefined
+    const unenrolled = stage === 'start' && Boolean(this.binding) && !enrolled
+
+    if (unenrolled) {
+      const revision = this.revision
+      void this.trackTransition(async () => {
+        if (!this.current(revision)) { return }
+        const folder = (await this.savedFolderProblem()) ?? (reason === 'engine_error' ? 'folder_refused' : undefined)
+        if (!this.current(revision)) { return }
+        this.finishExplain(stage, reason, exit, since, failedAt, enrolled, folder)
+      })
+
+      return
+    }
+
+    this.finishExplain(stage, reason, exit, since, failedAt, enrolled, undefined)
+  }
+
+  private finishExplain(
+    stage: ConnectStage,
+    reason: string,
+    exit: string | undefined,
+    since: number | undefined,
+    failedAt: number,
+    enrolled: boolean,
+    folder: MatrixDriveProblem | undefined
+  ): void {
     const refusedOrFailed =
       reason === 'engine_error' ||
       (reason === 'exit' && exit === 'code=0' && (stage === 'authorize' || stage === 'connected'))
@@ -2435,7 +2776,7 @@ export class MatrixDrive {
     if (
       !folder && refusedOrFailed && this.options.reachable &&
       (stage === 'authorizing' || stage === 'authorize' || stage === 'connected') &&
-      this.binding && !this.savedFolderEnrolled()
+      this.binding && !enrolled
     ) {
       this.log(`connect failed stage=${stage} reason=${reason}${exit ? ' ' + exit : ''} problem=checking`)
       this.checkFirstConnect(stage, failedAt - (since ?? failedAt))
@@ -2452,7 +2793,7 @@ export class MatrixDrive {
     if (folder && matrixDriveFolderIssue(folder)) { this.refuseFolder(folder, 'engine'); return }
 
     this.recoveryDue =
-      this.savedFolderEnrolled() &&
+      enrolled &&
       !folder &&
       problem !== 'sign_in' &&
       (reason === 'credential_unavailable' ||
@@ -2466,9 +2807,23 @@ export class MatrixDrive {
     this.publish()
   }
 
+  private async endFirstConnectAsync(allowDisposed = false): Promise<void> {
+    if (this.binding && this.options.store.getItem('drive-enabled:' + this.key) !== 'yes') {
+      await this.releaseUnusedDefault(this.revision, allowDisposed)
+    }
+  }
+
   private endFirstConnect(): void {
     if (this.binding && this.options.store.getItem('drive-enabled:' + this.key) !== 'yes') {
-      this.releaseUnusedDefault()
+      const revision = this.revision
+      void this.trackTransition(async () => {
+        const bound = this.binding
+        await this.releaseUnusedDefault(revision)
+
+        // Callers publish straight after this returns, while the folder is still bound. Publish again
+        // once it is released so the view stops naming a folder that no longer exists.
+        if (this.binding !== bound && this.current(revision)) { this.publish() }
+      })
     }
   }
 
@@ -2484,7 +2839,7 @@ export class MatrixDrive {
 
     void this.options.reachable!()
       .catch(() => false)
-      .then(reachable => {
+      .then(async reachable => {
         if (token !== this.diagnosis || !this.current(revision) || this.process || this.busy || this.disconnecting) { return }
 
         const problem = matrixDriveFirstConnectProblem(stage, reachable, elapsedMs)
@@ -2504,8 +2859,8 @@ export class MatrixDrive {
 
         if (retry === undefined) {
           this.state = 'error'
-          this.endFirstConnect()
-          this.publish()
+          await this.endFirstConnectAsync()
+          if (this.current(revision)) { this.publish() }
 
           return
         }
@@ -2714,7 +3069,7 @@ export class MatrixDrive {
     this.stopSetupRetry()
     await this.stop(false)
     await this.cleanup
-    this.endFirstConnect()
+    await this.endFirstConnectAsync(true)
   }
 
   private resolve(id: string): Row {

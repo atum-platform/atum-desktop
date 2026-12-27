@@ -25,6 +25,7 @@ import {
 } from '../../shared/agent-routines'
 
 import { readDomainJson } from './domain'
+import { fetchDomainJson, type FetchDomainJsonResult } from './domain-http'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const REQUEST_TIMEOUT_MS = 20_000
@@ -121,70 +122,55 @@ async function request(
   signal.throwIfAborted()
   const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   const requestSignal = AbortSignal.any([signal, deadline])
-  let response: Response
+  let result: FetchDomainJsonResult
 
   try {
-    response = await fetch(`${resource}${path}`, {
+    result = await fetchDomainJson({
+      url: `${resource}${path}`,
       method,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json; charset=utf-8' })
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      token: accessToken,
+      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json; charset=utf-8' }, body }),
       cache: 'no-store',
       credentials: 'omit',
-      redirect: 'error',
-      signal: requestSignal
+      signal: requestSignal,
+      maxBytes: maximumBytes,
+      readStatuses: 'ok',
+      swallowJsonError: true
     })
   } catch {
     signal.throwIfAborted()
     throw new MatrixAgentRoutineRequestError('offline')
   }
 
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {})
-    signal.throwIfAborted()
+  signal.throwIfAborted()
 
-    if (response.status === 401) {
-      throw new MatrixAgentRoutineRequestError('denied')
-    }
-
-    if (response.status === 404) {
-      throw new MatrixAgentRoutineRequestError('missing')
-    }
-
-    if (response.status === 400 || response.status === 422) {
-      throw new MatrixAgentRoutineRequestError('invalid')
-    }
-
-    if (response.status === 403) {
+  if (!result.response.ok) {
+    if (result.status === 401 || result.status === 403) {
       // Answered per operation by the caller: a legacy fence for writes that would run, a
       // replayed request id otherwise.
       throw new MatrixAgentRoutineRequestError('denied')
     }
 
-    if (response.status === 409) {
+    if (result.status === 404) {
+      throw new MatrixAgentRoutineRequestError('missing')
+    }
+
+    if (result.status === 400 || result.status === 422) {
+      throw new MatrixAgentRoutineRequestError('invalid')
+    }
+
+    if (result.status === 409) {
       throw new MatrixAgentRoutineRequestError('conflict')
     }
 
-    throw new MatrixAgentRoutineRequestError(response.status === 503 ? 'offline' : 'unavailable')
+    throw new MatrixAgentRoutineRequestError(result.status === 503 ? 'offline' : 'unavailable')
   }
 
-  if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
-    await response.body?.cancel().catch(() => {})
-    throw new MatrixAgentRoutineRequestError('unavailable')
+  if (!result.okJson) {
+    throw new MatrixAgentRoutineRequestError(result.jsonError ? (deadline.aborted ? 'offline' : 'invalid') : 'unavailable')
   }
 
-  try {
-    const value = await readDomainJson(response, maximumBytes)
-    signal.throwIfAborted()
-
-    return value
-  } catch {
-    signal.throwIfAborted()
-    throw new MatrixAgentRoutineRequestError(deadline.aborted ? 'offline' : 'invalid')
-  }
+  return result.value
 }
 
 /** Reads one agent's routines from the live owner route. Native checks the envelope names

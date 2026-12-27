@@ -2,7 +2,6 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { TRANSLATIONS } from './catalog'
 import {
   DEFAULT_LOCALE,
   FALLBACK_LOCALE,
@@ -10,6 +9,7 @@ import {
   localeConfigValue,
   normalizeLocale
 } from './languages'
+import { getLoadedTranslations, loadLocaleTranslations } from './loader'
 import { setRuntimeI18nLocale } from './runtime'
 import type { Locale, Translations } from './types'
 
@@ -68,7 +68,7 @@ const I18nContext = createContext<I18nContextValue>({
   applyLocale: () => {},
   saveError: null,
   setLocale: async () => {},
-  t: TRANSLATIONS[FALLBACK_LOCALE]
+  t: getLoadedTranslations(FALLBACK_LOCALE)!
 })
 
 export interface I18nProviderProps {
@@ -79,6 +79,9 @@ export interface I18nProviderProps {
 
 export function I18nProvider({ children, configClient = null, initialLocale }: I18nProviderProps) {
   const [locale, setLocaleState] = useState<Locale>(() => normalizeLocale(initialLocale))
+  const [retainedCatalog, setRetainedCatalog] = useState<Translations>(
+    () => getLoadedTranslations(normalizeLocale(initialLocale)) ?? getLoadedTranslations(FALLBACK_LOCALE)!
+  )
   // The sync adapter mounts beneath this provider. Start in loading state so
   // it cannot seed/reset language before the existing config value arrives.
   const [isLoadingConfig, setIsLoadingConfig] = useState(() => Boolean(configClient))
@@ -86,6 +89,30 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
   const [isSavingLocale, setIsSavingLocale] = useState(false)
   const [configLoadError, setConfigLoadError] = useState<Error | null>(null)
   const [saveError, setSaveError] = useState<Error | null>(null)
+
+  const loadedCatalog = getLoadedTranslations(locale)
+
+  useEffect(() => {
+    if (loadedCatalog) {
+      setRetainedCatalog(previous => (previous === loadedCatalog ? previous : loadedCatalog))
+
+      return
+    }
+
+    let cancelled = false
+
+    void loadLocaleTranslations(locale)
+      .then(catalog => {
+        if (!cancelled) {
+          setRetainedCatalog(catalog)
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [loadedCatalog, locale])
 
   useEffect(() => {
     setRuntimeI18nLocale(locale)
@@ -104,10 +131,15 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
 
     configClient
       .getConfig()
-      .then(config => {
+      .then(async config => {
+        const configured = getConfigDisplayLanguage(config)
+        const next = normalizeLocale(configured)
+
+        if (!getLoadedTranslations(next)) {
+          await loadLocaleTranslations(next).catch(() => {})
+        }
+
         if (!cancelled) {
-          const configured = getConfigDisplayLanguage(config)
-          const next = normalizeLocale(configured)
           setHasConfiguredLocale(isSupportedLocaleValue(configured))
           setLocaleState(next)
           void window.hermesDesktop?.setLocale?.(next)
@@ -138,6 +170,11 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
       const previousLocale = locale
 
       setSaveError(null)
+
+      if (!getLoadedTranslations(next)) {
+        await loadLocaleTranslations(next).catch(() => {})
+      }
+
       setLocaleState(next)
 
       if (!configClient) {
@@ -177,6 +214,8 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
     setLocaleState(normalizeLocale(next))
   }, [])
 
+  const t = loadedCatalog ?? retainedCatalog
+
   const value = useMemo<I18nContextValue>(
     () => ({
       configLoadError,
@@ -187,9 +226,9 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
       applyLocale,
       saveError,
       setLocale,
-      t: TRANSLATIONS[locale]
+      t
     }),
-    [applyLocale, configLoadError, hasConfiguredLocale, isLoadingConfig, isSavingLocale, locale, saveError, setLocale]
+    [applyLocale, configLoadError, hasConfiguredLocale, isLoadingConfig, isSavingLocale, locale, saveError, setLocale, t]
   )
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>

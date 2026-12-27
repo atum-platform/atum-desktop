@@ -11,7 +11,7 @@ import { Spinner, X } from '@/lib/icons'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 
-import { useMobileCopy } from './mobile-copy'
+import { useMobileCopy } from './mobile-setup-copy'
 import { ownHandleLine, useOwnName } from './rail-account'
 
 /** Public download only. Never add account, token or recovery material to this URL. */

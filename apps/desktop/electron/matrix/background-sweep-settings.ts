@@ -8,7 +8,7 @@ import type {
 import { MATRIX_BACKGROUND_SWEEP_SETTING_PROFILE } from '../../shared/background-sweep'
 import { strictWireObject } from '../../shared/strict-wire-object'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson, type FetchDomainJsonResult } from './domain-http'
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
 const RESPONSE_BYTES = 8 * 1024
@@ -52,43 +52,39 @@ async function request(
   }
 
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(CALL_TIMEOUT_MS)])
-  let response: Response
+  let result: FetchDomainJsonResult
 
   try {
-    response = await fetch(`${resource}/agents/${encodeURIComponent(assistantId)}/background-sweep`, {
+    result = await fetchDomainJson({
+      url: `${resource}/agents/${encodeURIComponent(assistantId)}/background-sweep`,
       method: write ? 'POST' : 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/json',
-        ...(write ? { 'Content-Type': 'application/json' } : {})
-      },
-      ...(write ? { body: JSON.stringify(write) } : {}),
+      token: accessToken,
+      ...(write ? { body: write } : {}),
       cache: 'no-store',
       credentials: 'omit',
-      redirect: 'error',
-      signal: bounded
+      signal: bounded,
+      maxBytes: RESPONSE_BYTES,
+      readStatuses: 'any',
+      swallowJsonError: true
     })
   } catch {
     signal.throwIfAborted()
     throw new Error('matrix_background_sweep_unavailable')
   }
 
-  if (!response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
-    await response.body?.cancel().catch(() => {})
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
-  let value: unknown
-
-  try {
-    value = await readDomainJson(response, RESPONSE_BYTES)
-  } catch {
-    throw new Error('matrix_background_sweep_unavailable')
-  }
-
   signal.throwIfAborted()
 
-  if (response.status === 200) {
+  if (result.status === 401 || result.status === 403) {
+    throw new Error('matrix_background_sweep_denied')
+  }
+
+  if (!result.okJson) {
+    throw new Error('matrix_background_sweep_unavailable')
+  }
+
+  const { status, value } = result
+
+  if (status === 200) {
     const setting = parseMatrixBackgroundSweepSetting(value)
 
     if (!setting || setting.assistantId !== assistantId) {
@@ -98,7 +94,7 @@ async function request(
     return write ? { status: 'saved', setting } : setting
   }
 
-  if (write && response.status === 409 && value && typeof value === 'object' && !Array.isArray(value)) {
+  if (write && status === 409 && value && typeof value === 'object' && !Array.isArray(value)) {
     const current =
       parseMatrixBackgroundSweepSetting(value) ??
       parseMatrixBackgroundSweepSetting((value as { current?: unknown }).current)
@@ -108,11 +104,7 @@ async function request(
     }
   }
 
-  throw new Error(
-    response.status === 401 || response.status === 403
-      ? 'matrix_background_sweep_denied'
-      : 'matrix_background_sweep_unavailable'
-  )
+  throw new Error('matrix_background_sweep_unavailable')
 }
 
 export function readMatrixBackgroundSweepSetting(

@@ -131,13 +131,13 @@ export interface FetchDomainJsonOptions {
   headers?: Record<string, string>
   body?: unknown
   signal?: AbortSignal
-  maxBytes: number
+  maxBytes: number | ((status: number) => number)
   cache?: RequestCache
   credentials?: RequestCredentials
   fetch?: typeof fetch
-  /** Statuses whose JSON body should be read (default: `[200]`); `'any'` reads JSON for every non-401 status. */
-  readStatuses?: readonly number[] | 'any'
-  /** When true, malformed or oversized JSON bodies return `{ status, response, okJson: false }` instead of throwing. */
+  /** Statuses whose JSON body should be read (default: `[200]`); `'ok'` reads 2xx, `'any'` reads every non-401 status. */
+  readStatuses?: readonly number[] | 'any' | 'ok'
+  /** When true, malformed or oversized JSON bodies return `{ status, response, okJson: false, jsonError: true }` instead of throwing. */
   swallowJsonError?: boolean
 }
 
@@ -145,6 +145,7 @@ export interface FetchDomainJsonResult {
   status: number
   response: Response
   okJson: boolean
+  jsonError?: boolean
   value?: unknown
 }
 
@@ -174,7 +175,10 @@ export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<
 
   const accepted =
     response.status !== 401 &&
-    (options.readStatuses === 'any' || (options.readStatuses ?? [200]).includes(response.status))
+    (options.readStatuses === 'any' ||
+      (options.readStatuses === 'ok'
+        ? response.ok
+        : (options.readStatuses ?? [200]).includes(response.status)))
 
   if (!accepted || !isJsonContentType(response)) {
     await response.body?.cancel().catch(() => {})
@@ -182,14 +186,16 @@ export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<
     return { status: response.status, response, okJson: false }
   }
 
+  const limit = typeof options.maxBytes === 'function' ? options.maxBytes(response.status) : options.maxBytes
+
   try {
-    const value = await readDomainJson(response, options.maxBytes)
+    const value = await readDomainJson(response, limit)
     options.signal?.throwIfAborted()
 
     return { status: response.status, response, okJson: true, value }
   } catch (error) {
     if (options.swallowJsonError && !options.signal?.aborted) {
-      return { status: response.status, response, okJson: false }
+      return { status: response.status, response, okJson: false, jsonError: true }
     }
 
     throw error

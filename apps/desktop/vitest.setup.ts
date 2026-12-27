@@ -1,5 +1,12 @@
 import { configure } from '@testing-library/react'
 
+import { TRANSLATIONS } from './src/i18n/catalog'
+import { registerTranslationsForTest } from './src/i18n/loader'
+
+// Register all 5 desktop locale catalogs synchronously for Vitest suites so
+// synchronous UI and runtime translation assertions stay deterministic.
+registerTranslationsForTest(TRANSLATIONS)
+
 // React 19 + Testing Library 16: opt into the act environment so render(),
 // fireEvent(), and findBy* queries automatically flush state updates without
 // spurious "not wrapped in act(...)" warnings.

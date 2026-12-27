@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider, type Locale, TRANSLATIONS } from '@/i18n'
+import { I18nProvider, type Locale } from '@/i18n'
+import { TRANSLATIONS } from '@/i18n/catalog'
 
 import {
   APPLE_MAC_SETTINGS_URLS,

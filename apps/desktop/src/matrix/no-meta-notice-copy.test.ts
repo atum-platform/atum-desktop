@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
-import { TRANSLATIONS } from '../i18n'
+import { TRANSLATIONS } from '../i18n/catalog'
 
 import { appBotOutcomeText } from './app-bots/outcomes'
 import { mobileChatCopy } from './mobile-copy'

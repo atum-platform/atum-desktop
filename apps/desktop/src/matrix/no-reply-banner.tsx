@@ -6,6 +6,8 @@ import type { Locale } from '@/i18n'
 
 import type { MatrixAgentServiceStatus, MatrixMessage } from '../../shared/matrix'
 
+import { startVisibleInterval } from './visible-interval'
+
 export const MATRIX_NO_REPLY_MS = 3 * 60_000
 export const MATRIX_SERVICE_STATUS_REFRESH_MS = 30_000
 
@@ -75,8 +77,8 @@ export function MatrixNoReplyBanner({ agentPrincipal, assistantName, locale, mes
       finally { running = false }
     }
     void refresh()
-    const timer = window.setInterval(() => void refresh(), MATRIX_SERVICE_STATUS_REFRESH_MS)
-    return () => { live = false; window.clearInterval(timer) }
+    const stop = startVisibleInterval(() => void refresh(), MATRIX_SERVICE_STATUS_REFRESH_MS)
+    return () => { live = false; stop() }
   }, [agentPrincipal, due, readStatus, scope])
 
   const text = useMemo(() => {

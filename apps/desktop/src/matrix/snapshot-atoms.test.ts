@@ -388,4 +388,65 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
     expect(store.$account.get()).toBe(accountBefore)
     expect(store.$openRoom.get().messages[3]?.body).toBe('Streaming chunk 1 + chunk 2')
   })
+
+  // The account view passes this slice on as a prop: Team Space reads its drafts and each channel's
+  // typing, the workbench and agent desk the primary agent's activity, attention its listening.
+  it('keeps $account live for room typing, drafts, hermesListening and hermesActivity, beside the leaf slices', () => {
+    const base = makeReadySnapshot()
+    const store = createMatrixSnapshotStore(base)
+
+    // 1. A typing pulse in another room reaches the account's rooms as well as $roster and $ephemeral.
+    const rosterBefore = store.$roster.get()
+    store.publish({
+      ...base,
+      rooms: [base.rooms[0]!, { ...base.rooms[1]!, typing: ['@bob:test'] }]
+    })
+    expect(store.$account.get().rooms[1]?.typing).toEqual(['@bob:test'])
+    expect(store.$roster.get()).not.toBe(rosterBefore)
+    expect(store.$ephemeral.get().roomTyping['!other:test']).toEqual(['@bob:test'])
+
+    // 2. A saved draft reaches the account (the Team Space Drafts list) and $composer.
+    const composerBeforeDraft = store.$composer.get()
+    const drafts = {
+      writable: true,
+      records: [{ room_id: '!open:test', text: 'hello draft', updated_at: 5_000 }]
+    }
+    store.publish({ ...store.$snapshot.get(), drafts })
+    expect(store.$account.get().drafts).toEqual(drafts)
+    expect(store.$composer.get()).not.toBe(composerBeforeDraft)
+    expect(store.$composer.get().drafts).toEqual(drafts)
+
+    // 3. Listening reaches the account (attention) and the leaf slices.
+    const composerBeforeListening = store.$composer.get()
+    const openRoomBeforeListening = store.$openRoom.get()
+    const hermesListening = {
+      roomId: '!open:test',
+      state: 'listening' as const,
+      mode: 'continuous' as const,
+      expiresAt: 10_000,
+      queued: 0
+    }
+    store.publish({ ...store.$snapshot.get(), hermesListening })
+    expect(store.$account.get().hermesListening).toEqual(hermesListening)
+    expect(store.$ephemeral.get().hermesListening).toEqual(hermesListening)
+    expect(store.$composer.get()).not.toBe(composerBeforeListening)
+    expect(store.$openRoom.get()).not.toBe(openRoomBeforeListening)
+
+    // 4. The primary agent's activity reaches the account (the agent desk) and $ephemeral.
+    const hermesActivity = {
+      roomId: '!open:test',
+      invocationId: 'inv-1',
+      state: 'running' as const,
+      text: 'Thinking...',
+      tools: []
+    }
+    store.publish({ ...store.$snapshot.get(), hermesActivity })
+    expect(store.$account.get().hermesActivity).toEqual(hermesActivity)
+    expect(store.$ephemeral.get().hermesActivity).toEqual(hermesActivity)
+
+    // A later step of the same turn is not held back either.
+    const nextStep = { ...hermesActivity, text: 'Reading the file...' }
+    store.publish({ ...store.$snapshot.get(), hermesActivity: nextStep })
+    expect(store.$account.get().hermesActivity).toEqual(nextStep)
+  })
 })

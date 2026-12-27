@@ -18,7 +18,7 @@ import {
   parseExecutionStatusSnapshot
 } from '../../shared/execution-policy'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 import { InFlightReadCoalescer } from './in-flight-read-coalescer'
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
@@ -62,38 +62,48 @@ export async function requestMatrixExecutionPolicy(
   }
 
   const route = action === 'status' ? 'execution-status' : 'execution-policy'
-
-  const response = await fetch(`${resource}/agents/${encodeURIComponent(agentPrincipal)}/${route}`, {
-    method: HTTP_METHOD[action],
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      ...(writes ? { 'Content-Type': 'application/json; charset=utf-8' } : {})
-    },
-    ...(writes ? { body: JSON.stringify(body) } : {}),
-    cache: 'no-store',
-    credentials: 'omit',
-    redirect: 'error',
-    signal
-  })
-
-  if (response.status === 401) {
-    await response.body?.cancel()
-    throw new Error('matrix_s1_authentication')
-  }
+  const url = `${resource}/agents/${encodeURIComponent(agentPrincipal)}/${route}`
 
   if (action === 'capabilities') {
+    const response = await fetch(url, {
+      method: HTTP_METHOD[action],
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal
+    })
+
     await response.body?.cancel()
+
+    if (response.status === 401) {
+      throw new Error('matrix_s1_authentication')
+    }
 
     return { status: response.status, value: { allow: response.headers.get('allow') ?? '' } }
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  const { status, okJson, value } = await fetchDomainJson({
+    url,
+    method: HTTP_METHOD[action],
+    token: accessToken,
+    ...(writes ? { headers: { 'Content-Type': 'application/json; charset=utf-8' }, body } : {}),
+    cache: 'no-store',
+    credentials: 'omit',
+    signal,
+    maxBytes: MAX_RESPONSE_BYTES,
+    readStatuses: 'any'
+  })
+
+  if (status === 401) {
+    throw new Error('matrix_s1_authentication')
+  }
+
+  if (!okJson) {
     throw new Error('matrix_execution_policy_unavailable')
   }
 
-  return { status: response.status, value: await readDomainJson(response, MAX_RESPONSE_BYTES) }
+  return { status, value }
 }
 
 export interface MatrixExecutionPolicyScope {

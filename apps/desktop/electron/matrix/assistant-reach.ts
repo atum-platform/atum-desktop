@@ -22,8 +22,7 @@ import {
 } from '../../shared/matrix-assistant-reach'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult, parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
 
 /**
  * D2 native client for Platform #1220's assistant reach routes (see `shared/matrix-assistant-reach.ts`).
@@ -54,12 +53,30 @@ const REFUSALS_409: ReadonlySet<string> = new Set([
   'budget_below_allocated'
 ])
 
-/** Shell's `{error: 'matrix_<status>', details: {reason, ...}}` envelope, as one closed code. */
-export async function assistantReachHttpError(response: Response): Promise<AssistantReachError> {
-  const status = response.status
+function envelopeFromValue(value: unknown): { error?: string; details: Record<string, unknown> } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { details: {} }
+  }
 
+  const record = value as Record<string, unknown>
+  const details =
+    record.details && typeof record.details === 'object' && !Array.isArray(record.details)
+      ? (record.details as Record<string, unknown>)
+      : {}
+
+  return {
+    error: typeof record.error === 'string' ? record.error : undefined,
+    details
+  }
+}
+
+function mapAssistantReachHttpError(
+  status: number,
+  headers: Headers,
+  envelope?: { error?: string; details: Record<string, unknown> }
+): AssistantReachError {
   if (status === 409) {
-    const { details } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+    const details = envelope?.details ?? {}
     const reason = typeof details.reason === 'string' && REFUSALS_409.has(details.reason) ? details.reason : 'conflict'
     const allocated = details.allocatedMicroUsd
 
@@ -73,13 +90,14 @@ export async function assistantReachHttpError(response: Response): Promise<Assis
   }
 
   if (status === 503) {
-    const { error, details } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+    const details = envelope?.details ?? {}
 
-    return new AssistantReachError(error === 'matrix_503' && !Object.keys(details).length ? 'disabled' : 'unavailable')
+    return new AssistantReachError(
+      envelope?.error === 'matrix_503' && !Object.keys(details).length ? 'disabled' : 'unavailable'
+    )
   }
 
-  const after = status === 429 ? parseRetryAfter(response.headers) : undefined
-  await response.body?.cancel()
+  const after = status === 429 ? parseRetryAfter(headers) : undefined
 
   switch (status) {
     case 400:
@@ -107,56 +125,62 @@ export async function assistantReachHttpError(response: Response): Promise<Assis
   }
 }
 
+/** Shell's `{error: 'matrix_<status>', details: {reason, ...}}` envelope, as one closed code. */
+export async function assistantReachHttpError(response: Response): Promise<AssistantReachError> {
+  const status = response.status
+
+  if (status === 409 || status === 503) {
+    const envelope = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+
+    return mapAssistantReachHttpError(status, response.headers, envelope)
+  }
+
+  const error = mapAssistantReachHttpError(status, response.headers)
+  await response.body?.cancel()
+
+  return error
+}
+
 async function send(
   url: string,
-  init: { method: 'GET' | 'PUT' | 'POST'; body?: string },
+  init: { method: 'GET' | 'PUT' | 'POST'; body?: Record<string, unknown> },
   grant: Pick<NativeGrant, 'accessToken'>,
   signal: AbortSignal,
   maxBytes: number
 ): Promise<unknown> {
   signal.throwIfAborted()
-  let response: Response
+  let result: FetchDomainJsonResult
 
   try {
-    response = await fetch(url, {
+    result = await fetchDomainJson({
+      url,
       method: init.method,
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {})
-      },
+      token: grant.accessToken,
       ...(init.body !== undefined ? { body: init.body } : {}),
-      redirect: 'error',
       credentials: 'omit',
       cache: 'no-store',
-      signal
+      signal,
+      maxBytes: status => (status === 200 ? maxBytes : MAX_ERROR_BYTES),
+      readStatuses: [200, 409, 503],
+      swallowJsonError: true
     })
   } catch {
     throw new AssistantReachError(signal.aborted ? 'cancelled' : 'unavailable')
   }
 
-  if (response.status !== 200) {
-    throw await assistantReachHttpError(response)
+  if (result.status !== 200) {
+    throw mapAssistantReachHttpError(
+      result.status,
+      result.response.headers,
+      result.okJson ? envelopeFromValue(result.value) : undefined
+    )
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-    throw new AssistantReachError('unavailable')
-  }
-
-  let data: unknown
-
-  try {
-    data = await readDomainJson(response, maxBytes)
-  } catch {
+  if (!result.okJson) {
     throw new AssistantReachError(signal.aborted ? 'cancelled' : 'unavailable')
   }
 
-  if (signal.aborted) {
-    throw new AssistantReachError('cancelled')
-  }
-
-  return data
+  return result.value
 }
 
 function policyUrl(resource: string, assistantId: string): string {
@@ -201,7 +225,7 @@ export async function requestAssistantReachUpdate(
     throw new AssistantReachError('invalid')
   }
 
-  const body = JSON.stringify({
+  const body = {
     expectedRevision: input.expectedRevision,
     audienceMode: input.audienceMode,
     contactsReach: input.contactsReach,
@@ -209,7 +233,7 @@ export async function requestAssistantReachUpdate(
     ...(input.contactsMonthlyBudgetMicroUsd !== undefined
       ? { contactsMonthlyBudgetMicroUsd: input.contactsMonthlyBudgetMicroUsd }
       : {})
-  })
+  }
 
   const policy = decodeAssistantReachPolicy(
     await send(policyUrl(resource, input.assistantId), { method: 'PUT', body }, grant, signal, MAX_POLICY_BYTES)
@@ -237,11 +261,11 @@ export async function requestAssistantContactBlock(
     throw new AssistantReachError('invalid')
   }
 
-  const body = JSON.stringify({
+  const body = {
     visitorMxid: input.visitorMxid,
     blockAllAssistants: input.blockAllAssistants,
     leaveRoom: true
-  })
+  }
 
   const receipt = decodeAssistantReachBlockReceipt(
     await send(
@@ -307,10 +331,10 @@ export async function requestAssistantContactUnblock(
     throw new AssistantReachError('invalid')
   }
 
-  const body = JSON.stringify({
+  const body = {
     visitorMxid: input.visitorMxid,
     ...(input.unblockAllAssistants !== undefined ? { unblockAllAssistants: input.unblockAllAssistants } : {})
-  })
+  }
 
   const receipt = decodeAssistantReachUnblockResponse(
     await send(
@@ -352,7 +376,7 @@ export async function requestContactAssistantStart(
   const start = decodeContactAssistantStart(
     await send(
       `${resource}/public-agents/start`,
-      { method: 'POST', body: JSON.stringify({ ownerMxid: input.ownerMxid }) },
+      { method: 'POST', body: { ownerMxid: input.ownerMxid } },
       grant,
       signal,
       MAX_RECEIPT_BYTES

@@ -391,7 +391,13 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
   'readiness'
 ]
 
-/** Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them. */
+/**
+ * Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them.
+ * `drafts`, `hermesListening`, `hermesActivity` and each room's `typing` are not among them: the
+ * account view hands this slice on as a prop to Team Space (its Drafts list and channel typing),
+ * the workbench and agent desk (the primary agent's activity) and attention (listening). Move
+ * those readers to their own subscriptions before ignoring any of the four here.
+ */
 const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'messages',
   'presence',

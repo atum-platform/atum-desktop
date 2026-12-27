@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider, LOCALE_OPTIONS, TRANSLATIONS } from '@/i18n'
+import { I18nProvider, LOCALE_OPTIONS } from '@/i18n'
+import { TRANSLATIONS } from '@/i18n/catalog'
 import { comboTokens } from '@/lib/keybinds/combo'
 import { $appViewOverlayCount, resetAppViewOverlayForTests } from '@/store/app-view-overlay'
 import { $bindings } from '@/store/keybinds'

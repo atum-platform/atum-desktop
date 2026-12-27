@@ -16,6 +16,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import type * as NodeFs from 'node:fs'
+import type * as NodeFsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -55,6 +56,18 @@ vi.mock('node:fs', async importOriginal => {
   ) as typeof actual.realpathSync
 
   return { ...actual, realpathSync }
+})
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof NodeFsPromises>()
+
+  const realpath = ((...args: unknown[]) => {
+    fsHooks.beforeRealpath?.(args[0])
+
+    return (actual.realpath as (...values: unknown[]) => Promise<string>)(...args)
+  }) as typeof actual.realpath
+
+  return { ...actual, realpath }
 })
 
 const fixtures: string[] = []
@@ -1639,9 +1652,8 @@ it('never starts a second connect over the launch reconnect, nor without the eng
   const relaunch = new MatrixDrive(options)
   relaunch.autoConnect()
   relaunch.autoConnect()
-  await new Promise(resolve => setImmediate(resolve))
   // The person's Turn on reconnects at launch; the automatic connect leaves it to that.
-  expect(options.spawn).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(options.spawn).toHaveBeenCalledOnce())
   expect(logged(saved)).not.toContain('connect started automatically')
 
   const engineless = fixture(atumDrive)
@@ -1787,7 +1799,7 @@ it('while Drive is being set up it says so and tries again by itself with backof
     await f.drive.connect()
 
     for (let attempt = 0; attempt <= MATRIX_DRIVE_SETUP_RETRY_MS.length; attempt++) {
-      expect(f.options.spawn).toHaveBeenCalledTimes(attempt + 1)
+      await vi.waitFor(() => expect(f.options.spawn).toHaveBeenCalledTimes(attempt + 1))
       const child = children[attempt]
       say(child, engineHello)
       say(child, signInPage)
@@ -1828,6 +1840,23 @@ it('keeps local faults local: a browser that won’t open is still a sign-in pro
   f.send(signInPage)
   await vi.waitFor(async () => expect(await f.drive.read()).toMatchObject({ state: 'error', problem: 'sign_in' }))
   expect(reachable).not.toHaveBeenCalled()
+})
+
+it('stops naming the default folder once a failed first connect has released it', async () => {
+  const f = fixture(atumDrive)
+  f.child.kill.mockImplementation(() => true)
+  // Drive connecting by itself at first run: nothing marks the folder as the person's yet.
+  f.drive.autoConnect()
+  await vi.waitFor(() => expect(f.options.spawn).toHaveBeenCalledOnce())
+  expect(f.options.changed).toHaveBeenLastCalledWith(expect.objectContaining({ rootLabel: 'Drive' }))
+  f.child.emit('close', 134, null)
+  await vi.waitFor(() => expect(logged(f)).toContain('default folder released'))
+  await vi.waitFor(() =>
+    expect(f.options.changed).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'error', problem: 'engine' }))
+  )
+  // The window is only told what was last published: nothing asks for the view again.
+  expect(f.options.changed.mock.lastCall?.[0].rootLabel).toBeUndefined()
+  expect(existsSync(path.join(f.home, 'Atum', 'Drive'))).toBe(false)
 })
 
 // ── A first run never reopens the browser behind the person's back, and waits for an open Drive ──
@@ -2714,6 +2743,39 @@ it('rebinds the app’s own default folder by itself when an update replaces its
     expect(drainCommands(second).find(command => command.kind === 'start')).toMatchObject({ root: f.root })
   )
   expect(f.options.openExternal).not.toHaveBeenCalled()
+})
+
+it('rebinds the replaced default folder once when a native action finds it first', async () => {
+  const f = fixture()
+  const key = ownerKey(f)
+  await f.drive.connect()
+  f.send(engineHello)
+  f.bind()
+  f.send({ kind: 'state', state: 'ready' })
+  await until(async () => expect((await f.drive.read()).state).toBe('ready'))
+
+  const second = freshChild()
+  f.options.spawn.mockReturnValueOnce(second as unknown as ChildProcessWithoutNullStreams)
+
+  // The update replaces `~/Atum/Drive` with a new, empty directory, and the person's own click
+  // (Show in Finder) is the first thing to notice: no engine frame arrives in between.
+  renameSync(f.root, f.root + '-old')
+  mkdirSync(f.root)
+  const replacement = lstatSync(f.root)
+
+  await expect(f.drive.reveal()).rejects.toThrow('matrix_drive_file_unavailable')
+  // The old engine stops at once, never left syncing into a directory nobody approved.
+  expect(f.child.kill).toHaveBeenCalledWith('SIGTERM')
+
+  await until(() => expect(f.options.spawn).toHaveBeenCalledTimes(2))
+  expect(logged(f)).toContain('drive saved default folder rebound automatically source=runtime reason=identity')
+  expect(logged(f)).not.toContain('waiting for the person')
+  expect((await f.drive.read()).problem).toBeUndefined()
+  expect(JSON.parse(f.store.get('drive-root:' + key)!)).toEqual({
+    root: f.root,
+    dev: replacement.dev,
+    ino: replacement.ino
+  })
 })
 
 it('a root replaced while the engine starts, carrying a copied owner marker, also waits for the person', async () => {
