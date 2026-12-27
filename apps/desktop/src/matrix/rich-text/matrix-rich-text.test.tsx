@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import adapterFixtures from './fixture/adapter-output.json'
@@ -209,34 +209,41 @@ describe('people’s and agents’ maths and code keep the Markdown path’s ren
   const adapter = adapterFixtures as Array<{ name: string; formatted_body: string }>
   const html = (name: string) => adapter.find(entry => entry.name === name)!.formatted_body
 
-  it('draws inline and display maths with KaTeX, in the bubble ink, with MathML for assistive technology', () => {
+  it('draws inline and display maths with KaTeX, in the bubble ink, with MathML for assistive technology', async () => {
     const { container } = view(html('display_maths'), vi.fn(), 'person')
     const display = container.querySelector<HTMLElement>('[data-matrix-rich-math="display"]')!
     const inline = container.querySelector<HTMLElement>('[data-matrix-rich-math="inline"]')!
 
-    expect(display.querySelector('.katex-display')).not.toBeNull()
+    await waitFor(() => {
+      expect(display.querySelector('.katex-display')).not.toBeNull()
+      expect(inline.querySelector('.katex')).not.toBeNull()
+    })
     expect(display.querySelector('annotation[encoding="application/x-tex"]')?.textContent).toBe('A = \\pi r^2')
-    expect(inline.querySelector('.katex')).not.toBeNull()
     expect(inline.querySelector('.katex-display')).toBeNull()
     expect(inline.querySelector('annotation')?.textContent).toBe('r')
     expect(container.querySelectorAll('p')).toHaveLength(2)
   })
 
-  it('keeps KaTeX’s trust off: a link or HTML extension in TeX never becomes one', () => {
+  it('keeps KaTeX’s trust off: a link or HTML extension in TeX never becomes one', async () => {
     const { container } = view('<span data-mx-maths="\\href{javascript:alert(1)}{x} \\htmlClass{evil}{y}">x</span>', vi.fn(), 'person')
 
+    await waitFor(() => {
+      expect(container.querySelector('[data-matrix-rich-math] .katex')).not.toBeNull()
+    })
     expect(container.querySelector('a')).toBeNull()
     expect(container.querySelector('.evil')).toBeNull()
     expect(container.querySelector('[data-matrix-rich-math]')?.textContent).not.toBe('')
   })
 
-  it('shows unrenderable TeX through KaTeX’s lenient pass instead of dropping it', () => {
+  it('shows unrenderable TeX through KaTeX’s lenient pass instead of dropping it', async () => {
     const { container } = view('<span data-mx-maths="\\frac{1}{">x</span>', vi.fn(), 'person')
 
-    expect(container.querySelector('[data-matrix-rich-math]')?.textContent).toContain('\\frac{1}{')
+    await waitFor(() => {
+      expect(container.querySelector('[data-matrix-rich-math]')?.textContent).toContain('\\frac{1}{')
+    })
   })
 
-  it('draws fenced code as the Markdown path’s code card with its language label', () => {
+  it('draws fenced code as the Markdown path’s code card with its language label', async () => {
     const { container } = view(html('fenced_code'), vi.fn(), 'person')
     const card = container.querySelector<HTMLElement>('[data-matrix-rich-language="python"]')!
 
@@ -244,7 +251,9 @@ describe('people’s and agents’ maths and code keep the Markdown path’s ren
     expect(card.textContent).toContain('python')
     expect(card.textContent).toContain('def add(a, b):')
     expect(card.textContent).toContain('# <sum>')
-    expect(card.querySelector('[data-shiki-language]')?.getAttribute('data-shiki-language')).toBe('python')
+    await waitFor(() => {
+      expect(card.querySelector('[data-shiki-language]')?.getAttribute('data-shiki-language')).toBe('python')
+    })
     expect(container.querySelector('.matrix-rich-pre')).toBeNull()
   })
 
@@ -256,7 +265,7 @@ describe('people’s and agents’ maths and code keep the Markdown path’s ren
     expect(card.textContent).toContain('A[Start] --> B{Ready?}')
   })
 
-  it('repairs both legacy blocks inside one typed message and keeps the diagram and spoiler semantics', () => {
+  it('repairs both legacy blocks inside one typed message and keeps the diagram and spoiler semantics', async () => {
     const sql = adapterFixtures.find(entry => entry.name === 'sql_literal')!
     const maths = adapterFixtures.find(entry => entry.name === 'multiline_maths')!
     const mermaid = adapterFixtures.find(entry => entry.name === 'mermaid')!
@@ -266,10 +275,12 @@ describe('people’s and agents’ maths and code keep the Markdown path’s ren
       formattedBody={combined.map(entry => entry.formatted_body).join('\n') + '<span data-mx-spoiler>private</span>'}
       sourceBody={combined.map(entry => entry.body).join('\n\n') + '\nprivate'}
     />)
+    await waitFor(() => {
+      expect(container.querySelector('.katex-display annotation')?.textContent).toBe('a + b = c')
+      expect(container.querySelector('[data-shiki-language="mermaid"]')?.textContent).toContain('graph TD')
+    })
     expect(container.querySelector('[data-matrix-rich-language="sql"] code')?.textContent ??
       container.querySelector('[data-shiki-language="sql"]')?.textContent).toBe('SELECT $$hello$$;')
-    expect(container.querySelector('.katex-display annotation')?.textContent).toBe('a + b = c')
-    expect(container.querySelector('[data-shiki-language="mermaid"]')?.textContent).toContain('graph TD')
     expect(container.querySelector('[data-matrix-rich-spoiler="hidden"]')?.textContent).toBe('private')
     expect(container.textContent).not.toContain('whole-message fallback')
   })

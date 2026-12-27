@@ -19,6 +19,7 @@ import {
   type ChatMemoryRoomView, type ChatMemoryStore, createChatMemoryStore,
   type ProtectedSendHoldReason, useChatMemoryProtectedSendGate, useChatMemoryRoom
 } from './chat-memory-store'
+import { startVisibleInterval } from './visible-interval'
 
 export const chatMemoryStore: ChatMemoryStore = createChatMemoryStore()
 export const CHAT_MEMORY_SETTLE_POLL_MS = 3_000
@@ -71,25 +72,11 @@ export function useChatMemoryRoomSync(roomId: string, enabled: boolean, store: C
         })
     }
 
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        poll()
-      }
-    }
-
-    const timer = window.setInterval(poll, CHAT_MEMORY_SETTLE_POLL_MS)
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
+    const stop = startVisibleInterval(poll, CHAT_MEMORY_SETTLE_POLL_MS)
 
     return () => {
       disposed = true
-      window.clearInterval(timer)
-
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-      }
+      stop()
     }
   }, [polling, roomId, store, room?.generation, room?.state, room?.enforcement, room?.knowledgeBase])
   return view

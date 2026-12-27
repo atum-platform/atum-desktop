@@ -150,7 +150,7 @@ it('exposes an unavailable read as recoverable language settings, not a startup 
   )
   await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Không thể tải ngôn ngữ'))
   expect(screen.getByText('vi')).toBeTruthy()
-  expect(screen.getAllByRole('button').length).toBeGreaterThan(1)
+  await waitFor(() => expect(screen.getAllByRole('button').length).toBeGreaterThan(1))
 })
 
 const identity = { userId: '@alice:test', deviceId: 'ONE' }
@@ -199,7 +199,7 @@ const languageIs = (expected: string) =>
 
 async function chooseJapanese() {
   await languageIs('en')
-  fireEvent.click(screen.getByRole('button', { name: 'Switch language' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Switch language' }))
   fireEvent.click(screen.getByRole('option', { name: /日本語/ }))
 }
 
@@ -226,7 +226,7 @@ it('uses the real picker and rendered human/device; acknowledgement alone never 
     expect(f.command).toHaveBeenCalledWith({ kind: 'displayPreference', identity, field: 'language', value: 'ja' })
   )
   await languageIs('en')
-  expect((screen.getByRole('button', { name: 'Switch language' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(((await screen.findByRole('button', { name: 'Switch language' })) as HTMLButtonElement).disabled).toBe(true)
   f.rerender(
     account({ displayPreferences: { ...account().displayPreferences!, language: { value: 'ja', writable: true } } })
   )
@@ -277,7 +277,7 @@ it('keeps offline and future-format choices readable but cannot save them', asyn
     })
   )
   await languageIs('en')
-  expect((screen.getByRole('button', { name: 'Switch language' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(((await screen.findByRole('button', { name: 'Switch language' })) as HTMLButtonElement).disabled).toBe(true)
   f.rerender(
     account({ displayPreferences: { ...account().displayPreferences!, language: { value: 'en', writable: false } } })
   )

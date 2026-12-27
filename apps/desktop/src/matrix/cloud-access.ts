@@ -12,6 +12,8 @@ import { useEffect } from 'react'
 import type { MatrixAgentView, MatrixCloudAccess } from '../../shared/matrix'
 import { isMatrixCloudAccessReason } from '../../shared/matrix-cloud-access'
 
+import { startVisibleInterval } from './visible-interval'
+
 export const MATRIX_CLOUD_ACCESS_REFRESH_MS = 10 * 60_000
 
 export const $matrixCloudAccess = atom<MatrixCloudAccess | undefined>(undefined)
@@ -20,7 +22,7 @@ let consumers = 0
 let generation = 0
 /** The generation whose read is in flight; a stale read never blocks a fresh one. */
 let runningGeneration: number | undefined
-let timer: number | undefined
+let stopPolling: (() => void) | undefined
 
 function isCloudAccess(value: unknown): value is MatrixCloudAccess {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -83,7 +85,7 @@ export function useMatrixCloudAccess(enabled: boolean): MatrixCloudAccess | unde
 
     if (consumers === 1) {
       void refresh()
-      timer = window.setInterval(() => void refresh(), MATRIX_CLOUD_ACCESS_REFRESH_MS)
+      stopPolling = startVisibleInterval(() => void refresh(), MATRIX_CLOUD_ACCESS_REFRESH_MS)
       window.addEventListener('focus', refresh)
     }
 
@@ -92,12 +94,8 @@ export function useMatrixCloudAccess(enabled: boolean): MatrixCloudAccess | unde
 
       if (consumers === 0) {
         generation++
-
-        if (timer !== undefined) {
-          window.clearInterval(timer)
-        }
-
-        timer = undefined
+        stopPolling?.()
+        stopPolling = undefined
         window.removeEventListener('focus', refresh)
         $matrixCloudAccess.set(undefined)
       }

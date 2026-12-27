@@ -20,7 +20,6 @@ import { useAccountStepCopy } from './account-step-copy'
 import { useAppCopy } from './app-copy'
 import { useMatrixCopy } from './copy'
 import { $matrixDesktopServices } from './desktop-services'
-import { MatrixFeedbackForm } from './desktop-settings'
 import { runMatrixReadinessAction } from './launch-actions'
 import { useLaunchCopy } from './launch-copy'
 import { ECLIPSE_TIMING, eclipseFinaleMs, eclipseFlightMs } from './launch-eclipse/engine'
@@ -37,6 +36,9 @@ import { SubscriptionConnectDialog } from './subscriptions'
 
 const LazyRecoveryKeyPanel = lazy(() =>
   import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
+)
+const LazyMatrixFeedbackForm = lazy(() =>
+  import('./desktop-settings').then(module => ({ default: module.MatrixFeedbackForm }))
 )
 
 /** A gate blocked this long adds the connection hint (plan 2026-09-26-reliable-local-first-chat §4.5). */
@@ -311,7 +313,9 @@ function LaunchWayOut({
     return (
       <div className="atum-launch-way-panel" data-slot="matrix-startup-way-out" ref={opened}>
         <p className="text-(length:--atum-t-control) font-semibold text-(--atum-ink)">{words.feedback}</p>
-        <MatrixFeedbackForm onClose={() => setPanel(null)} />
+        <Suspense fallback={null}>
+          <LazyMatrixFeedbackForm onClose={() => setPanel(null)} />
+        </Suspense>
       </div>
     )
   }

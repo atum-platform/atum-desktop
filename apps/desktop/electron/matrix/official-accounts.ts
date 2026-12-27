@@ -1,7 +1,7 @@
 import { type MatrixOfficialAccounts, parseOfficialAccounts } from '../../shared/matrix-founder'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
+import { fetchDomainJson, parseRetryAfter } from './domain-http'
 
 /**
  * The platform's official accounts (atum-platform spec/official-accounts/v1): who the founder
@@ -31,37 +31,34 @@ export async function requestMatrixOfficialAccounts(
 ): Promise<MatrixOfficialAccounts> {
   signal.throwIfAborted()
 
-  const response = await fetch(`${resource}/official-accounts`, {
-    headers: { Authorization: `Bearer ${grant.accessToken}`, Accept: 'application/json' },
-    redirect: 'error',
+  const { status, response, okJson, value } = await fetchDomainJson({
+    url: `${resource}/official-accounts`,
+    token: grant.accessToken,
+    signal,
+    maxBytes: MAX_BODY,
     credentials: 'omit',
     cache: 'no-store',
-    signal
+    readStatuses: [200],
+    swallowJsonError: true
   })
 
-  if (response.status !== 200) {
-    const raw = response.headers.get('Retry-After')
-    const seconds =
-      raw !== null && /^\d+$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 86_400 ? Number(raw) : undefined
-    await response.body?.cancel()
-
-    if (response.status === 401) {
+  if (status !== 200) {
+    if (status === 401) {
       throw new MatrixOfficialAccountsError('authentication')
     }
 
     throw new MatrixOfficialAccountsError(
-      response.status === 429 ? 'limit' : 'unavailable',
-      response.status === 429 ? seconds : undefined
+      status === 429 ? 'limit' : 'unavailable',
+      status === 429 ? parseRetryAfter(response.headers) : undefined
     )
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!okJson) {
     throw new MatrixOfficialAccountsError('unavailable')
   }
 
   try {
-    return parseOfficialAccounts(await readDomainJson(response, MAX_BODY))
+    return parseOfficialAccounts(value)
   } catch {
     // Another profile, a broken promise or an unreadable body: unavailable, never empty.
     throw new MatrixOfficialAccountsError('unavailable')

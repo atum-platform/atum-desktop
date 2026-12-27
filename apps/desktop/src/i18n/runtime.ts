@@ -1,5 +1,5 @@
-import { TRANSLATIONS } from './catalog'
 import { DEFAULT_LOCALE, FALLBACK_LOCALE } from './languages'
+import { getLoadedTranslations, loadLocaleTranslations } from './loader'
 import type { Locale } from './types'
 
 let runtimeLocale: Locale = DEFAULT_LOCALE
@@ -53,6 +53,10 @@ export function translateFrom(
 
 export function setRuntimeI18nLocale(locale: Locale) {
   runtimeLocale = locale
+
+  if (!getLoadedTranslations(locale)) {
+    void loadLocaleTranslations(locale).catch(() => {})
+  }
 }
 
 /** The locale module-level translators resolve against (the app's active
@@ -62,5 +66,5 @@ export function getRuntimeI18nLocale(): Locale {
 }
 
 export function translateNow(key: string, ...args: unknown[]): string {
-  return translateFrom(locale => TRANSLATIONS[locale], runtimeLocale, key, args)
+  return translateFrom(locale => getLoadedTranslations(locale), runtimeLocale, key, args)
 }

@@ -296,7 +296,7 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
     }
 
     store.publish({ ...base, hermesListening })
-    expect(store.$account.get().hermesListening).toEqual(hermesListening)
+    expect(store.$ephemeral.get().hermesListening).toEqual(hermesListening)
 
     const rooms = [base.rooms[0]!, { ...base.rooms[1]!, canSend: false, encrypted: true }]
     store.publish({ ...base, hermesListening, rooms })
@@ -387,5 +387,62 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
 
     expect(store.$account.get()).toBe(accountBefore)
     expect(store.$openRoom.get().messages[3]?.body).toBe('Streaming chunk 1 + chunk 2')
+  })
+
+  it('keeps $account stable across room.typing, drafts, hermesListening, and hermesActivity updates while leaf slices update', () => {
+    const base = makeReadySnapshot()
+    const store = createMatrixSnapshotStore(base)
+    const accountBefore = store.$account.get()
+
+    // 1. Per-room typing pulse on another room updates $roster and $ephemeral, not $account.
+    const rosterBefore = store.$roster.get()
+    const ephemeralBeforeTyping = store.$ephemeral.get()
+    store.publish({
+      ...base,
+      rooms: [base.rooms[0]!, { ...base.rooms[1]!, typing: ['@bob:test'] }]
+    })
+    expect(store.$account.get()).toBe(accountBefore)
+    expect(store.$roster.get()).not.toBe(rosterBefore)
+    expect(store.$ephemeral.get()).not.toBe(ephemeralBeforeTyping)
+    expect(store.$ephemeral.get().roomTyping['!other:test']).toEqual(['@bob:test'])
+
+    // 2. Draft edits update $composer without re-rendering $account.
+    const composerBeforeDraft = store.$composer.get()
+    const drafts = {
+      writable: true,
+      records: [{ room_id: '!open:test', text: 'hello draft', updated_at: 5_000 }]
+    }
+    store.publish({ ...store.$snapshot.get(), drafts })
+    expect(store.$account.get()).toBe(accountBefore)
+    expect(store.$composer.get()).not.toBe(composerBeforeDraft)
+    expect(store.$composer.get().drafts).toEqual(drafts)
+
+    // 3. hermesListening toggles update $ephemeral, $composer, and $openRoom without re-rendering $account.
+    const composerBeforeListening = store.$composer.get()
+    const openRoomBeforeListening = store.$openRoom.get()
+    const hermesListening = {
+      roomId: '!open:test',
+      state: 'listening' as const,
+      mode: 'continuous' as const,
+      expiresAt: 10_000,
+      queued: 0
+    }
+    store.publish({ ...store.$snapshot.get(), hermesListening })
+    expect(store.$account.get()).toBe(accountBefore)
+    expect(store.$ephemeral.get().hermesListening).toEqual(hermesListening)
+    expect(store.$composer.get()).not.toBe(composerBeforeListening)
+    expect(store.$openRoom.get()).not.toBe(openRoomBeforeListening)
+
+    // 4. Streaming hermesActivity updates $ephemeral without re-rendering $account.
+    const hermesActivity = {
+      roomId: '!open:test',
+      invocationId: 'inv-1',
+      state: 'running' as const,
+      text: 'Thinking...',
+      tools: []
+    }
+    store.publish({ ...store.$snapshot.get(), hermesActivity })
+    expect(store.$account.get()).toBe(accountBefore)
+    expect(store.$ephemeral.get().hermesActivity).toEqual(hermesActivity)
   })
 })

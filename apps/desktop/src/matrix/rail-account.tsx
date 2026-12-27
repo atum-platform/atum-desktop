@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useId, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useId, useState } from 'react'
 
 import { ProtonMark } from '@/components/brand/proton-mark'
 import { StatusDot, type StatusTone } from '@/components/status-dot'
@@ -21,14 +21,18 @@ import { matrixPresenceCopy } from '../../shared/matrix-presence-copy'
 import { useConversationCopy } from './conversation-copy'
 import { useMatrixCopy } from './copy'
 import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-services'
-import { $matrixFeedbackOpen, MatrixFeedbackDialog } from './desktop-settings'
 import { useOwnMatrixHandle } from './person-handles'
 import { matrixPersonLabel, matrixPersonName } from './person-name'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { $matrixSignOutOpen, MatrixSignOutDialog } from './sign-out'
 import { MatrixStatusEditor } from './status-editor'
 import type { ProtonsWalletData } from './store/protons-pane'
+import { $matrixFeedbackOpen } from './update-footer'
 import { matrixWalletCopy } from './wallet-copy'
+
+const LazyMatrixFeedbackDialog = lazy(() =>
+  import('./desktop-settings').then(module => ({ default: module.MatrixFeedbackDialog }))
+)
 
 /**
  * The signed-in person as the window shows them: the name they set (kept once seen), else
@@ -146,6 +150,7 @@ export function MatrixRailAccount({
   const handleLine = ownHandleLine(own)
   const tone = accountTone(snapshot.state)
   const services = useStore($matrixDesktopServices)
+  const feedbackOpen = useStore($matrixFeedbackOpen)
   const feedbackCopy = useMatrixDesktopServicesCopy()
   // Feedback is offered only where it can be delivered.
   const feedback = Boolean(services?.reporting.configured && window.atumDesktopServices)
@@ -279,7 +284,11 @@ export function MatrixRailAccount({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <MatrixFeedbackDialog />
+      {feedbackOpen && (
+        <Suspense fallback={null}>
+          <LazyMatrixFeedbackDialog />
+        </Suspense>
+      )}
       <MatrixStatusEditor onOpenChange={setStatusOpen} open={statusOpen} snapshot={snapshot} />
       <MatrixSignOutDialog onSetUpRecovery={onOpenRecovery} snapshot={snapshot} />
     </>

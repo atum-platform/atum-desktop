@@ -16,6 +16,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import type * as NodeFs from 'node:fs'
+import type * as NodeFsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -55,6 +56,18 @@ vi.mock('node:fs', async importOriginal => {
   ) as typeof actual.realpathSync
 
   return { ...actual, realpathSync }
+})
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof NodeFsPromises>()
+
+  const realpath = ((...args: unknown[]) => {
+    fsHooks.beforeRealpath?.(args[0])
+
+    return (actual.realpath as (...values: unknown[]) => Promise<string>)(...args)
+  }) as typeof actual.realpath
+
+  return { ...actual, realpath }
 })
 
 const fixtures: string[] = []
@@ -1639,9 +1652,8 @@ it('never starts a second connect over the launch reconnect, nor without the eng
   const relaunch = new MatrixDrive(options)
   relaunch.autoConnect()
   relaunch.autoConnect()
-  await new Promise(resolve => setImmediate(resolve))
   // The person's Turn on reconnects at launch; the automatic connect leaves it to that.
-  expect(options.spawn).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(options.spawn).toHaveBeenCalledOnce())
   expect(logged(saved)).not.toContain('connect started automatically')
 
   const engineless = fixture(atumDrive)
@@ -1787,7 +1799,7 @@ it('while Drive is being set up it says so and tries again by itself with backof
     await f.drive.connect()
 
     for (let attempt = 0; attempt <= MATRIX_DRIVE_SETUP_RETRY_MS.length; attempt++) {
-      expect(f.options.spawn).toHaveBeenCalledTimes(attempt + 1)
+      await vi.waitFor(() => expect(f.options.spawn).toHaveBeenCalledTimes(attempt + 1))
       const child = children[attempt]
       say(child, engineHello)
       say(child, signInPage)

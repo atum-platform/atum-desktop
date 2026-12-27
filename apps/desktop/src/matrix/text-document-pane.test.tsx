@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider, TRANSLATIONS } from '@/i18n'
+import { I18nProvider } from '@/i18n'
+import { TRANSLATIONS } from '@/i18n/catalog'
 import type { WorkspaceTextFileLease } from '@/lib/workspace-text-file-lease'
 
 import {

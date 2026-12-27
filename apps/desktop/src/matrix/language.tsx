@@ -1,6 +1,5 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 
-import { LanguageSwitcher } from '@/components/language-switcher'
 import { NoticeBand } from '@/components/ui/error-state'
 import { I18nProvider, useI18n } from '@/i18n'
 import { getConfigDisplayLanguage, type I18nConfigClient } from '@/i18n/context'
@@ -11,6 +10,10 @@ import type { MatrixSnapshot } from '../../shared/matrix'
 
 import { useMatrixDisplaySetting } from './display-settings'
 import { forgetFirstLanguage, markInstallSeeded, pendingFirstLanguage } from './first-language'
+
+const LazyLanguageSwitcher = lazy(() =>
+  import('@/components/language-switcher').then(module => ({ default: module.LanguageSwitcher }))
+)
 
 function safeLocalStorage(): Storage | undefined {
   try {
@@ -155,12 +158,14 @@ function AccountLanguageSettings({ snapshot, quiet }: { snapshot: MatrixSnapshot
 
   return (
     <div className={quiet ? undefined : 'py-2'} data-matrix-language-settings>
-      <LanguageSwitcher
-        className={quiet ? `ak-select ${rowControl}` : undefined}
-        disabled={disabled}
-        onChange={change}
-        showIcon={!quiet}
-      />
+      <Suspense fallback={<span aria-hidden className="inline-block h-7 w-24" />}>
+        <LazyLanguageSwitcher
+          className={quiet ? `ak-select ${rowControl}` : undefined}
+          disabled={disabled}
+          onChange={change}
+          showIcon={!quiet}
+        />
+      </Suspense>
       {(notice || readonly) && (
         <NoticeBand role="status" tone="notice">
           {notice ? copy[notice] : copy.readonly}
@@ -184,13 +189,15 @@ function SignedOutLanguageSettings({ quiet }: { quiet: boolean }) {
   return (
     <div className={quiet ? undefined : 'py-2'} data-matrix-language-settings>
       {!isLoadingConfig && (
-        <LanguageSwitcher
-          className={
-            // Quiet: a text-weight control at the end of a row (sign-in, Settings), not a field.
-            quiet ? `ak-select ${quietControl}` : undefined
-          }
-          showIcon={!quiet}
-        />
+        <Suspense fallback={<span aria-hidden className="inline-block h-7 w-24" />}>
+          <LazyLanguageSwitcher
+            className={
+              // Quiet: a text-weight control at the end of a row (sign-in, Settings), not a field.
+              quiet ? `ak-select ${quietControl}` : undefined
+            }
+            showIcon={!quiet}
+          />
+        </Suspense>
       )}
       {(configLoadError || saveError) && (
         <NoticeBand role="status" tone="notice">

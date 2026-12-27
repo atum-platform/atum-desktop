@@ -9,6 +9,7 @@ import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
 
 import { type CompanyAIView, companyDesktopAdapter } from './company-desktop-adapter'
 import { $companyAIStatuses, companySpaceScope, publishCompanyAIStatus } from './company-space-store'
+import { startVisibleInterval } from './visible-interval'
 
 export function CompanyAIAvatar({
   className,
@@ -102,9 +103,7 @@ export function useCompanyAIRecheck(waiting: boolean, reload: () => void): void 
       look()
     }
 
-    const timer = setInterval(look, COMPANY_AI_RECHECK_MS)
-
-    return () => clearInterval(timer)
+    return startVisibleInterval(look, COMPANY_AI_RECHECK_MS)
   }, [reload, waiting])
 }
 
@@ -198,9 +197,7 @@ export function useCompanyAIStatus(
       setPoll(value => value + 1)
     }
 
-    const timer = setInterval(() => setPoll(value => value + 1), every)
-
-    return () => clearInterval(timer)
+    return startVisibleInterval(() => setPoll(value => value + 1), every)
   }, [companyId, maxAgeMs])
 
   // An answer ages out at its bound, whether or not a later read ever answers.

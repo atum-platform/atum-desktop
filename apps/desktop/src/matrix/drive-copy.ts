@@ -2,6 +2,7 @@ import type { Locale } from '@/i18n'
 
 import type { MatrixDriveIssue, MatrixDriveProblem, MatrixDriveState } from '../../shared/matrix-drive'
 
+import { matrixDriveComposerCopy } from './drive-composer-copy'
 import type { DriveKindFamily, MatrixDriveGroupsCopy } from './drive-groups'
 
 export interface MatrixDriveFactsCopy {
@@ -289,20 +290,12 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       skipped: '{count} hidden or unsupported items were left out.',
       pastedImage: 'Pasted image'
     },
-    useRead: 'Let assistant read',
-    replace: 'Let assistant edit',
-    createOutput: 'Save result here',
+    ...matrixDriveComposerCopy.en,
     outputName: 'Result file name',
     addOutput: 'Add',
     useConversation: 'Back to the chat',
     chooseConversation: 'Open a chat with your assistant to use these files.',
-    selectedFiles: 'Files for this conversation',
-    clearSelection: 'Clear',
-    removeSelection: 'Remove',
     selectionLimit: 'You can use up to four files.',
-    taskUnavailable: 'These files can’t be used in this chat yet.',
-    filesUnavailable: 'Message sent; files were unavailable.',
-    deliveryUnknown: 'Not sure the message was sent. Check the chat before sending again.',
     listing: {
       current: 'Updated locally',
       loading: 'Updating files on this Mac…',
@@ -529,20 +522,12 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       skipped: 'Đã bỏ qua {count} mục ẩn hoặc không được hỗ trợ.',
       pastedImage: 'Ảnh đã dán'
     },
-    useRead: 'Cho trợ lý đọc',
-    replace: 'Cho trợ lý sửa',
-    createOutput: 'Lưu kết quả vào đây',
+    ...matrixDriveComposerCopy.vi,
     outputName: 'Tên tệp kết quả',
     addOutput: 'Thêm',
     useConversation: 'Quay lại trò chuyện',
     chooseConversation: 'Mở cuộc trò chuyện với trợ lý để dùng các tệp này.',
-    selectedFiles: 'Tệp cho cuộc trò chuyện này',
-    clearSelection: 'Xóa hết',
-    removeSelection: 'Xóa',
     selectionLimit: 'Bạn có thể dùng tối đa bốn tệp.',
-    taskUnavailable: 'Chưa dùng được các tệp này trong cuộc trò chuyện này.',
-    filesUnavailable: 'Đã gửi tin nhắn; tệp không khả dụng.',
-    deliveryUnknown: 'Chưa rõ đã gửi. Hãy kiểm tra cuộc trò chuyện.',
     listing: {
       current: 'Đã cập nhật trên máy này',
       loading: 'Đang cập nhật tệp trên máy Mac này…',
@@ -769,20 +754,12 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       skipped: '隠しファイルや対応していない項目 {count} 件を除外しました。',
       pastedImage: 'ペーストした画像'
     },
-    useRead: 'アシスタントに読ませる',
-    replace: 'アシスタントに編集させる',
-    createOutput: '結果をここに保存',
+    ...matrixDriveComposerCopy.ja,
     outputName: '結果のファイル名',
     addOutput: '追加',
     useConversation: 'チャットに戻る',
     chooseConversation: 'これらのファイルを使うには、アシスタントとのチャットを開いてください。',
-    selectedFiles: 'この会話のファイル',
-    clearSelection: 'クリア',
-    removeSelection: '削除',
     selectionLimit: '使用できるファイルは最大 4 件です。',
-    taskUnavailable: 'このチャットではまだこれらのファイルを使えません。',
-    filesUnavailable: 'メッセージは送信されましたが、ファイルは利用できませんでした。',
-    deliveryUnknown: '配信状況は不明です。会話を確認してください。',
     listing: {
       current: 'この Mac で更新済み',
       loading: 'この Mac のファイルを更新中…',
@@ -1017,20 +994,12 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       skipped: '已略过 {count} 个隐藏或不支持的项目。',
       pastedImage: '粘贴的图片'
     },
-    useRead: '让助手读取',
-    replace: '让助手编辑',
-    createOutput: '将结果保存到这里',
+    ...matrixDriveComposerCopy.zh,
     outputName: '结果文件名',
     addOutput: '添加',
     useConversation: '返回聊天',
     chooseConversation: '打开与助手的聊天即可使用这些文件。',
-    selectedFiles: '此对话的文件',
-    clearSelection: '清除',
-    removeSelection: '移除',
     selectionLimit: '最多可使用四个文件。',
-    taskUnavailable: '此聊天暂时无法使用这些文件。',
-    filesUnavailable: '消息已发送；文件不可用。',
-    deliveryUnknown: '发送状态未知。请检查对话。',
     listing: {
       current: '已在这台 Mac 上更新',
       loading: '正在更新这台 Mac 上的文件…',
@@ -1250,20 +1219,12 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       skipped: '已略過 {count} 個隱藏或不支援的項目。',
       pastedImage: '貼上的圖片'
     },
-    useRead: '讓助理讀取',
-    replace: '讓助理編輯',
-    createOutput: '將結果儲存到這裡',
+    ...matrixDriveComposerCopy['zh-hant'],
     outputName: '結果檔案名稱',
     addOutput: '新增',
     useConversation: '返回聊天',
     chooseConversation: '開啟與助理的聊天即可使用這些檔案。',
-    selectedFiles: '此對話的檔案',
-    clearSelection: '清除',
-    removeSelection: '移除',
     selectionLimit: '最多可使用四個檔案。',
-    taskUnavailable: '此聊天暫時無法使用這些檔案。',
-    filesUnavailable: '訊息已傳送；檔案無法使用。',
-    deliveryUnknown: '傳送狀態不明。請檢查對話。',
     listing: {
       current: '已在這台 Mac 上更新',
       loading: '正在更新這台 Mac 上的檔案…',

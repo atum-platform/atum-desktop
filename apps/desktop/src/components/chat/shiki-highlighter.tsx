@@ -1,8 +1,7 @@
 'use client'
 
 import type { SyntaxHighlighterProps } from '@assistant-ui/react-streamdown'
-import { type FC, useMemo } from 'react'
-import ShikiHighlighter from 'react-shiki'
+import { type FC, lazy, Suspense, useMemo } from 'react'
 
 import {
   CodeCard,
@@ -29,6 +28,8 @@ import { codiconForLanguage, isLikelyProseCodeBlock, sanitizeLanguageTag } from 
 interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
   defer?: boolean
 }
+
+const LazyShikiHighlighter = lazy(() => import('./shiki-highlighter-engine'))
 
 // `github-dark-dimmed` is GitHub's lower-contrast dark palette — the vivid
 // `github-dark-default` tokens read harsh at our small code size. Shared by the
@@ -176,18 +177,14 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
             {plain ? (
               <PlainCode code={content} />
             ) : (
-              <ShikiHighlighter
-                addDefaultStyles={false}
-                as="div"
-                colorReplacements={SHIKI_COLOR_REPLACEMENTS}
-                defaultColor="light-dark()"
-                delay={120}
-                language={language || 'text'}
-                showLanguage={false}
-                theme={SHIKI_THEME}
-              >
-                {content}
-              </ShikiHighlighter>
+              <Suspense fallback={<PlainCode code={content} />}>
+                <LazyShikiHighlighter
+                  code={content}
+                  colorReplacements={SHIKI_COLOR_REPLACEMENTS}
+                  language={language || 'text'}
+                  theme={SHIKI_THEME}
+                />
+              </Suspense>
             )}
           </Pre>
         </ExpandableBlock>

@@ -20,17 +20,17 @@ function folder() {
 }
 
 describe('the room kept on the disk for a token save ', () => {
-  it('is a real file of the asked size, made only while the disk has room to spare', () => {
+  it('is a real file of the asked size, made only while the disk has room to spare', async () => {
     const file = path.join(folder(), 'credentials.reserve')
     let free = 10_000
     const reserve = matrixDiskReserve(file, { bytes: 64 * 1024, minFreeBytes: 1024 * 1024, retryMs: 0, freeBytes: () => free })
 
     // Nearly full already: the reserve never takes the last of it.
-    reserve.ensure()
+    await reserve.ensure()
     expect(existsSync(file)).toBe(false)
 
     free = 512 * 1024 * 1024
-    reserve.ensure()
+    await reserve.ensure()
     const made = statSync(file)
     expect(made.size).toBe(64 * 1024)
     // Written, not sparse: deleting it gives the blocks back.
@@ -39,12 +39,12 @@ describe('the room kept on the disk for a token save ', () => {
     expect(existsSync(`${file}.tmp`)).toBe(false)
   })
 
-  it('gives its room back on release, then waits before keeping it again', () => {
+  it('gives its room back on release, then waits before keeping it again', async () => {
     const file = path.join(folder(), 'credentials.reserve')
     let now = 0
     const reserve = matrixDiskReserve(file, { bytes: 4096, minFreeBytes: 0, retryMs: 60_000, now: () => now, freeBytes: () => 1e12 })
 
-    reserve.ensure()
+    await reserve.ensure()
     expect(existsSync(file)).toBe(true)
     expect(reserve.release()).toBe(true)
     expect(existsSync(file)).toBe(false)
@@ -53,15 +53,15 @@ describe('the room kept on the disk for a token save ', () => {
 
     // The disk was just full: no new reserve for a while, even with a save landing meanwhile.
     now = 59_999
-    reserve.ensure()
+    await reserve.ensure()
     expect(existsSync(file)).toBe(false)
 
     now = 60_000
-    reserve.ensure()
+    await reserve.ensure()
     expect(statSync(file).size).toBe(4096)
   })
 
-  it('outlives a restart: a reserve kept by an earlier run counts and can be released', () => {
+  it('outlives a restart: a reserve kept by an earlier run counts and can be released', async () => {
     const file = path.join(folder(), 'credentials.reserve')
     writeFileSync(file, Buffer.alloc(4096, 7))
     let writes = 0
@@ -77,7 +77,7 @@ describe('the room kept on the disk for a token save ', () => {
       }
     })
 
-    reserve.ensure()
+    await reserve.ensure()
     // Already there at its size: not written again.
     expect(writes).toBe(0)
     expect(readFileSync(file).every(byte => byte === 7)).toBe(true)
@@ -85,10 +85,10 @@ describe('the room kept on the disk for a token save ', () => {
     expect(existsSync(file)).toBe(false)
   })
 
-  it('never throws: an unwritable folder or a failing disk check only means no reserve', () => {
+  it('never throws: an unwritable folder or a failing disk check only means no reserve', async () => {
     const missing = path.join(folder(), 'gone', 'deeper', 'credentials.reserve')
     const reserve = matrixDiskReserve(missing, { bytes: 4096, minFreeBytes: 0, retryMs: 0, freeBytes: () => 1e12 })
-    expect(() => reserve.ensure()).not.toThrow()
+    await expect(Promise.resolve(reserve.ensure())).resolves.toBeUndefined()
     expect(reserve.release()).toBe(false)
 
     const file = path.join(folder(), 'credentials.reserve')
@@ -102,7 +102,42 @@ describe('the room kept on the disk for a token save ', () => {
       }
     })
 
-    expect(() => failing.ensure()).not.toThrow()
+    await expect(Promise.resolve(failing.ensure())).resolves.toBeUndefined()
     expect(existsSync(file)).toBe(false)
+  })
+
+  it('coalesces concurrent ensure calls and aborts cleanly if release runs mid-flight', async () => {
+    const file = path.join(folder(), 'credentials.reserve')
+    let resolveFree!: (bytes: number) => void
+    let freeChecks = 0
+    let freeStarted!: () => void
+    const freeCalled = new Promise<void>(resolve => {
+      freeStarted = resolve
+    })
+
+    const reserve = matrixDiskReserve(file, {
+      bytes: 64 * 1024,
+      minFreeBytes: 0,
+      retryMs: 0,
+      freeBytes: () => {
+        freeChecks += 1
+        freeStarted()
+
+        return new Promise<number>(resolve => {
+          resolveFree = resolve
+        })
+      }
+    })
+
+    const first = reserve.ensure()
+    const second = reserve.ensure()
+    expect(second).toBe(first)
+    await freeCalled
+    expect(reserve.release()).toBe(false)
+    resolveFree(1e12)
+    await first
+    expect(freeChecks).toBe(1)
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(`${file}.tmp`)).toBe(false)
   })
 })

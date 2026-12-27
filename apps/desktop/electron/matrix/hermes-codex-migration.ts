@@ -1,15 +1,8 @@
-import {
-  chmodSync,
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+import { writeFileDurably } from '../work/session/files'
 
 import { matrixCodexStoreMode } from './codex-accounts'
 import type { MatrixHermesRuntimeConfig } from './hermes-runtime'
@@ -104,18 +97,6 @@ function withoutCodex(text: string): Record<string, unknown> | undefined {
   return cleared ? record : undefined
 }
 
-function writePrivate(file: string, text: string): void {
-  const temporary = `${file}.atum-${process.pid}-${Date.now()}`
-
-  try {
-    writeFileSync(temporary, text, { mode: 0o600, flag: 'wx' })
-    renameSync(temporary, file)
-    chmodSync(file, 0o600)
-  } finally {
-    rmSync(temporary, { force: true })
-  }
-}
-
 /**
  * Multi-account Codex migration (0.18.3+): on a Mac that has held two or more Atum accounts,
  * delete legacy Atum-owned shared `codex_auth.json` stores (never `~/.codex` or `~/.hermes/shared`)
@@ -181,7 +162,7 @@ export function migrateMatrixCodexAccounts(
         const cleared = withoutCodex(readFileSync(file, 'utf8'))
 
         if (cleared) {
-          writePrivate(file, `${JSON.stringify(cleared, null, 2)}\n`)
+          writeFileDurably(file, `${JSON.stringify(cleared, null, 2)}\n`, { mode: 0o600 })
         }
       } catch {
         failed = true

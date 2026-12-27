@@ -154,13 +154,12 @@ import { conversationMainInstead, resolveProjectedConversation } from './convers
 import { MatrixChatMenu } from './conversation-menu'
 import { ConversationRetryLine } from './conversation-recovery'
 import { useMatrixCopy } from './copy'
-import { MatrixUpdateFooter } from './desktop-settings'
 import { $matrixComposerAsk, $matrixDestinationRequests } from './destination-requests'
 import { MatrixApprovalSheet } from './device-approval'
 import { matrixDeviceHealthCopy, MatrixDeviceHealthNotice } from './device-health-notice'
 import { DocumentLink } from './document-link'
 import type { MatrixDriveDestination } from './drive'
-import { matrixDriveCopy } from './drive-copy'
+import { matrixDriveComposerCopy } from './drive-composer-copy'
 import { $matrixDriveLocation, currentDrivePlace, requestMatrixDriveIntent } from './drive-finder'
 import { $matrixDriveTaskSelection, clearMatrixDriveTaskSelections, clearMatrixDriveTaskSelectionsIfCurrent, matrixDriveTaskInputSelections, type MatrixDriveTaskScope, removeMatrixDriveTaskSelection, selectMatrixDriveFile, setMatrixDriveTaskScope } from './drive-selection'
 import { MatrixExecutionPolicyControl } from './execution-policy-control'
@@ -205,7 +204,7 @@ import { MatrixPersonAvatar } from './member-avatar'
 import { MatrixDeletedMessage, MatrixFailedSend, MatrixFileCard, MatrixFileSave, MatrixMessageContextMenu, MatrixMessageMenu, MatrixMessageMore, type MatrixMessageReactAction, type MatrixMessageSavedAction, MatrixReactionChips, MatrixSenderLine } from './message-actions'
 import { matrixMessageRenderKey, matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
 import { matrixDateTime, matrixNewDay, matrixTranscriptFormats } from './message-time'
-import { mobileChatCopy, useMobileCopy } from './mobile-copy'
+import { matrixChatMicroCopy, useMobileCopy } from './mobile-setup-copy'
 import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
 import { matrixNativeApproval, MatrixNativeApprovalCard } from './native-command-approval'
 import { MatrixNavArrows } from './nav-arrows'
@@ -238,7 +237,7 @@ import { MatrixRichContentDialog } from './rich-content-dialog'
 import { MatrixRichRow } from './rich-row'
 import { MatrixPersonRichText } from './rich-text/person-rich-text'
 import { $matrixRightPanel, MATRIX_RIGHT_PANEL_MIN_WINDOW, type MatrixRightPanelScreen, rightPanelToggleCopy, setMatrixRightPanel } from './right-panel'
-import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentActivity, roomAgentHermes, roomAgentUserId, roomRosterAgent, snapshotForRoom } from './room-agent'
+import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentHermes, roomAgentUserId, roomRosterAgent, snapshotForRoom } from './room-agent'
 import { RoomUpgradeBand } from './room-upgrade-band'
 import { MatrixRosterConversations } from './roster-conversations'
 import { useRosterCopy } from './roster-copy'
@@ -307,6 +306,7 @@ import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineP
 import { followTranscriptEnd } from './transcript-follow'
 import { formatMatrixTypingLabel, MatrixTypingIndicator, type MatrixTypingParticipant } from './typing-indicator'
 import { MatrixUndecryptableMessage } from './undecryptable-message'
+import { MatrixUpdateFooter } from './update-footer'
 import { useMatrixCloudStop } from './use-cloud-stop'
 import { useRosterSearch } from './use-roster-search'
 import { useShellShortcuts } from './use-shell-shortcuts'
@@ -768,7 +768,7 @@ const MatrixEventMessageBubble = memo(
       : undefined
     const sending = Boolean(message.own && message.pending)
     const seenSlot = Boolean(message.own && !flat && !message.redacted && !message.failed && !message.decryptionFailed && row.isLatestOwn)
-    const editedLabel = mobileChatCopy[locale].edited
+    const editedLabel = matrixChatMicroCopy[locale].edited
     const bubbleMeta = !flat && time && (timeEligible || (sending && !status)) ? (
       <span className="matrix-bubble-meta" data-matrix-bubble-meta>
         {personEdited && <Tip label={editTime}><span data-matrix-edited tabIndex={editTime ? 0 : undefined}>{editedLabel}</span></Tip>}
@@ -939,7 +939,7 @@ const MatrixEventMessageBubble = memo(
               ) : !agent && <MatrixMessageMore align={flat ? 'start' : 'center'}>{message.own ? ownMenu : reportMenu}</MatrixMessageMore>}
             </div>
             {personEdited && !message.redacted && (flat || !bubbleMeta) && (
-              <Tip label={editTime}><span className={`text-xs text-(--atum-ink-faint) ${underText}`} data-matrix-edited tabIndex={editTime ? 0 : undefined}>{flat ? chat.edited : mobileChatCopy[locale].edited}</span></Tip>
+              <Tip label={editTime}><span className={`text-xs text-(--atum-ink-faint) ${underText}`} data-matrix-edited tabIndex={editTime ? 0 : undefined}>{flat ? chat.edited : matrixChatMicroCopy[locale].edited}</span></Tip>
             )}
             {message.servedOn && !message.answeredByFallback && !message.redacted && reply?.own && reply.id === message.resultFor &&
               message.sender === action?.assistantUserId && isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId) && (
@@ -1289,7 +1289,7 @@ const MatrixComposer = memo(function MatrixComposer({
   })
 
   const driveSelection = useStore($matrixDriveTaskSelection)
-  const driveCopy = matrixDriveCopy[locale]
+  const driveCopy = matrixDriveComposerCopy[locale]
   const composerAgentPrincipal = room.agentPrincipal ?? (room.assistant ? primaryAgent(snapshot)?.principal : undefined)
   const [richDialog, setRichDialog] = useState<'poll' | 'location'>()
   const richAvailable = !attachClosed && !teamSpaceBox && !recipient && !botApiRoom && !threadRootId && !privateCos && !room.appBot && !room.assistant && !notesSelfRoom
@@ -3102,6 +3102,19 @@ function useEphemeralAgentTyping(snapshotStore: MatrixSnapshotStore, roomId: str
   return useEphemeralBoolean(snapshotStore, Boolean(enabled && roomId && agentUserId), compute)
 }
 
+function useEphemeralScreenActivity(snapshotStore: MatrixSnapshotStore, roomId: string | undefined, enabled: boolean): MatrixSnapshot['hermesActivity'] {
+  const subscribe = useCallback(
+    (onChange: () => void) => (enabled && roomId ? snapshotStore.$ephemeral.listen(onChange) : () => {}),
+    [enabled, roomId, snapshotStore]
+  )
+  const getSnapshot = useCallback(() => {
+    if (!enabled || !roomId) { return undefined }
+    const eph = snapshotStore.$ephemeral.get()
+    return eph.roomId === roomId ? eph.hermesActivity : undefined
+  }, [enabled, roomId, snapshotStore])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 function useEmptyRoomEphemeralActive(snapshotStore: MatrixSnapshotStore, room: MatrixRoom | undefined, snapshot: MatrixSnapshot, enabled: boolean): boolean {
   const compute = useCallback(() => {
     if (!enabled || !room) { return false }
@@ -4630,7 +4643,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
   const deskEligible = Boolean(screenAgent && computerRoom(room, snapshot.identity?.userId, screenAgent))
   const screenTransport = agentScreenTransport()
-  const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
+  const screenActivity = useEphemeralScreenActivity(snapshotStore, room?.id, deskEligible)
   const screenScope = room && screenAgent && snapshot.identity && deskEligible ? JSON.stringify([snapshot.identity.userId, snapshot.identity.deviceId, room.id, screenAgent.principal]) : undefined
   const screenAgentTyping = useEphemeralAgentTyping(snapshotStore, room?.id, screenAgent?.userId, deskEligible)
   const screenBaseBusy = Boolean(room && screenAgent && (screenActivity?.state === 'running' || screenAgentTyping))

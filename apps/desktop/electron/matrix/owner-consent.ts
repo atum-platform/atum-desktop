@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { writeFileAtomicSync } from '../atum-staged-swap/store'
+import { writeFileDurably } from '../work/session/files'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 
 /**
  * The owner consents Shell keeps for the desktop (the ChatGPT-with-Google training confirmation,
@@ -39,23 +39,27 @@ export async function requestMatrixOwnerConsent(endpoint: string, resource: stri
 
   if (url.protocol !== 'https:') {throw new Error('matrix_owner_consent_unavailable')}
 
-  const response = await fetch(url, { method, signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
-    headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', 'X-Atum-Host-Bridge-Contract': CONTRACT,
-      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(init.idempotencyKey ? { 'Idempotency-Key': init.idempotencyKey } : {}) },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }) })
+  const { status, okJson, value } = await fetchDomainJson({
+    url,
+    method,
+    token: accessToken,
+    headers: {
+      'X-Atum-Host-Bridge-Contract': CONTRACT,
+      ...(init.idempotencyKey ? { 'Idempotency-Key': init.idempotencyKey } : {})
+    },
+    ...(init.body === undefined ? {} : { body: init.body }),
+    credentials: 'omit',
+    cache: 'no-store',
+    signal,
+    maxBytes: 16 * 1024,
+    readStatuses: 'any',
+    swallowJsonError: true
+  })
 
   // Let account.s1Request refresh the bearer once; anything else is a status for the caller.
-  if (response.status === 401) { await response.body?.cancel(); throw new Error('matrix_s1_authentication') }
+  if (status === 401) { throw new Error('matrix_s1_authentication') }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return { status: response.status, value: null }
-  }
-
-  try { return { status: response.status, value: await readDomainJson(response, 16 * 1024) } }
-  catch { return { status: response.status, value: null } }
+  return { status, value: okJson ? value : null }
 }
 
 /**
@@ -103,8 +107,7 @@ export class FileOwnerConsentRevokeJournal implements MatrixOwnerConsentRevokeJo
       return }
 
     if (!MATRIX_CONSENT_UUID.test(key)) {throw new Error('matrix_owner_consent_invalid')}
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    writeFileAtomicSync(file, JSON.stringify({ version: 1, idempotencyKey: key }))
+    writeFileDurably(file, JSON.stringify({ version: 1, idempotencyKey: key }), { mode: 0o600, dirMode: 0o700 })
   }
 }
 

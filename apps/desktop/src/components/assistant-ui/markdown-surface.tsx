@@ -7,7 +7,6 @@ import {
   type SyntaxHighlighterProps,
   tailBoundedRemend
 } from '@assistant-ui/react-streamdown'
-import { code } from '@streamdown/code'
 import {
   type ComponentProps,
   type ComponentType,
@@ -15,7 +14,9 @@ import {
   type MouseEvent,
   type ReactNode,
   useContext,
-  useMemo
+  useEffect,
+  useMemo,
+  useState
 } from 'react'
 import { defaultRehypePlugins } from 'streamdown'
 import type { PluggableList } from 'unified'
@@ -23,7 +24,7 @@ import type { PluggableList } from 'unified'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
 import { normalizeExternalUrl, PrettyLink, safeWebLink } from '@/lib/external-link'
-import { createMemoizedMathPlugin } from '@/lib/katex-memo'
+import type { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import { cn } from '@/lib/utils'
@@ -55,19 +56,73 @@ export interface MarkdownHost {
 const NO_HOST: MarkdownHost = {}
 const MarkdownHostContext = createContext<MarkdownHost>(NO_HOST)
 
-// Math rendering plugin (KaTeX). Configured once at module scope — the
-// plugin is stateless beyond its internal cache so re-creating per-render
-// would needlessly thrash. We use a memoizing wrapper around rehype-katex
-// (see lib/katex-memo.ts) so that during streaming we re-katex only the
-// equations whose source actually changed since the last token. With the
-// stock @streamdown/math plugin every equation re-renders on every token,
-// which throttles UI updates badly for math-heavy responses; the memoized
-// plugin keeps the steady-state work proportional to "new equations
-// arriving" rather than "equations × tokens-per-second".
+// Math rendering plugin (KaTeX), loaded lazily on the first message that
+// contains math syntax so KaTeX stays out of the eager startup bundle. Once
+// resolved it is cached at module scope so subsequent math renders
+// synchronously. We use a memoizing wrapper around rehype-katex (see
+// lib/katex-memo.ts) so that during streaming we re-katex only the equations
+// whose source actually changed since the last token.
 //
 // `singleDollarTextMath: true` enables `$x^2$` for inline math (de-facto
 // LLM convention). The default false-setting only accepts `$$...$$`.
-const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
+type MemoizedMathPlugin = ReturnType<typeof createMemoizedMathPlugin>
+
+const EMPTY_PLUGINS = {}
+let loadedMathPlugin: MemoizedMathPlugin | undefined
+let loadingMathPlugin: Promise<MemoizedMathPlugin> | undefined
+
+function loadMathPlugin(): Promise<MemoizedMathPlugin> {
+  if (loadedMathPlugin) {
+    return Promise.resolve(loadedMathPlugin)
+  }
+
+  loadingMathPlugin ??= import('@/lib/katex-memo')
+    .then(module => {
+      loadedMathPlugin = module.createMemoizedMathPlugin({ singleDollarTextMath: true })
+
+      return loadedMathPlugin
+    })
+    .catch(error => {
+      loadingMathPlugin = undefined
+      throw error
+    })
+
+  return loadingMathPlugin
+}
+
+function useLazyMathPlugin(needed: boolean): MemoizedMathPlugin | undefined {
+  const [plugin, setPlugin] = useState<MemoizedMathPlugin | undefined>(() => loadedMathPlugin)
+
+  useEffect(() => {
+    if (!needed) {
+      return
+    }
+
+    if (loadedMathPlugin) {
+      if (plugin !== loadedMathPlugin) {
+        setPlugin(loadedMathPlugin)
+      }
+
+      return
+    }
+
+    let cancelled = false
+
+    void loadMathPlugin()
+      .then(resolved => {
+        if (!cancelled) {
+          setPlugin(resolved)
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [needed, plugin])
+
+  return needed ? (loadedMathPlugin ?? plugin) : undefined
+}
 
 // Streamdown's own HTML pipeline (raw HTML, then sanitize, then harden), with one change: a
 // link or image the hardening step refuses (`javascript:`, `data:`, `file:`, a link still
@@ -262,10 +317,11 @@ export function MarkdownTextSurface({ containerClassName, containerProps, defer,
   const { status, text } = useMessagePartText()
   const isStreaming = status.type === 'running'
 
-  // Keep code parsing enabled while streaming so incomplete fenced blocks still
-  // render as code cards. The expensive Shiki pass is deferred by
-  // `SyntaxHighlighter` below when `isStreaming` is true.
-  const plugins = useMemo(() => ({ math: mathPlugin, code }), [])
+  const needsMath = text.includes('$') || text.includes('```math')
+  const mathPlugin = useLazyMathPlugin(needsMath)
+  // Syntax highlighting is owned by `components.SyntaxHighlighter` below, so
+  // Streamdown's built-in code plugin is not needed; math loads on demand.
+  const plugins = useMemo(() => (mathPlugin ? { math: mathPlugin } : EMPTY_PLUGINS), [mathPlugin])
   const preprocess = useMemo(
     () => host?.prepareMarkdown
       ? (value: string) => preprocessWithTailRepair(host.prepareMarkdown!(value))

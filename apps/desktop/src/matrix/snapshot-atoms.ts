@@ -398,6 +398,9 @@ const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'degraded',
   'cacheOnly',
   'typing',
+  'drafts',
+  'hermesListening',
+  'hermesActivity',
   'membershipLines',
   'readMarkerEventId',
   'unreadFromEventId',
@@ -408,6 +411,11 @@ const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'localTurns',
   'departedRoomIds',
   'rosterPrivateHistoryRevision'
+])
+
+const ACCOUNT_VIEW_IGNORED_WITH_ROOMS = new Set<keyof MatrixSnapshot>([
+  ...ACCOUNT_VIEW_IGNORED_KEYS,
+  'rooms'
 ])
 
 function findRoom(snapshot: MatrixSnapshot, roomId: string | null): MatrixRoom | undefined {
@@ -591,12 +599,22 @@ function selectShellSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Matri
   return sameKeys(previous, next, SHELL_KEYS) ? previous : next
 }
 
+function sameAccountRooms(prevRooms: readonly MatrixRoom[], nextRooms: readonly MatrixRoom[]): boolean {
+  return prevRooms === nextRooms || (
+    prevRooms.length === nextRooms.length &&
+    prevRooms.every((room, index) => sameExcept(room, nextRooms[index]!, OPEN_ROOM_IGNORED))
+  )
+}
+
 function selectAccountSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
   if (previous === next) {
     return previous
   }
 
-  return sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_KEYS) ? previous : next
+  return sameAccountRooms(previous.rooms, next.rooms) &&
+    sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_WITH_ROOMS)
+    ? previous
+    : next
 }
 
 function selectRosterSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {

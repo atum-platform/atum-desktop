@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 
 import { AuthFrame } from '@/app/atum/auth-frame'
 import { BrandMark } from '@/components/brand-mark'
@@ -10,12 +10,15 @@ import type { MatrixSnapshot } from '../../shared/matrix'
 
 import { useMatrixCopy } from './copy'
 import { $matrixDesktopServices } from './desktop-services'
-import { MatrixFeedbackForm } from './desktop-settings'
 import { MatrixLanguageSettings } from './language'
 import { useLaunchCopy } from './launch-copy'
 import { useSignInCopy } from './sign-in-copy'
 import { MatrixSignOutConfirm } from './sign-out'
 import { MATRIX_ENGINE_ERRORS } from './startup-screen'
+
+const LazyMatrixFeedbackForm = lazy(() =>
+  import('./desktop-settings').then(module => ({ default: module.MatrixFeedbackForm }))
+)
 
 /** The renderer could not read main's first snapshot: nothing is known about an account. */
 export const MATRIX_SNAPSHOT_UNAVAILABLE = 'matrix_snapshot_unavailable'
@@ -121,7 +124,9 @@ export function MatrixAccountUnavailable({
         ) : panel === 'feedback' ? (
           <div className="rounded-[var(--atum-r-card)] bg-(--atum-sunk) px-4 py-3.5" data-matrix-account-feedback>
             <p className="text-(length:--atum-t-control) font-semibold text-(--atum-ink)">{launch.feedback}</p>
-            <MatrixFeedbackForm onClose={() => setPanel(null)} />
+            <Suspense fallback={null}>
+              <LazyMatrixFeedbackForm onClose={() => setPanel(null)} />
+            </Suspense>
           </div>
         ) : (
           // The quiet ways out: tell Atum, or start over (confirmed in place).

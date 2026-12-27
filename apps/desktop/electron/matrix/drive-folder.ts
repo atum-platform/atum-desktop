@@ -1,16 +1,5 @@
-import {
-  accessSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  opendirSync,
-  openSync,
-  readSync,
-  realpathSync,
-  rmdirSync
-} from 'node:fs'
+import { constants } from 'node:fs'
+import { access, type FileHandle, lstat, mkdir, open, opendir, realpath, rmdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -42,51 +31,51 @@ const managed = new Set(
  * name out first; O_NONBLOCK covers the name being swapped for a FIFO after that check, and the
  * handle's own `fstat` is the final word on what was opened.
  */
-export function openMatrixDriveMarker(root: string): number | null {
+export async function openMatrixDriveMarker(root: string): Promise<FileHandle | null> {
   const file = path.join(root, marker)
 
-  if (!lstatSync(file).isFile()) {
+  if (!(await lstat(file)).isFile()) {
     return null
   }
 
-  const handle = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
 
   try {
-    if (fstatSync(handle).isFile()) {
+    if ((await handle.stat()).isFile()) {
       return handle
     }
   } catch {
     // Treated as not a regular file below.
   }
 
-  closeSync(handle)
+  await handle.close()
 
   return null
 }
 
-function readMarker(root: string): Record<string, unknown> | null {
-  const handle = openMatrixDriveMarker(root)
+async function readMarker(root: string): Promise<Record<string, unknown> | null> {
+  const handle = await openMatrixDriveMarker(root)
 
   if (handle === null) {
     return null
   }
 
   try {
-    const stat = fstatSync(handle)
+    const stat = await handle.stat()
 
     if (!stat.isFile() || stat.size > 16_384) {
       return null
     }
 
     const bytes = Buffer.alloc(16_385)
-    const length = readSync(handle, bytes, 0, bytes.length, 0)
-    const value = JSON.parse(bytes.subarray(0, length).toString('utf8')) as unknown
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+    const value = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')) as unknown
 
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
   } catch {
     return null
   } finally {
-    closeSync(handle)
+    await handle.close()
   }
 }
 
@@ -103,16 +92,16 @@ export interface MatrixDriveDirectory {
  * the result. A path swapped for another directory or a link between those steps shows as a
  * different device/inode and is refused (undefined), so a stale identity is never bound.
  */
-export function matrixDriveResolveDirectory(folder: string): MatrixDriveDirectory | undefined {
+export async function matrixDriveResolveDirectory(folder: string): Promise<MatrixDriveDirectory | undefined> {
   try {
-    const before = lstatSync(folder)
+    const before = await lstat(folder)
 
     if (before.isSymbolicLink() || !before.isDirectory()) {
       return undefined
     }
 
-    const root = realpathSync(folder)
-    const after = lstatSync(root)
+    const root = await realpath(folder)
+    const after = await lstat(root)
 
     if (after.isSymbolicLink() || !after.isDirectory() || after.dev !== before.dev || after.ino !== before.ino) {
       return undefined
@@ -124,9 +113,9 @@ export function matrixDriveResolveDirectory(folder: string): MatrixDriveDirector
   }
 }
 
-function hasMarker(folder: string): boolean {
+async function hasMarker(folder: string): Promise<boolean> {
   try {
-    lstatSync(path.join(folder, marker))
+    await lstat(path.join(folder, marker))
 
     return true
   } catch {
@@ -138,13 +127,13 @@ function hasMarker(folder: string): boolean {
  * True when `root` carries this owner's Atum Drive binding, written by the engine on its first
  * successful enrollment. Such a root holds sync state, so the desktop never drops it on its own.
  */
-export function matrixDriveRootEnrolled(root: string, identity: MatrixDriveFolderIdentity): boolean {
+export async function matrixDriveRootEnrolled(root: string, identity: MatrixDriveFolderIdentity): Promise<boolean> {
   try {
-    if (!hasMarker(root)) {
+    if (!(await hasMarker(root))) {
       return false
     }
 
-    const binding = readMarker(root)
+    const binding = await readMarker(root)
 
     return Boolean(
       binding &&
@@ -162,12 +151,12 @@ export function matrixDriveRootEnrolled(root: string, identity: MatrixDriveFolde
   }
 }
 
-function emptyForEnrollment(root: string): boolean {
-  const directory = opendirSync(root)
+async function emptyForEnrollment(root: string): Promise<boolean> {
+  const directory = await opendir(root)
 
   try {
     // Stops at the first real entry: a folder of a million files costs one read.
-    for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
+    for (let entry = await directory.read(); entry; entry = await directory.read()) {
       if (!ignored.has(entry.name)) {
         return false
       }
@@ -175,7 +164,7 @@ function emptyForEnrollment(root: string): boolean {
 
     return true
   } finally {
-    directory.closeSync()
+    await directory.close()
   }
 }
 
@@ -185,19 +174,19 @@ function emptyForEnrollment(root: string): boolean {
  * refusal can say what to do. The engine stays the authority: another app's sync-root tags,
  * which this does not read, still come back from the engine as a plain refusal.
  */
-export function matrixDriveFolderProblem(
+export async function matrixDriveFolderProblem(
   root: string,
   identity: MatrixDriveFolderIdentity,
   home: string = homedir()
-): MatrixDriveProblem | undefined {
-  if (matrixDriveResolveDirectory(root)?.root !== root) {
+): Promise<MatrixDriveProblem | undefined> {
+  if ((await matrixDriveResolveDirectory(root))?.root !== root) {
     return 'folder_unavailable'
   }
 
   let canonicalHome = ''
 
   try {
-    canonicalHome = realpathSync(home)
+    canonicalHome = await realpath(home)
   } catch {
     canonicalHome = path.resolve(home)
   }
@@ -211,13 +200,13 @@ export function matrixDriveFolderProblem(
   }
 
   try {
-    accessSync(root, constants.R_OK | constants.W_OK)
+    await access(root, constants.R_OK | constants.W_OK)
   } catch {
     return 'folder_unavailable'
   }
 
   for (let parent = path.dirname(root); ; parent = path.dirname(parent)) {
-    if (hasMarker(parent)) {
+    if (await hasMarker(parent)) {
       return 'folder_in_drive'
     }
 
@@ -227,11 +216,11 @@ export function matrixDriveFolderProblem(
   }
 
   try {
-    if (hasMarker(root)) {
-      return matrixDriveRootEnrolled(root, identity) ? undefined : 'folder_other_drive'
+    if (await hasMarker(root)) {
+      return (await matrixDriveRootEnrolled(root, identity)) ? undefined : 'folder_other_drive'
     }
 
-    return emptyForEnrollment(root) ? undefined : 'folder_not_empty'
+    return (await emptyForEnrollment(root)) ? undefined : 'folder_not_empty'
   } catch {
     return 'folder_unavailable'
   }
@@ -248,19 +237,19 @@ export type MatrixDriveFolderChoice = { root: string } | { problem: MatrixDriveP
  * `matrixDriveFolderProblem`; a folder made here and then refused is removed again (rmdir, so only
  * while still empty). `parents` also makes the missing folders above it (the default's `~/Atum`).
  */
-export function matrixDrivePrepareFolder(
+export async function matrixDrivePrepareFolder(
   folder: string,
   identity: MatrixDriveFolderIdentity,
   options: { home?: string; parents?: boolean } = {}
-): MatrixDriveFolderChoice & { created?: boolean } {
+): Promise<MatrixDriveFolderChoice & { created?: boolean }> {
   let created = false
 
   try {
     if (options.parents) {
-      mkdirSync(path.dirname(folder), { recursive: true, mode: 0o700 })
+      await mkdir(path.dirname(folder), { recursive: true, mode: 0o700 })
     }
 
-    mkdirSync(folder, { mode: 0o700 })
+    await mkdir(folder, { mode: 0o700 })
     created = true
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
@@ -269,17 +258,17 @@ export function matrixDrivePrepareFolder(
   }
 
   try {
-    const root = matrixDriveResolveDirectory(folder)?.root
+    const root = (await matrixDriveResolveDirectory(folder))?.root
 
     if (!root) {
       return { problem: 'folder_unavailable' }
     }
 
-    const problem = matrixDriveFolderProblem(root, identity, options.home)
+    const problem = await matrixDriveFolderProblem(root, identity, options.home)
 
     if (problem) {
       if (created) {
-        rmdirSync(folder)
+        await rmdir(folder)
       }
 
       return { problem }
@@ -300,12 +289,12 @@ export function matrixDrivePrepareFolder(
  * filesystem root, an app's folder, a folder inside a Drive, another account's Drive, a symlink).
  * The engine still checks the result again (atumrootbinding.cpp) before it enrolls anything.
  */
-export function matrixDriveChosenRoot(
+export async function matrixDriveChosenRoot(
   selected: string,
   identity: MatrixDriveFolderIdentity,
   options: { defaultFolder?: string; home?: string } = {}
-): MatrixDriveFolderChoice {
-  const root = matrixDriveResolveDirectory(selected)?.root
+): Promise<MatrixDriveFolderChoice> {
+  const root = (await matrixDriveResolveDirectory(selected))?.root
 
   if (!root) {
     return { problem: 'folder_unavailable' }
@@ -315,7 +304,7 @@ export function matrixDriveChosenRoot(
     let parent = path.dirname(options.defaultFolder)
 
     try {
-      parent = realpathSync(parent)
+      parent = await realpath(parent)
     } catch {
       // Not made yet: nothing chosen can be it.
     }
@@ -325,7 +314,7 @@ export function matrixDriveChosenRoot(
     }
   }
 
-  const problem = matrixDriveFolderProblem(root, identity, options.home)
+  const problem = await matrixDriveFolderProblem(root, identity, options.home)
 
   if (!problem) {
     return { root }
@@ -334,7 +323,7 @@ export function matrixDriveChosenRoot(
   let home = ''
 
   try {
-    home = realpathSync(options.home ?? homedir())
+    home = await realpath(options.home ?? homedir())
   } catch {
     home = path.resolve(options.home ?? homedir())
   }
@@ -347,9 +336,13 @@ export function matrixDriveChosenRoot(
 }
 
 /** A Drive folder inside the chosen one: made when absent, used when empty or already ours. */
-function nested(folder: string, identity: MatrixDriveFolderIdentity, home?: string): MatrixDriveFolderChoice {
+async function nested(
+  folder: string,
+  identity: MatrixDriveFolderIdentity,
+  home?: string
+): Promise<MatrixDriveFolderChoice> {
   try {
-    const stat = lstatSync(folder)
+    const stat = await lstat(folder)
 
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       return { problem: 'folder_nested_taken' }
@@ -360,7 +353,7 @@ function nested(folder: string, identity: MatrixDriveFolderIdentity, home?: stri
     }
   }
 
-  const prepared = matrixDrivePrepareFolder(folder, identity, { home })
+  const prepared = await matrixDrivePrepareFolder(folder, identity, { home })
 
   return 'root' in prepared ? { root: prepared.root } : nestedRefusal(prepared.problem)
 }

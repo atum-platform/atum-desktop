@@ -7,8 +7,7 @@ import {
 } from '../../shared/matrix-agent-attribution'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { isJsonContentType, parseRetryAfter } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult, parseRetryAfter } from './domain-http'
 
 export type MatrixAgentAttributionInternalErrorCode = MatrixAgentAttributionErrorCode | 'cancelled'
 
@@ -80,62 +79,21 @@ export async function requestMatrixAgentAttribution(
   const input = parseMatrixAgentAttributionRequest({ mxids })
   signal.throwIfAborted()
 
-  let response: Response
+  let result: FetchDomainJsonResult
 
   try {
-    response = await fetch(`${resource}/agents/attribution`, {
+    result = await fetchDomainJson({
+      url: `${resource}/agents/attribution`,
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ mxids: input.mxids }),
-      redirect: 'error',
+      token: grant.accessToken,
+      body: { mxids: input.mxids },
       credentials: 'omit',
       cache: 'no-store',
-      signal
+      signal,
+      maxBytes: MAX_RESPONSE_BYTES,
+      readStatuses: [200],
+      swallowJsonError: true
     })
-  } catch (error) {
-    if (signal.aborted) {
-      throw new MatrixAgentAttributionError('cancelled')
-    }
-
-    throw new MatrixAgentAttributionError('unavailable')
-  }
-
-  if (response.status !== 200) {
-    const retryAfter = response.status === 429 ? parseRetryAfter(response.headers) : undefined
-    await response.body?.cancel()
-
-    if (response.status === 400) {
-      throw new MatrixAgentAttributionError('invalid')
-    }
-
-    if (response.status === 401) {
-      throw new MatrixAgentAttributionError('authentication')
-    }
-
-    if (response.status === 403) {
-      throw new MatrixAgentAttributionError('forbidden')
-    }
-
-    if (response.status === 429) {
-      throw new MatrixAgentAttributionError('rate_limited', retryAfter)
-    }
-
-    throw new MatrixAgentAttributionError('unavailable')
-  }
-
-  if (!isJsonContentType(response)) {
-    await response.body?.cancel()
-    throw new MatrixAgentAttributionError('unavailable')
-  }
-
-  let data: unknown
-
-  try {
-    data = await readDomainJson(response, MAX_RESPONSE_BYTES)
   } catch {
     if (signal.aborted) {
       throw new MatrixAgentAttributionError('cancelled')
@@ -144,11 +102,31 @@ export async function requestMatrixAgentAttribution(
     throw new MatrixAgentAttributionError('unavailable')
   }
 
-  if (signal.aborted) {
-    throw new MatrixAgentAttributionError('cancelled')
+  if (result.status !== 200) {
+    if (result.status === 400) {
+      throw new MatrixAgentAttributionError('invalid')
+    }
+
+    if (result.status === 401) {
+      throw new MatrixAgentAttributionError('authentication')
+    }
+
+    if (result.status === 403) {
+      throw new MatrixAgentAttributionError('forbidden')
+    }
+
+    if (result.status === 429) {
+      throw new MatrixAgentAttributionError('rate_limited', parseRetryAfter(result.response.headers))
+    }
+
+    throw new MatrixAgentAttributionError('unavailable')
   }
 
-  const decoded = decodeMatrixAgentAttributionResponse(data, input.mxids)
+  if (!result.okJson) {
+    throw new MatrixAgentAttributionError(signal.aborted ? 'cancelled' : 'unavailable')
+  }
+
+  const decoded = decodeMatrixAgentAttributionResponse(result.value, input.mxids)
 
   if (!decoded) {
     throw new MatrixAgentAttributionError('unavailable')

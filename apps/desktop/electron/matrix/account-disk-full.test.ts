@@ -193,7 +193,7 @@ describe('a full disk at the moment the sign-in server rotates the chat tokens',
     const log = vi.fn()
     // Main keeps 2 MB; this 1 MB disk gets a smaller one, made while there is room.
     const reserve = matrixDiskReserve(path.join(directory, 'credentials.reserve'), { bytes: 128 * 1024, minFreeBytes: 0 })
-    reserve.ensure()
+    await reserve.ensure()
     expect(existsSync(path.join(directory, 'credentials.reserve'))).toBe(true)
     const account = new MatrixAccount(config, store, async () => {}, undefined, undefined, log, { reserve })
     const filler = fill(directory)

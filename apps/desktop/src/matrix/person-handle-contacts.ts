@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { MATRIX_ALIAS_CONTACTS_MAX, type MatrixAliasBridge, type MatrixAliasResult } from '../../shared/matrix-aliases'
 
 import { $matrixHandleDirectoryEnabled, $matrixHandles, applyMatrixHandleContacts, bindMatrixHandleOwner, matrixHandleAccount,  matrixHandleVerifiedAt } from './person-handles'
+import { startVisibleInterval } from './visible-interval'
 
 /**
  * Shared handle enrichment for visible names in rosters and people pickers. The
@@ -273,8 +274,8 @@ export function useMatrixHandleContacts(
       // The list renders for this account; the root binds it first (`bindMatrixHandleOwnerFromSnapshot`).
       bindMatrixHandleOwner(owner)
       requestMatrixHandles(owner, key.split('\n'))
-      const timer=setInterval(()=>requestMatrixHandles(owner,key.split('\n')),MATRIX_HANDLE_REFRESH_MS)
-      return ()=>clearInterval(timer)
+
+      return startVisibleInterval(() => requestMatrixHandles(owner, key.split('\n')), MATRIX_HANDLE_REFRESH_MS)
     }
   }, [enabled, directoryEnabled, key, owner])
 }

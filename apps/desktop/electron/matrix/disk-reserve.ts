@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, openSync, renameSync, statfsSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { unlinkSync } from 'node:fs'
+import { type FileHandle, open, rename, stat, statfs, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { promisify } from 'node:util'
+
+const randomBytesAsync = promisify(randomBytes)
 
 /**
  * A little room kept on this Mac's disk for the one write that must not fail: saving a token
@@ -21,7 +25,7 @@ import { dirname } from 'node:path'
  */
 export interface MatrixDiskReserve {
   /** Makes the reserve when it is missing and the disk has room to spare. */
-  ensure(): void
+  ensure(): Promise<void> | void
   /** Deletes the reserve so a failed write can try again in its room; true when there was one. */
   release(): boolean
 }
@@ -32,6 +36,7 @@ export const MATRIX_DISK_RESERVE_BYTES = 2 * 1024 * 1024
 const MIN_FREE_BYTES = 64 * 1024 * 1024
 /** After the reserve was used, or could not be made, the wait before making it again. */
 const RETRY_MS = 10 * 60_000
+const CHUNK_BYTES = 256 * 1024
 
 export function matrixDiskReserve(
   file: string,
@@ -40,8 +45,8 @@ export function matrixDiskReserve(
     minFreeBytes = MIN_FREE_BYTES,
     retryMs = RETRY_MS,
     now = Date.now,
-    freeBytes = (directory: string) => {
-      const stats = statfsSync(directory)
+    freeBytes = async (directory: string) => {
+      const stats = await statfs(directory)
 
       return stats.bavail * stats.bsize
     }
@@ -50,84 +55,136 @@ export function matrixDiskReserve(
     minFreeBytes?: number
     retryMs?: number
     now?: () => number
-    freeBytes?: (directory: string) => number
+    freeBytes?: (directory: string) => number | Promise<number>
   } = {}
 ): MatrixDiskReserve {
   // Unknown until looked at: the reserve outlives restarts.
   let present: boolean | undefined
   let nextTry = Number.NEGATIVE_INFINITY
+  let generation = 0
+  let inFlight: Promise<void> | undefined
 
-  const make = () => {
+  const make = async (expectedGeneration: number): Promise<void> => {
     const temporary = `${file}.tmp`
-    let fd: number | undefined
+    let handle: FileHandle | undefined
 
     try {
-      fd = openSync(temporary, 'w', 0o600)
+      handle = await open(temporary, 'w', 0o600)
 
       for (let written = 0; written < bytes; ) {
-        written += writeSync(fd, randomBytes(Math.min(256 * 1024, bytes - written)))
-      }
+        if (generation !== expectedGeneration) {
+          return
+        }
 
-      closeSync(fd)
-      fd = undefined
-      renameSync(temporary, file)
-      present = true
-    } catch {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd)
-        } catch {
-          // Already closed or gone: the file is removed below either way.
+        const chunk = await randomBytesAsync(Math.min(CHUNK_BYTES, bytes - written))
+
+        if (generation !== expectedGeneration) {
+          return
+        }
+
+        for (let offset = 0; offset < chunk.length; ) {
+          const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset)
+
+          if (bytesWritten <= 0) {
+            throw new Error('short_write')
+          }
+
+          offset += bytesWritten
+          written += bytesWritten
         }
       }
 
-      try {
-        unlinkSync(temporary)
-      } catch {
-        // Nothing was left behind.
+      await handle.close()
+      handle = undefined
+
+      if (generation !== expectedGeneration) {
+        await unlink(temporary).catch(() => {})
+
+        return
+      }
+
+      await rename(temporary, file)
+
+      if (generation !== expectedGeneration) {
+        await unlink(file).catch(() => {})
+
+        return
+      }
+
+      present = true
+    } catch {
+      // Best-effort cleanup below; nothing here throws.
+    } finally {
+      if (handle !== undefined) {
+        await handle.close().catch(() => {})
+      }
+
+      if (!present || generation !== expectedGeneration) {
+        await unlink(temporary).catch(() => {})
       }
     }
   }
 
   return {
     ensure() {
+      if (inFlight) {
+        return inFlight
+      }
+
       if (present || now() < nextTry) {
-        return
+        return Promise.resolve()
       }
 
       nextTry = now() + retryMs
+      const expectedGeneration = generation
 
-      try {
-        if (statSync(file).size === bytes) {
-          present = true
+      const run = (async () => {
+        try {
+          if ((await stat(file)).size === bytes) {
+            if (generation === expectedGeneration) {
+              present = true
+            }
 
+            return
+          }
+        } catch {
+          // Not made yet, or deleted: made below when there is room.
+        }
+
+        try {
+          if ((await freeBytes(dirname(file))) < minFreeBytes + bytes) {
+            return
+          }
+        } catch {
           return
         }
-      } catch {
-        // Not made yet, or deleted: made below when there is room.
-      }
 
-      try {
-        if (freeBytes(dirname(file)) < minFreeBytes + bytes) {
+        if (generation !== expectedGeneration) {
           return
         }
-      } catch {
-        return
-      }
 
-      make()
+        await make(expectedGeneration)
+      })().finally(() => {
+        if (inFlight === run) {
+          inFlight = undefined
+        }
+      })
+
+      inFlight = run
+
+      return run
     },
 
     release() {
+      generation += 1
+      present = false
+
       try {
         unlinkSync(file)
       } catch {
-        present = false
-
         return false
       }
 
-      present = false
       nextTry = now() + retryMs
 
       return true
