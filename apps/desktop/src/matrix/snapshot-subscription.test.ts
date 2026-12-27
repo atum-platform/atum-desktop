@@ -121,6 +121,7 @@ describe('the window’s split snapshot subscription (M-C2)', () => {
 describe('the hand-off from one chat to the next over the direct display port', () => {
   const GENERATION = 'gen-1'
   const rooms = ['!a:test', '!b:test'].map(id => ({ id, name: id, membership: 'join' as const, encrypted: true }))
+  const host = { state: 'ready' as const, identity: { userId: '@owner:test', deviceId: 'DEV' }, error: null, roomId: '!a:test' }
 
   async function connected() {
     let control!: (state: MatrixUiControlState) => void
@@ -190,6 +191,17 @@ describe('the hand-off from one chat to the next over the direct display port', 
       seen,
       stop,
       lose: () => closed.forEach(each => each()),
+      gap: (revision: number) => {
+        const update = lanes.ephemeral({ roomId: '!b:test', typing: ['@new:test'] })!
+
+        port.onmessage!({
+          ports: [],
+          data: {
+            kind: 'displayUpdate', generation: GENERATION, scopeKey: 'scope',
+            decisionRevision: revision, selectionRevision: revision, update: { ...update, sequence: update.sequence + 1 }
+          }
+        })
+      },
       revoke: (reason: string) => revoke({ generation: GENERATION, reason }),
       control: (revision: number, extra: Partial<MatrixUiControlState> = {}) =>
         control({
@@ -200,10 +212,10 @@ describe('the hand-off from one chat to the next over the direct display port', 
           selectionRevision: revision,
           clearChat: false,
           personalPaginateRoomId: null,
-          host: { state: 'ready', identity: { userId: '@owner:test', deviceId: 'DEV' }, error: null },
+          host: { ...host, roomId: revision % 2 ? '!a:test' : '!b:test' },
           ...extra
         } as MatrixUiControlState),
-      display: (revision: number, roomId: string) =>
+      display: (revision: number, roomId: string | null, extra: Partial<MatrixSnapshot> = {}) =>
         port.onmessage!({
           ports: [],
           data: {
@@ -212,7 +224,7 @@ describe('the hand-off from one chat to the next over the direct display port', 
             scopeKey: 'scope',
             decisionRevision: revision,
             selectionRevision: revision,
-            update: lanes.full(snapshot('@owner:test', { rooms, roomId }))
+            update: lanes.full(snapshot('@owner:test', { rooms, roomId, ...extra }))
           }
         })
     }
@@ -265,6 +277,17 @@ describe('the hand-off from one chat to the next over the direct display port', 
   })
 
   it.each<[string, (link: Awaited<ReturnType<typeof connected>>) => void]>([
+    ['a deselection without account teardown', link => link.control(2, { host: { ...host, roomId: null } })],
+    ['Discover', link => link.control(2, { host: { ...host, roomId: null, destination: { kind: 'discover' } } })],
+    ['an offline host', link => link.control(2, { host: { ...host, state: 'offline' } })],
+    ['a lost display delta for the next selection', link => link.gap(2)],
+    ['a degraded display', link => link.display(2, '!b:test', { degraded: true })],
+    ['another device', link => link.control(2, { host: { ...host, identity: { ...host.identity, deviceId: 'NEW' } } })],
+    ['another account', link => link.control(2, { host: { ...host, identity: { ...host.identity, userId: '@other:test' } } })],
+    ['a display-first deselection', link => link.display(2, null)],
+    ['a display-first kick', link => link.display(2, '!b:test', { rooms: rooms.slice(1) })],
+    ['a departure while still in the roster', link => link.display(2, '!b:test', { departedRoomIds: ['!a:test'] })],
+    ['a session revocation', link => link.revoke('revoked')],
     ['a cleared chat', link => link.control(2, { clearChat: true })],
     ['another scope', link => link.control(2, { scopeKey: 'other' })],
     ['another port generation', link => link.control(2, { displayGeneration: 'gen-2' })],
@@ -279,6 +302,58 @@ describe('the hand-off from one chat to the next over the direct display port', 
     end(link)
     expect(frames(link.seen).at(-1)).toEqual([null, 0])
     link.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps only the latest agreed frame across A → B → C → A, including a live update to A', async () => {
+    const link = await connected()
+    const three = [...rooms, { ...rooms[0]!, id: '!c:test' }]
+    link.control(1)
+    link.display(1, '!a:test', { rooms: three })
+    link.seen.length = 0
+    link.control(2)
+    link.control(3, { host: { ...host, roomId: '!c:test' } })
+    link.display(2, '!b:test', { rooms: three })
+    link.display(4, '!a:test', { rooms: three })
+    link.display(3, '!c:test', { rooms: three })
+    link.control(4, { host })
+    link.control(3)
+    link.display(4, '!a:test', { rooms: three, typing: ['@live:test'] })
+    expect(frames(link.seen)).toEqual([['!a:test', 3], ['!a:test', 3]])
+    expect(link.seen.at(-1)?.typing).toEqual(['@live:test'])
+    expect(vi.getTimerCount()).toBe(0)
+    link.stop()
+  })
+
+  it('rejects a stale full after a display-first gap and accepts the replacement', async () => {
+    const link = await connected()
+    link.control(1)
+    link.display(1, '!a:test')
+    link.gap(2)
+    link.display(1, '!a:test')
+    expect(frames(link.seen).at(-1)).toEqual([null, 0])
+    link.control(2)
+    link.display(2, '!b:test')
+    expect(frames(link.seen).at(-1)).toEqual(['!b:test', 2])
+    link.stop()
+  })
+
+  it('does not renew an outstanding deadline, and disposes it on unsubscribe', async () => {
+    const link = await connected()
+    link.control(1)
+    link.display(1, '!a:test')
+    link.display(2, '!b:test')
+    await vi.advanceTimersByTimeAsync(MATRIX_DISPLAY_HANDOFF_WAIT_MS - 1)
+    link.display(3, '!a:test')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(frames(link.seen).at(-1)).toEqual([null, 0])
+    link.control(3)
+    link.control(4)
+    expect(vi.getTimerCount()).toBe(1)
+    link.stop()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(MATRIX_DISPLAY_HANDOFF_WAIT_MS)
+    expect(link.seen.at(-1)?.roomId).toBe('!a:test')
   })
 
   it('empties at once when the chat is cleared while a hand-off is waiting', async () => {

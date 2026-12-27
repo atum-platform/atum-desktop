@@ -220,7 +220,7 @@ import { useMatrixHandleContacts } from './person-handle-contacts'
 import { PersonHandleLine } from './person-handle-line'
 import { bindMatrixHandleOwnerFromSnapshot, useMatrixChatPeople, useMatrixHandles, useMatrixPeople } from './person-handles'
 import { matrixPersonInfoCopy } from './person-info-copy'
-import { forgetMatrixRoomShared, matrixConversationInfo } from './person-info-model'
+import { forgetMatrixRoomShared, matrixConversationInfo, reconcileMatrixRoomShared } from './person-info-model'
 import { matrixPersonLine, matrixTypingPersonName } from './person-name'
 import { $matrixScreenNew } from './plus-menu'
 import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
@@ -4041,6 +4041,7 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
     let live = true
     let received = false
     const applyIncoming = (next: MatrixSnapshot) => {
+      reconcileMatrixRoomShared(rawReceivedRef.current, next)
       if (next.identity || next.state === 'signed_out') {
         const key = next.identity ? teamSpaceAccountKey(next.identity) : null
         activateTeamSpaceCacheAccount(key)
@@ -4072,7 +4073,7 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
         setReceivedSnapshot(true)
       }
     })
-    return () => { live = false; unsubscribe() }
+    return () => { live = false; unsubscribe(); forgetMatrixRoomShared() }
   }, [snapshotStore])
 
   useEffect(() => {
@@ -4374,7 +4375,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
   const chatAccount = snapshot.identity?.userId
-  useLayoutEffect(() => forgetMatrixRoomShared, [chatAccount])
   const teamSpaceSelected = matrixTeamSpaceSelection(room, snapshot)
   const teamSpaceCompanyId = teamSpaceSelected ? matrixTeamSpaceRoomCompanyId(room, snapshot) : undefined
   useEffect(() => {

@@ -122,8 +122,9 @@ export function subscribeMatrixSnapshots(
   let outboundSequence = 0
   let resyncTimer: ReturnType<typeof setTimeout> | undefined
   let handoffTimer: ReturnType<typeof setTimeout> | undefined
-  /** The window is showing a display that main and the SDK agreed on, for the current pair and scope. */
-  let displayDrawn = false
+  /** The joined room actually on screen, which may be older than BOTH pending revisions. */
+  let drawnRoomId: string | null = null
+  let revoked = false
   let requestCounter = 0
   let oneShotListenerInstalled = false
 
@@ -205,29 +206,48 @@ export function subscribeMatrixSnapshots(
     // the window already has and swap once both halves agree. Drawing the gap would empty the whole
     // window (roster, chat, language and appearance) on every switch. Sign-out, revocation, another
     // account or scope and a lost port never wait, and a display that stays away fails closed.
-    if (samePair && !agreed && displayDrawn) {
-      handoffTimer ??= setTimeout(() => { handoffTimer = undefined; displayDrawn = false; commitComposed() }, MATRIX_DISPLAY_HANDOFF_WAIT_MS)
+    const { host } = controlState
+
+    if (samePair && !agreed && drawnRoomId &&
+        host.state === 'ready' && host.roomId && !host.cacheOnly && !host.degraded &&
+        (!host.destination || host.destination.kind === 'room') &&
+        displaySnapshot?.state === 'ready' && displaySnapshot.roomId && !displaySnapshot.cacheOnly && !displaySnapshot.degraded &&
+        (!displaySnapshot.destination || displaySnapshot.destination.kind === 'room') &&
+        displaySnapshot.identity?.userId === host.identity?.userId &&
+        displaySnapshot.identity?.deviceId === host.identity?.deviceId &&
+        !displaySnapshot.departedRoomIds?.includes(drawnRoomId) &&
+        displaySnapshot.rooms.some(room => room.id === drawnRoomId && room.membership === 'join')) {
+      handoffTimer ??= setTimeout(() => {
+        handoffTimer = undefined
+        drawnRoomId = null
+        commitComposed()
+      }, MATRIX_DISPLAY_HANDOFF_WAIT_MS)
 
       return
     }
 
     endHandoff()
-    displayDrawn = agreed && Boolean(displaySnapshot)
 
     // Both `controlState.host` (sanitized once in `applyControlState`) and `displaySnapshot`
     // (built solely from `parseDisplayPortSdkMessage` -> `filterAllowlistedDisplayUpdate`)
     // are already sanitized; avoid re-walking the entire snapshot tree on every delta/ephemeral tick.
-    listener(composeUiSnapshot(controlState, agreed ? displaySnapshot : undefined))
+    const composed = composeUiSnapshot(controlState, agreed ? displaySnapshot : undefined)
+    drawnRoomId = composed.roomId
+    listener(composed)
   }
 
-  const clearChatBuffers = (keepSameOwnerCarry: boolean) => {
+  const clearChatBuffers = () => {
     clearResyncTimer()
-
-    if (!keepSameOwnerCarry) { displaySnapshot = undefined; displayScopeKey = null; displayDecisionRevision = -1 }
+    endHandoff()
+    drawnRoomId = null
+    displaySnapshot = undefined
+    displayScopeKey = null
+    displayDecisionRevision = -1
+    displaySelectionRevision = -1
     displayDecoder = createMatrixSnapshotDecoder()
   }
 
-  const detachActivePort = (ackGeneration?: string, clearCarry = false) => {
+  const detachActivePort = (ackGeneration?: string) => {
     const closingPort = activePort
     const prevGeneration = activeGeneration
 
@@ -237,7 +257,7 @@ export function subscribeMatrixSnapshots(
     expectedEnvelope = null
     outboundSequence = 0
     rejectAllPendingPaginations('matrix_display_port_closed')
-    clearChatBuffers(!clearCarry)
+    clearChatBuffers()
 
     if (closingPort) {
       closingPort.onmessage = null
@@ -275,27 +295,37 @@ export function subscribeMatrixSnapshots(
       return
     }
 
-    if (controlState?.clearChat || (displayScopeKey === parsed.scopeKey && parsed.decisionRevision < displayDecisionRevision)) {
+    if (controlState?.clearChat || parsed.decisionRevision < displayDecisionRevision ||
+        (parsed.decisionRevision === displayDecisionRevision && parsed.selectionRevision < displaySelectionRevision)) {
       telemetry.directUpdatesDropped += 1
 
       return
     }
 
-    if (displayScopeKey !== parsed.scopeKey) {
-      if (parsed.update.kind !== 'full') { telemetry.directUpdatesDropped += 1; askDirectResync();
-
- return }
-
-      displayDecoder = createMatrixSnapshotDecoder()
-    }
+    if (displayScopeKey !== parsed.scopeKey) { displayDecoder = createMatrixSnapshotDecoder() }
 
     const applied = displayDecoder.apply(parsed.update)
 
     if (applied === undefined) { return }
 
-    if (applied === null) { telemetry.directUpdatesDropped += 1; askDirectResync();
+    if (applied === null) {
+      telemetry.directUpdatesDropped += 1
+      // An undecodable change of scope/selection cannot attest that the old room is still joined.
+      // Clear it even if the control channel never catches up. A same-room gap can just resync.
+      if (displayScopeKey !== parsed.scopeKey ||
+          displayDecisionRevision !== parsed.decisionRevision || displaySelectionRevision !== parsed.selectionRevision) {
+        if (displaySnapshot) {
+          clearChatBuffers()
+          commitComposed()
+        }
+        // Preserve the revision fence until the replacement full snapshot arrives.
+        displayDecisionRevision = parsed.decisionRevision
+        displaySelectionRevision = parsed.selectionRevision
+      }
+      askDirectResync()
 
- return }
+      return
+    }
 
     if (parsed.update.kind === 'full') { clearResyncTimer() }
     else if (parsed.update.ephemeral && !parsed.update.roster && !parsed.update.openRoom) {
@@ -345,7 +375,7 @@ export function subscribeMatrixSnapshots(
     expectedEnvelope = null
     setWindowListener(false)
 
-    if (activePort) { detachActivePort(undefined, false) }
+    if (activePort) { detachActivePort(); commitComposed() }
 
     const port = incomingPorts[0]!
 
@@ -355,7 +385,7 @@ export function subscribeMatrixSnapshots(
     outboundSequence = 0
     displayDecoder = createMatrixSnapshotDecoder()
 
-    const lost = () => { if (activePort === port) { detachActivePort(undefined, true); commitComposed() } }
+    const lost = () => { if (activePort === port) { detachActivePort(); commitComposed() } }
 
     port.onmessage = handleSdkPortMessage
     port.onmessageerror = lost
@@ -365,7 +395,7 @@ export function subscribeMatrixSnapshots(
     void displayBridge.acceptPort(acceptedEnvelope.generation, acceptedEnvelope.docNonce).then(
       accepted => {
         if (disposed || !accepted || activePort !== port || activeGeneration !== acceptedEnvelope.generation) {
-          if (activePort === port) { detachActivePort(undefined, false) }
+          lost()
 
           return
         }
@@ -373,7 +403,7 @@ export function subscribeMatrixSnapshots(
         portActivated = true
         askDirectResync()
       },
-      () => { if (activePort === port) { detachActivePort(undefined, false) } }
+      lost
     )
   }
 
@@ -425,7 +455,8 @@ export function subscribeMatrixSnapshots(
   activeDirectPaginator = paginator
 
   const applyControlState = (next: MatrixUiControlState) => {
-    if (disposed || (controlState && next.decisionRevision < controlState.decisionRevision)) { return }
+    if (disposed || (controlState && (next.decisionRevision < controlState.decisionRevision ||
+        (next.decisionRevision === controlState.decisionRevision && next.selectionRevision < controlState.selectionRevision)))) { return }
 
     if (controlState && (controlState.selectionRevision !== next.selectionRevision ||
         controlState.personalPaginateRoomId !== next.personalPaginateRoomId)) {
@@ -444,9 +475,11 @@ export function subscribeMatrixSnapshots(
     controlState = safeNext
 
     if (safeNext.clearChat || ownerChanged) {
-      clearChatBuffers(false)
+      clearChatBuffers()
       rejectAllPendingPaginations('matrix_display_port_stale')
-    } else if (safeNext.displayGeneration && activeGeneration === safeNext.displayGeneration &&
+    }
+
+    if (!safeNext.clearChat && safeNext.displayGeneration && activeGeneration === safeNext.displayGeneration &&
         (!displaySnapshot || displayScopeKey !== safeNext.scopeKey)) {
       clearResyncTimer()
       askDirectResync()
@@ -462,23 +495,23 @@ export function subscribeMatrixSnapshots(
   })
 
   const offRevoke = displayBridge.onRevoke(revoke => {
+    if (disposed) { return }
+    revoked = true
     telemetry.revokesHandled += 1
     setWindowListener(false)
     const ended = /sign_out|account|device_replaced|revoked|session_ended|expired|quitting/.test(revoke.reason)
 
     controlState = null
-    endHandoff()
-    displayDrawn = false
+    detachActivePort(revoke.generation)
     listener({ state: ended ? 'signed_out' : 'connecting', identity: null, rooms: [], messages: [], roomId: null, error: null })
-    detachActivePort(revoke.generation, true)
   })
 
   const offControlState = displayBridge.onControlState(applyControlState)
 
-  const onPageHide = () => { setWindowListener(false); detachActivePort(undefined, true) }
+  const onPageHide = () => { setWindowListener(false); detachActivePort(); commitComposed() }
 
   if (typeof window !== 'undefined') { window.addEventListener('pagehide', onPageHide) }
-  void displayBridge.readControlState().then(initial => { if (!disposed && !controlState && initial) { applyControlState(initial) } }).catch(() => {})
+  void displayBridge.readControlState().then(initial => { if (!disposed && !revoked && !controlState && initial) { applyControlState(initial) } }).catch(() => {})
   setWindowListener(true)
   void displayBridge.requestChallenge().then(challenge => { if (challenge) { armForChallenge(challenge) } }).catch(() => {})
 
@@ -490,6 +523,6 @@ export function subscribeMatrixSnapshots(
     offChallenge(); offExpected(); offRevoke(); offControlState(); setWindowListener(false)
 
     if (typeof window !== 'undefined') { window.removeEventListener('pagehide', onPageHide) }
-    detachActivePort(undefined, true)
+    detachActivePort()
   }
 }

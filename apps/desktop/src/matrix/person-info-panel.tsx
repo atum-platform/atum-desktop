@@ -476,7 +476,7 @@ function SharedPreview({
   section: MatrixRoomSharedSection
   snapshot: MatrixSnapshot
 }) {
-  const shared = useMatrixRoomShared(room.id, section, PREVIEW[section], sharedRevision(room, section, snapshot))
+  const shared = useMatrixRoomShared(room.id, section, PREVIEW[section], sharedRevision(room, section, snapshot), true)
   const seeAll = section === 'media' ? copy.seeAllMedia : section === 'files' ? copy.seeAllFiles : copy.seeAllLinks
   const items = shared.items.slice(0, PREVIEW[section])
 

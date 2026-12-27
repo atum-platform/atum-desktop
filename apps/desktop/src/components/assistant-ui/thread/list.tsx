@@ -542,7 +542,7 @@ export function useTranscriptViewport({
     restoreAnchorRef.current = el ? transcriptAnchor(el) : null
   }, [scrollRef])
 
-  return { captureAnchor, contentRef, isAtBottom, scrollRef, scrollToBottom, stopScroll }
+  return { captureAnchor, contentRef, isAtBottom, scrollRef, scrollToBottom, scrollToEnd, stopScroll }
 }
 
 export interface TranscriptViewportShellProps {

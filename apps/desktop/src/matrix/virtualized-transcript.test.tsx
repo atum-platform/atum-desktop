@@ -208,6 +208,23 @@ describe('MatrixVirtualTimeline', () => {
     })
   })
 
+  it('jumps to the latest reply without pulling the underlying room out of history', () => {
+    const view = render(
+      <>
+        <TranscriptHarness initialMessages={makeMessages(90)} revealMessageId="$msg-4" />
+        <TranscriptHarness initialMessages={makeMessages(12)} revealMessageId="$msg-2" sessionKey="!room:test:$root" />
+      </>
+    )
+    const [room, thread] = view.container.querySelectorAll<HTMLButtonElement>('.thread-jump-button')
+
+    expect(room!.dataset.state).toBe('in')
+    expect(thread!.dataset.state).toBe('in')
+    fireEvent.click(thread!)
+    expect(thread!.getAttribute('aria-hidden')).toBe('true')
+    expect(room!.dataset.state).toBe('in')
+    expect(room!.tabIndex).toBe(0)
+  })
+
   it('restores a hidden reader and adopts the new viewport height on return', () => {
     let resize!: (height: number) => void
 

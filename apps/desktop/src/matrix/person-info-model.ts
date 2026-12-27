@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import type {
@@ -153,9 +153,9 @@ export function matrixRoomSharedRefreshed(
 const KEPT_PAGES = 48
 const keptPages = new Map<string, SharedValue>()
 
-function keepPage(value: SharedValue) {
+function keepPage(value: SharedValue, limit: number) {
   keptPages.delete(value.key)
-  keptPages.set(value.key, { ...value, loadingMore: false })
+  keptPages.set(value.key, { ...value, items: value.items.slice(0, limit), loadingMore: false })
 
   if (keptPages.size > KEPT_PAGES) {
     keptPages.delete(keptPages.keys().next().value!)
@@ -165,12 +165,50 @@ function keepPage(value: SharedValue) {
 /** Forgets every kept page: they belong to the account that is leaving. */
 export function forgetMatrixRoomShared() {
   keptPages.clear()
+  thumbnails.clear()
+  cachedChars = 0
+  // The request identity check in readThumbnail also fences completions still in flight.
+  thumbnailReads.clear()
 }
 
-function openingPage(key: string): SharedValue {
-  return (
-    keptPages.get(key) ?? { key, items: [], state: 'loading', unreadable: 0, headUnreadable: 0, loadingMore: false }
-  )
+/** Run before publishing to React. An outgoing account's effect cleanup is too late for the
+ * next account's first render, and a departure may happen while the panel is closed. */
+export function reconcileMatrixRoomShared(previous: MatrixSnapshot, next: MatrixSnapshot) {
+  if (!next.identity || next.state === 'signed_out' || previous.identity?.userId !== next.identity.userId ||
+      previous.identity.deviceId !== next.identity.deviceId || !next.rooms.length) {
+    forgetMatrixRoomShared()
+
+    return
+  }
+
+  if (previous.rooms === next.rooms && previous.departedRoomIds === next.departedRoomIds &&
+      previous.redactedEventIds === next.redactedEventIds) { return }
+
+  if (!keptPages.size && !thumbnails.size && !thumbnailReads.size) { return }
+
+  const joined = new Set(next.rooms.filter(room => room.membership === 'join').map(room => room.id))
+
+  for (const id of next.departedRoomIds ?? []) { joined.delete(id) }
+  const redacted = new Set(next.redactedEventIds)
+
+  for (const [key, page] of keptPages) {
+    if (!joined.has(key.split('\u0000')[0]!) || page.items.some(item => redacted.has(item.eventId))) {
+      keptPages.delete(key)
+    }
+  }
+
+  for (const key of [...thumbnails.keys(), ...thumbnailReads.keys()]) {
+    const [roomId, eventId] = key.split('\u0000')
+
+    if (!joined.has(roomId!) || redacted.has(eventId!)) {
+      forget(key)
+      thumbnailReads.delete(key)
+    }
+  }
+}
+
+function loadingPage(key: string): SharedValue {
+  return { key, items: [], state: 'loading', unreadable: 0, headUnreadable: 0, loadingMore: false }
 }
 
 /**
@@ -185,11 +223,12 @@ export function useMatrixRoomShared(
   roomId: string,
   section: MatrixRoomSharedSection,
   limit: number,
-  revision = ''
+  revision = '',
+  keepPreview = false
 ): MatrixRoomSharedState {
   const [attempt, setAttempt] = useState(0)
-  const key = `${roomId}\u0000${section}\u0000${limit}\u0000${attempt}`
-  const [value, setValue] = useState(() => openingPage(key))
+  const key = `${roomId}\u0000${section}\u0000${limit}`
+  const [value, setValue] = useState(() => loadingPage(key))
   const live = useRef(key)
   live.current = key
   // The revision the newest page was last read at, and whether a re-read is under way.
@@ -201,7 +240,7 @@ export function useMatrixRoomShared(
 
     readAt.current = revision
     refreshing.current = false
-    setValue(previous => (previous.key === key ? previous : openingPage(key)))
+    setValue(previous => (previous.key === key && previous.state === 'loading' ? previous : loadingPage(key)))
     window.atumMatrix
       .command({ kind: 'roomShared', roomId, section, limit })
       .then(raw => {
@@ -222,12 +261,7 @@ export function useMatrixRoomShared(
       })
       .catch(() => {
         if (current) {
-          // A failed re-read keeps what is shown, as below.
-          setValue(previous =>
-            previous.key === key && previous.state === 'ready'
-              ? previous
-              : { key, items: [], state: 'failed', unreadable: 0, headUnreadable: 0, loadingMore: false }
-          )
+          setValue({ ...loadingPage(key), state: 'failed' })
         }
       })
 
@@ -235,15 +269,17 @@ export function useMatrixRoomShared(
       current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` is read, not followed: a new one re-reads the newest page below
-  }, [key, limit, roomId, section])
+  }, [attempt, key, limit, roomId, section])
 
   const ready = value.key === key && value.state === 'ready'
 
-  useEffect(() => {
-    if (ready) {
-      keepPage(value)
-    }
-  }, [ready, value])
+  // Cache only bounded previews. A "See all" cursor and its accumulated pages belong to one visit.
+  useLayoutEffect(() => {
+    if (!keepPreview || value.key !== key) { return }
+
+    if (ready) { keepPage(value, limit) }
+    else if (value.state === 'failed') { keptPages.delete(key) }
+  }, [keepPreview, key, limit, ready, value])
 
   useEffect(() => {
     if (!ready || refreshing.current || readAt.current === revision) {
@@ -280,7 +316,9 @@ export function useMatrixRoomShared(
       })
   }, [key, limit, ready, revision, roomId, section, value])
 
-  const scoped = value.key === key ? value : openingPage(key)
+  // A cached preview is presentation only. It cannot start a competing refresh before the first read settles.
+  const current = value.key === key ? value : loadingPage(key)
+  const scoped = keepPreview && current.state === 'loading' ? keptPages.get(key) ?? current : current
 
   const loadMore = useCallback(() => {
     if (value.key !== key || !value.next || value.loadingMore) {
@@ -373,9 +411,16 @@ export function matrixThumbnailCacheCharsForTest(): number {
   return cachedChars
 }
 
-async function slot<T>(run: () => Promise<T>): Promise<T> {
+async function slot<T>(run: () => Promise<T>, current: () => boolean): Promise<T | null> {
   if (reading >= THUMBNAIL_PARALLEL) {
     await new Promise<void>(resolve => waiting.push(resolve))
+
+    // A queued request must not start under another account or after its room has gone.
+    if (!current()) {
+      waiting.shift()?.()
+
+      return null
+    }
   }
 
   reading++
@@ -440,7 +485,7 @@ export function readThumbnail(
       roomId,
       eventId,
       ...(thumbnailOnly ? { thumbnailOnly: true as const } : {})
-    })
+    }), () => thumbnailReads.get(key) === request
   )
     .then(value => {
       const url = typeof value === 'string' && value.startsWith('data:image/') ? value : null

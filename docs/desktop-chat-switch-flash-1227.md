@@ -23,7 +23,15 @@ A switch should paint exactly two pictures: the old chat, then the new one, comp
 - The held frame is never a way around an ending. A cleared chat, sign-out, revocation, another account or scope, another port generation and a lost port still empty the window at once. A display that never arrives fails closed after two seconds (`MATRIX_DISPLAY_HANDOFF_WAIT_MS`).
 - The conversation is still keyed by room, so drafts, reply and edit targets, open threads and dialogs belong to one chat. The fix makes the first frame of the new chat complete instead of sharing state between chats.
 - The opening pin stops at the reader's first wheel, touch, pointer or key in the transcript. After that only `use-stick-to-bottom` follows. Search reveals, edit holds and history paging never pin.
-- Kept panel pages are bounded, never written to disk, and forgotten when the account changes or leaves.
+- Only the 48 most recently updated section previews survive a visit. Each holds at most six pictures or three files or links. “See all” pages and cursors stay with the visit. A failed opening read withdraws its preview and offers retry.
+
+## Review fixes
+
+The control state can deselect a room without clearing the account. The SDK can also report a departure before control catches up. The handoff now tracks the room actually drawn and checks the live selection, identity and joined roster before holding. A broken delta for a new decision clears the display and requests a full snapshot. Older revisions cannot restore it. Port replacement, page hide, revocation and disposal retire the outstanding timer. Normal matching offline snapshots still use the SDK’s existing same-device offline policy.
+
+Account and membership changes purge previews, thumbnails and pending thumbnail lookups before the snapshot reaches React. Queued reads check ownership before starting. The room and thread jump buttons each scroll their own transcript. Direct timelines keep their measured opening offset.
+
+Focused tests exercised both channel orders, a lost delta, a stalled channel, rapid switches, simultaneous room and thread views, revocation during queued reads, and eviction over 200 room visits.
 
 ## Known limits
 

@@ -206,7 +206,7 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
     }
   }, [])
 
-  const { contentRef, isAtBottom, scrollRef, stopScroll } = useTranscriptViewport({
+  const { contentRef, isAtBottom, scrollRef, scrollToEnd, stopScroll } = useTranscriptViewport({
     hasEarlierAppHistory,
     hasItems: items.length > 0,
     loadEarlier,
@@ -291,7 +291,9 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
     overscan: VIRTUAL_OVERSCAN,
     initialRect: JSDOM_INITIAL_RECT,
     // A chat opens at its newest message: the first render mounts those rows, not the oldest ones.
-    initialOffset: () => Math.max(0, items.length * DEFAULT_ROW_ESTIMATE_PX - JSDOM_INITIAL_RECT.height),
+    initialOffset: () => virtualized
+      ? Math.max(0, items.length * DEFAULT_ROW_ESTIMATE_PX - JSDOM_INITIAL_RECT.height)
+      : scrollRef.current?.scrollTop ?? 0,
     observeElementOffset: (instance, cb) => {
       reportOffset.current = cb
       const stop = observeElementOffset(instance, cb)
@@ -463,7 +465,7 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
           ))
         )}
       </TranscriptViewportShell>
-      <ThreadScrollToBottomButton inViewport scrolledUp={!isAtBottom} />
+      <ThreadScrollToBottomButton inViewport onJump={scrollToEnd} scrolledUp={!isAtBottom} />
     </>
   )
 }
