@@ -3012,6 +3012,31 @@ export class MatrixDrive {
 
     this.closePreviews()
     const token = randomUUID()
+    const revision = this.revision
+    const generation = this.owner?.generation
+    // Reserve before open: a second click or disposal must invalidate even an unopened file.
+    this.previews.set(token, { row: { ...row }, kind: 'unsupported' })
+
+    try {
+      const result = await this.readPreview(row, token, binding)
+
+      // Includes the final await of close(), for PDF and unsupported files as well as bytes.
+      if (!this.current(revision) || this.options.owner()?.generation !== generation ||
+          this.binding !== binding || !this.previews.has(token)) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+
+      this.recheck(row)
+      this.previews.set(token, { row: { ...row }, kind: result.kind })
+
+      return result
+    } catch {
+      this.closePreview(token)
+      throw new Error('matrix_drive_file_unavailable')
+    }
+  }
+
+  private async readPreview(row: Row, token: string, binding: MatrixDrive['binding']): Promise<MatrixDrivePreview> {
     const name = path.basename(row.path)
     const openKind = consumerFileOpenKind(name)
     let handle: Awaited<ReturnType<typeof open>>
@@ -3025,7 +3050,7 @@ export class MatrixDrive {
     try {
       const stat = await handle.stat()
 
-      if (this.binding !== binding || !stat.isFile() || stat.dev !== row.dev || stat.ino !== row.ino) {
+      if (!this.previews.has(token) || this.binding !== binding || !stat.isFile() || stat.dev !== row.dev || stat.ino !== row.ino) {
         throw new Error('matrix_drive_file_unavailable')
       }
 
@@ -3033,8 +3058,6 @@ export class MatrixDrive {
 
       const kind: MatrixDrivePreview['kind'] =
         openKind === 'pdf' ? 'pdf' : openKind === 'image' ? 'image' : openKind === 'text' ? 'text' : 'unsupported'
-
-      this.previews.set(token, { row: { ...row }, kind })
 
       if (kind === 'pdf') {
         return { ...base, kind }
@@ -3045,8 +3068,6 @@ export class MatrixDrive {
         (kind === 'image' && stat.size > maxPreviewImageBytes) ||
         (kind === 'text' && stat.size > maxPreviewTextBytes)
       ) {
-        this.previews.set(token, { row: { ...row }, kind: 'unsupported' })
-
         return { ...base, kind: 'unsupported' }
       }
 
@@ -3078,21 +3099,14 @@ export class MatrixDrive {
       }
 
       if (bytes.includes(0)) {
-        this.previews.set(token, { row: { ...row }, kind: 'unsupported' })
-
         return { ...base, kind: 'unsupported' }
       }
 
       try {
         return { ...base, kind, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
       } catch {
-        this.previews.set(token, { row: { ...row }, kind: 'unsupported' })
-
         return { ...base, kind: 'unsupported' }
       }
-    } catch {
-      this.closePreview(token)
-      throw new Error('matrix_drive_file_unavailable')
     } finally {
       await handle.close().catch(() => {})
     }

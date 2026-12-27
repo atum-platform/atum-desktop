@@ -47,7 +47,9 @@ export class FileAuditWriter implements AuditWriter {
   private ensured = false
   private pending: Array<{ file: string; line: string }> = []
   private scheduled: ReturnType<typeof setImmediate> | undefined
-  private chain: Promise<void> = Promise.resolve()
+  private draining?: Promise<void>
+  private writing = false
+  private retry?: ReturnType<typeof setTimeout>
 
   constructor(
     private readonly directory: string,
@@ -60,107 +62,103 @@ export class FileAuditWriter implements AuditWriter {
     const line = `${JSON.stringify({ at, ...entry })}\n`
     const file = path.join(this.directory, `${new Date(at).toISOString().slice(0, 10)}.jsonl`)
 
+    const last = this.pending.at(-1)
+
+    if (last?.file === file) {
+      last.line += line
+    } else {
+      this.pending.push({ file, line })
+    }
+
     if (this.append) {
+      this.flushSync()
+    } else if (!this.scheduled && !this.draining && !this.retry) {
+      this.scheduled = setImmediate(() => {
+        this.scheduled = undefined
+        void this.startDrain()
+      })
+    }
+  }
+
+  /** Stop waits for the active append, including any entries recorded while it was running. */
+  async flush(): Promise<void> {
+    this.cancelSchedule()
+    if (!this.append) {await this.startDrain()}
+    if (this.pending.length) {this.flushSync()}
+  }
+
+  private cancelSchedule(): void {
+    clearImmediate(this.scheduled)
+    clearTimeout(this.retry)
+    this.scheduled = undefined
+    this.retry = undefined
+  }
+
+  /** Never overtake a submitted OS write. Graceful teardown must await flush(). */
+  flushSync(): void {
+    if (this.writing) {return}
+    this.cancelSchedule()
+
+    while (this.pending.length) {
+      const { file, line } = this.pending[0]!
+
       try {
         this.ensureDirSync()
-        this.append(file, line)
+        if (this.append) {
+          this.append(file, line)
+        } else {
+          appendFileSync(file, line, { mode: 0o600 })
+        }
+        this.pending.shift()
       } catch {
-        // The audit log must never break a device operation. A failed write is dropped; the ledger still
-        // holds the durable truth of what ran.
+        this.ensured = false
+        if (!this.append) {this.retryLater()}
+        return
       }
-
-      return
-    }
-
-    this.pending.push({ file, line })
-    this.scheduleFlush()
-  }
-
-  /** Drain all queued async audit writes cleanly (for graceful shutdown and tests). */
-  async flush(): Promise<void> {
-    if (this.scheduled) {
-      clearImmediate(this.scheduled)
-      this.scheduled = undefined
-    }
-
-    this.enqueueDrain()
-    await this.chain
-  }
-
-  /** Synchronously flush any buffered audit lines on shutdown/crash teardown. */
-  flushSync(): void {
-    if (this.scheduled) {
-      clearImmediate(this.scheduled)
-      this.scheduled = undefined
-    }
-
-    const batch = this.takeBatches()
-
-    if (batch.length === 0) {
-      return
-    }
-
-    try {
-      this.ensureDirSync()
-
-      for (const { file, chunk } of batch) {
-        appendFileSync(file, chunk, { mode: 0o600 })
-      }
-    } catch {
-      // Best-effort on teardown.
     }
   }
 
-  private scheduleFlush(): void {
-    if (this.scheduled) {
-      return
-    }
+  private retryLater(): void {
+    // A persistent filesystem error must not spin, block a device operation or keep the app alive.
+    this.retry ??= setTimeout(() => {
+      this.retry = undefined
+      void this.startDrain()
+    }, 1_000).unref()
+  }
 
-    this.scheduled = setImmediate(() => {
-      this.scheduled = undefined
-      this.enqueueDrain()
+  private startDrain(): Promise<void> {
+    this.draining ??= this.drain().finally(() => {
+      this.draining = undefined
+      if (this.pending.length) {this.retryLater()}
     })
+
+    return this.draining
   }
 
-  private enqueueDrain(): void {
-    const batches = this.takeBatches()
-
-    if (batches.length === 0) {
-      return
-    }
-
-    this.chain = this.chain.then(async () => {
+  private async drain(): Promise<void> {
+    while (this.pending.length) {
       try {
         await this.ensureDirAsync()
-
-        for (const { file, chunk } of batches) {
-          await appendFile(file, chunk, { mode: 0o600 })
-        }
       } catch {
-        // The audit log must never break a device operation.
+        return
       }
-    })
-  }
 
-  private takeBatches(): Array<{ file: string; chunk: string }> {
-    if (this.pending.length === 0) {
-      return []
-    }
+      // A synchronous teardown may have drained the queue during mkdir/chmod.
+      const batch = this.pending.shift()
+      if (!batch) {return}
+      this.writing = true
 
-    const items = this.pending.splice(0)
-    const batches: Array<{ file: string; chunk: string }> = []
-
-    for (const item of items) {
-      const last = batches[batches.length - 1]
-
-      if (last && last.file === item.file) {
-        last.chunk += item.line
-      } else {
-        batches.push({ file: item.file, chunk: item.line })
+      try {
+        await appendFile(batch.file, batch.line, { mode: 0o600 })
+      } catch {
+        // Keep the failed day ahead of later days and anything recorded during the append.
+        this.pending.unshift(batch)
+        this.ensured = false
+        return
+      } finally {
+        this.writing = false
       }
     }
-
-    return batches
   }
 
   private async ensureDirAsync(): Promise<void> {

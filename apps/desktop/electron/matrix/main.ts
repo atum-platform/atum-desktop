@@ -3609,10 +3609,10 @@ async function materializeAgentHomeTarget(principal: string, signal: AbortSignal
     throw new Error('matrix_agent_unavailable')
   }
 
-  const home = await reconcileAgentHome(agentRuntime, principal, identity, selectedRuntime)
+  const home = await reconcileAgentHome(agentRuntime, principal, identity, selectedRuntime, () => !signal.aborted)
   signal.throwIfAborted()
 
-  if (closing || agentRuntime.closed) {
+  if (!home || closing || !sameAgentEnrollment(agentRuntime, identity)) {
     throw new Error('matrix_agent_unavailable')
   }
 
@@ -7012,6 +7012,7 @@ function retryReadyWork(identity: MatrixIdentity) {
 
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
+  const previousSecurity = state.security
   const identityChanged =
     next.identity?.userId !== state.identity?.userId || next.identity?.deviceId !== state.identity?.deviceId
 
@@ -7549,6 +7550,7 @@ function publish(next: MatrixSnapshot) {
   const immediateUiControlFlush =
     clearedChatState ||
     identityChanged ||
+    !matrixSnapshotValueEqual(previousSecurity, state.security) ||
     state.state === 'signed_out' ||
     explicitDomainRevoked ||
     closing
@@ -8889,6 +8891,8 @@ async function joinGroupAgents(roomId: string, userIds: readonly string[]) {
 
 
 async function stopHost(role: MatrixHostRole) {
+  // Invalidate a scan even when it has not created a host yet. A restart owns a new promise.
+  startingHosts.delete(role)
   sdkRendererRecovery.cancel(role)
   const agentRuntime = agentOfRole(role)
   let displayTeardown: Promise<void> | undefined
@@ -9184,7 +9188,9 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
     return pending
   }
 
-  const task = startHostInner(role, options).finally(() => {
+  // Register the flight before publish() can re-enter startHost.
+  const current = () => startingHosts.get(role) === task
+  const task: Promise<void> = Promise.resolve().then(() => startHostInner(role, options, current)).finally(() => {
     if (startingHosts.get(role) === task) {
       startingHosts.delete(role)
     }
@@ -9195,8 +9201,8 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
   return task
 }
 
-async function startHostInner(role: MatrixHostRole, options: { preserveRuntime?: boolean } = {}) {
-  if (closing || hosts.has(role)) {
+async function startHostInner(role: MatrixHostRole, options: { preserveRuntime?: boolean }, current: () => boolean) {
+  if (!current() || closing || hosts.has(role)) {
     return
   }
 
@@ -9240,15 +9246,11 @@ async function startHostInner(role: MatrixHostRole, options: { preserveRuntime?:
       agentRuntime,
       agentRuntime.principal ?? enrollment.identity.agentPrincipal,
       enrollment.identity,
-      runtime
+      runtime,
+      current
     )
 
-    if (
-      closing ||
-      hosts.has(role) ||
-      agentRuntime.closed ||
-      enrollmentOf(agentRuntime).identity?.executorId !== enrollment.identity.executorId
-    ) {
+    if (!home || !current() || closing || hosts.has(role) || !sameAgentEnrollment(agentRuntime, enrollment.identity)) {
       return
     }
 
@@ -10832,15 +10834,25 @@ function agentHermesHome(
   })
 }
 
+function sameAgentEnrollment(agent: MatrixAgentRuntime, identity: NonNullable<MatrixEnrollment['identity']>): boolean {
+  if (agent.closed || agentOfRole(agent.role) !== agent) {return false}
+  const live = enrollmentOf(agent)
+
+  return live.state === 'ready' && live.identity?.executorId === identity.executorId &&
+    live.identity.principal === identity.principal && live.identity.agentPrincipal === identity.agentPrincipal &&
+    live.identity.userId === identity.userId && live.identity.deviceId === identity.deviceId
+}
+
 /** Before an agent's home is retained at host start: its binding, and once, an earlier home over
  * a replaced empty one (agent-home.ts). The displaced home is kept for rollback, without the
  * executor's Atum key, which now lives where its Hermes runs. */
 async function reconcileAgentHome(
   agentRuntime: MatrixAgentRuntime,
   principal: string | undefined,
-  identity: { principal: string; executorId: string },
-  selectedRuntime: MatrixHermesRuntimeConfig
-): Promise<string> {
+  identity: NonNullable<MatrixEnrollment['identity']>,
+  selectedRuntime: MatrixHermesRuntimeConfig,
+  current: () => boolean
+): Promise<string | undefined> {
   const root = agentRuntime.principal === undefined
 
   const retained = root
@@ -10849,12 +10861,9 @@ async function reconcileAgentHome(
       ? account.retainedAgentHermes(principal)
       : undefined
 
-  const isQuiescent = (): boolean =>
-    !agentRuntime.invocation &&
-    !closing &&
-    !agentRuntime.closed &&
-    enrollmentOf(agentRuntime).identity?.executorId === identity.executorId &&
-    enrollmentOf(agentRuntime).identity?.principal === identity.principal
+  const live = () => current() && !closing && runtime === selectedRuntime && sameAgentEnrollment(agentRuntime, identity)
+  const isQuiescent = () => live() && !agentRuntime.invocation
+  const reserved = () => account.retainedHermesHomes().filter(home => home !== retained?.home)
 
   let decision: { home: string }
 
@@ -10865,17 +10874,21 @@ async function reconcileAgentHome(
       agent: principal,
       executorId: identity.executorId,
       retained,
-      reserved: account.retainedHermesHomes().filter(home => home !== retained?.home),
+      reserved: reserved(),
+      currentReserved: reserved,
       quiescent: isQuiescent(),
       isQuiescent,
       log: line => console.warn(line)
     })
   } catch {
+    if (!live()) {return undefined}
     // Never a reason to fail the host: the home as the account and the binding have it now.
     agentRuntime.hermesHome = undefined
 
     return agentHermesHome(agentRuntime, identity, selectedRuntime)
   }
+
+  if (!live()) {return undefined}
 
   const settled = (home: string) => {
     agentRuntime.hermesHome = { executorId: identity.executorId, profiles: selectedRuntime.profiles, home }

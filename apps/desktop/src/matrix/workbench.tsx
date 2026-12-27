@@ -1,4 +1,3 @@
-import { useStore } from '@nanostores/react'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
@@ -46,12 +45,12 @@ import { $matrixDrivePdfLease } from './drive-finder'
 import type { MatrixPanelContext } from './panel-context'
 import { roomAgentActivity, snapshotForRoom } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
-import { INITIAL_MATRIX_SNAPSHOT, useMatrixSnapshotStore } from './snapshot-atoms'
 import { MatrixTerminalPane, useMatrixTerminalRead } from './terminal'
 import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-document-actions'
 import { matrixTextDocumentLease } from './text-document-lease'
 import { MatrixTextDocumentPane } from './text-document-pane'
 import { useMatrixCloudStop } from './use-cloud-stop'
+import { useLiveRoomMessages } from './use-live-room-messages'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 import { MatrixWorkbenchLauncher } from './workbench-launcher'
 import { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope } from './workbench-scope'
@@ -268,13 +267,7 @@ export function MatrixWorkbench({
 
   const recentScopeKey = recentScope ? `${recentScope.accountId}\u0000${recentScope.roomId}` : ''
   const recentStorage = useMemo(matrixWorkbenchRecentStorage, [])
-  const openRoomSnapshot = useStore(useMatrixSnapshotStore().$openRoom)
-  const liveMessages =
-    openRoomSnapshot !== INITIAL_MATRIX_SNAPSHOT &&
-    openRoomSnapshot.roomId === snapshot.roomId &&
-    openRoomSnapshot.identity?.userId === snapshot.identity?.userId
-      ? openRoomSnapshot.messages
-      : snapshot.messages
+  const liveMessages = useLiveRoomMessages(snapshot)
   const liveSnapshot = useMemo(
     () => (liveMessages === snapshot.messages ? snapshot : { ...snapshot, messages: liveMessages }),
     [liveMessages, snapshot]

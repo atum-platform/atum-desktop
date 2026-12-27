@@ -22,6 +22,7 @@ import {
   useMatrixRoomShared
 } from './person-info-model'
 import { MatrixPersonInfoPanel } from './person-info-panel'
+import { createMatrixSnapshotStore, MatrixSnapshotStoreContext } from './snapshot-atoms'
 
 // Preserve user-visible identity, state and recovery behavior across connection changes.
 // information panel like in zalo screenshot there - about that person, about the conversation,
@@ -376,7 +377,9 @@ describe('the conversation info panel', () => {
     })
 
     window.atumMatrix = { command } as unknown as MatrixUiBridge
-    const view = renderPanel(linh)
+    const account = snapshotFor(linh)
+    const store = createMatrixSnapshotStore(account)
+    render(<MatrixSnapshotStoreContext.Provider value={store}>{panel(linh, account)}</MatrixSnapshotStoreContext.Provider>)
 
     fireEvent.click(await screen.findByRole('button', { name: 'See all files' }))
     const all = () => window.document.querySelector<HTMLElement>('[data-matrix-person-info-all="files"]')!
@@ -392,11 +395,13 @@ describe('the conversation info panel', () => {
 
     // A new attachment lands in the open chat: the newest page is read again, without a loading
     // state, and merged in front of what was already loaded.
-    view.rerender({
-      messages: [
-        { id: '$new', sender: linhId, body: 'new.pdf', attachment: true } as MatrixSnapshot['messages'][number]
-      ]
+    act(() => {
+      store.publish({
+        ...account,
+        messages: [{ id: '$new', sender: linhId, body: 'new.pdf', attachment: true } as MatrixSnapshot['messages'][number]]
+      })
     })
+    expect(store.$account.get()).toBe(account)
 
     await waitFor(() => expect(names()).toEqual(['$new', '$a', '$b']))
     expect(all().querySelector('[data-matrix-person-info-loading]')).toBeNull()

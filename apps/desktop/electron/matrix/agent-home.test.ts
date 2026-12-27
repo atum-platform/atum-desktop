@@ -314,6 +314,15 @@ describe('an earlier home an older build replaced on re-enrollment', () => {
     expect(existsSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE))).toBe(false)
   })
 
+  it('does not adopt a home claimed while the scan is in flight', async () => {
+    const { profiles, earlier, empty, retained } = split()
+    const pending = reconcile(profiles, { executorId: SECOND, retained })
+    markMatrixAgentHosted({ profiles, owner: OWNER, agent: ALFRED, home: earlier })
+    expect((await pending).home).toBe(empty)
+    expect(binding(profiles, OWNER, ALFRED)?.home).toBe(path.basename(earlier))
+    expect(binding(profiles)).toBeUndefined()
+  })
+
   it('aborts adoption if quiescence is lost while the async scan runs', async () => {
     const { profiles, empty, retained } = split()
     let calls = 0

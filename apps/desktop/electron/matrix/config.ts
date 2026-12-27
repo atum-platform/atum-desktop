@@ -50,7 +50,7 @@ export function matrixGoogleFullPower(config: Pick<MatrixConfig, 'googleFullPowe
 }
 
 const clientIdSchema = z.string().regex(/^[\w.-]{1,200}$/)
-const portSchema = z.number().int().min(1024).max(65535)
+const portSchema = (fallback: number) => z.number().int().min(1024).max(65535).nullish().transform(port => port ?? fallback)
 const uuidSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 
 const endpointSchema = z.string().transform((raw, ctx) => {
@@ -84,18 +84,18 @@ const matrixConfigSchema = z
     server: endpointSchema,
     nativeClientId: clientIdSchema,
     combinedClientId: clientIdSchema.optional(),
-    callbackPort: portSchema.default(21881),
+    callbackPort: portSchema(21881),
     domain: z
       .object({
         nativeClientId: clientIdSchema,
         resource: endpointSchema,
-        callbackPort: portSchema.default(21884)
+        callbackPort: portSchema(21884)
       })
       .optional(),
     managedModel: z
       .object({
         gateway: endpointSchema,
-        port: portSchema.default(21890)
+        port: portSchema(21890)
       })
       .optional(),
     appWorkspace: z.boolean().optional(),

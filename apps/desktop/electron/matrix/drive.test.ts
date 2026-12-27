@@ -192,6 +192,22 @@ function fixture(
   }
 }
 
+it('rejects a superseded preview even before open resolves and checks the live account after reading', async () => {
+  const f = fixture()
+  writeFileSync(path.join(f.root, 'note.txt'), 'private')
+  const row = (await f.enrolled()).rows.find(entry => entry.name === 'note.txt')!
+  const first = f.drive.preview(row.id)
+  const second = f.drive.preview(row.id)
+  await Promise.all([
+    expect(first).rejects.toThrow('matrix_drive_file_unavailable'),
+    expect(second).resolves.toMatchObject({ kind: 'text', text: 'private' })
+  ])
+
+  const pending = f.drive.preview(row.id)
+  f.changeOwner()
+  await expect(pending).rejects.toThrow('matrix_drive_file_unavailable')
+})
+
 it('does not transfer a pending folder choice to the next account while the engine is verified', async () => {
   const f = fixture()
   const drive = new MatrixDrive({ ...f.options, engine: undefined, enginePromise: Promise.resolve(f.options.engine) })

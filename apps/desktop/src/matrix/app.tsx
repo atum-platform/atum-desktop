@@ -3060,12 +3060,13 @@ function useAgentScreenMessageSignals(
       return EMPTY_AGENT_SCREEN_SIGNALS
     }
 
-    const workingLine = agentScreenWorkingLine(openRoom.messages, agentUserId)
+    const { messages } = withoutFirstRunGreetingSeed(openRoom)
+    const workingLine = agentScreenWorkingLine(messages, agentUserId)
     const hasWorkingLine = Boolean(workingLine)
     const workingPhase = workingLine?.progress?.phase
     const exchangeId =
       baseBusy || hasWorkingLine
-        ? openRoom.messages.findLast(m => m.own && !m.redacted && !m.pending && !m.failed)?.id
+        ? messages.findLast(m => m.own && !m.redacted && !m.pending && !m.failed)?.id
         : undefined
 
     const prev = cacheRef.current

@@ -203,7 +203,7 @@ export async function repairMatrixAgentHomeBinding(input: {
 
   const target = await matrixAgentHomeEvidence(input.home)
 
-  if (!target.soul || !matrixAgentHomeHasContent(target)) {
+  if (!target.soul || !matrixAgentHomeHasContent(target) || !isHome(input.profiles, input.from) || !isHome(input.profiles, input.home)) {
     throw new Error('matrix_agent_home_repair_invalid')
   }
 
@@ -489,6 +489,7 @@ export interface MatrixAgentHomeReconcile extends Omit<MatrixAgentHomeInput, 'ag
   agent?: string
   /** Homes another participant on this Mac retains (the default agent, other agents). */
   reserved: readonly string[]
+  currentReserved?(): readonly string[]
   /** Nothing of this agent runs here (no backend, turn or start): its home may change now. */
   quiescent: boolean
   /** Optional live check re-evaluated after async scanning, right before committing a binding. */
@@ -638,6 +639,7 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
     }
 
     if (candidate.home) {
+      if (!isHome(input.profiles, candidate.home)) {return { home: current }}
       home = candidate.home
       adoptedFrom = current
       input.log(
@@ -668,6 +670,24 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
     try {
       const homes = readMatrixAgentHomes(input.profiles, input.log).homes
 
+      // Other hosts and placement operations can bind or retain the candidate during the scan.
+      // Revalidate immediately before the synchronous index update and never return a lost claim.
+      if (homes[key]?.home !== entry?.home) {
+        const latest = boundHome(input.profiles, homes[key])
+
+        const liveReserved = input.currentReserved?.() ?? input.reserved
+
+        return { home: latest && !liveReserved.some(other => path.resolve(other) === path.resolve(latest)) ? latest : current }
+      }
+
+      if (adoptedFrom && (
+        !isHome(input.profiles, home) ||
+        input.currentReserved?.().some(other => path.resolve(other) === path.resolve(home)) ||
+        Object.entries(homes).some(([other, value]) => other !== key && value.home === name)
+      )) {
+        return { home: current }
+      }
+
       writeMatrixAgentHomes(input.profiles, {
         v: 1,
         homes: {
@@ -685,6 +705,7 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
       // Unwritten: the retained record still holds this executor's home; a later start
       // records the binding.
       input.log(`[Matrix] agent ${input.agent.slice(0, 8)} home binding not written yet`)
+      if (adoptedFrom) {return { home: current }}
     }
   }
 

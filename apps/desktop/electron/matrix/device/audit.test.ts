@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -42,6 +42,37 @@ describe('FileAuditWriter', () => {
       { at: times[1], decision: 'approved', summary: 'second' }
     ])
     expect(day2).toEqual([{ at: times[2], decision: 'stopped', summary: 'next-day' }])
+  })
+
+  it('retains a failed day ahead of later entries and resumes after the filesystem recovers', async () => {
+    const dir = tempDir()
+    const first = path.join(dir, '2026-10-01.jsonl')
+    const second = path.join(dir, '2026-10-02.jsonl')
+    mkdirSync(first)
+    let at = Date.UTC(2026, 9, 1)
+    const writer = new FileAuditWriter(dir, () => at)
+    writer.record({ decision: 'admitted' })
+    at += 86_400_000
+    writer.record({ decision: 'approved' })
+    await writer.flush()
+    rmSync(first, { recursive: true })
+    writer.record({ decision: 'stopped' })
+    await writer.flush()
+    expect(JSON.parse(readFileSync(first, 'utf8')).decision).toBe('admitted')
+    expect(readFileSync(second, 'utf8').trim().split('\n').map(line => JSON.parse(line).decision))
+      .toEqual(['approved', 'stopped'])
+  })
+
+  it('does not let a synchronous teardown jump ahead of an active flush', async () => {
+    const dir = tempDir()
+    const writer = new FileAuditWriter(dir, () => Date.UTC(2026, 9, 1))
+    writer.record({ decision: 'admitted' })
+    const first = writer.flush()
+    writer.record({ decision: 'approved' })
+    writer.flushSync()
+    await first
+    const lines = readFileSync(path.join(dir, '2026-10-01.jsonl'), 'utf8').trim().split('\n')
+    expect(lines.map(line => JSON.parse(line).decision)).toEqual(['admitted', 'approved'])
   })
 
   it('drains buffered lines synchronously via flushSync() on shutdown', () => {

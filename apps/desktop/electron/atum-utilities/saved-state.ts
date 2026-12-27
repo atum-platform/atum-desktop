@@ -41,7 +41,7 @@ const v2AccountSchema = z.object({
   credential: googleCredentialSchema
 })
 
-const v3AccountSchema = z.object({
+const v3AccountSchema = z.looseObject({
   accountKey: z.string(),
   credentials: z
     .partialRecord(z.enum(['email-calendar', 'drive']), googleCredentialSchema)
@@ -70,16 +70,20 @@ const versionedEnvelopeSchema = z
   })
   .passthrough()
 
-const legacySlotSchema = z
-  .object({
-    provider: z.string(),
+// Retired iCloud slots are discarded regardless of their old state or credential format.
+const legacySlotSchema = z.discriminatedUnion('provider', [
+  z.object({ provider: z.literal('icloud') }),
+  z.object({
+    provider: z.literal('apple-calendar'),
     label: z.string().optional(),
+    state: z.enum(['connected', 'reconnect']).optional()
+  }),
+  z.object({
+    provider: z.literal('google'),
     state: z.enum(['connected', 'reconnect']).optional(),
-    google: googleCredentialSchema.optional()
+    google: googleCredentialSchema
   })
-  .passthrough()
-  .nullable()
-  .optional()
+]).nullish()
 
 const legacyEnvelopeSchema = z.object({
   email: legacySlotSchema,
