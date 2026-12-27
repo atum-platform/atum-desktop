@@ -1144,6 +1144,7 @@ type Host = {
   lanesResync?: boolean
 }
 const hosts = new Map<MatrixHostRole, Host>()
+const startingHosts = new Map<MatrixHostRole, Promise<void>>()
 const trustedAgents = new WeakMap<Host, Host>()
 /** Main's own handshakes with agents, kept out of the window (background-verification.ts). */
 const backgroundVerifications = new MatrixBackgroundVerifications(line => console.warn(line))
@@ -3608,7 +3609,13 @@ async function materializeAgentHomeTarget(principal: string, signal: AbortSignal
     throw new Error('matrix_agent_unavailable')
   }
 
-  const home = reconcileAgentHome(agentRuntime, principal, identity, selectedRuntime)
+  const home = await reconcileAgentHome(agentRuntime, principal, identity, selectedRuntime, () => !signal.aborted)
+  signal.throwIfAborted()
+
+  if (!home || closing || !sameAgentEnrollment(agentRuntime, identity)) {
+    throw new Error('matrix_agent_unavailable')
+  }
+
   await mkdir(home, { recursive: true, mode: 0o700 })
   signal.throwIfAborted()
 }
@@ -6866,7 +6873,12 @@ function currentDisplayScopeKey(snapshot: MatrixSnapshot): string {
   return `${identityKey}|${scopeGen}`
 }
 
+let uiControlStateFlushScheduled = false
+let pendingUiControlStateClearChat = false
+
 function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boolean): void {
+  uiControlStateFlushScheduled = false
+  pendingUiControlStateClearChat = false
   if (!clearChat && lastUiControlState?.clearChat && !displayBroker.currentGeneration()) {
     void displayBroker.teardownBarrier().then(() => {
       if (!closing && !displayBroker.currentGeneration() && !isDisplayCleared(state)) {
@@ -6920,6 +6932,30 @@ function emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boo
   lastDisplayDecision = decision
 
   securitySheet?.sync()
+}
+
+function scheduleUiControlStateAndDecision(clearChat: boolean, immediate: boolean): void {
+  if (immediate) {
+    emitUiControlStateAndDecision(companyProjection(state), clearChat)
+
+    return
+  }
+
+  pendingUiControlStateClearChat = clearChat
+
+  if (uiControlStateFlushScheduled) {
+    return
+  }
+
+  uiControlStateFlushScheduled = true
+  queueMicrotask(() => {
+    if (!uiControlStateFlushScheduled) {
+      return
+    }
+
+    const shouldClear = pendingUiControlStateClearChat || isDisplayCleared(state)
+    emitUiControlStateAndDecision(companyProjection(state), shouldClear)
+  })
 }
 
 function watchDisplayWindow(contents: Electron.WebContents, role: 'ui' | 'sdk', hostRef?: object): void {
@@ -6976,8 +7012,11 @@ function retryReadyWork(identity: MatrixIdentity) {
 
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
+  const previousSecurity = state.security
+  const identityChanged =
+    next.identity?.userId !== state.identity?.userId || next.identity?.deviceId !== state.identity?.deviceId
 
-  if (next.identity?.userId !== state.identity?.userId || next.identity?.deviceId !== state.identity?.deviceId) {
+  if (identityChanged) {
     // Let a replacement owner queue behind an enrollment already using the device service.
     if (!next.identity || !deviceControlReadyFlight) {resetDeviceControlReadyChecks()}
     deviceControlOwner = undefined
@@ -7506,7 +7545,17 @@ function publish(next: MatrixSnapshot) {
 
   // Main keeps the rooms' own claims; UI receives sanitized host-domain state over control IPC
   // and the human SDK receives the versioned display decision for its direct MessagePort.
-  emitUiControlStateAndDecision(companyProjection(state), clearedChatState)
+  // Non-security steady-state bursts coalesce onto one microtask; sign-out, identity changes,
+  // clearedChatState, revocation, and closing flush synchronously (fail-closed).
+  const immediateUiControlFlush =
+    clearedChatState ||
+    identityChanged ||
+    !matrixSnapshotValueEqual(previousSecurity, state.security) ||
+    state.state === 'signed_out' ||
+    explicitDomainRevoked ||
+    closing
+
+  scheduleUiControlStateAndDecision(clearedChatState, immediateUiControlFlush)
 
   if (effectPlan.activateReady) {
     desktopServices?.synced()
@@ -8842,6 +8891,8 @@ async function joinGroupAgents(roomId: string, userIds: readonly string[]) {
 
 
 async function stopHost(role: MatrixHostRole) {
+  // Invalidate a scan even when it has not created a host yet. A restart owns a new promise.
+  startingHosts.delete(role)
   sdkRendererRecovery.cancel(role)
   const agentRuntime = agentOfRole(role)
   let displayTeardown: Promise<void> | undefined
@@ -9131,6 +9182,30 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
     return
   }
 
+  const pending = startingHosts.get(role)
+
+  if (pending) {
+    return pending
+  }
+
+  // Register the flight before publish() can re-enter startHost.
+  const current = () => startingHosts.get(role) === task
+  const task: Promise<void> = Promise.resolve().then(() => startHostInner(role, options, current)).finally(() => {
+    if (startingHosts.get(role) === task) {
+      startingHosts.delete(role)
+    }
+  })
+
+  startingHosts.set(role, task)
+
+  return task
+}
+
+async function startHostInner(role: MatrixHostRole, options: { preserveRuntime?: boolean }, current: () => boolean) {
+  if (!current() || closing || hosts.has(role)) {
+    return
+  }
+
   const deviceIsolation = isolationPolicy?.forHost()
 
   if (!deviceIsolation) {
@@ -9167,12 +9242,17 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
   }
 
   if (agentRuntime && runtime && enrollment?.state === 'ready' && enrollment.identity) {
-    const home = reconcileAgentHome(
+    const home = await reconcileAgentHome(
       agentRuntime,
       agentRuntime.principal ?? enrollment.identity.agentPrincipal,
       enrollment.identity,
-      runtime
+      runtime,
+      current
     )
+
+    if (!home || !current() || closing || hosts.has(role) || !sameAgentEnrollment(agentRuntime, enrollment.identity)) {
+      return
+    }
 
     // A replaced root executor keeps its home: memory and tools follow it (agent-reenroll.ts).
     if (agentRuntime.principal === undefined && agentRuntime.carryHome) {
@@ -10754,15 +10834,25 @@ function agentHermesHome(
   })
 }
 
+function sameAgentEnrollment(agent: MatrixAgentRuntime, identity: NonNullable<MatrixEnrollment['identity']>): boolean {
+  if (agent.closed || agentOfRole(agent.role) !== agent) {return false}
+  const live = enrollmentOf(agent)
+
+  return live.state === 'ready' && live.identity?.executorId === identity.executorId &&
+    live.identity.principal === identity.principal && live.identity.agentPrincipal === identity.agentPrincipal &&
+    live.identity.userId === identity.userId && live.identity.deviceId === identity.deviceId
+}
+
 /** Before an agent's home is retained at host start: its binding, and once, an earlier home over
  * a replaced empty one (agent-home.ts). The displaced home is kept for rollback, without the
  * executor's Atum key, which now lives where its Hermes runs. */
-function reconcileAgentHome(
+async function reconcileAgentHome(
   agentRuntime: MatrixAgentRuntime,
   principal: string | undefined,
-  identity: { principal: string; executorId: string },
-  selectedRuntime: MatrixHermesRuntimeConfig
-): string {
+  identity: NonNullable<MatrixEnrollment['identity']>,
+  selectedRuntime: MatrixHermesRuntimeConfig,
+  current: () => boolean
+): Promise<string | undefined> {
   const root = agentRuntime.principal === undefined
 
   const retained = root
@@ -10771,25 +10861,34 @@ function reconcileAgentHome(
       ? account.retainedAgentHermes(principal)
       : undefined
 
+  const live = () => current() && !closing && runtime === selectedRuntime && sameAgentEnrollment(agentRuntime, identity)
+  const isQuiescent = () => live() && !agentRuntime.invocation
+  const reserved = () => account.retainedHermesHomes().filter(home => home !== retained?.home)
+
   let decision: { home: string }
 
   try {
-    decision = reconcileMatrixAgentHome({
+    decision = await reconcileMatrixAgentHome({
       profiles: selectedRuntime.profiles,
       owner: identity.principal,
       agent: principal,
       executorId: identity.executorId,
       retained,
-      reserved: account.retainedHermesHomes().filter(home => home !== retained?.home),
-      quiescent: !agentRuntime.invocation,
+      reserved: reserved(),
+      currentReserved: reserved,
+      quiescent: isQuiescent(),
+      isQuiescent,
       log: line => console.warn(line)
     })
   } catch {
+    if (!live()) {return undefined}
     // Never a reason to fail the host: the home as the account and the binding have it now.
     agentRuntime.hermesHome = undefined
 
     return agentHermesHome(agentRuntime, identity, selectedRuntime)
   }
+
+  if (!live()) {return undefined}
 
   const settled = (home: string) => {
     agentRuntime.hermesHome = { executorId: identity.executorId, profiles: selectedRuntime.profiles, home }
@@ -10801,7 +10900,7 @@ function reconcileAgentHome(
     return settled(decision.home)
   }
 
-  if (!principal) {
+  if (!principal || !isQuiescent()) {
     return settled(retained.home)
   }
 

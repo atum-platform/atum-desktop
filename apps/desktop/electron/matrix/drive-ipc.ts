@@ -1,4 +1,5 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
+import { z } from 'zod'
 
 import { MATRIX_DRIVE_IPC, type MatrixDriveBridge } from '../../shared/matrix-drive'
 
@@ -9,6 +10,38 @@ import { parseDriveTaskInput } from './drive-task'
 
 /** Main's opaque ids (folder rows, the open folder) are lowercase random UUIDs. */
 const DRIVE_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
+const DRIVE_ID = /^[a-f0-9-]{36}$/u
+const DRIVE_ROOM_ID = /^![!-~]{1,254}$/u
+
+const driveUuidSchema = z.string().regex(DRIVE_UUID)
+const driveIdSchema = z.string().regex(DRIVE_ID)
+
+const driveRequestSchema = z.union([
+  z.strictObject({
+    kind: z.literal('search'),
+    requestId: driveIdSchema,
+    query: z.string().refine(validDriveSearchQuery),
+    scope: z.enum(['drive', 'folder'])
+  }),
+  z.strictObject({ kind: z.literal('cancelSearch'), requestId: driveIdSchema }),
+  z.strictObject({ kind: z.literal('importPlan') }),
+  z.strictObject({ kind: z.enum(['importRun', 'importCancel']), planId: driveUuidSchema }),
+  z.strictObject({ kind: z.literal('taskStatus'), roomId: z.string().regex(DRIVE_ROOM_ID) }),
+  z.strictObject({ kind: z.literal('sendTask'), input: z.unknown() }),
+  z.strictObject({
+    kind: z.literal('create'),
+    entry: z.enum(['folder', 'document']),
+    name: z.string().refine(validDriveEntryName)
+  }),
+  z.strictObject({ kind: z.literal('upload'), entry: z.enum(['files', 'folder']) }),
+  z.strictObject({ kind: z.literal('uploadItems'), items: z.unknown(), openFolderId: driveUuidSchema }),
+  z.strictObject({ kind: z.literal('uploadItems'), items: z.unknown(), targetFolderId: driveUuidSchema }),
+  z.strictObject({ kind: z.literal('closePreview'), token: driveIdSchema }),
+  z.strictObject({ kind: z.enum(['enter', 'open', 'preview']), id: driveIdSchema }),
+  z.strictObject({
+    kind: z.enum(['read', 'connect', 'chooseFolder', 'cancelSignIn', 'disconnect', 'back', 'reveal', 'share'])
+  })
+])
 
 export function registerMatrixDriveIpc(
   ipc: Pick<IpcMain, 'handle'>,
@@ -20,116 +53,81 @@ export function registerMatrixDriveIpc(
   ipc.handle(MATRIX_DRIVE_IPC.request, async (event, value: unknown) => {
     requireUi(event)
 
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    const parsed = driveRequestSchema.safeParse(value)
+
+    if (!parsed.success) {
       throw new Error('matrix_drive_request_invalid')
     }
 
-    const request = value as Record<string, unknown>
-
-    if (request.kind === 'search' || request.kind === 'cancelSearch') {
-      const search = request.kind === 'search'
-
-      if (Object.keys(request).sort().join(',') !== (search ? 'kind,query,requestId,scope' : 'kind,requestId') ||
-        typeof request.requestId !== 'string' || !/^[a-f0-9-]{36}$/u.test(request.requestId) ||
-        (search && (!validDriveSearchQuery(request.query) || !['drive', 'folder'].includes(request.scope as string)))) {
-        throw new Error('matrix_drive_request_invalid')
-      }
-
-      return search ? drive.search(request.query as string, request.scope as 'drive' | 'folder', request.requestId) : drive.cancelSearch(request.requestId)
-    }
-
-    if (request.kind === 'importPlan' && Object.keys(request).join(',') === 'kind' && importer) {
-      return importer.importPlan()
-    }
-
-    if (
-      (request.kind === 'importRun' || request.kind === 'importCancel') &&
-      Object.keys(request).sort().join(',') === 'kind,planId' &&
-      typeof request.planId === 'string' &&
-      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(request.planId) &&
-      importer
-    ) {
-      return importer[request.kind](request.planId)
-    }
-
-    if (
-      request.kind === 'taskStatus' &&
-      Object.keys(request).sort().join(',') === 'kind,roomId' &&
-      typeof request.roomId === 'string' &&
-      /^![!-~]{1,254}$/u.test(request.roomId) &&
-      task
-    ) {
-      return task.taskStatus(request.roomId)
-    }
-
-    if (request.kind === 'sendTask' && Object.keys(request).sort().join(',') === 'input,kind' && task) {
-      return task.sendTask(parseDriveTaskInput(request.input))
-    }
-
-    // Drive's plus menu (layout r2 §4): a folder or document by the window's word for it, or an upload the
-    // person picks in main's own dialog. No path ever comes from the window.
-    if (
-      request.kind === 'create' &&
-      Object.keys(request).sort().join(',') === 'entry,kind,name' &&
-      (request.entry === 'folder' || request.entry === 'document') &&
-      validDriveEntryName(request.name)
-    ) {
-      return drive.create(request.entry, request.name)
-    }
-
-    if (
-      request.kind === 'upload' &&
-      Object.keys(request).sort().join(',') === 'entry,kind' &&
-      (request.entry === 'files' || request.entry === 'folder')
-    ) {
-      return drive.upload(request.entry)
-    }
-
-    // A drop or paste: bytes named by plain segments, into the open folder or one listed folder row by
-    // its opaque id. Checked whole here and again in main's Drive before anything is written.
-    if (request.kind === 'uploadItems') {
-      const keys = Object.keys(request).sort().join(',')
-      const id = keys === 'items,kind,openFolderId' ? request.openFolderId : keys === 'items,kind,targetFolderId' ? request.targetFolderId : undefined
-
-      if (typeof id !== 'string' || !DRIVE_UUID.test(id)) {
-        throw new Error('matrix_drive_request_invalid')
-      }
-
-      const items = parseDriveUploadItems(request.items)
-
-      return drive.uploadItems(items, keys.endsWith('openFolderId') ? { openFolderId: id } : { targetFolderId: id })
-    }
-
-    if (
-      request.kind === 'closePreview' &&
-      Object.keys(request).sort().join(',') === 'kind,token' &&
-      typeof request.token === 'string' &&
-      /^[a-f0-9-]{36}$/.test(request.token)
-    ) {
-      return drive.closePreview(request.token)
-    }
-
-    if (typeof request.kind !== 'string' || Object.keys(request).some(key => key !== 'kind' && key !== 'id')) {
-      throw new Error('matrix_drive_request_invalid')
-    }
-
-    if (['enter', 'open', 'preview'].includes(request.kind)) {
-      if (typeof request.id !== 'string' || !/^[a-f0-9-]{36}$/.test(request.id)) {
-        throw new Error('matrix_drive_request_invalid')
-      }
-
-      return request.kind === 'enter'
-        ? drive.enter(request.id)
-        : request.kind === 'preview'
-          ? drive.preview(request.id)
-          : drive.open(request.id)
-    }
-
-    if (request.id !== undefined) {
-      throw new Error('matrix_drive_request_invalid')
-    }
+    const request = parsed.data
 
     switch (request.kind) {
+      case 'search':
+        return drive.search(request.query, request.scope, request.requestId)
+
+      case 'cancelSearch':
+        return drive.cancelSearch(request.requestId)
+
+      case 'importPlan':
+        if (!importer) {
+          throw new Error('matrix_drive_request_invalid')
+        }
+
+        return importer.importPlan()
+
+      case 'importRun':
+      case 'importCancel':
+        if (!importer) {
+          throw new Error('matrix_drive_request_invalid')
+        }
+
+        return importer[request.kind](request.planId)
+
+      case 'taskStatus':
+        if (!task) {
+          throw new Error('matrix_drive_request_invalid')
+        }
+
+        return task.taskStatus(request.roomId)
+
+      case 'sendTask':
+        if (!task) {
+          throw new Error('matrix_drive_request_invalid')
+        }
+
+        return task.sendTask(parseDriveTaskInput(request.input))
+
+      // Drive's plus menu (layout r2 §4): a folder or document by the window's word for it, or an upload the
+      // person picks in main's own dialog. No path ever comes from the window.
+      case 'create':
+        return drive.create(request.entry, request.name)
+
+      case 'upload':
+        return drive.upload(request.entry)
+
+      // A drop or paste: bytes named by plain segments, into the open folder or one listed folder row by
+      // its opaque id. Checked whole here and again in main's Drive before anything is written.
+      case 'uploadItems': {
+        const items = parseDriveUploadItems(request.items)
+
+        return drive.uploadItems(
+          items,
+          'openFolderId' in request ? { openFolderId: request.openFolderId } : { targetFolderId: request.targetFolderId }
+        )
+      }
+
+      case 'closePreview':
+        return drive.closePreview(request.token)
+
+      case 'enter':
+        return drive.enter(request.id)
+
+      case 'open':
+        return drive.open(request.id)
+
+      case 'preview':
+        return drive.preview(request.id)
+
       case 'read':
         return drive.read()
 
@@ -155,9 +153,6 @@ export function registerMatrixDriveIpc(
 
       case 'share':
         return drive.share()
-
-      default:
-        throw new Error('matrix_drive_request_invalid')
     }
   })
 }

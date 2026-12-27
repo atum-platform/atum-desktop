@@ -113,13 +113,13 @@ function tree(folder: string): Record<string, string> {
   return files
 }
 
-function reconcile(
+async function reconcile(
   profiles: string,
   input: Partial<Parameters<typeof reconcileMatrixAgentHome>[0]> & { executorId: string }
 ) {
   const lines: string[] = []
 
-  const decision = reconcileMatrixAgentHome({
+  const decision = await reconcileMatrixAgentHome({
     profiles,
     owner: OWNER,
     agent: MOON,
@@ -138,25 +138,25 @@ function binding(profiles: string, owner = OWNER, agent = MOON) {
 }
 
 describe("a named agent's Hermes home", () => {
-  it('keeps the root executor home without an index write until its agent principal is known', () => {
+  it('keeps the root executor home without an index write until its agent principal is known', async () => {
     const profiles = profilesFolder()
     const current = home(profiles, FIRST, { soul: MOON_SOUL })
 
-    expect(reconcile(profiles, { agent: undefined, executorId: FIRST }).home).toBe(current)
+    expect((await reconcile(profiles, { agent: undefined, executorId: FIRST })).home).toBe(current)
     expect(existsSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE))).toBe(false)
 
     const retained = { home: current, executorId: SECOND }
-    expect(reconcile(profiles, { agent: undefined, executorId: SECOND, retained }).home).toBe(current)
+    expect((await reconcile(profiles, { agent: undefined, executorId: SECOND, retained })).home).toBe(current)
     expect(existsSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE))).toBe(false)
   })
 
-  it('is its first executor’s own home, then stays the agent’s when a new executor enrolls', () => {
+  it('is its first executor’s own home, then stays the agent’s when a new executor enrolls', async () => {
     const profiles = profilesFolder()
     const first = home(profiles, FIRST, { soul: MOON_SOUL })
 
     // A new agent: nothing bound yet, so its first executor's own home, as shipped.
     expect(matrixAgentHome({ profiles, owner: OWNER, agent: MOON, executorId: FIRST })).toBe(first)
-    expect(reconcile(profiles, { executorId: FIRST }).home).toBe(first)
+    expect((await reconcile(profiles, { executorId: FIRST })).home).toBe(first)
     expect(binding(profiles)).toEqual({ home: path.basename(first), at: 1_000 })
 
     // Memory and tools accumulate; then the executor is revoked (sign-out, Disconnect) and a new
@@ -165,19 +165,19 @@ describe("a named agent's Hermes home", () => {
     writeFileSync(path.join(first, 'config.yaml'), MCP_CONFIG)
 
     expect(matrixAgentHome({ profiles, owner: OWNER, agent: MOON, executorId: SECOND })).toBe(first)
-    expect(reconcile(profiles, { executorId: SECOND }).home).toBe(first)
+    expect((await reconcile(profiles, { executorId: SECOND })).home).toBe(first)
     expect(existsSync(matrixHermesHome({ profiles }, OWNER, SECOND))).toBe(false)
 
     // Once retained for the new executor, reads follow the account's record.
     const retained = { home: first, executorId: SECOND }
     expect(matrixAgentHome({ profiles, owner: OWNER, agent: MOON, executorId: SECOND, retained })).toBe(first)
-    expect(reconcile(profiles, { executorId: SECOND, retained }).home).toBe(first)
+    expect((await reconcile(profiles, { executorId: SECOND, retained })).home).toBe(first)
   })
 
-  it('belongs to one owner and one agent', () => {
+  it('belongs to one owner and one agent', async () => {
     const profiles = profilesFolder()
     const moon = home(profiles, FIRST, { soul: MOON_SOUL })
-    reconcile(profiles, { executorId: FIRST })
+    await reconcile(profiles, { executorId: FIRST })
 
     expect(matrixAgentHomeKey(OWNER, MOON)).not.toBe(matrixAgentHomeKey(OTHER_OWNER, MOON))
     expect(matrixAgentHomeKey(OWNER, MOON)).not.toBe(matrixAgentHomeKey(OWNER, ALFRED))
@@ -187,18 +187,18 @@ describe("a named agent's Hermes home", () => {
     expect(matrixAgentHome({ profiles, owner: OWNER, agent: ALFRED, executorId: SECOND })).not.toBe(moon)
   })
 
-  it('binds a new agent before its home exists only when no earlier home here could be its own', () => {
+  it('binds a new agent before its home exists only when no earlier home here could be its own', async () => {
     const fresh = profilesFolder()
     const first = matrixHermesHome({ profiles: fresh }, OWNER, FIRST)
 
     // A fresh Mac: bound at once, so a revocation before the next start cannot lose it.
-    expect(reconcile(fresh, { executorId: FIRST }).home).toBe(first)
+    expect((await reconcile(fresh, { executorId: FIRST })).home).toBe(first)
     expect(binding(fresh)?.home).toBe(path.basename(first))
 
     // A Mac with an earlier home holding content: decided at a later start, once seeded.
     const busy = profilesFolder()
     home(busy, EARLIER, { soul: MOON_SOUL, memory: 'notes', config: MCP_CONFIG })
-    expect(reconcile(busy, { executorId: FIRST }).home).toBe(matrixHermesHome({ profiles: busy }, OWNER, FIRST))
+    expect((await reconcile(busy, { executorId: FIRST })).home).toBe(matrixHermesHome({ profiles: busy }, OWNER, FIRST))
     expect(binding(busy)).toBeUndefined()
   })
 })
@@ -212,10 +212,10 @@ describe('an earlier home an older build replaced on re-enrollment', () => {
     return { profiles, earlier, empty, retained: { home: empty, executorId: SECOND } }
   }
 
-  it('is adopted when it is the one earlier home with the same persona and content; nothing is deleted', () => {
+  it('is adopted when it is the one earlier home with the same persona and content; nothing is deleted', async () => {
     const { profiles, earlier, empty, retained } = split()
     const before = tree(profiles)
-    const decision = reconcile(profiles, { executorId: SECOND, retained })
+    const decision = await reconcile(profiles, { executorId: SECOND, retained })
 
     expect(decision.home).toBe(earlier)
     expect(decision.adoptedFrom).toBe(empty)
@@ -224,12 +224,12 @@ describe('an earlier home an older build replaced on re-enrollment', () => {
     expect(tree(profiles)).toEqual(before)
 
     // Recorded once: the next start, with the account's record moved, keeps it.
-    const next = reconcile(profiles, { executorId: SECOND, retained: { home: earlier, executorId: SECOND } })
+    const next = await reconcile(profiles, { executorId: SECOND, retained: { home: earlier, executorId: SECOND } })
     expect(next.home).toBe(earlier)
     expect(next.adoptedFrom).toBeUndefined()
   })
 
-  it('is not adopted while the persona is still a stock Hermes template, or when a third home shares it', () => {
+  it('is not adopted while the persona is still a stock Hermes template, or when a third home shares it', async () => {
     for (const soul of [
       'You are Hermes Agent, an intelligent AI assistant created by Nous Research. You are helpful.\n',
       '# Hermes Agent Persona\n\n<!--\nThis file defines the agent\'s personality and tone.\n-->\n'
@@ -238,7 +238,7 @@ describe('an earlier home an older build replaced on re-enrollment', () => {
       home(profiles, EARLIER, { soul, soulAt: 10, memory: 'someone else\'s notes', config: MCP_CONFIG })
       const empty = home(profiles, SECOND, { soul, soulAt: 20 })
       const before = tree(profiles)
-      const decision = reconcile(profiles, { executorId: SECOND, retained: { home: empty, executorId: SECOND } })
+      const decision = await reconcile(profiles, { executorId: SECOND, retained: { home: empty, executorId: SECOND } })
 
       expect(decision.home).toBe(empty)
       expect(decision.adoptedFrom).toBeUndefined()
@@ -249,27 +249,27 @@ describe('an earlier home an older build replaced on re-enrollment', () => {
     // The same seeded persona in a third home: the bytes don't single this agent out.
     const shared = split()
     home(shared.profiles, THIRD, { soul: MOON_SOUL, soulAt: 15 })
-    const decision = reconcile(shared.profiles, { executorId: SECOND, retained: shared.retained })
+    const decision = await reconcile(shared.profiles, { executorId: SECOND, retained: shared.retained })
     expect(decision.home).toBe(shared.empty)
     expect(decision.adoptedFrom).toBeUndefined()
   })
 
-  it('is adopted from content alone: memory, saved sessions or tool servers each count', () => {
+  it('is adopted from content alone: memory, saved sessions or tool servers each count', async () => {
     for (const content of [{ memory: 'notes' }, { sessions: 1 }, { config: MCP_CONFIG }]) {
       const profiles = profilesFolder()
       const earlier = home(profiles, EARLIER, { soul: MOON_SOUL, soulAt: 10, ...content })
       const empty = home(profiles, SECOND, { soul: MOON_SOUL, soulAt: 20 })
 
-      expect(reconcile(profiles, { executorId: SECOND, retained: { home: empty, executorId: SECOND } }).home).toBe(
+      expect((await reconcile(profiles, { executorId: SECOND, retained: { home: empty, executorId: SECOND } })).home).toBe(
         earlier
       )
     }
   })
 
-  it('is not adopted when it is ambiguous, retained by another participant or bound to another agent', () => {
+  it('is not adopted when it is ambiguous, retained by another participant or bound to another agent', async () => {
     const twice = split()
     const second = home(twice.profiles, THIRD, { soul: MOON_SOUL, soulAt: 5, memory: 'other notes' })
-    const ambiguous = reconcile(twice.profiles, { executorId: SECOND, retained: twice.retained })
+    const ambiguous = await reconcile(twice.profiles, { executorId: SECOND, retained: twice.retained })
     expect(ambiguous.home).toBe(twice.empty)
     expect(ambiguous.adoptedFrom).toBeUndefined()
     expect(ambiguous.lines.join('\n')).toContain('2 earlier homes match')
@@ -277,49 +277,73 @@ describe('an earlier home an older build replaced on re-enrollment', () => {
 
     const reserved = split()
     expect(
-      reconcile(reserved.profiles, { executorId: SECOND, retained: reserved.retained, reserved: [reserved.earlier] })
+      (await reconcile(reserved.profiles, { executorId: SECOND, retained: reserved.retained, reserved: [reserved.earlier] }))
         .home
     ).toBe(reserved.empty)
 
     const boundElsewhere = split()
-    reconcile(boundElsewhere.profiles, {
+    await reconcile(boundElsewhere.profiles, {
       agent: ALFRED,
       executorId: FIRST,
       retained: { home: boundElsewhere.earlier, executorId: FIRST }
     })
-    expect(reconcile(boundElsewhere.profiles, { executorId: SECOND, retained: boundElsewhere.retained }).home).toBe(
+    expect((await reconcile(boundElsewhere.profiles, { executorId: SECOND, retained: boundElsewhere.retained })).home).toBe(
       boundElsewhere.empty
     )
   })
 
-  it('is not adopted over a current home with content, a different persona, or a later persona write', () => {
+  it('is not adopted over a current home with content, a different persona, or a later persona write', async () => {
     const owned = split()
     writeFileSync(path.join(owned.empty, 'memories', 'MEMORY.md'), 'new notes')
-    expect(reconcile(owned.profiles, { executorId: SECOND, retained: owned.retained }).home).toBe(owned.empty)
+    expect((await reconcile(owned.profiles, { executorId: SECOND, retained: owned.retained })).home).toBe(owned.empty)
 
     const persona = split()
     writeFileSync(path.join(persona.earlier, 'SOUL.md'), ALFRED_SOUL)
-    expect(reconcile(persona.profiles, { executorId: SECOND, retained: persona.retained }).home).toBe(persona.empty)
+    expect((await reconcile(persona.profiles, { executorId: SECOND, retained: persona.retained })).home).toBe(persona.empty)
 
     const later = profilesFolder()
     home(later, EARLIER, { soul: MOON_SOUL, soulAt: 30, memory: 'notes' })
     const current = home(later, SECOND, { soul: MOON_SOUL, soulAt: 20 })
-    expect(reconcile(later, { executorId: SECOND, retained: { home: current, executorId: SECOND } }).home).toBe(current)
+    expect((await reconcile(later, { executorId: SECOND, retained: { home: current, executorId: SECOND } })).home).toBe(current)
   })
 
-  it('waits while the agent runs: nothing changes and nothing is recorded', () => {
+  it('waits while the agent runs: nothing changes and nothing is recorded', async () => {
     const { profiles, empty, retained } = split()
 
-    expect(reconcile(profiles, { executorId: SECOND, retained, quiescent: false })).toEqual({ home: empty, lines: [] })
+    expect(await reconcile(profiles, { executorId: SECOND, retained, quiescent: false })).toEqual({ home: empty, lines: [] })
     expect(existsSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE))).toBe(false)
   })
 
-  it('wins over the retained home when an adoption was recorded but the account was not', () => {
+  it('does not adopt a home claimed while the scan is in flight', async () => {
+    const { profiles, earlier, empty, retained } = split()
+    const pending = reconcile(profiles, { executorId: SECOND, retained })
+    markMatrixAgentHosted({ profiles, owner: OWNER, agent: ALFRED, home: earlier })
+    expect((await pending).home).toBe(empty)
+    expect(binding(profiles, OWNER, ALFRED)?.home).toBe(path.basename(earlier))
+    expect(binding(profiles)).toBeUndefined()
+  })
+
+  it('aborts adoption if quiescence is lost while the async scan runs', async () => {
+    const { profiles, empty, retained } = split()
+    let calls = 0
+
+    const decision = await reconcile(profiles, {
+      executorId: SECOND,
+      retained,
+      isQuiescent: () => ++calls === 1
+    })
+
+    expect(decision.home).toBe(empty)
+    expect(decision.adoptedFrom).toBeUndefined()
+    expect(existsSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE))).toBe(false)
+  })
+
+  it('wins over the retained home when an adoption was recorded but the account was not', async () => {
     const { profiles, earlier, retained } = split()
-    reconcile(profiles, { executorId: SECOND, retained })
+    await reconcile(profiles, { executorId: SECOND, retained })
 
     // The account still retains the empty home (its move failed or the app quit first).
-    expect(reconcile(profiles, { executorId: SECOND, retained })).toMatchObject({ home: earlier })
+    expect(await reconcile(profiles, { executorId: SECOND, retained })).toMatchObject({ home: earlier })
     expect(matrixAgentHome({ profiles, owner: OWNER, agent: MOON, executorId: SECOND, retained })).toBe(retained.home)
   })
 })
@@ -335,7 +359,7 @@ describe('the agent homes index', () => {
     expect(readdirSync(profiles).some(name => name.startsWith(`${MATRIX_AGENT_HOMES_FILE}.corrupt-`))).toBe(true)
   })
 
-  it('follows only a real home folder inside the profiles folder, never another participant’s', () => {
+  it('follows only a real home folder inside the profiles folder, never another participant’s', async () => {
     const profiles = profilesFolder()
     const key = matrixAgentHomeKey(OWNER, MOON)
     const outside = profilesFolder()
@@ -352,14 +376,14 @@ describe('the agent homes index', () => {
 
       const reserved = target === path.basename(theirs) ? [theirs] : []
 
-      expect(reconcile(profiles, { executorId: SECOND, reserved }).home).toBe(fresh)
+      expect((await reconcile(profiles, { executorId: SECOND, reserved })).home).toBe(fresh)
       expect(lstatSync(linked).isSymbolicLink()).toBe(true)
     }
   })
 })
 
 describe('an owner-confirmed home repair', () => {
-  it('binds an older imported home with a different persona while preserving both trees', () => {
+  it('binds an older imported home with a different persona while preserving both trees', async () => {
     const profiles = profilesFolder()
     const current = home(profiles, SECOND, { soul: MOON_SOUL, soulAt: 20 })
     const earlier = home(profiles, EARLIER, { soul: ALFRED_SOUL, soulAt: 10, memory: 'old notes' })
@@ -367,7 +391,7 @@ describe('an owner-confirmed home repair', () => {
     const before = tree(profiles)
     const lines: string[] = []
 
-    const repaired = repairMatrixAgentHomeBinding({
+    const repaired = await repairMatrixAgentHomeBinding({
       profiles,
       owner: OWNER,
       agent: MOON,
@@ -388,7 +412,7 @@ describe('an owner-confirmed home repair', () => {
     expect(lines.join('\n')).toContain('kept')
 
     // An exact retry is a no-op and retains the first receipt time.
-    expect(repairMatrixAgentHomeBinding({ profiles, owner: OWNER, agent: MOON, from: current, home: earlier })).toEqual(
+    expect(await repairMatrixAgentHomeBinding({ profiles, owner: OWNER, agent: MOON, from: current, home: earlier })).toEqual(
       repaired
     )
 
@@ -412,30 +436,30 @@ describe('an owner-confirmed home repair', () => {
     ).toThrow('matrix_agent_home_repair_conflict')
   })
 
-  it('refuses an empty target, another agent’s target, and a stale source binding', () => {
+  it('refuses an empty target, another agent’s target, and a stale source binding', async () => {
     const profiles = profilesFolder()
     const current = home(profiles, SECOND, { soul: MOON_SOUL })
     const empty = home(profiles, EARLIER, { soul: ALFRED_SOUL })
 
-    expect(() =>
+    await expect(
       repairMatrixAgentHomeBinding({ profiles, owner: OWNER, agent: MOON, from: current, home: empty })
-    ).toThrow('matrix_agent_home_repair_invalid')
+    ).rejects.toThrow('matrix_agent_home_repair_invalid')
 
     const earlier = home(profiles, THIRD, { soul: ALFRED_SOUL, memory: 'old notes' })
-    reconcile(profiles, {
+    await reconcile(profiles, {
       agent: ALFRED,
       executorId: FIRST,
       retained: { home: earlier, executorId: FIRST }
     })
-    expect(() =>
+    await expect(
       repairMatrixAgentHomeBinding({ profiles, owner: OWNER, agent: MOON, from: current, home: earlier })
-    ).toThrow('matrix_agent_home_repair_conflict')
+    ).rejects.toThrow('matrix_agent_home_repair_conflict')
 
     const bound = home(profiles, '00000000-0000-4000-8000-300929439eae', { soul: MOON_SOUL })
-    reconcile(profiles, { executorId: SECOND, retained: { home: bound, executorId: SECOND } })
-    expect(() =>
+    await reconcile(profiles, { executorId: SECOND, retained: { home: bound, executorId: SECOND } })
+    await expect(
       repairMatrixAgentHomeBinding({ profiles, owner: OWNER, agent: MOON, from: current, home: earlier })
-    ).toThrow('matrix_agent_home_repair_conflict')
+    ).rejects.toThrow('matrix_agent_home_repair_conflict')
   })
 })
 
@@ -451,7 +475,7 @@ describe("the agent's home device", () => {
     expect(matrixAgentHosted({ profiles, owner: OWNER, agent: ALFRED, home: installed })).toBe(false)
   })
 
-  it('is recorded when the agent is made here, kept for that owner and agent across homes and rewrites', () => {
+  it('is recorded when the agent is made here, kept for that owner and agent across homes and rewrites', async () => {
     const profiles = profilesFolder()
     const first = home(profiles, FIRST, { soul: MOON_SOUL })
     markMatrixAgentHosted({ profiles, owner: OWNER, agent: MOON, home: first })
@@ -467,7 +491,7 @@ describe("the agent's home device", () => {
       path.join(profiles, MATRIX_AGENT_HOMES_FILE),
       JSON.stringify({ v: 1, homes: { [matrixAgentHomeKey(OWNER, MOON)]: { home: gone, at: 1, hosted: true } } })
     )
-    reconcile(profiles, { executorId: THIRD, retained: { home: first, executorId: THIRD } })
+    await reconcile(profiles, { executorId: THIRD, retained: { home: first, executorId: THIRD } })
     expect(binding(profiles)).toEqual({ home: path.basename(first), at: 1_000, hosted: true })
   })
 

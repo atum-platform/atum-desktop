@@ -32,6 +32,7 @@ import {
   clearMatrixMessageLinkRequest
 } from './team-space/message-links'
 import { runMatrixCommand } from './text-document-actions'
+import { useLiveRoomMessages } from './use-live-room-messages'
 import { MatrixWorkplace } from './workplace'
 
 const MatrixCompanyWorkspace = lazy(() =>
@@ -366,15 +367,16 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
    * carries only the event id; when this room has the event, read the name from
    * the same display projection the transcript uses. Missing stays missing.
    */
+  const messages = useLiveRoomMessages(props.snapshot)
   const citationSenderName = useCallback((eventId: string) => {
-    const message = props.snapshot.messages.find(item => item.id === eventId)
+    const message = messages.find(item => item.id === eventId)
 
     if (!message || message.own) {
       return undefined
     }
 
     return props.snapshot.members?.find(member => member.userId === message.sender)?.name
-  }, [props.snapshot.members, props.snapshot.messages])
+  }, [messages, props.snapshot.members])
 
   const openCompanySearchResult = useCallback(async (result: MatrixCompanyMessageSearchResult) => {
     if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}

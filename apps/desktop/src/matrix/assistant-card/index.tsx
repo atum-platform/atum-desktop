@@ -1,19 +1,15 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 
-import { useI18n } from '@/i18n'
-
-import { appLocalizedCopy } from '../../../shared/app-catalog'
 import type { MatrixSnapshot } from '../../../shared/matrix'
-import { matrixRosterAgentName } from '../roster-model'
-import { runMatrixCommand } from '../text-document-actions'
 
-import { AppCard } from './app-card'
-import { AssistantCard, AssistantCardSheet, openAssistantChat } from './assistant-card'
-import { useAssistantCardCopy } from './copy'
 import { $assistantCard, closeAssistantCard } from './store'
 
 export { $assistantCard, $assistantNameOverrides, closeAssistantCard, openAssistantCard, settleAssistantNames, withAssistantNames } from './store'
+
+const LazyAssistantCardModal = lazy(() =>
+  import('./assistant-card-modal').then(module => ({ default: module.AssistantCardModal }))
+)
 
 /**
  * The one card, wherever it was opened from (a roster row's menu, ⌘I, the chat header, an
@@ -34,8 +30,6 @@ export function AssistantCardHost({
   snapshot: MatrixSnapshot
 }) {
   const target = useStore($assistantCard)
-  const copy = useAssistantCardCopy()
-  const { locale, t } = useI18n()
 
   const agent =
     target?.kind === 'agent' ? snapshot.agents?.find(each => each.principal === target.principal) : undefined
@@ -50,56 +44,13 @@ export function AssistantCardHost({
     }
   }, [missing])
 
-  if (agent && inPanel?.(agent.principal)) {
+  if (!target || (agent && inPanel?.(agent.principal)) || (!agent && !app)) {
     return null
   }
 
-  if (agent) {
-    const name = matrixRosterAgentName(agent, t.matrixShell.assistantName)
-    const focusRoutines = target?.kind === 'agent' && target.focus === 'routines'
-
-    return (
-      <AssistantCardSheet
-        compact={compact}
-        focusName={target?.kind === 'agent' && target.focus === 'name'}
-        label={copy.sheetLabel(name)}
-        onClose={closeAssistantCard}
-        open
-      >
-        <AssistantCard
-          agent={agent}
-          compact={compact}
-          focusName={target?.kind === 'agent' && target.focus === 'name'}
-          focusRoutines={focusRoutines}
-          key={agent.principal}
-          onClose={closeAssistantCard}
-          onMessage={() => {
-            closeAssistantCard()
-            openAssistantChat(agent, snapshot, openChat)
-          }}
-          snapshot={snapshot}
-        />
-      </AssistantCardSheet>
-    )
-  }
-
-  if (app) {
-    const name = appLocalizedCopy(app.name, locale, app.app)
-
-    return (
-      <AssistantCardSheet compact={compact} label={copy.sheetLabel(name)} onClose={closeAssistantCard} open>
-        <AppCard
-          app={app}
-          compact={compact}
-          onClose={closeAssistantCard}
-          onOpen={() => {
-            closeAssistantCard()
-            void runMatrixCommand({ kind: 'selectApp', appId: app.app_id }).catch(() => {})
-          }}
-        />
-      </AssistantCardSheet>
-    )
-  }
-
-  return null
+  return (
+    <Suspense fallback={null}>
+      <LazyAssistantCardModal agent={agent} app={app} compact={compact} openChat={openChat} snapshot={snapshot} target={target} />
+    </Suspense>
+  )
 }

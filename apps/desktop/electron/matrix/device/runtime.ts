@@ -591,10 +591,14 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
         const host = supervisor
         supervisor = undefined
         hostExecutor = undefined
-        await host?.stop()
-        egress.closeAll()
-        await egress.stop()
-        cleanArtifacts()
+        try {
+          await host?.stop()
+          egress.closeAll()
+          await egress.stop()
+          cleanArtifacts()
+        } finally {
+          await audit.flush?.()
+        }
       })()
 
       const tracked: Promise<void> = run

@@ -11822,7 +11822,7 @@ describe('cold-start preparation screen', () => {
 
     await waitFor(() => expect(plate()?.textContent).toContain('Unlock your assistant on this Mac'))
     const recovery = within(plate() as HTMLElement)
-    expect(recovery.getByRole('button', { name: 'Set up recovery key' })).toBeTruthy()
+    expect(await recovery.findByRole('button', { name: 'Set up recovery key' })).toBeTruthy()
     fireEvent.click(recovery.getByRole('button', { name: 'Use my recovery key' }))
     await waitFor(() =>
       expect(bridge.securitySheet?.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' })

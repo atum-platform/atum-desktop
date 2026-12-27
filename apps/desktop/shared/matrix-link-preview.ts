@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import { parseDiscoveryLink } from './discovery-links'
 import { parseMatrixInviteLinkPaste } from './matrix-invite-link'
 
@@ -153,11 +155,34 @@ export function matrixLinkPreviewHost(url: string): string {
   }
 }
 
+const openGraphSchema = z.object({
+  'og:image': z.unknown().optional(),
+  'og:site_name': z.unknown().optional(),
+  'og:title': z.unknown().optional(),
+  'og:description': z.unknown().optional()
+})
+
+const previewResultSchema = z.object({
+  url: z.string(),
+  siteName: z.unknown().optional(),
+  title: z.unknown().optional(),
+  description: z.unknown().optional(),
+  image: z.string().optional().catch(undefined)
+})
+
+const mxcSchema = z.string().regex(/^mxc:\/\/[^/\s?#]+\/[^/\s?#]+$/u)
+
 /** The page's picture as the server stored it (`og:image`, an `mxc://` URI), or null. */
 export function matrixLinkPreviewImageMxc(og: unknown): string | null {
-  const value = og && typeof og === 'object' ? (og as Record<string, unknown>)['og:image'] : undefined
+  const parsed = openGraphSchema.safeParse(og)
 
-  return typeof value === 'string' && /^mxc:\/\/[^/\s?#]+\/[^/\s?#]+$/u.test(value) ? value : null
+  if (!parsed.success) {
+    return null
+  }
+
+  const mxc = mxcSchema.safeParse(parsed.data['og:image'])
+
+  return mxc.success ? mxc.data : null
 }
 
 /**
@@ -169,7 +194,8 @@ export function matrixLinkPreviewFromOpenGraph(
   og: unknown,
   image?: string | null
 ): MatrixLinkPreview | null {
-  const record = og && typeof og === 'object' ? (og as Record<string, unknown>) : {}
+  const parsed = openGraphSchema.safeParse(og)
+  const record = parsed.success ? parsed.data : {}
   const host = matrixLinkPreviewHost(url)
   const siteName = text(record['og:site_name'], SITE_MAX)
   const title = text(record['og:title'], TITLE_MAX)
@@ -196,20 +222,25 @@ function validImage(value: string): boolean {
 
 /** Native's check of what its SDK answered, before the window sees it. */
 export function matrixLinkPreviewResult(value: unknown): MatrixLinkPreview | null {
-  if (!value || typeof value !== 'object') {
+  const parsed = previewResultSchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const record = value as Record<string, unknown>
-  const url = typeof record.url === 'string' ? previewable(record.url) : null
+  const url = previewable(parsed.data.url)
 
-  if (!url || url !== record.url) {
+  if (!url || url !== parsed.data.url) {
     return null
   }
 
   return matrixLinkPreviewFromOpenGraph(
     url,
-    { 'og:site_name': record.siteName, 'og:title': record.title, 'og:description': record.description },
-    typeof record.image === 'string' ? record.image : null
+    {
+      'og:site_name': parsed.data.siteName,
+      'og:title': parsed.data.title,
+      'og:description': parsed.data.description
+    },
+    parsed.data.image ?? null
   )
 }

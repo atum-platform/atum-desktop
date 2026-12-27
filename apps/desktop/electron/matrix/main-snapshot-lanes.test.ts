@@ -205,6 +205,9 @@ function harness(role: 'human' | 'agent' = 'agent') {
     },
     displayBroker: { activeGeneration: () => 'gen-live-1', tryMint },
     securitySheet: { sync: vi.fn() },
+    queueMicrotask,
+    uiControlStateFlushScheduled: false,
+    pendingUiControlStateClearChat: false,
     requireHost: () => [role, host],
     createMatrixSnapshotDecoder,
     matrixSnapshotUpdate,
@@ -243,7 +246,8 @@ function harness(role: 'human' | 'agent' = 'agent') {
   }
   const receiveUpdate = mainCode(ctx, 'sdkSnapshotUpdate', []) as (event: unknown, update: unknown) => void
   const receiveFacts = mainCode(ctx, 'sdkControlFacts', []) as (event: unknown, facts: unknown) => void
-  const emitDisplay = mainCode(ctx, undefined, ['emitUiControlStateAndDecision']) as {
+  const emitDisplay = mainCode(ctx, undefined, ['emitUiControlStateAndDecision', 'scheduleUiControlStateAndDecision']) as {
+    scheduleUiControlStateAndDecision(clearChat: boolean, immediate: boolean): void
     emitUiControlStateAndDecision(projected: MatrixSnapshot, clearChat: boolean): void
   }
   const sdk = createMatrixSnapshotEncoder(`sdk.${++generation}`)
@@ -264,6 +268,51 @@ function harness(role: 'human' | 'agent' = 'agent') {
 }
 
 describe('main’s split snapshot & C4B-1 direct display cutover', () => {
+  it('shares one host scan and prevents a stopped scan from retaining a profile', async () => {
+    const agent = { role: 'agent', closed: false }
+    const enrollment = { state: 'ready', identity: { ...owner, executorId: 'e', principal: 'owner', agentPrincipal: 'a' } }
+    const retainHermesProfile = vi.fn()
+    const reconcileAgentHome = vi.fn(async () => '/home')
+    const lifecycle = mainCode({
+      closing: false, hosts: new Map(), startingHosts: new Map(), state: base(), runtime: {},
+      agentOfRole: () => agent, enrollmentOf: () => enrollment, publish: vi.fn(),
+      matrixHostApp: () => undefined, matrixHostAgent: () => undefined,
+      isolationPolicy: { forHost: () => ({}) }, sdkRendererRecovery: { cancel: vi.fn() },
+      hermesPages: undefined, turnsUsing: () => [], account: { retainHermesProfile }, reconcileAgentHome
+    }, undefined, ['startHost', 'startHostInner', 'stopHost', 'sameAgentEnrollment'])
+
+    const first = lifecycle.startHost('agent')
+    const duplicate = lifecycle.startHost('agent')
+    await Promise.resolve()
+    expect(reconcileAgentHome).toHaveBeenCalledOnce()
+    await lifecycle.stopHost('agent')
+    await Promise.all([first, duplicate])
+    expect(retainHermesProfile).not.toHaveBeenCalled()
+
+    const restart = lifecycle.startHost('agent')
+    await Promise.resolve()
+    enrollment.state = 'withdrawn'
+    await restart
+    expect(reconcileAgentHome).toHaveBeenCalledTimes(2)
+    expect(retainHermesProfile).not.toHaveBeenCalled()
+  })
+
+  it('coalesces ordinary bursts but clears immediately and invalidates queued delivery', async () => {
+    const f = harness('human')
+    const schedule = f.emitDisplay.scheduleUiControlStateAndDecision
+    schedule(false, false)
+    schedule(false, false)
+    expect(f.uiSent).toHaveLength(0)
+    await Promise.resolve()
+    expect(f.uiSent).toHaveLength(1)
+    schedule(false, false)
+    f.ctx.state = base({ identity: null, state: 'signed_out', rooms: [], roomId: null })
+    schedule(true, true)
+    expect(f.uiSent.at(-1)?.payload).toMatchObject({ clearChat: true })
+    await Promise.resolve()
+    expect(f.uiSent).toHaveLength(2)
+  })
+
   it('keeps non-human (agent) split snapshot updates merging and requesting snapshotFull on stale generation', () => {
     const f = harness('agent')
     const full = f.sdk.encode(base())!

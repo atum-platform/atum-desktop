@@ -5,11 +5,12 @@
  * Main supplies the steps' effects (MatrixAgentLifecycleDeps); this module owns their order.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, open, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { EncryptedStore } from '../encrypted-store'
+import { writeFileDurably } from '../work/session/files'
 
 import type { MatrixAgentCloudPlacement } from './agent-definition'
 import type { MatrixProfileImport } from './profile-import'
@@ -544,25 +545,42 @@ function soulDigest(text: string): string {
 }
 
 function markSoulApplied(home: string, text: string) {
-  // Replace the marker itself, never write through a link at the marker path.
-  const staged = path.join(home, `${SOUL_APPLIED}.${randomUUID()}`)
+  try {
+    writeFileDurably(path.join(home, SOUL_APPLIED), `${soulDigest(text)}\n`)
+  } catch {
+    // Without the marker a later persona is simply not applied here (the safe direction).
+  }
+}
+
+/** Stage with a random UUID filename, fsync, re-check expected content (CAS), and rename atomically. */
+function commitStagedSoul(home: string, file: string, expected: string, text: string): boolean {
+  const staged = path.join(home, `.SOUL.md.${randomUUID()}`)
+  let created = false
 
   try {
     const fd = openSync(staged, 'wx', 0o600)
+    created = true
 
     try {
-      try {
-        writeFileSync(fd, `${soulDigest(text)}\n`)
-      } finally {
-        closeSync(fd)
-      }
-
-      renameSync(staged, path.join(home, SOUL_APPLIED))
+      writeFileSync(fd, `${text}\n`)
+      fsyncSync(fd)
     } finally {
+      closeSync(fd)
+    }
+
+    if (readSoul(file) !== expected) {
+      return false
+    }
+
+    renameSync(staged, file)
+    created = false
+    markSoulApplied(home, text)
+
+    return true
+  } finally {
+    if (created) {
       rmSync(staged, { force: true })
     }
-  } catch {
-    // Without the marker a later persona is simply not applied here (the safe direction).
   }
 }
 
@@ -602,21 +620,7 @@ export function replaceMatrixAgentSoul(home: string, expected: string, target: s
     return false
   }
 
-  const staged = path.join(home, `.SOUL.md.${process.pid}.${Date.now()}`)
-  writeFileSync(staged, `${text}\n`, { flag: 'wx', mode: 0o600 })
-
-  try {
-    if (readSoul(file) !== expected) {
-      return false
-    }
-
-    renameSync(staged, file)
-    markSoulApplied(home, text)
-
-    return true
-  } finally {
-    rmSync(staged, { force: true })
-  }
+  return commitStagedSoul(home, file, expected, text)
 }
 
 const SOUL_READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -696,22 +700,8 @@ export function reconcileMatrixAgentSoul(
     return 'kept'
   }
 
-  const staged = path.join(home, `.SOUL.md.${process.pid}.${Date.now()}`)
-  writeFileSync(staged, `${target}\n`, { flag: 'wx', mode: 0o600 })
-
-  try {
-    // Still what was judged replaceable: a concurrent hand edit wins.
-    if (readSoul(file) !== current) {
-      return 'kept'
-    }
-
-    renameSync(staged, file)
-    markSoulApplied(home, target)
-
-    return 'applied'
-  } finally {
-    rmSync(staged, { force: true })
-  }
+  // Still what was judged replaceable: a concurrent hand edit wins.
+  return commitStagedSoul(home, file, current, target) ? 'applied' : 'kept'
 }
 
 /** A regular, small SOUL.md the fallback may replace; anything unreadable is kept. */

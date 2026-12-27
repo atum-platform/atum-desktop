@@ -46,6 +46,16 @@ describe('native public launch configuration', () => {
     expect(matrixConfigurationKey(restart)).toBe(matrixConfigurationKey(first))
   })
 
+  it('retains the legacy loopback defaults when operator ports are null', () => {
+    const config = parseMatrixConfig({
+      ...publicConfig,
+      callbackPort: null,
+      domain: { nativeClientId: 'domain', resource: 'https://api.test', callbackPort: null },
+      managedModel: { gateway: 'https://gateway.test', port: null }
+    })
+    expect(config).toMatchObject({ callbackPort: 21881, domain: { callbackPort: 21884 }, managedModel: { port: 21890 } })
+  })
+
   it('keeps an explicit test/operator file authoritative without overwriting the default', () => {
     const explicit = path.join(appData, 'separate.json')
     const other = { ...publicConfig, server: 'https://other.example.test' }

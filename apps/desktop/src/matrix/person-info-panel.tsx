@@ -55,6 +55,7 @@ import { matrixMemberLabel } from './person-name'
 import { useMatrixPresence } from './presence-store'
 import { matrixPresenceLabel, MatrixPresenceLine } from './presence-view'
 import { runMatrixCommand } from './text-document-actions'
+import { useLiveRoomMessages } from './use-live-room-messages'
 
 /** Items each section shows before "See all", and one "See all" read's size. */
 const PREVIEW = { media: 6, files: 3, links: 3 } as const
@@ -451,8 +452,10 @@ function SharedTeamSpaces({
 }
 
 /** What would make a section stale, read from the open chat's loaded messages only. */
-function sharedRevision(room: MatrixRoom, section: MatrixRoomSharedSection, snapshot: MatrixSnapshot) {
-  return matrixSharedRevision(snapshot.roomId === room.id ? snapshot.messages : [], section)
+function useSharedRevision(room: MatrixRoom, section: MatrixRoomSharedSection, snapshot: MatrixSnapshot) {
+  const messages = useLiveRoomMessages(snapshot)
+
+  return matrixSharedRevision(snapshot.roomId === room.id ? messages : [], section)
 }
 
 function sectionTitle(copy: MatrixPersonInfoCopy, section: MatrixRoomSharedSection) {
@@ -476,7 +479,7 @@ function SharedPreview({
   section: MatrixRoomSharedSection
   snapshot: MatrixSnapshot
 }) {
-  const shared = useMatrixRoomShared(room.id, section, PREVIEW[section], sharedRevision(room, section, snapshot), true)
+  const shared = useMatrixRoomShared(room.id, section, PREVIEW[section], useSharedRevision(room, section, snapshot), true)
   const seeAll = section === 'media' ? copy.seeAllMedia : section === 'files' ? copy.seeAllFiles : copy.seeAllLinks
   const items = shared.items.slice(0, PREVIEW[section])
 
@@ -518,7 +521,7 @@ function SharedSectionPage({
 }) {
   // The same revision as the previews: a new photo, file or link appears here too, merged with
   // the pages already loaded.
-  const shared = useMatrixRoomShared(room.id, section, PAGE, sharedRevision(room, section, snapshot))
+  const shared = useMatrixRoomShared(room.id, section, PAGE, useSharedRevision(room, section, snapshot))
 
   return (
     <section aria-label={sectionTitle(copy, section)} data-matrix-person-info-all={section}>

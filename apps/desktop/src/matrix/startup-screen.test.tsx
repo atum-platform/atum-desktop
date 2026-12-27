@@ -735,7 +735,7 @@ describe('the account steps that finish a sign-in, on the launch in the product 
     expect(screen.queryByRole('button', { name: 'Set up recovery key' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Use my recovery key' })).toBeNull()
     expect(screen.queryByLabelText('Recovery key')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }))
     await waitFor(() => expect(native.securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' }))
     expect(native.command).not.toHaveBeenCalled()
   })
@@ -755,7 +755,7 @@ describe('the account steps that finish a sign-in, on the launch in the product 
     expect(screen.queryByText('Let assistants use this Mac')).toBeNull()
   })
 
-  it('makes the key on a first Mac: one Set up action, never a choice', () => {
+  it('makes the key on a first Mac: one Set up action, never a choice', async () => {
     bridge()
 
     draw({
@@ -766,7 +766,7 @@ describe('the account steps that finish a sign-in, on the launch in the product 
 
     expect(screen.getByRole('heading', { name: 'Save your recovery key' })).toBeTruthy()
     expect(screen.getByText('You’ll need it to read your messages on another Mac.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Set up recovery key' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Set up recovery key' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Use my recovery key' })).toBeNull()
     expect(screen.queryByLabelText('Recovery key')).toBeNull()
   })

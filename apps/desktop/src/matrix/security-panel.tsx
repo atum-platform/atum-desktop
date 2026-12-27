@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -22,7 +21,7 @@ import { matrixPersonLabel } from './person-name'
 import { PersonSearch } from './person-search'
 import { useRosterCreateCopy } from './roster-create-copy'
 import { useSecurityCopy } from './security-copy'
-import { $matrixDeviceToShow } from './security-panel-atoms'
+import { $matrixDeviceToShow, $matrixRecoveryWriteDown } from './security-panel-atoms'
 import { SettingsLinkRow, SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
 
 /** How long an ended verification stays: "Verified" briefly, a cancel long enough to read. */
@@ -307,8 +306,7 @@ function ICloudKeychainRow({ snapshot }: { snapshot: MatrixSnapshot }) {
   )
 }
 
-/** Asks the Privacy pane to open the isolated recovery write-down sheet at once. */
-export const $matrixRecoveryWriteDown = atom(false)
+export { $matrixRecoveryWriteDown }
 
 /**
  * Triggers main's isolated local security sheet for writing down or viewing the kept key.

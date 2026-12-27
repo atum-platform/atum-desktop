@@ -1,4 +1,6 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useStore } from '@nanostores/react'
+import { map } from 'nanostores'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -58,31 +60,16 @@ type Local =
  * back, or a remounted chat, reads the same answer; a decision is never sent twice once Shell
  * accepted one, and never while one is in flight; delivery is reported once per proposal.
  */
-const answers = new Map<string, Local>()
+const $googleWriteAnswers = map<Record<string, Local>>({})
 const delivered = new Set<string>()
-const listeners = new Set<() => void>()
-let version = 0
 
 function remember(proposalId: string, local: Local) {
-  answers.set(proposalId, local)
-  version += 1
-
-  for (const listener of listeners) {
-    listener()
-  }
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener)
-
-  return () => {
-    listeners.delete(listener)
-  }
+  $googleWriteAnswers.setKey(proposalId, local)
 }
 
 /** Test seam: forget this window's answers and delivery reports. */
 export function resetMatrixGoogleWriteAnswers() {
-  answers.clear()
+  $googleWriteAnswers.set({})
   delivered.clear()
 }
 
@@ -308,7 +295,7 @@ export function MatrixGoogleWriteCard({
   const copy = matrixGoogleWriteCardCopy(locale)
   const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const id = proposal.proposalId
-  const local = useSyncExternalStore(subscribe, () => answers.get(id))
+  const local = useStore($googleWriteAnswers, { keys: [id] })[id]
   const digest = useDigest(proposal.draft)
   const kind = matrixGoogleWorkKind(proposal.draft)
   const asked = question(proposal.draft, copy)
@@ -352,7 +339,7 @@ export function MatrixGoogleWriteCard({
   )
 
   const decide = (decision: Decision) => {
-    const current = answers.get(id)
+    const current = $googleWriteAnswers.get()[id]
 
     // One request at a time, none after Shell accepted one, and only for the draft this card rendered.
     if (view !== 'pending' || current?.phase === 'sending' || (current?.phase === 'answered' && current.state !== 'unavailable') ||
@@ -513,7 +500,7 @@ export function MatrixGoogleWriteProposals({
   const [shown, setShown] = useState<Shown[]>([])
   const reading = useRef<{ busy: boolean; again: boolean; live: boolean }>({ busy: false, again: false, live: true })
   // Re-read this window's answers whenever one changes.
-  useSyncExternalStore(subscribe, () => version)
+  const answers = useStore($googleWriteAnswers)
 
   const refresh = useCallback(() => {
     const list = window.atumMatrix?.googleConnections?.writeProposals
@@ -575,7 +562,7 @@ export function MatrixGoogleWriteProposals({
   }, [refresh])
 
   const waiting = shown.some(item => {
-    const answer = answers.get(item.proposal.proposalId)
+    const answer = answers[item.proposal.proposalId]
 
     return item.standing === 'open' && !(answer?.phase === 'answered' && answer.state !== 'unavailable')
   })
@@ -664,7 +651,7 @@ export function MatrixGoogleWorkWriteProposals({
   const account = useRef(owner)
 
   account.current = owner
-  useSyncExternalStore(subscribe, () => version)
+  useStore($googleWriteAnswers)
 
   const refresh = useCallback(() => {
     const list = window.atumMatrix?.googleConnections?.writeProposals

@@ -50,6 +50,7 @@ import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-do
 import { matrixTextDocumentLease } from './text-document-lease'
 import { MatrixTextDocumentPane } from './text-document-pane'
 import { useMatrixCloudStop } from './use-cloud-stop'
+import { useLiveRoomMessages } from './use-live-room-messages'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 import { MatrixWorkbenchLauncher } from './workbench-launcher'
 import { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope } from './workbench-scope'
@@ -266,13 +267,18 @@ export function MatrixWorkbench({
 
   const recentScopeKey = recentScope ? `${recentScope.accountId}\u0000${recentScope.roomId}` : ''
   const recentStorage = useMemo(matrixWorkbenchRecentStorage, [])
+  const liveMessages = useLiveRoomMessages(snapshot)
+  const liveSnapshot = useMemo(
+    () => (liveMessages === snapshot.messages ? snapshot : { ...snapshot, messages: liveMessages }),
+    [liveMessages, snapshot]
+  )
   const botApp = directAppBot(snapshot)
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
 
   const botApiRoom = Boolean(
     botApp &&
       room &&
-      isBotApiRoomForApp(snapshot.messages, botApp, room.encrypted, {
+      isBotApiRoomForApp(liveMessages, botApp, room.encrypted, {
         room,
         ownUserId: snapshot.identity?.userId
       })
@@ -303,7 +309,7 @@ export function MatrixWorkbench({
       : undefined
 
   // The agent's panel reads the snapshot as this room's agent sees it, so another agent's state shows.
-  const agentView = useMemo(() => snapshotForRoom(snapshot), [snapshot])
+  const agentView = useMemo(() => snapshotForRoom(liveSnapshot), [liveSnapshot])
 
   // The panel's Stop is the composer's: one hook over the same chat signals. The room's own agent
   // activity (room-agent.ts), so another Mac-run agent's work shows here too.
@@ -1092,7 +1098,7 @@ export function MatrixWorkbench({
             {room && deskAgent && screenBinding === scopedTabState.screenBinding ? <MatrixAgentComputerPane
               active={selected === 'screen' && !hidden}
               agent={deskAgent}
-              askEventId={agentScreenAskEvent(snapshot.messages, deskAgent.userId)}
+              askEventId={agentScreenAskEvent(liveMessages, deskAgent.userId)}
               binding={{ agentPrincipal: deskAgent.principal, roomId: room.id }}
               bridge={computer}
               browserFocusRequest={scopedTabState.screenBrowserSerial}
@@ -1101,7 +1107,7 @@ export function MatrixWorkbench({
               name={deskName}
               onExpand={onExpand}
               takeRequest={scopedTabState.screenTakeSerial}
-              target={computerTarget(snapshot, deskAgent)}
+              target={computerTarget(liveSnapshot, deskAgent)}
               transport={effectiveScreenTransport}
             /> : <p className="atum-screen-line" role="status">{computerCopy[locale].unavailable}</p>}
           </div>

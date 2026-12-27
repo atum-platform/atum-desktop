@@ -44,7 +44,6 @@ const OVERLAY_PATTERNS: Array<{ kind: string; pattern: RegExp }> = [
  */
 const NOT_OVERLAPPING: Record<string, string> = {
   'app/floating-hud.ts#HUD_POSITION': 'class constant, not a surface; its consumers (command palette, session switcher) hold',
-  'components/notifications.tsx#REGION_BASE': 'class constant, not a surface; both notification regions in this file hold',
   'matrix/company-space-tabs.tsx#CompanySpaceTabs': 'portals the Chat/Board/Marketplace tabs into the title-bar header host; it sits in the header strip, never over the app view',
   'matrix/drive.tsx#MatrixDrive': 'portals its sync status and view controls into the title bar\'s page slots (data-atum-page-status / -actions); they sit in the header strip, never over the app view',
   'app/chat/composer/composer-surface.tsx#ComposerFeedback': 'portals dictation feedback into the composer card\'s own slot above its footer row, inside the composer; never over an app view',

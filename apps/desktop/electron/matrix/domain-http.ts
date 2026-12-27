@@ -123,3 +123,75 @@ export async function readDomainErrorEnvelope(
     details
   }
 }
+
+export interface FetchDomainJsonOptions {
+  url: string | URL
+  method?: string
+  token?: string
+  headers?: Record<string, string>
+  body?: unknown
+  signal?: AbortSignal
+  maxBytes: number
+  cache?: RequestCache
+  credentials?: RequestCredentials
+  fetch?: typeof fetch
+  /** Statuses whose JSON body should be read (default: `[200]`); `'any'` reads JSON for every non-401 status. */
+  readStatuses?: readonly number[] | 'any'
+  /** When true, malformed or oversized JSON bodies return `{ status, response, okJson: false }` instead of throwing. */
+  swallowJsonError?: boolean
+}
+
+export interface FetchDomainJsonResult {
+  status: number
+  response: Response
+  okJson: boolean
+  value?: unknown
+}
+
+/**
+ * Shared bounded JSON request helper for Atum domain APIs: enforces `redirect: 'error'`,
+ * `Accept: application/json`, case-insensitive JSON content-type checks, bounded `readDomainJson`,
+ * and guaranteed body cancellation on skipped or non-JSON responses.
+ */
+export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<FetchDomainJsonResult> {
+  const requestFetch = options.fetch ?? fetch
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(options.token !== undefined ? { Authorization: `Bearer ${options.token}` } : {}),
+    ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    ...options.headers
+  }
+
+  const response = await requestFetch(options.url, {
+    ...(options.method ? { method: options.method } : {}),
+    headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(options.cache ? { cache: options.cache } : {}),
+    ...(options.credentials ? { credentials: options.credentials } : {}),
+    redirect: 'error',
+    signal: options.signal
+  })
+
+  const accepted =
+    response.status !== 401 &&
+    (options.readStatuses === 'any' || (options.readStatuses ?? [200]).includes(response.status))
+
+  if (!accepted || !isJsonContentType(response)) {
+    await response.body?.cancel().catch(() => {})
+
+    return { status: response.status, response, okJson: false }
+  }
+
+  try {
+    const value = await readDomainJson(response, options.maxBytes)
+    options.signal?.throwIfAborted()
+
+    return { status: response.status, response, okJson: true, value }
+  } catch (error) {
+    if (options.swallowJsonError && !options.signal?.aborted) {
+      return { status: response.status, response, okJson: false }
+    }
+
+    throw error
+  }
+}

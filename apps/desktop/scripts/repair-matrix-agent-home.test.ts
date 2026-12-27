@@ -69,9 +69,9 @@ function fixture() {
 }
 
 describe('the owner-confirmed Matrix home repair command', () => {
-  it('dry-runs from exact evidence, then binds without moving either home', () => {
+  it('dry-runs from exact evidence, then binds without moving either home', async () => {
     const f = fixture()
-    expect(repairMatrixAgentHome(f.args)).toMatchObject({
+    expect(await repairMatrixAgentHome(f.args)).toMatchObject({
       status: 'ready',
       from: CURRENT.slice(0, 12),
       home: EARLIER.slice(0, 12),
@@ -79,14 +79,14 @@ describe('the owner-confirmed Matrix home repair command', () => {
     })
     expect(readMatrixAgentHomes(f.profiles).homes).toEqual({})
 
-    expect(() => repairMatrixAgentHome([...f.args, '--apply', '--owner-confirmed'])).toThrow(
+    await expect(repairMatrixAgentHome([...f.args, '--apply', '--owner-confirmed'])).rejects.toThrow(
       'matrix_agent_home_repair_not_authorized'
     )
-    expect(() =>
+    await expect(
       repairMatrixAgentHome([...f.args, '--apply', '--owner-confirmed', '--stopped-marker', f.marker])
-    ).toThrow('matrix_agent_home_repair_not_authorized')
+    ).rejects.toThrow('matrix_agent_home_repair_not_authorized')
     const stopped = ['--stopped-marker', f.marker, '--stopped-marker-from', f.fromMarker]
-    const applied = repairMatrixAgentHome([...f.args, '--apply', '--owner-confirmed', ...stopped])
+    const applied = await repairMatrixAgentHome([...f.args, '--apply', '--owner-confirmed', ...stopped])
     expect(applied.status).toBe('applied')
     expect(readMatrixAgentHomes(f.profiles).homes[matrixAgentHomeKey(OWNER, AGENT)]).toMatchObject({
       home: EARLIER,
@@ -97,7 +97,7 @@ describe('the owner-confirmed Matrix home repair command', () => {
     expect(existsSync(f.earlier)).toBe(true)
 
     expect(
-      repairMatrixAgentHome([...f.args, '--rollback', '--owner-confirmed', ...stopped])
+      await repairMatrixAgentHome([...f.args, '--rollback', '--owner-confirmed', ...stopped])
     ).toMatchObject({ status: 'rolled_back', currentBinding: EARLIER.slice(0, 12) })
     expect(readMatrixAgentHomes(f.profiles).homes[matrixAgentHomeKey(OWNER, AGENT)]).toMatchObject({
       home: CURRENT,
@@ -106,20 +106,20 @@ describe('the owner-confirmed Matrix home repair command', () => {
     })
   })
 
-  it('refuses stale evidence before either dry-run or apply can write', () => {
+  it('refuses stale evidence before either dry-run or apply can write', async () => {
     const f = fixture()
     writeFileSync(path.join(f.earlier, 'state.db'), 'changed')
-    expect(() => repairMatrixAgentHome(f.args)).toThrow('matrix_agent_home_repair_evidence_changed')
+    await expect(repairMatrixAgentHome(f.args)).rejects.toThrow('matrix_agent_home_repair_evidence_changed')
     expect(readMatrixAgentHomes(f.profiles).homes).toEqual({})
   })
 
-  it('keeps a malformed index byte-for-byte during a refused dry-run', () => {
+  it('keeps a malformed index byte-for-byte during a refused dry-run', async () => {
     const f = fixture()
     const index = path.join(f.profiles, 'agent-homes.json')
     writeFileSync(index, '{torn')
     const before = readFileSync(index)
 
-    expect(() => repairMatrixAgentHome(f.args)).toThrow('matrix_agent_homes_invalid')
+    await expect(repairMatrixAgentHome(f.args)).rejects.toThrow('matrix_agent_homes_invalid')
     expect(readFileSync(index)).toEqual(before)
     expect(readdirSync(f.profiles).some(name => name.startsWith('agent-homes.json.corrupt-'))).toBe(false)
   })

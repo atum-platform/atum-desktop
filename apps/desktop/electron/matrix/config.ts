@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { z } from 'zod'
+
 export interface MatrixConfig {
   issuer: string
   server: string
@@ -47,14 +49,12 @@ export function matrixGoogleFullPower(config: Pick<MatrixConfig, 'googleFullPowe
   return config.googleFullPower !== false
 }
 
-export function parseMatrixConfig(value: unknown): MatrixConfig {
-  const input = value as Partial<MatrixConfig>
+const clientIdSchema = z.string().regex(/^[\w.-]{1,200}$/)
+const portSchema = (fallback: number) => z.number().int().min(1024).max(65535).nullish().transform(port => port ?? fallback)
+const uuidSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 
-  const endpoint = (raw: unknown) => {
-    if (typeof raw !== 'string') {
-      throw new Error('matrix_configuration_invalid')
-    }
-
+const endpointSchema = z.string().transform((raw, ctx) => {
+  try {
     const url = new URL(raw)
     const local = url.hostname === '127.0.0.1' || url.hostname === 'localhost'
 
@@ -65,133 +65,118 @@ export function parseMatrixConfig(value: unknown): MatrixConfig {
       url.search ||
       url.hash
     ) {
-      throw new Error('matrix_configuration_invalid')
+      ctx.addIssue({ code: 'custom', message: 'invalid_endpoint' })
+
+      return z.NEVER
     }
 
     return url.href
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'invalid_endpoint' })
+
+    return z.NEVER
   }
+})
 
-  if (!input || typeof input.nativeClientId !== 'string' || !/^[\w.-]{1,200}$/.test(input.nativeClientId)) {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.companyWorkspace !== undefined && typeof input.companyWorkspace !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.companyDriveFiles !== undefined && typeof input.companyDriveFiles !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.companyProjectSources !== undefined && typeof input.companyProjectSources !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.companyProjectReader !== undefined && typeof input.companyProjectReader !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.companyFunding !== undefined && typeof input.companyFunding !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.appWorkspace !== undefined && typeof input.appWorkspace !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.assistantPath !== undefined && input.assistantPath !== 'local' && input.assistantPath !== 'server') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.agentHandoff !== undefined && typeof input.agentHandoff !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.googleFullPower !== undefined && typeof input.googleFullPower !== 'boolean') {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  if (input.cloudMigrationTestAgents !== undefined && (!Array.isArray(input.cloudMigrationTestAgents) ||
-      input.cloudMigrationTestAgents.length > 2 || new Set(input.cloudMigrationTestAgents).size !== input.cloudMigrationTestAgents.length ||
-      input.cloudMigrationTestAgents.some(id => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)))) {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  // The registered MAS client currently requires this exact loopback redirect.
-  const port = input.callbackPort ?? 21881
-
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
-    throw new Error('matrix_configuration_invalid')
-  }
-
-  let domain: MatrixConfig['domain']
-
-  if (input.domain !== undefined) {
-    const domainPort = input.domain?.callbackPort ?? 21884
-
-    if (
-      !input.domain ||
-      typeof input.domain.nativeClientId !== 'string' ||
-      !/^[\w.-]{1,200}$/.test(input.domain.nativeClientId) ||
-      input.domain.nativeClientId === input.nativeClientId ||
-      !Number.isInteger(domainPort) ||
-      domainPort < 1024 ||
-      domainPort > 65535
-    ) {
-      throw new Error('matrix_configuration_invalid')
+const matrixConfigSchema = z
+  .object({
+    issuer: endpointSchema,
+    server: endpointSchema,
+    nativeClientId: clientIdSchema,
+    combinedClientId: clientIdSchema.optional(),
+    callbackPort: portSchema(21881),
+    domain: z
+      .object({
+        nativeClientId: clientIdSchema,
+        resource: endpointSchema,
+        callbackPort: portSchema(21884)
+      })
+      .optional(),
+    managedModel: z
+      .object({
+        gateway: endpointSchema,
+        port: portSchema(21890)
+      })
+      .optional(),
+    appWorkspace: z.boolean().optional(),
+    companyWorkspace: z.boolean().optional(),
+    companyDriveFiles: z.boolean().optional(),
+    companyProjectSources: z.boolean().optional(),
+    companyProjectReader: z.boolean().optional(),
+    companyFunding: z.boolean().optional(),
+    assistantPath: z.enum(['local', 'server']).optional(),
+    agentHandoff: z.boolean().optional(),
+    googleFullPower: z.boolean().optional(),
+    cloudMigrationTestAgents: z
+      .array(uuidSchema)
+      .max(2)
+      .refine(ids => new Set(ids).size === ids.length)
+      .optional()
+  })
+  .superRefine((data, ctx) => {
+    if (data.domain && data.domain.nativeClientId === data.nativeClientId) {
+      ctx.addIssue({ code: 'custom', message: 'duplicate_domain_client_id' })
     }
 
-    domain = {
-      nativeClientId: input.domain.nativeClientId,
-      resource: endpoint(input.domain.resource).replace(/\/$/, ''),
-      callbackPort: domainPort
-    }
-  }
-
-  let combinedClientId: string | undefined
-
-  if (input.combinedClientId !== undefined) {
-    if (
-      !domain ||
-      typeof input.combinedClientId !== 'string' ||
-      !/^[\w.-]{1,200}$/.test(input.combinedClientId) ||
-      input.combinedClientId === input.nativeClientId ||
-      input.combinedClientId === domain.nativeClientId
-    ) {
-      throw new Error('matrix_configuration_invalid')
+    if (data.combinedClientId !== undefined) {
+      if (
+        !data.domain ||
+        data.combinedClientId === data.nativeClientId ||
+        data.combinedClientId === data.domain.nativeClientId
+      ) {
+        ctx.addIssue({ code: 'custom', message: 'invalid_combined_client_id' })
+      }
     }
 
-    combinedClientId = input.combinedClientId
-  }
-
-  let managedModel: MatrixConfig['managedModel']
-
-  if (input.managedModel !== undefined) {
-    const managedPort = input.managedModel?.port ?? 21890
-
-    if (!input.managedModel || !domain || !Number.isInteger(managedPort) || managedPort < 1024 || managedPort > 65535) {
-      throw new Error('matrix_configuration_invalid')
+    if (data.managedModel !== undefined && !data.domain) {
+      ctx.addIssue({ code: 'custom', message: 'managed_model_requires_domain' })
     }
+  })
 
-    managedModel = { gateway: endpoint(input.managedModel!.gateway).replace(/\/$/, ''), port: managedPort }
+export function parseMatrixConfig(value: unknown): MatrixConfig {
+  const parsed = matrixConfigSchema.safeParse(value)
+
+  if (!parsed.success) {
+    throw new Error('matrix_configuration_invalid')
   }
+
+  const input = parsed.data
+  const domain = input.domain
+    ? {
+        nativeClientId: input.domain.nativeClientId,
+        resource: input.domain.resource.replace(/\/$/, ''),
+        callbackPort: input.domain.callbackPort
+      }
+    : undefined
+
+  const managedModel = input.managedModel
+    ? { gateway: input.managedModel.gateway.replace(/\/$/, ''), port: input.managedModel.port }
+    : undefined
 
   return {
-    issuer: endpoint(input.issuer),
-    server: endpoint(input.server).replace(/\/$/, ''),
+    issuer: input.issuer,
+    server: input.server.replace(/\/$/, ''),
     nativeClientId: input.nativeClientId,
-    ...(combinedClientId ? { combinedClientId } : {}),
-    callbackPort: port,
-    ...(input.cloudMigrationTestAgents?.length && domain ? { cloudMigrationTestAgents: [...input.cloudMigrationTestAgents] } : {}),
+    ...(input.combinedClientId ? { combinedClientId: input.combinedClientId } : {}),
+    callbackPort: input.callbackPort,
+    ...(input.cloudMigrationTestAgents?.length && domain
+      ? { cloudMigrationTestAgents: [...input.cloudMigrationTestAgents] }
+      : {}),
     // Full power is the default; only an explicit `false` is carried, so the parsed shape of every
     // existing configuration is unchanged.
     ...(input.googleFullPower === false ? { googleFullPower: false } : {}),
     ...(input.appWorkspace === true && domain ? { appWorkspace: true } : {}),
     ...(input.companyWorkspace === true && domain ? { companyWorkspace: true } : {}),
     ...(input.companyWorkspace === true && input.companyDriveFiles === true && domain ? { companyDriveFiles: true } : {}),
-    ...(input.companyWorkspace === true && input.companyProjectSources === true && domain ? { companyProjectSources: true } : {}),
-    ...(input.companyWorkspace === true && input.companyProjectSources === true && input.companyProjectReader === true && domain
-      ? { companyProjectReader: true } : {}),
+    ...(input.companyWorkspace === true && input.companyProjectSources === true && domain
+      ? { companyProjectSources: true }
+      : {}),
+    ...(input.companyWorkspace === true &&
+    input.companyProjectSources === true &&
+    input.companyProjectReader === true &&
+    domain
+      ? { companyProjectReader: true }
+      : {}),
     ...(input.companyWorkspace === true && input.companyFunding === true && domain ? { companyFunding: true } : {}),
     ...(domain ? { domain } : {}),
     ...(managedModel ? { managedModel } : {}),

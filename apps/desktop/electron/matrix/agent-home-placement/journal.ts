@@ -11,6 +11,8 @@
  */
 import path from 'node:path'
 
+import { z } from 'zod'
+
 import type { CheckpointReason } from './contract'
 import { isSha256, isUuid } from './contract'
 
@@ -127,109 +129,80 @@ export interface JournalStore {
 
 export const JOURNAL_KEY_PREFIX = 'agent-home-journal-v1:'
 
-const PHASES: readonly string[] = ['reserved', 'captured', 'sealed', 'uploaded', 'committing']
-const MOVE_PHASES: readonly string[] = [
-  'draining',
-  'drained',
-  'verifying',
-  'imported',
-  'materializing',
-  'restoring',
-  'restored',
-  'committing',
-  'activating'
-]
-const REASONS: readonly string[] = ['cadence_dirty', 'idle', 'manual', 'move_drain']
+const nonNegIntSchema = z.number().int().min(0).refine(Number.isSafeInteger)
+const uuidSchema = z.string().refine(isUuid)
+const sha256Schema = z.string().refine(isSha256)
+const optionalInt = nonNegIntSchema.optional().catch(undefined)
+const optionalUuid = uuidSchema.optional().catch(undefined)
+const optionalSha256 = sha256Schema.optional().catch(undefined)
+const optionalTrue = z.literal(true).optional().catch(undefined)
 
-const int = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const sealedSchema = z.strictObject({
+  path: z.string().min(1).max(4096).refine(value => path.isAbsolute(value)),
+  bytes: nonNegIntSchema.refine(value => value >= 1),
+  sha256: sha256Schema
+})
 
-function parseSealed(value: unknown): JournalCheckpoint['sealed'] {
-  const row = value as Record<string, unknown> | null
+const checkpointSchema = z.object({
+  checkpointId: uuidSchema,
+  reason: z.enum(['cadence_dirty', 'idle', 'manual', 'move_drain']),
+  phase: z.enum(['reserved', 'captured', 'sealed', 'uploaded', 'committing']),
+  startedAt: nonNegIntSchema,
+  generation: optionalInt,
+  parentGeneration: optionalInt,
+  homeEpoch: optionalInt,
+  manifestSha256: optionalSha256,
+  contentSha256: optionalSha256,
+  fingerprintSha256: optionalSha256,
+  sealed: sealedSchema.optional().catch(undefined)
+})
 
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    Object.keys(row).length !== 3 ||
-    typeof row.path !== 'string' ||
-    row.path.length === 0 ||
-    row.path.length > 4096 ||
-    !path.isAbsolute(row.path) ||
-    !int(row.bytes) ||
-    row.bytes < 1 ||
-    !isSha256(row.sha256)
-  ) {
-    return undefined
-  }
+const moveSchema = z.object({
+  moveId: uuidSchema,
+  idempotencyKey: uuidSchema,
+  role: z.enum(['source', 'target']),
+  phase: z.enum([
+    'draining',
+    'drained',
+    'verifying',
+    'imported',
+    'materializing',
+    'restoring',
+    'restored',
+    'committing',
+    'activating'
+  ]),
+  expectedHomeEpoch: nonNegIntSchema,
+  expectedPlacementRevision: nonNegIntSchema,
+  startedAt: nonNegIntSchema,
+  generation: optionalInt,
+  operationId: optionalUuid,
+  attempts: optionalInt,
+  readySince: optionalInt,
+  activationStarted: optionalTrue,
+  forced: optionalTrue,
+  restoredEpoch: optionalInt,
+  ackedAt: optionalInt
+})
 
-  return { path: row.path, bytes: row.bytes, sha256: row.sha256 }
-}
+const journalSchema = z.object({
+  v: z.literal(1),
+  agent: z.string(),
+  managed: z.boolean(),
+  standDown: optionalTrue,
+  modelHold: optionalTrue,
+  activatedEpoch: optionalInt,
+  homeId: optionalUuid,
+  checkpoint: checkpointSchema.optional().catch(undefined),
+  move: moveSchema.optional().catch(undefined),
+  lastGeneration: optionalInt,
+  lastContentSha256: optionalSha256,
+  lastFingerprint: optionalSha256,
+  lastCommittedAt: optionalInt
+})
 
-function parseCheckpoint(value: unknown): JournalCheckpoint | undefined {
-  const row = value as Record<string, unknown> | null
-
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    !isUuid(row.checkpointId) ||
-    typeof row.reason !== 'string' ||
-    !REASONS.includes(row.reason) ||
-    typeof row.phase !== 'string' ||
-    !PHASES.includes(row.phase) ||
-    !int(row.startedAt)
-  ) {
-    return undefined
-  }
-
-  return {
-    checkpointId: row.checkpointId,
-    reason: row.reason as CheckpointReason,
-    phase: row.phase as CheckpointPhase,
-    startedAt: row.startedAt,
-    ...(int(row.generation) ? { generation: row.generation } : {}),
-    ...(int(row.parentGeneration) ? { parentGeneration: row.parentGeneration } : {}),
-    ...(int(row.homeEpoch) ? { homeEpoch: row.homeEpoch } : {}),
-    ...(isSha256(row.manifestSha256) ? { manifestSha256: row.manifestSha256 } : {}),
-    ...(isSha256(row.contentSha256) ? { contentSha256: row.contentSha256 } : {}),
-    ...(isSha256(row.fingerprintSha256) ? { fingerprintSha256: row.fingerprintSha256 } : {}),
-    ...(parseSealed(row.sealed) ? { sealed: parseSealed(row.sealed) } : {})
-  }
-}
-
-function parseMove(value: unknown): JournalMove | undefined {
-  const row = value as Record<string, unknown> | null
-
-  if (
-    !row ||
-    typeof row !== 'object' ||
-    !isUuid(row.moveId) ||
-    !isUuid(row.idempotencyKey) ||
-    (row.role !== 'source' && row.role !== 'target') ||
-    typeof row.phase !== 'string' ||
-    !MOVE_PHASES.includes(row.phase) ||
-    !int(row.expectedHomeEpoch) ||
-    !int(row.expectedPlacementRevision) ||
-    !int(row.startedAt)
-  ) {
-    return undefined
-  }
-
-  return {
-    moveId: row.moveId,
-    idempotencyKey: row.idempotencyKey,
-    role: row.role,
-    phase: row.phase as MovePhase,
-    expectedHomeEpoch: row.expectedHomeEpoch,
-    expectedPlacementRevision: row.expectedPlacementRevision,
-    startedAt: row.startedAt,
-    ...(int(row.generation) ? { generation: row.generation } : {}),
-    ...(isUuid(row.operationId) ? { operationId: row.operationId } : {}),
-    ...(int(row.attempts) ? { attempts: row.attempts } : {}),
-    ...(int(row.readySince) ? { readySince: row.readySince } : {}),
-    ...(row.activationStarted === true ? { activationStarted: true } : {}),
-    ...(row.forced === true ? { forced: true } : {}),
-    ...(int(row.restoredEpoch) ? { restoredEpoch: row.restoredEpoch } : {}),
-    ...(int(row.ackedAt) ? { ackedAt: row.ackedAt } : {})
-  }
+function stripUndefined<T extends Record<string, unknown>>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T
 }
 
 export function emptyJournal(agent: string): HomeJournal {
@@ -253,27 +226,19 @@ export class AgentHomeJournal {
     }
 
     try {
-      const row = JSON.parse(raw) as Record<string, unknown>
+      const parsed = journalSchema.safeParse(JSON.parse(raw))
 
-      if (!row || row.v !== 1 || row.agent !== agent || typeof row.managed !== 'boolean') {
+      if (!parsed.success || parsed.data.agent !== agent) {
         return emptyJournal(agent)
       }
 
-      return {
-        v: 1,
-        agent,
-        managed: row.managed,
-        ...(row.standDown === true ? { standDown: true as const } : {}),
-        ...(row.modelHold === true ? { modelHold: true as const } : {}),
-        ...(int(row.activatedEpoch) ? { activatedEpoch: row.activatedEpoch } : {}),
-        ...(isUuid(row.homeId) ? { homeId: row.homeId } : {}),
-        ...(parseCheckpoint(row.checkpoint) ? { checkpoint: parseCheckpoint(row.checkpoint) } : {}),
-        ...(parseMove(row.move) ? { move: parseMove(row.move) } : {}),
-        ...(int(row.lastGeneration) ? { lastGeneration: row.lastGeneration } : {}),
-        ...(isSha256(row.lastContentSha256) ? { lastContentSha256: row.lastContentSha256 } : {}),
-        ...(isSha256(row.lastFingerprint) ? { lastFingerprint: row.lastFingerprint } : {}),
-        ...(int(row.lastCommittedAt) ? { lastCommittedAt: row.lastCommittedAt } : {})
-      }
+      const data = parsed.data
+
+      return stripUndefined({
+        ...data,
+        checkpoint: data.checkpoint ? stripUndefined(data.checkpoint) : undefined,
+        move: data.move ? stripUndefined(data.move) : undefined
+      }) as HomeJournal
     } catch {
       return emptyJournal(agent)
     }

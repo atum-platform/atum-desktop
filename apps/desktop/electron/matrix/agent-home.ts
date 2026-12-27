@@ -25,8 +25,11 @@
  * or another agent is bound to are never candidates. Two or more candidates: nothing is adopted.
  */
 import { createHash } from 'node:crypto'
-import { lstatSync, readdirSync, readFileSync, renameSync } from 'node:fs'
+import { constants, lstatSync, readFileSync, renameSync } from 'node:fs'
+import { lstat, open, readdir } from 'node:fs/promises'
 import path from 'node:path'
+
+import { z } from 'zod'
 
 import { writeFileDurably } from '../work/session/files'
 
@@ -72,10 +75,22 @@ function isHome(profiles: string, home: string): boolean {
   }
 }
 
-function parseMatrixAgentHomes(raw: string, strict = false): MatrixAgentHomeIndex {
-  const value = JSON.parse(raw) as Partial<MatrixAgentHomeIndex> | null
+const agentHomeEntrySchema = z.object({
+  home: z.string().regex(HEX),
+  at: z.number().finite(),
+  from: z.string().regex(HEX).optional(),
+  hosted: z.literal(true).optional()
+})
 
-  if (!value || value.v !== 1 || typeof value.homes !== 'object' || value.homes === null) {
+const agentHomeIndexEnvelopeSchema = z.object({
+  v: z.literal(1),
+  homes: z.record(z.string(), z.unknown())
+})
+
+function parseMatrixAgentHomes(raw: string, strict = false): MatrixAgentHomeIndex {
+  const envelope = agentHomeIndexEnvelopeSchema.safeParse(JSON.parse(raw))
+
+  if (!envelope.success) {
     throw new Error('matrix_agent_homes_invalid')
   }
 
@@ -83,23 +98,18 @@ function parseMatrixAgentHomes(raw: string, strict = false): MatrixAgentHomeInde
 
   // Only well-formed entries count; anything else is ignored by ordinary startup, never followed.
   // An operator repair is strict so a dry-run cannot silently discard another agent's entry.
-  for (const [key, entry] of Object.entries(value.homes)) {
-    if (
-      !HEX.test(key) ||
-      !entry ||
-      typeof entry !== 'object' ||
-      typeof entry.home !== 'string' ||
-      !HEX.test(entry.home) ||
-      !Number.isFinite(entry.at) ||
-      (entry.from !== undefined && (typeof entry.from !== 'string' || !HEX.test(entry.from))) ||
-      (entry.hosted !== undefined && entry.hosted !== true)
-    ) {
+  for (const [key, candidate] of Object.entries(envelope.data.homes)) {
+    const parsed = HEX.test(key) ? agentHomeEntrySchema.safeParse(candidate) : null
+
+    if (!parsed?.success) {
       if (strict) {
         throw new Error('matrix_agent_homes_invalid')
       }
 
       continue
     }
+
+    const entry = parsed.data
 
     homes[key] = {
       home: entry.home,
@@ -169,7 +179,7 @@ function writeMatrixAgentHomes(profiles: string, index: MatrixAgentHomeIndex): v
  * both exact folders must exist, the target must have a persona plus memory/sessions/MCP content,
  * and no other agent may own it. A prior binding may move only from the caller's exact `from` home.
  */
-export function repairMatrixAgentHomeBinding(input: {
+export async function repairMatrixAgentHomeBinding(input: {
   profiles: string
   owner: string
   agent: string
@@ -177,7 +187,7 @@ export function repairMatrixAgentHomeBinding(input: {
   home: string
   log?: (line: string) => void
   now?: () => number
-}): MatrixAgentHomeEntry {
+}): Promise<MatrixAgentHomeEntry> {
   const fromName = path.basename(input.from)
   const homeName = path.basename(input.home)
 
@@ -191,9 +201,9 @@ export function repairMatrixAgentHomeBinding(input: {
     throw new Error('matrix_agent_home_repair_invalid')
   }
 
-  const target = matrixAgentHomeEvidence(input.home)
+  const target = await matrixAgentHomeEvidence(input.home)
 
-  if (!target.soul || !matrixAgentHomeHasContent(target)) {
+  if (!target.soul || !matrixAgentHomeHasContent(target) || !isHome(input.profiles, input.from) || !isHome(input.profiles, input.home)) {
     throw new Error('matrix_agent_home_repair_invalid')
   }
 
@@ -337,17 +347,67 @@ export interface MatrixAgentHomeEvidence {
   mcpServers: boolean
 }
 
-function filesIn(folder: string): Array<{ size: number }> {
+const HOME_SCAN_CONCURRENCY = 4
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) {
+    return []
+  }
+
+  const results = new Array<R>(items.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      results[index] = await worker(items[index]!)
+    }
+  })
+
+  await Promise.all(runners)
+
+  return results
+}
+
+async function readRegularFileSafe(file: string): Promise<{ bytes: Buffer; mtimeMs: number; size: number } | undefined> {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+
   try {
-    return readdirSync(folder, { withFileTypes: true })
-      .filter(entry => entry.isFile())
-      .map(entry => {
+    handle = await open(file, flags)
+    const stats = await handle.stat()
+
+    if (!stats.isFile()) {
+      return undefined
+    }
+
+    const bytes = await handle.readFile()
+
+    return { bytes, mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch {
+    return undefined
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+async function filesIn(folder: string): Promise<Array<{ size: number }>> {
+  try {
+    const entries = (await readdir(folder, { withFileTypes: true })).filter(entry => entry.isFile())
+
+    return await Promise.all(
+      entries.map(async entry => {
         try {
-          return { size: lstatSync(path.join(folder, entry.name)).size }
+          return { size: (await lstat(path.join(folder, entry.name))).size }
         } catch {
           return { size: 0 }
         }
       })
+    )
   } catch {
     return []
   }
@@ -383,11 +443,11 @@ export function declaresMcpServers(config: string): boolean {
   return false
 }
 
-export function matrixAgentHomeEvidence(home: string): MatrixAgentHomeEvidence {
+export async function matrixAgentHomeEvidence(home: string): Promise<MatrixAgentHomeEvidence> {
   let exists = false
 
   try {
-    exists = lstatSync(home).isDirectory()
+    exists = (await lstat(home)).isDirectory()
   } catch {
     exists = false
   }
@@ -396,36 +456,25 @@ export function matrixAgentHomeEvidence(home: string): MatrixAgentHomeEvidence {
     return { exists, memoryBytes: 0, sessionFiles: 0, mcpServers: false }
   }
 
-  let soul: MatrixAgentHomeEvidence['soul']
+  const [soulFile, configFile, memoryFiles, sessionFiles] = await Promise.all([
+    readRegularFileSafe(path.join(home, 'SOUL.md')),
+    readRegularFileSafe(path.join(home, 'config.yaml')),
+    filesIn(path.join(home, 'memories')),
+    filesIn(path.join(home, 'sessions'))
+  ])
 
-  try {
-    const file = path.join(home, 'SOUL.md')
-    const stats = lstatSync(file)
+  const soul =
+    soulFile && soulFile.size > 0
+      ? { sha256: createHash('sha256').update(soulFile.bytes).digest('hex'), mtimeMs: soulFile.mtimeMs }
+      : undefined
 
-    if (stats.isFile() && stats.size > 0) {
-      soul = { sha256: createHash('sha256').update(readFileSync(file)).digest('hex'), mtimeMs: stats.mtimeMs }
-    }
-  } catch {
-    soul = undefined
-  }
-
-  let mcpServers = false
-
-  try {
-    const config = path.join(home, 'config.yaml')
-
-    if (lstatSync(config).isFile()) {
-      mcpServers = declaresMcpServers(readFileSync(config, 'utf8'))
-    }
-  } catch {
-    mcpServers = false
-  }
+  const mcpServers = configFile ? declaresMcpServers(configFile.bytes.toString('utf8')) : false
 
   return {
     exists,
     soul,
-    memoryBytes: filesIn(path.join(home, 'memories')).reduce((total, file) => total + file.size, 0),
-    sessionFiles: filesIn(path.join(home, 'sessions')).length,
+    memoryBytes: memoryFiles.reduce((total, file) => total + file.size, 0),
+    sessionFiles: sessionFiles.length,
     mcpServers
   }
 }
@@ -440,8 +489,11 @@ export interface MatrixAgentHomeReconcile extends Omit<MatrixAgentHomeInput, 'ag
   agent?: string
   /** Homes another participant on this Mac retains (the default agent, other agents). */
   reserved: readonly string[]
+  currentReserved?(): readonly string[]
   /** Nothing of this agent runs here (no backend, turn or start): its home may change now. */
   quiescent: boolean
+  /** Optional live check re-evaluated after async scanning, right before committing a binding. */
+  isQuiescent?(): boolean
   log(line: string): void
   now?(): number
 }
@@ -453,12 +505,12 @@ export interface MatrixAgentHomeDecision {
   adoptedFrom?: string
 }
 
-function adoptionCandidate(
+async function adoptionCandidate(
   input: MatrixAgentHomeReconcile,
   current: string,
   taken: ReadonlySet<string>
-): { home?: string; ambiguous?: number; template?: boolean } {
-  const own = matrixAgentHomeEvidence(current)
+): Promise<{ home?: string; ambiguous?: number; template?: boolean }> {
+  const own = await matrixAgentHomeEvidence(current)
 
   if (!own.exists || !own.soul || matrixAgentHomeHasContent(own)) {
     return {}
@@ -467,24 +519,24 @@ function adoptionCandidate(
   // A persona that is still a stock Hermes template identifies nobody: two agents that never
   // got their own persona share these bytes, so matching on them could hand one agent
   // another's memory and tools. Only a persona seeded from the agent's own definition counts.
-  if (isTemplateSoul(path.join(current, 'SOUL.md'))) {
+  if (await isTemplateSoul(path.join(current, 'SOUL.md'))) {
     return { template: true }
   }
 
   let names: string[]
 
   try {
-    names = readdirSync(input.profiles, { withFileTypes: true })
+    names = (await readdir(input.profiles, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && HEX.test(entry.name))
       .map(entry => entry.name)
   } catch {
     return {}
   }
 
-  const inspected = names.map(name => {
+  const inspected = await mapWithConcurrency(names, HOME_SCAN_CONCURRENCY, async name => {
     const home = path.join(input.profiles, name)
 
-    return { home, evidence: matrixAgentHomeEvidence(home) }
+    return { home, evidence: await matrixAgentHomeEvidence(home) }
   })
 
   const matches = inspected
@@ -515,14 +567,16 @@ const HERMES_TEMPLATE_SOUL_PREFIXES = [
   '# Hermes Agent Persona'
 ]
 
-function isTemplateSoul(file: string): boolean {
-  try {
-    const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim()
+async function isTemplateSoul(file: string): Promise<boolean> {
+  const loaded = await readRegularFileSafe(file)
 
-    return HERMES_TEMPLATE_SOUL_PREFIXES.some(prefix => text.startsWith(prefix))
-  } catch {
+  if (!loaded) {
     return true
   }
+
+  const text = loaded.bytes.toString('utf8').replace(/\r\n/g, '\n').trim()
+
+  return HERMES_TEMPLATE_SOUL_PREFIXES.some(prefix => text.startsWith(prefix))
 }
 
 /**
@@ -536,7 +590,7 @@ function isTemplateSoul(file: string): boolean {
  * at once only when no other home here could later be adopted for it; otherwise a later start,
  * after its persona is seeded, decides. While something runs, nothing is recorded or changed.
  */
-export function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): MatrixAgentHomeDecision {
+export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): Promise<MatrixAgentHomeDecision> {
   // Without the stable agent identity there is no safe index key. Keep the exact retained home
   // for this executor, else its ordinary executor home, and do not read or write agent-homes.json.
   if (!input.agent) {
@@ -560,7 +614,7 @@ export function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): Matri
 
   const current = retained ?? bound ?? matrixHermesHome(input, input.owner, input.executorId)
 
-  if (!input.quiescent) {
+  if (!input.quiescent || (input.isQuiescent && !input.isQuiescent())) {
     return { home: current }
   }
 
@@ -578,9 +632,14 @@ export function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): Matri
   if (bound && retained && bound !== retained) {
     home = bound
   } else if (!bound) {
-    const candidate = adoptionCandidate(input, current, taken)
+    const candidate = await adoptionCandidate(input, current, taken)
+
+    if (input.isQuiescent && !input.isQuiescent()) {
+      return { home: current }
+    }
 
     if (candidate.home) {
+      if (!isHome(input.profiles, candidate.home)) {return { home: current }}
       home = candidate.home
       adoptedFrom = current
       input.log(
@@ -602,10 +661,32 @@ export function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): Matri
     entry?.home !== name &&
     HEX.test(name) &&
     path.resolve(path.dirname(home)) === path.resolve(input.profiles) &&
-    (isHome(input.profiles, home) || !anyAdoptable(input, home, taken))
+    (isHome(input.profiles, home) || !(await anyAdoptable(input, home, taken)))
   ) {
+    if (input.isQuiescent && !input.isQuiescent()) {
+      return { home: current }
+    }
+
     try {
       const homes = readMatrixAgentHomes(input.profiles, input.log).homes
+
+      // Other hosts and placement operations can bind or retain the candidate during the scan.
+      // Revalidate immediately before the synchronous index update and never return a lost claim.
+      if (homes[key]?.home !== entry?.home) {
+        const latest = boundHome(input.profiles, homes[key])
+
+        const liveReserved = input.currentReserved?.() ?? input.reserved
+
+        return { home: latest && !liveReserved.some(other => path.resolve(other) === path.resolve(latest)) ? latest : current }
+      }
+
+      if (adoptedFrom && (
+        !isHome(input.profiles, home) ||
+        input.currentReserved?.().some(other => path.resolve(other) === path.resolve(home)) ||
+        Object.entries(homes).some(([other, value]) => other !== key && value.home === name)
+      )) {
+        return { home: current }
+      }
 
       writeMatrixAgentHomes(input.profiles, {
         v: 1,
@@ -624,6 +705,7 @@ export function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): Matri
       // Unwritten: the retained record still holds this executor's home; a later start
       // records the binding.
       input.log(`[Matrix] agent ${input.agent.slice(0, 8)} home binding not written yet`)
+      if (adoptedFrom) {return { home: current }}
     }
   }
 
@@ -631,20 +713,34 @@ export function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile): Matri
 }
 
 /** Whether some other home here holds content that an agent could adopt (cheap; no persona). */
-function anyAdoptable(input: MatrixAgentHomeReconcile, home: string, taken: ReadonlySet<string>): boolean {
+async function anyAdoptable(
+  input: MatrixAgentHomeReconcile,
+  home: string,
+  taken: ReadonlySet<string>
+): Promise<boolean> {
   try {
-    return readdirSync(input.profiles, { withFileTypes: true })
+    const others = (await readdir(input.profiles, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && HEX.test(entry.name))
       .map(entry => path.join(input.profiles, entry.name))
-      .some(other => {
-        if (other === home || taken.has(path.resolve(other))) {
-          return false
+      .filter(other => other !== home && !taken.has(path.resolve(other)))
+
+    let found = false
+    let next = 0
+    const runners = Array.from({ length: Math.min(HOME_SCAN_CONCURRENCY, others.length) }, async () => {
+      while (!found && next < others.length) {
+        const other = others[next]!
+        next += 1
+        const evidence = await matrixAgentHomeEvidence(other)
+
+        if (Boolean(evidence.soul) && matrixAgentHomeHasContent(evidence)) {
+          found = true
         }
+      }
+    })
 
-        const evidence = matrixAgentHomeEvidence(other)
+    await Promise.all(runners)
 
-        return Boolean(evidence.soul) && matrixAgentHomeHasContent(evidence)
-      })
+    return found
   } catch {
     return false
   }

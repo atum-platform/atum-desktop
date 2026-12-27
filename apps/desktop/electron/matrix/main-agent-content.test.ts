@@ -262,7 +262,7 @@ describe('the production main content binding', () => {
     )
   })
 
-  it("brings both named and root custody into the agent's bound home after a new executor", () => {
+  it("brings both named and root custody into the agent's bound home after a new executor", async () => {
     const home: NonNullable<MatrixMainAgentContentSource['home']> = (agent, identity, runtime) =>
       matrixRuntimeHome({
         profiles: runtime.profiles,
@@ -278,7 +278,7 @@ describe('the production main content binding', () => {
       const first = matrixHermesHome({ profiles }, OWNER, earlier)
       mkdirSync(first, { recursive: true })
       // The agent's home was bound under its earlier executor; this one enrolled after a revocation.
-      reconcileMatrixAgentHome({
+      await reconcileMatrixAgentHome({
         profiles,
         owner: OWNER,
         agent: AGENT,

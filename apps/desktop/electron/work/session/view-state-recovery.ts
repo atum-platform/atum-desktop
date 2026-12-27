@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
+import { z } from 'zod'
+
 import {
   isLoopbackWorkOrigin,
   isValidViewStateJsonObject,
@@ -106,6 +108,25 @@ function normalizeCandidate(
   return undefined
 }
 
+const mirrorEntrySchema = z.object({
+  origin: z.string(),
+  lastModifiedMs: z.number().optional().catch(0),
+  rightPanelState: z.string().optional().catch(undefined),
+  presentationSlideState: z.string().optional().catch(undefined)
+})
+
+const mirrorEnvelopeSchema = z.object({
+  version: z.literal(1),
+  origins: z.array(z.unknown())
+})
+
+const importMarkerSchema = z.object({
+  version: z.literal(1),
+  targetOrigin: z.string().refine(isLoopbackWorkOrigin),
+  importedOrigins: z.unknown(),
+  updatedAt: z.string()
+})
+
 export function readViewStateMirror(filePath: string): WorkViewStateCandidate[] {
   let raw: unknown
 
@@ -115,34 +136,26 @@ export function readViewStateMirror(filePath: string): WorkViewStateCandidate[] 
     return []
   }
 
-  if (!raw || typeof raw !== 'object') {
-    return []
-  }
+  const envelope = mirrorEnvelopeSchema.safeParse(raw)
 
-  const row = raw as Record<string, unknown>
-
-  if (row.version !== 1 || !Array.isArray(row.origins)) {
+  if (!envelope.success) {
     return []
   }
 
   const byOrigin = new Map<string, WorkViewStateCandidate>()
 
-  for (const item of row.origins) {
-    if (!item || typeof item !== 'object') {
-      continue
-    }
+  for (const item of envelope.data.origins) {
+    const entry = mirrorEntrySchema.safeParse(item)
 
-    const entry = item as Record<string, unknown>
-
-    if (typeof entry.origin !== 'string') {
+    if (!entry.success) {
       continue
     }
 
     const normalized = normalizeCandidate(
-      entry.origin,
-      typeof entry.lastModifiedMs === 'number' ? entry.lastModifiedMs : 0,
-      typeof entry.rightPanelState === 'string' ? entry.rightPanelState : undefined,
-      typeof entry.presentationSlideState === 'string' ? entry.presentationSlideState : undefined
+      entry.data.origin,
+      entry.data.lastModifiedMs ?? 0,
+      entry.data.rightPanelState,
+      entry.data.presentationSlideState
     )
 
     if (!normalized) {
@@ -170,22 +183,23 @@ export function readViewStateImportMarker(filePath: string): WorkViewStateImport
     return undefined
   }
 
-  if (!raw || typeof raw !== 'object') {
+  const parsed = importMarkerSchema.safeParse(raw)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const row = raw as Record<string, unknown>
-  const origins = parseConfirmedViewStateOrigins(row.importedOrigins)
+  const origins = parseConfirmedViewStateOrigins(parsed.data.importedOrigins)
 
-  if (row.version !== 1 || !isLoopbackWorkOrigin(row.targetOrigin) || !origins || typeof row.updatedAt !== 'string') {
+  if (!origins) {
     return undefined
   }
 
   return {
     version: 1,
-    targetOrigin: row.targetOrigin,
+    targetOrigin: parsed.data.targetOrigin,
     importedOrigins: origins,
-    updatedAt: row.updatedAt
+    updatedAt: parsed.data.updatedAt
   }
 }
 
