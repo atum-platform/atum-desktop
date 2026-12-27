@@ -54,6 +54,7 @@ def _job_skill_names(job: dict) -> list[str]:
 
 
 _MAX_CONTEXT_CHARS = 8000
+_SAFE_CONTEXT_JOB_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 _SELF_CONTEXT_INTRO = (
     "The following is this job's most recent non-silent output from a previous run. Use it "
@@ -153,8 +154,10 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
         if isinstance(source_job_id, str) and source_job_id.strip().lower() == "self":
             source_job_id = str(job.get("id") or "")
         is_self = source_job_id == job.get("id")
-        # Traversal guard — valid job IDs are hex strings.
-        if not source_job_id or not all(c in "0123456789abcdef" for c in source_job_id):
+        # Traversal guard — accept legacy hex IDs and slug/UUID IDs (e.g. routine-<uuid>).
+        if not isinstance(source_job_id, str) or not _SAFE_CONTEXT_JOB_ID_RE.fullmatch(
+            source_job_id
+        ):
             logger.warning(
                 "context_from: skipping invalid job_id %r for job_id=%r name=%r%s",
                 source_job_id, job.get("id"), job.get("name"),

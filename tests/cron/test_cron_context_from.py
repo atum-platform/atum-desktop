@@ -396,3 +396,119 @@ class TestContinuityFlag:
         assert "previous run" in prompt.lower()
 
 
+class TestInjectContextFromJobIdValidation:
+    """Validate _inject_context_from job ID acceptance and traversal rejection."""
+
+    def test_accepts_routine_uuid_explicit(self, cron_env, caplog):
+        from cron.jobs import OUTPUT_DIR
+        from cron.scheduler_prompt import _inject_context_from
+
+        source_id = "routine-1fb3f985-245c-437f-9022-156d817c7084"
+        out_dir = OUTPUT_DIR / source_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "2026-08-01_10-00-00.md").write_text(
+            "Routine upstream findings", encoding="utf-8"
+        )
+
+        job = {
+            "id": "routine-a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+            "name": "Downstream routine",
+            "context_from": [source_id],
+        }
+        with caplog.at_level("WARNING", logger="cron.scheduler"):
+            prompt, injected = _inject_context_from(job, "Summarize findings")
+
+        assert injected is True
+        assert "Routine upstream findings" in prompt
+        assert f"Output from job '{source_id}'" in prompt
+        assert "skipping invalid job_id" not in caplog.text
+
+    def test_accepts_routine_uuid_self(self, cron_env, caplog):
+        from cron.jobs import OUTPUT_DIR
+        from cron.scheduler_prompt import _inject_context_from
+
+        job_id = "routine-1fb3f985-245c-437f-9022-156d817c7084"
+        out_dir = OUTPUT_DIR / job_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "2026-08-01_10-00-00.md").write_text(
+            "Prior routine run summary", encoding="utf-8"
+        )
+
+        job = {
+            "id": job_id,
+            "name": "Migrated routine",
+            "context_from": ["self"],
+        }
+        with caplog.at_level("WARNING", logger="cron.scheduler"):
+            prompt, injected = _inject_context_from(job, "Continue monitoring")
+
+        assert injected is True
+        assert "Prior routine run summary" in prompt
+        assert "Your previous run's output" in prompt
+        assert f"Output from job '{job_id}'" not in prompt
+        assert "skipping invalid job_id" not in caplog.text
+
+    def test_accepts_legacy_hex_job_id(self, cron_env, caplog):
+        from cron.jobs import OUTPUT_DIR
+        from cron.scheduler_prompt import _inject_context_from
+
+        source_id = "a1b2c3d4e5f6"
+        out_dir = OUTPUT_DIR / source_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "2026-08-01_10-00-00.md").write_text(
+            "Legacy hex output", encoding="utf-8"
+        )
+
+        job = {
+            "id": "f6e5d4c3b2a1",
+            "name": "Legacy downstream",
+            "context_from": [source_id],
+        }
+        with caplog.at_level("WARNING", logger="cron.scheduler"):
+            prompt, injected = _inject_context_from(job, "Summarize")
+
+        assert injected is True
+        assert "Legacy hex output" in prompt
+        assert f"Output from job '{source_id}'" in prompt
+        assert "skipping invalid job_id" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "bad_id",
+        [
+            "../escape",
+            "a/b",
+            "a\\b",
+            ".hidden",
+            "-leading",
+            "_leading",
+            "has space",
+            "",
+            "a" * 129,
+            None,
+            12345,
+            ["nested"],
+        ],
+    )
+    def test_rejects_invalid_and_traversal_job_ids(self, cron_env, caplog, bad_id):
+        from cron.jobs import OUTPUT_DIR
+        from cron.scheduler_prompt import _inject_context_from
+
+        escape_dir = OUTPUT_DIR.parent / "escape"
+        escape_dir.mkdir(parents=True, exist_ok=True)
+        (escape_dir / "leak.md").write_text("SECRET LEAK", encoding="utf-8")
+
+        job = {
+            "id": "a1b2c3d4e5f6",
+            "name": "Untrusted ref",
+            "context_from": [bad_id],
+        }
+        with caplog.at_level("WARNING", logger="cron.scheduler"):
+            prompt, injected = _inject_context_from(job, "Base prompt")
+
+        assert injected is False
+        assert prompt == "Base prompt"
+        assert "SECRET LEAK" not in prompt
+        assert "skipping invalid job_id" in caplog.text
+
+
+
