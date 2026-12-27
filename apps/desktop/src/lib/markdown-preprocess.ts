@@ -13,6 +13,10 @@ const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const LATEX_DISPLAY_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\\{1,2}\[[ \t]*\r?$/
 const LATEX_DISPLAY_CLOSE_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\\{1,2}\][ \t]*\r?$/
 const CUSTOM_DISPLAY_MATH_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\[\/math\][ \t]*\r?$/
+// Every spelling this module (or remark-math) turns into a math node: `$`, LaTeX `\(` / `\[`,
+// the `[/math]` line pair and a `math` fence. Deliberately loose: a false positive only loads
+// KaTeX early, a false negative leaves the equation as raw text.
+const MATH_SIGNAL_RE = /\$|\\[([]|\[\/math\]|(?:`{3,}|~{3,})[ \t]*math\b/i
 // Bare-URL autolink matcher. The character classes EXCLUDE `*` so a URL that
 // abuts markdown emphasis with no separating space (e.g. `**label: https://x**`,
 // a very common LLM pattern) doesn't swallow the trailing `**` into the href.
@@ -362,6 +366,11 @@ function splitMarkdownFenceSegments(text: string): { isFence: boolean; text: str
   flushProse()
 
   return segments
+}
+
+/** Whether `text` can render math, so the lazily loaded KaTeX plugin is needed for it. */
+export function markdownMayContainMath(text: string): boolean {
+  return MATH_SIGNAL_RE.test(text)
 }
 
 export function preprocessMarkdown(text: string): string {

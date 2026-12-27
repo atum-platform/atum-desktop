@@ -3,9 +3,15 @@ import type { Locale } from '@/i18n'
 import { ATUM_MAILBOXES } from '../../shared/atum-company'
 import { withAppName } from '../../shared/matrix-app-chat-copy'
 
-import { matrixChatMicroCopy, useMobileCopy } from './mobile-setup-copy'
+import { matrixChatMicroCopy, mobileSetupCopy, useMobileCopy } from './mobile-setup-copy'
 
 export { useMobileCopy }
+
+// The phone export reads this file's top-level tables by name and promotes
+// `src.matrix.mobile-copy.copy.*` (the Connect-a-phone sheet) to the iPhone app; a promoted key
+// that goes missing fails that export. The words live in mobile-setup-copy.ts so the desktop's
+// startup bundle carries only them, and this table keeps the address the phone knows them by.
+export const copy = mobileSetupCopy
 
 // Phone-only shared material for P0; no desktop screen consumes this catalog.
 // Purchase strings are resources only. M1 never renders purchase calls to action.

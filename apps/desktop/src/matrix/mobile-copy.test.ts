@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import { LOCALE_OPTIONS } from '@/i18n'
 
-import { mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
+import { copy as connectPhoneCopy, mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
+import { mobileSetupCopy } from './mobile-setup-copy'
 
 /** Every sentence a copy table can produce, each function called with samples. */
 function sentences(value: unknown): string[] {
@@ -132,5 +133,22 @@ describe('the iPhone microphone usage copy', () => {
 
     expect(value).toBe(APPROVED_MICROPHONE_USAGE[locale])
     expect(value).toBe(value.normalize('NFC'))
+  })
+})
+
+describe('the phone export address of the Connect-a-phone sheet', () => {
+  // The iPhone export (atum-platform client/packages/mobile-design-exports) reads this file's
+  // top-level tables by name and fails when a promoted `src.matrix.mobile-copy.copy.*` key is gone.
+  it('keeps the `copy` table in mobile-copy.ts, whole, in every language', () => {
+    const keys = [
+      'account', 'actionFailed', 'connect', 'connectHelp', 'copied', 'copyHint', 'copyServer', 'description',
+      'download', 'downloadHelp', 'finishingVerification', 'localOnly', 'moreHelp', 'openDownload', 'qr',
+      'qrFailed', 'qrHelp', 'secureHelp', 'serverMissing', 'signInHelp', 'title'
+    ]
+
+    for (const locale of LOCALES) {
+      expect(Object.keys(connectPhoneCopy[locale]).sort()).toEqual(keys)
+      expect(connectPhoneCopy[locale]).toBe(mobileSetupCopy[locale])
+    }
   })
 })

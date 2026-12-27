@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 
 import { ErrorBoundary } from '@/components/error-boundary'
 import { I18nProvider } from '@/i18n'
-import { detectInitialLocale, getLoadedTranslations, loadLocaleTranslations } from '@/i18n/loader'
+import { getLoadedTranslations, loadLocaleTranslations, localesToPreload } from '@/i18n/loader'
 
 import { MatrixApp } from './app'
 import { applyMatrixMaterial } from './appearance'
@@ -36,10 +36,10 @@ function mountMatrixApp() {
 applyMatrixMaterial()
 installMatrixDiagnostics()
 
-const initialLocale = detectInitialLocale()
+const missing = localesToPreload().filter(locale => !getLoadedTranslations(locale))
 
-if (getLoadedTranslations(initialLocale)) {
+if (missing.length === 0) {
   mountMatrixApp()
 } else {
-  void loadLocaleTranslations(initialLocale).catch(() => {}).finally(mountMatrixApp)
+  void Promise.all(missing.map(locale => loadLocaleTranslations(locale).catch(() => {}))).finally(mountMatrixApp)
 }

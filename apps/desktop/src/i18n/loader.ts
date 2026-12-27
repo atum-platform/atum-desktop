@@ -1,7 +1,7 @@
 import { desktopLocaleFor } from '../../shared/desktop-locale'
 
 import { en } from './en'
-import { DEFAULT_LOCALE, normalizeLocale } from './languages'
+import { DEFAULT_LOCALE, isSupportedLocaleValue, normalizeLocale } from './languages'
 import type { Locale, Translations } from './types'
 import { vi } from './vi'
 
@@ -71,17 +71,39 @@ export function detectInitialLocale(): Locale {
   return normalizeLocale(detected)
 }
 
-export function preloadInitialLocale(): Promise<void> {
-  const locale = detectInitialLocale()
+const LAST_SPOKEN_KEY = 'io.atum.desktop.language.spoken'
 
-  if (LOADED[locale]) {
-    return Promise.resolve()
+/**
+ * Notes the language the window is speaking, only so the next launch can load its catalog before the
+ * first frame. An account's language lives with the account and is unknown until main answers; without
+ * this note a Japanese or Chinese account opens in the fallback language and switches a moment later.
+ * Never read to choose a language.
+ */
+export function rememberSpokenLocale(locale: Locale): void {
+  try {
+    if (globalThis.localStorage?.getItem(LAST_SPOKEN_KEY) !== locale) {
+      globalThis.localStorage?.setItem(LAST_SPOKEN_KEY, locale)
+    }
+  } catch {
+    // Storage is unavailable: the next launch loads the catalog when it learns the language.
+  }
+}
+
+/** The catalogs worth having before the first frame: the signed-out language and the one last spoken. */
+export function localesToPreload(): Locale[] {
+  const locales = [detectInitialLocale()]
+
+  try {
+    const spoken = globalThis.localStorage?.getItem(LAST_SPOKEN_KEY)
+
+    if (isSupportedLocaleValue(spoken) && !locales.includes(normalizeLocale(spoken))) {
+      locales.push(normalizeLocale(spoken))
+    }
+  } catch {
+    // Storage is unavailable.
   }
 
-  return loadLocaleTranslations(locale).then(
-    () => undefined,
-    () => undefined
-  )
+  return locales
 }
 
 export function registerTranslationsForTest(catalogs: Partial<Record<Locale, Translations>>): void {

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MarkdownContent } from './markdown-surface'
@@ -162,5 +162,29 @@ describe('preformatted plain-text and bare code blocks', () => {
     expect(view.container.querySelector('.aui-prose-fence')).toBeNull()
     expect(codeEl?.className).toContain('whitespace-pre')
     expect(codeEl?.textContent).toBe(template)
+  })
+})
+
+describe('maths in a message (KaTeX loads on the first one)', () => {
+  it.each([
+    ['dollar inline', 'Euler: $e^{i\\pi} + 1 = 0$ holds.'],
+    ['dollar display', '$$\na^2 + b^2 = c^2\n$$'],
+    ['LaTeX inline parentheses', 'Euler: \\(e^{i\\pi} + 1 = 0\\) holds.'],
+    ['LaTeX display brackets', 'Pythagoras:\n\n\\[\na^2 + b^2 = c^2\n\\]\n'],
+    ['compact LaTeX display brackets', 'Pythagoras: \\[a^2 + b^2 = c^2\\]'],
+    ['a math fence', '```math\na^2 + b^2 = c^2\n```'],
+    ['a tilde math fence', '~~~math\na^2 + b^2 = c^2\n~~~'],
+    ['custom display delimiters', '[/math]\na^2 + b^2 = c^2\n[/math]']
+  ])('renders %s through KaTeX', async (_, text) => {
+    const { view } = renderMessage(text)
+
+    await waitFor(() => expect(view.container.querySelector('.katex')).not.toBeNull())
+  })
+
+  it('leaves a message without maths alone', async () => {
+    const { view } = renderMessage('The price is 5 dollars [see](https://example.com/a).')
+
+    expect(await screen.findByText(/The price is 5 dollars/)).toBeTruthy()
+    expect(view.container.querySelector('.katex')).toBeNull()
   })
 })

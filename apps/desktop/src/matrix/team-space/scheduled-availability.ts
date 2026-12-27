@@ -58,7 +58,9 @@ export function useScheduledPostsBridge(value: unknown, enabled = true, scope?: 
       stop()
       window.removeEventListener('focus', check)
     }
-  }, [bridge, scope])
+    // `served.at` restarts the wait from each answer (and asks at once after an invalidation): a timer left
+    // running from mount ticks just before the answer turns five minutes old and skips every other recheck.
+  }, [bridge, scope, served?.at])
 
   return bridge && served?.served && served.scope === scope ? bridge : undefined
 }

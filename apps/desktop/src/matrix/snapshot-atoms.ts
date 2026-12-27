@@ -391,16 +391,19 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
   'readiness'
 ]
 
-/** Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them. */
+/**
+ * Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them.
+ * `drafts`, `hermesListening`, `hermesActivity` and each room's `typing` are not among them: the
+ * account view hands this slice on as a prop to Team Space (its Drafts list and channel typing),
+ * the workbench and agent desk (the primary agent's activity) and attention (listening). Move
+ * those readers to their own subscriptions before ignoring any of the four here.
+ */
 const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'messages',
   'presence',
   'degraded',
   'cacheOnly',
   'typing',
-  'drafts',
-  'hermesListening',
-  'hermesActivity',
   'membershipLines',
   'readMarkerEventId',
   'unreadFromEventId',
@@ -411,11 +414,6 @@ const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'localTurns',
   'departedRoomIds',
   'rosterPrivateHistoryRevision'
-])
-
-const ACCOUNT_VIEW_IGNORED_WITH_ROOMS = new Set<keyof MatrixSnapshot>([
-  ...ACCOUNT_VIEW_IGNORED_KEYS,
-  'rooms'
 ])
 
 function findRoom(snapshot: MatrixSnapshot, roomId: string | null): MatrixRoom | undefined {
@@ -599,22 +597,12 @@ function selectShellSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Matri
   return sameKeys(previous, next, SHELL_KEYS) ? previous : next
 }
 
-function sameAccountRooms(prevRooms: readonly MatrixRoom[], nextRooms: readonly MatrixRoom[]): boolean {
-  return prevRooms === nextRooms || (
-    prevRooms.length === nextRooms.length &&
-    prevRooms.every((room, index) => sameExcept(room, nextRooms[index]!, OPEN_ROOM_IGNORED))
-  )
-}
-
 function selectAccountSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
   if (previous === next) {
     return previous
   }
 
-  return sameAccountRooms(previous.rooms, next.rooms) &&
-    sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_WITH_ROOMS)
-    ? previous
-    : next
+  return sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_KEYS) ? previous : next
 }
 
 function selectRosterSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {

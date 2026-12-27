@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider, useI18n } from '@/i18n'
+import { localesToPreload } from '@/i18n/loader'
 
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 
@@ -216,6 +217,22 @@ it('projects the current human language and remote changes, never importing or u
   f.unmount()
   languageFixture(account({ identity: { userId: '@bob:test', deviceId: 'TWO' }, displayPreferences: undefined }))
   await languageIs('vi')
+})
+
+it('has the next launch load the signed-in language before its first frame, beside the signed-out one', async () => {
+  localStorage.setItem('io.atum.desktop.language', 'en')
+  expect(localesToPreload()).toEqual(['en'])
+  const f = languageFixture(
+    account({ displayPreferences: { ...account().displayPreferences!, language: { value: 'ja', writable: true } } })
+  )
+  await languageIs('ja')
+  // The account's language is unknown until main answers; the note is what a launch can read at once.
+  await waitFor(() => expect(localesToPreload()).toEqual(['en', 'ja']))
+  // It only loads a catalog: the signed-out language is still the one someone picked there.
+  expect(localStorage.getItem('io.atum.desktop.language')).toBe('en')
+  f.rerender(account({ state: 'signed_out', identity: null, displayPreferences: undefined }))
+  await languageIs('en')
+  expect(localesToPreload()).toEqual(['en', 'ja'])
 })
 
 it('uses the real picker and rendered human/device; acknowledgement alone never changes the confirmed language', async () => {

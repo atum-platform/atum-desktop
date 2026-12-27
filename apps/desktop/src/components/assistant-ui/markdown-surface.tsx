@@ -26,7 +26,7 @@ import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlig
 import { normalizeExternalUrl, PrettyLink, safeWebLink } from '@/lib/external-link'
 import type { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
-import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+import { markdownMayContainMath, preprocessMarkdown } from '@/lib/markdown-preprocess'
 import { cn } from '@/lib/utils'
 
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
@@ -317,7 +317,7 @@ export function MarkdownTextSurface({ containerClassName, containerProps, defer,
   const { status, text } = useMessagePartText()
   const isStreaming = status.type === 'running'
 
-  const needsMath = text.includes('$') || text.includes('```math')
+  const needsMath = markdownMayContainMath(text)
   const mathPlugin = useLazyMathPlugin(needsMath)
   // Syntax highlighting is owned by `components.SyntaxHighlighter` below, so
   // Streamdown's built-in code plugin is not needed; math loads on demand.

@@ -1485,10 +1485,14 @@ export class MatrixDrive {
       return
     }
 
+    // Stop the engine and drop the listing now, before the rebind is queued. Every caller publishes
+    // next, and publishing looks the folder up again: left for the queued step, that second look would
+    // queue a second recovery, which finds the folder already rebound and asks the person to choose.
     const revision = this.revision
+    this.beginFolderRecovery()
     void this.trackTransition(async () => {
       if (!this.current(revision)) { return }
-      await this.waitForFolderRecovery('runtime', revision)
+      await this.waitForFolderRecovery('runtime', revision, true)
       if (this.current(revision)) { this.publish() }
     })
   }
@@ -2726,9 +2730,10 @@ export class MatrixDrive {
       }
 
       const revision = this.revision
+      this.beginFolderRecovery()
       void this.trackTransition(async () => {
         if (!this.current(revision)) { return }
-        const rebound = await this.waitForFolderRecovery('runtime', revision)
+        const rebound = await this.waitForFolderRecovery('runtime', revision, true)
         if (!this.current(revision)) { return }
         this.log(`connect failed stage=${stage} reason=${reason} problem=${rebound ? 'none' : 'folder_changed'}`)
         this.publish()
@@ -2811,7 +2816,14 @@ export class MatrixDrive {
   private endFirstConnect(): void {
     if (this.binding && this.options.store.getItem('drive-enabled:' + this.key) !== 'yes') {
       const revision = this.revision
-      void this.trackTransition(() => this.releaseUnusedDefault(revision))
+      void this.trackTransition(async () => {
+        const bound = this.binding
+        await this.releaseUnusedDefault(revision)
+
+        // Callers publish straight after this returns, while the folder is still bound. Publish again
+        // once it is released so the view stops naming a folder that no longer exists.
+        if (this.binding !== bound && this.current(revision)) { this.publish() }
+      })
     }
   }
 
