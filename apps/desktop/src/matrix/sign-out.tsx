@@ -10,7 +10,7 @@ import { type Locale, useI18n } from '@/i18n'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 
-import { $matrixRecoveryWriteDown } from './security-panel'
+import { $matrixRecoveryWriteDown } from './security-panel-atoms'
 import { clearMatrixWorkbenchRecents, matrixWorkbenchRecentStorage } from './workbench-recents'
 
 /** The confirmation, opened from the account menu or Settings; mounted once by the rail. */

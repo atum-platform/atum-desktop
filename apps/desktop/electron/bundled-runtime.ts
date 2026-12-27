@@ -6,6 +6,7 @@ import BROWSER_RUNTIME from '../browser-runtime.json' with { type: 'json' }
 import RUNTIME_BASELINE from '../runtime-baseline.json' with { type: 'json' }
 
 import { buildDesktopBackendEnv } from './backend-env'
+import { writeFileDurably } from './work/session/files'
 
 const BUNDLED_RUNTIME_SCHEMA_VERSION = 3
 const BUNDLED_PYTHON_VERSION = '3.14'
@@ -434,15 +435,10 @@ function readVerifiedProbeCache(hermesHome: string, expected: VerifiedProbeStamp
 
 function writeVerifiedProbeCache(hermesHome: string, stamp: VerifiedProbeStamp): void {
   try {
-    const filePath = verifiedProbeCachePath(hermesHome)
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
-    const temporary = `${filePath}.tmp`
-    fs.writeFileSync(
-      temporary,
-      JSON.stringify({ schemaVersion: VERIFIED_PROBE_CACHE_SCHEMA, ...stamp }),
-      { mode: 0o600 }
+    writeFileDurably(
+      verifiedProbeCachePath(hermesHome),
+      JSON.stringify({ schemaVersion: VERIFIED_PROBE_CACHE_SCHEMA, ...stamp })
     )
-    fs.renameSync(temporary, filePath)
   } catch {
     // Cache persistence is best-effort; a read-only or full disk simply probes next launch.
   }

@@ -4,7 +4,7 @@ import './team-space/slack-layout.css'
 import { AssistantRuntimeProvider, ComposerPrimitive, type ComposerRuntime, type ThreadMessage, useAssistantRuntime, useAuiState, useExternalStoreRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ChangeEvent, type ComponentProps, createContext, lazy, memo, type MutableRefObject, type ReactNode, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ChangeEvent, type ComponentProps, createContext, lazy, memo, type MutableRefObject, type ReactNode, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -3028,6 +3028,70 @@ function useEphemeralBoolean(snapshotStore: MatrixSnapshotStore, enabled: boolea
   return enabled && value
 }
 
+interface AgentScreenMessageSignals {
+  hasWorkingLine: boolean
+  workingPhase: string | undefined
+  exchangeId: string | undefined
+}
+
+const EMPTY_AGENT_SCREEN_SIGNALS: AgentScreenMessageSignals = {
+  hasWorkingLine: false,
+  workingPhase: undefined,
+  exchangeId: undefined
+}
+
+function useAgentScreenMessageSignals(
+  snapshotStore: MatrixSnapshotStore,
+  roomId: string | undefined,
+  agentUserId: string | undefined,
+  enabled: boolean,
+  baseBusy: boolean
+): AgentScreenMessageSignals {
+  const cacheRef = useRef<AgentScreenMessageSignals>(EMPTY_AGENT_SCREEN_SIGNALS)
+
+  const getSnapshot = useCallback((): AgentScreenMessageSignals => {
+    if (!enabled || !agentUserId) {
+      return EMPTY_AGENT_SCREEN_SIGNALS
+    }
+
+    const openRoom = snapshotStore.$openRoom.get()
+
+    if (roomId && openRoom.roomId !== roomId) {
+      return EMPTY_AGENT_SCREEN_SIGNALS
+    }
+
+    const workingLine = agentScreenWorkingLine(openRoom.messages, agentUserId)
+    const hasWorkingLine = Boolean(workingLine)
+    const workingPhase = workingLine?.progress?.phase
+    const exchangeId =
+      baseBusy || hasWorkingLine
+        ? openRoom.messages.findLast(m => m.own && !m.redacted && !m.pending && !m.failed)?.id
+        : undefined
+
+    const prev = cacheRef.current
+
+    if (
+      prev.hasWorkingLine === hasWorkingLine &&
+      prev.workingPhase === workingPhase &&
+      prev.exchangeId === exchangeId
+    ) {
+      return prev
+    }
+
+    const next: AgentScreenMessageSignals = { hasWorkingLine, workingPhase, exchangeId }
+    cacheRef.current = next
+
+    return next
+  }, [agentUserId, baseBusy, enabled, roomId, snapshotStore])
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => (enabled && agentUserId ? snapshotStore.$openRoom.listen(onStoreChange) : () => {}),
+    [agentUserId, enabled, snapshotStore]
+  )
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
 function useEphemeralAgentTyping(snapshotStore: MatrixSnapshotStore, roomId: string | undefined, agentUserId: string | undefined, enabled: boolean): boolean {
   const compute = useCallback(() => {
     if (!enabled || !roomId || !agentUserId) { return false }
@@ -4567,16 +4631,16 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const screenTransport = agentScreenTransport()
   const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
   const screenScope = room && screenAgent && snapshot.identity && deskEligible ? JSON.stringify([snapshot.identity.userId, snapshot.identity.deviceId, room.id, screenAgent.principal]) : undefined
-  const screenWorkingLine = screenAgent && deskEligible ? agentScreenWorkingLine(snapshot.messages, screenAgent.userId) : undefined
   const screenAgentTyping = useEphemeralAgentTyping(snapshotStore, room?.id, screenAgent?.userId, deskEligible)
-  const screenBusy = Boolean((room && screenAgent && (screenActivity?.state === 'running' || screenAgentTyping)) || screenWorkingLine)
-  const screenExchange = screenBusy ? snapshot.messages.findLast(m => m.own && !m.redacted && !m.pending && !m.failed)?.id : undefined
-  const screenRun = screenBusy ? screenActivity?.invocationId ?? screenExchange ?? 'busy' : undefined
+  const screenBaseBusy = Boolean(room && screenAgent && (screenActivity?.state === 'running' || screenAgentTyping))
+  const screenSignals = useAgentScreenMessageSignals(snapshotStore, room?.id, screenAgent?.userId, deskEligible, screenBaseBusy)
+  const screenBusy = screenBaseBusy || screenSignals.hasWorkingLine
+  const screenRun = screenBusy ? screenActivity?.invocationId ?? screenSignals.exchangeId ?? 'busy' : undefined
   const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun, screenTabActive && !screenBusy)
   const screenShown = screenStatus.available
   const nativeRunning = agentScreenNativeRunning(screenActivity)
   const screenRunning = screenStatus.running || nativeRunning
-  const screenWaiting = screenWorkingLine?.progress?.phase === 'waiting'
+  const screenWaiting = screenSignals.workingPhase === 'waiting'
   const screenActive = screenWaiting || screenStatus.humanHolder || nativeRunning || (screenStatus.running && screenBusy)
   const watchDesk = () => { if (!screenScope) { return }; openWorkspace('workbench'); setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, browser: screenRunning }) }
   const takeOverScreen = () => { if (!screenScope) { return }; openWorkspace('workbench'); setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, take: true, browser: true }) }

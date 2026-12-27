@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { NotebookTabs, Pencil, UserPlus } from '@/lib/icons'
@@ -8,9 +8,13 @@ import { useContactsDiscoveryReachCopy } from '../contacts-discovery-reach-copy'
 import { notPeople } from '../people'
 
 import { PersonAssistantAccessSection } from './assistant-access-section'
-import { PersonalContactsDialog, type PersonalContactsDialogStart } from './contacts-dialog'
+import type { PersonalContactsDialogStart } from './contacts-dialog'
 import { usePersonalContactsCopy } from './copy'
 import { usePersonalContacts } from './use-personal-contacts'
+
+const LazyPersonalContactsDialog = lazy(() =>
+  import('./contacts-dialog').then(module => ({ default: module.PersonalContactsDialog }))
+)
 
 /**
  * The Contacts entry points. Both are Personal-only and fail-closed: they render nothing outside a
@@ -65,14 +69,18 @@ export function PersonalContactsButton({ active = true, disabled, ...host }: Dia
           <NotebookTabs aria-hidden className="ak-icon" />
         </button>
       </Tip>
-      <PersonalContactsDialog
-        {...host}
-        onOpenChange={open => !open && setStart(null)}
-        open={start !== null}
-        start={start ?? { view: 'list' }}
-        state={contacts.state}
-        store={contacts.store}
-      />
+      {start !== null && (
+        <Suspense fallback={null}>
+          <LazyPersonalContactsDialog
+            {...host}
+            onOpenChange={open => !open && setStart(null)}
+            open
+            start={start}
+            state={contacts.state}
+            store={contacts.store}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
@@ -161,14 +169,18 @@ export function PersonalContactChatInfoSection({
       {window.atumMatrix?.assistantReach && (
         <PersonAssistantAccessSection contact={contact} name={contact?.alias ?? name ?? userId} snapshot={host.snapshot} userId={userId} />
       )}
-      <PersonalContactsDialog
-        {...host}
-        onOpenChange={open => !open && setStart(null)}
-        open={start !== null}
-        start={start ?? { view: 'list' }}
-        state={contacts.state}
-        store={contacts.store}
-      />
+      {start !== null && (
+        <Suspense fallback={null}>
+          <LazyPersonalContactsDialog
+            {...host}
+            onOpenChange={open => !open && setStart(null)}
+            open
+            start={start}
+            state={contacts.state}
+            store={contacts.store}
+          />
+        </Suspense>
+      )}
     </>
   )
 }

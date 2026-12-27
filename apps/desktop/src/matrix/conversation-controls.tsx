@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,6 @@ import { accountVerificationTier } from '../../shared/verification'
 
 import { MatrixAddMembers } from './add-members'
 import { useAppCopy } from './app-copy'
-import { PendingPeerBotInviteBanner } from './assistant-card/peer-bots-panel'
 import { $matrixAppFaceUsers, matrixAvatarFace } from './avatar-face'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
@@ -36,6 +35,10 @@ import { MatrixReportDialog } from './report-dialog'
 import { personalGroupDetails, reportablePerson } from './roster-model'
 import { runMatrixCommand } from './text-document-actions'
 import { InviteAttributionCard } from './verified-assistant'
+
+const LazyPendingPeerBotInviteBanner = lazy(() =>
+  import('./assistant-card/peer-bot-invite-banner').then(module => ({ default: module.PendingPeerBotInviteBanner }))
+)
 
 export function useConversationAction() {
   const live = useRef(true)
@@ -107,7 +110,9 @@ export function ConversationMembership({ onPartialFailure, room, snapshot }: {
   return (
     <section aria-label={copy.invited} className="flex flex-col gap-2 px-4 py-2" data-matrix-membership>
       <InviteAttributionCard room={room} snapshot={snapshot} />
-      <PendingPeerBotInviteBanner room={room} snapshot={snapshot} />
+      <Suspense fallback={null}>
+        <LazyPendingPeerBotInviteBanner room={room} snapshot={snapshot} />
+      </Suspense>
       <Button disabled={!ready} onClick={() => action.run({ kind: 'join', roomId: room.id })}>{copy.accept}</Button>
       {declining ? (
         <div className="flex gap-2">

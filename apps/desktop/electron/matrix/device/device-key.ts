@@ -11,6 +11,8 @@
 import { execFile } from 'node:child_process'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 
+import { z } from 'zod'
+
 import { canonicalJson } from "./canonical"
 export { canonicalJson }
 
@@ -226,34 +228,34 @@ const KID = /^[A-Za-z0-9_-]{43}$/
 const SPKI_P256 = /^[A-Za-z0-9_-]{122}$/
 const SIG = /^[A-Za-z0-9_-]{86}$/
 
+const helperOutputSchema = z.record(z.string(), z.unknown())
+const publicKeySchema = z.object({
+  kid: z.string().regex(KID),
+  spki: z.string().regex(SPKI_P256)
+})
+
 /** The helper's answer: its last stdout line, which is one JSON object. */
 function helperOutput(result: DeviceKeyRunResult): Record<string, unknown> | null {
   const line = result.stdout.trim().split('\n').pop()
 
   try {
-    const value = line ? (JSON.parse(line) as unknown) : null
+    const parsed = line ? helperOutputSchema.safeParse(JSON.parse(line)) : null
 
-    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+    return parsed?.success ? parsed.data : null
   } catch {
     return null
   }
 }
 
 function publicKey(value: unknown): DeviceKeyPublic | null {
-  const row = value as Partial<DeviceKeyPublic> | null
+  const parsed = publicKeySchema.safeParse(value)
 
-  if (
-    !row ||
-    typeof row.kid !== 'string' ||
-    typeof row.spki !== 'string' ||
-    !KID.test(row.kid) ||
-    !SPKI_P256.test(row.spki)
-  ) {
+  if (!parsed.success) {
     return null
   }
 
   // The kid must be the hash of the key it names: never trust the helper's word for it.
-  return keyId(Buffer.from(row.spki, 'base64url')) === row.kid ? { kid: row.kid, spki: row.spki } : null
+  return keyId(Buffer.from(parsed.data.spki, 'base64url')) === parsed.data.kid ? parsed.data : null
 }
 
 /**

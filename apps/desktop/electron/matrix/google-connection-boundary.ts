@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import { isDesktopLocale } from '../../shared/desktop-locale'
 import {
   firstRunGoogleConnected,
@@ -22,7 +24,7 @@ import {
   parseMatrixGoogleWriteProposalList
 } from '../../shared/matrix-google-write-proposal'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 
 /** Main-owned authority captured before a Google connection operation begins. */
 export interface MatrixGoogleConnectionBoundaryOwner {
@@ -64,22 +66,43 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return actual.length === keys.length && keys.every(key => Object.hasOwn(value, key))
 }
 
-function preferences(value: unknown): value is ReadonlyArray<{ id: string; enabled: boolean }> {
-  return Array.isArray(value) && value.length <= 256 && value.every(item => {
-    const row = record(item)
+const firstRunContextSchema = z.strictObject({
+  origin: z.literal('first_run'),
+  locale: z.string().refine(isDesktopLocale)
+})
 
-    return Boolean(row && exactKeys(row, ['id', 'enabled']) && typeof row.id === 'string' && row.id.length <= 128 &&
-      typeof row.enabled === 'boolean')
+const preferenceItemSchema = z.strictObject({
+  id: z.string().max(128),
+  enabled: z.boolean()
+})
+
+const googleConnectionRequestSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('status'),
+    context: firstRunContextSchema.optional()
+  }),
+  z.strictObject({
+    kind: z.literal('connect'),
+    grant: z.enum(['google', 'email-calendar', 'drive']),
+    context: firstRunContextSchema.optional()
+  }),
+  z.strictObject({
+    kind: z.literal('disconnect'),
+    groupId: z.string().max(128)
+  }),
+  z.strictObject({
+    kind: z.literal('preferences'),
+    preferences: z.array(preferenceItemSchema).max(256)
+  }),
+  z.strictObject({
+    kind: z.literal('disconnect-account')
   })
-}
+])
 
-function firstRunContext(value: unknown): MatrixGoogleConnectionContext | null {
-  const row = record(value)
-
-  return row && exactKeys(row, ['origin', 'locale']) && row.origin === 'first_run' && isDesktopLocale(row.locale)
-    ? { origin: 'first_run', locale: row.locale }
-    : null
-}
+const googleWriteRequestSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('list') }),
+  z.strictObject({ kind: z.literal('action'), input: z.unknown() })
+])
 
 async function observeFirstRun(
   result: MatrixGoogleConnectionResult,
@@ -119,41 +142,37 @@ export function createMatrixGoogleConnectionIpcHandler<Event>(
       return unavailable()
     }
 
-    if (row.kind === 'status' && (exactKeys(row, ['kind']) || exactKeys(row, ['kind', 'context']))) {
-      const context = Object.hasOwn(row, 'context') ? firstRunContext(row.context) : null
-
-      if (Object.hasOwn(row, 'context') && !context) {
-        return invalidInput()
-      }
-
-      return connections.status().then(result => observeFirstRun(result, context, options.firstRunConnected))
+    // Preserve explicit undefined-property rejection for optional `context`: `{ kind: 'status', context: undefined }` is invalid.
+    if (Object.hasOwn(row, 'context') && row.context === undefined) {
+      return invalidInput()
     }
 
-    if (row.kind === 'connect' && (exactKeys(row, ['kind', 'grant']) || exactKeys(row, ['kind', 'grant', 'context'])) &&
-      (row.grant === 'google' || row.grant === 'email-calendar' || row.grant === 'drive')) {
-      const context = Object.hasOwn(row, 'context') ? firstRunContext(row.context) : null
+    const parsed = googleConnectionRequestSchema.safeParse(row)
 
-      if (Object.hasOwn(row, 'context') && !context) {
-        return invalidInput()
-      }
-
-      return connections.connect(row.grant).then(result => observeFirstRun(result, context, options.firstRunConnected))
+    if (!parsed.success) {
+      return invalidInput()
     }
 
-    if (row.kind === 'disconnect' && exactKeys(row, ['kind', 'groupId']) &&
-      typeof row.groupId === 'string' && row.groupId.length <= 128) {
-      return connections.disconnect(row.groupId)
-    }
+    const request = parsed.data
 
-    if (row.kind === 'preferences' && exactKeys(row, ['kind', 'preferences']) && preferences(row.preferences)) {
-      return connections.setSourcePreferences(row.preferences)
-    }
+    switch (request.kind) {
+      case 'status':
+        return connections.status().then(result => observeFirstRun(result, request.context ?? null, options.firstRunConnected))
 
-    if (row.kind === 'disconnect-account' && exactKeys(row, ['kind'])) {
-      return connections.disconnectAccount ? connections.disconnectAccount() : unavailable()
-    }
+      case 'connect':
+        return connections
+          .connect(request.grant)
+          .then(result => observeFirstRun(result, request.context ?? null, options.firstRunConnected))
 
-    return invalidInput()
+      case 'disconnect':
+        return connections.disconnect(request.groupId)
+
+      case 'preferences':
+        return connections.setSourcePreferences(request.preferences)
+
+      case 'disconnect-account':
+        return connections.disconnectAccount ? connections.disconnectAccount() : unavailable()
+    }
   }
 }
 
@@ -177,18 +196,23 @@ export function createMatrixGoogleWriteIpcHandler<Event>(options: {
   return async (event, input) => {
     options.assertSender(event)
 
-    const row = record(input)
     const proposals = options.proposals()
 
-    if (!row || !proposals) {
+    if (!proposals) {
       return writeUnavailable
     }
 
-    if (row.kind === 'list' && exactKeys(row, ['kind'])) {
+    const parsed = googleWriteRequestSchema.safeParse(input)
+
+    if (!parsed.success) {
+      return writeUnavailable
+    }
+
+    if (parsed.data.kind === 'list') {
       return proposals.list()
     }
 
-    const action = row.kind === 'action' && exactKeys(row, ['kind', 'input']) ? parseMatrixGoogleWriteActionInput(row.input) : undefined
+    const action = parseMatrixGoogleWriteActionInput(parsed.data.input)
 
     return action ? proposals.act(action) : writeUnavailable
   }
@@ -249,47 +273,50 @@ export async function requestMatrixGoogleAccountStatus(
 async function readMatrixGoogleAccount(
   resource: string, accessToken: string, signal: AbortSignal
 ): Promise<{ result: MatrixGoogleConnectionResult; revision?: number }> {
-  const response = await fetch(`${resource}/google/status`, {
-    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal
-  })
-
-  if (response.status === 401) {
-    await response.body?.cancel()
-    throw new Error('matrix_s1_authentication')
-  }
-
-  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return { result: { status: null, error: 'network' } }
-  }
+  let fetched
 
   try {
-    const value = record(await readDomainJson(response, 32 * 1024))
-
-    if (!value || value.profile !== 'atum.google-connection/1' ||
-        !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
-        !Array.isArray(value.scopes) || !value.scopes.every(scope => typeof scope === 'string') ||
-        !['ready', 'disconnected', 'attention'].includes(String(value.state))) {
-      return { result: { status: null, error: 'network' } }
-    }
-
-    // The pinned account and a recent refusal are additive: an older platform sends neither, and a malformed value is dropped.
-    const email = typeof value.googleEmail === 'string' && value.googleEmail.length <= 320 &&
-      /^[^\s@]+@[^\s@]+$/u.test(value.googleEmail)
-      ? value.googleEmail
-      : undefined
-
-    return { revision: Number(value.revision), result: { status: { available: true, sources: [],
-      accountState: value.state as 'ready' | 'disconnected' | 'attention',
-      ...(email && value.state !== 'disconnected' ? { accountEmail: email } : {}),
-      ...(value.refusal === 'google_account_mismatch' && value.state !== 'disconnected'
-        ? { accountNotice: 'google_account_mismatch' as const }
-        : {}) } } }
+    fetched = await fetchDomainJson({
+      url: `${resource}/google/status`,
+      token: accessToken,
+      cache: 'no-store',
+      credentials: 'omit',
+      signal,
+      maxBytes: 32 * 1024
+    })
   } catch {
     return { result: { status: null, error: 'network' } }
   }
+
+  if (fetched.status === 401) {
+    throw new Error('matrix_s1_authentication')
+  }
+
+  if (!fetched.okJson) {
+    return { result: { status: null, error: 'network' } }
+  }
+
+  const value = record(fetched.value)
+
+  if (!value || value.profile !== 'atum.google-connection/1' ||
+      !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
+      !Array.isArray(value.scopes) || !value.scopes.every(scope => typeof scope === 'string') ||
+      !['ready', 'disconnected', 'attention'].includes(String(value.state))) {
+    return { result: { status: null, error: 'network' } }
+  }
+
+  // The pinned account and a recent refusal are additive: an older platform sends neither, and a malformed value is dropped.
+  const email = typeof value.googleEmail === 'string' && value.googleEmail.length <= 320 &&
+    /^[^\s@]+@[^\s@]+$/u.test(value.googleEmail)
+    ? value.googleEmail
+    : undefined
+
+  return { revision: Number(value.revision), result: { status: { available: true, sources: [],
+    accountState: value.state as 'ready' | 'disconnected' | 'attention',
+    ...(email && value.state !== 'disconnected' ? { accountEmail: email } : {}),
+    ...(value.refusal === 'google_account_mismatch' && value.state !== 'disconnected'
+      ? { accountNotice: 'google_account_mismatch' as const }
+      : {}) } } }
 }
 
 /**
@@ -308,31 +335,35 @@ export async function requestMatrixGoogleAccountDisconnect(
     return before.result
   }
 
-  const response = await fetch(`${resource}/google/disconnect`, {
-    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ profile: 'atum.google-connection/1', requestId: randomUUID(), expectedRevision: before.revision }),
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal
-  })
+  let fetched
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  try {
+    fetched = await fetchDomainJson({
+      url: `${resource}/google/disconnect`,
+      method: 'POST',
+      token: accessToken,
+      body: { profile: 'atum.google-connection/1', requestId: randomUUID(), expectedRevision: before.revision },
+      cache: 'no-store',
+      credentials: 'omit',
+      signal,
+      maxBytes: 32 * 1024
+    })
+  } catch {
+    return { status: null, error: 'network' }
+  }
+
+  if (fetched.status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
+  if (!fetched.okJson) {
     // A changed connection (409) is not a failure of this Mac: the person reads the new state and decides again.
-    return { status: null, error: response.status === 409 ? 'busy' : 'network' }
+    return { status: null, error: fetched.status === 409 ? 'busy' : 'network' }
   }
 
-  try {
-    const value = record(await readDomainJson(response, 32 * 1024))
+  const value = record(fetched.value)
 
-    if (!value || value.profile !== 'atum.google-connection/1' || value.state !== 'revoking') {
-      return { status: null, error: 'network' }
-    }
-  } catch {
+  if (!value || value.profile !== 'atum.google-connection/1' || value.state !== 'revoking') {
     return { status: null, error: 'network' }
   }
 
@@ -341,23 +372,26 @@ export async function requestMatrixGoogleAccountDisconnect(
 
 /** Start the existing platform OAuth flow; only main may open the validated Google URL. */
 export async function requestMatrixGoogleAccountConnect(resource: string, accessToken: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(`${resource}/google/connect`, {
-    method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ profile: 'atum.google-connection/1', requestId: randomUUID(), returnTo: 'desktop' }),
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal
+  const fetched = await fetchDomainJson({
+    url: `${resource}/google/connect`,
+    method: 'POST',
+    token: accessToken,
+    body: { profile: 'atum.google-connection/1', requestId: randomUUID(), returnTo: 'desktop' },
+    cache: 'no-store',
+    credentials: 'omit',
+    signal,
+    maxBytes: 32 * 1024
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (fetched.status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new Error('matrix_google_unavailable')
   }
 
-  const value = record(await readDomainJson(response, 32 * 1024))
+  const value = record(fetched.value)
 
   if (!value || value.profile !== 'atum.google-connection/1' || value.state !== 'authorization_required' || typeof value.authorizeUrl !== 'string') {
     throw new Error('matrix_google_unavailable')
@@ -487,18 +521,12 @@ function proposalHeaders(accessToken: string, body: boolean): Record<string, str
  * Shell's failure states. A 401 asks the account to refresh its bearer once (it is `refused` after
  * that); 400/403/409 are `refused`; anything else Shell did not positively answer is `unavailable`.
  */
-async function writeFailure(response: Response): Promise<MatrixGoogleWriteActionAnswer & { state: 'refused' | 'unavailable' }> {
-  await response.body?.cancel()
-
-  if (response.status === 401) {
+function writeStatusFailure(status: number): MatrixGoogleWriteActionAnswer & { state: 'refused' | 'unavailable' } {
+  if (status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  return [400, 403, 409].includes(response.status) ? { state: 'refused' } : writeUnavailable
-}
-
-function json(response: Response): boolean {
-  return response.status === 200 && Boolean(response.headers.get('content-type')?.startsWith('application/json'))
+  return [400, 403, 409].includes(status) ? { state: 'refused' } : writeUnavailable
 }
 
 /** The owner's pending, unexpired proposals (`GET /api/connections/google/proposals`). */
@@ -507,24 +535,30 @@ export async function requestMatrixGoogleWriteProposals(
   accessToken: string,
   signal: AbortSignal
 ): Promise<MatrixGoogleWriteListAnswer> {
-  const response = await fetch(proposalsUrl(resource), {
-    headers: proposalHeaders(accessToken, false),
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal
-  })
-
-  if (!json(response)) {
-    return writeFailure(response)
-  }
+  const url = proposalsUrl(resource)
+  let fetched
 
   try {
-    const body = await readDomainJson(response, WRITE_LIST_BYTES)
-    const proposals = parseMatrixGoogleWriteProposalList(body)
-    const work = parseMatrixGoogleWorkProposalList(body)
-
-    return proposals && work ? { state: 'ok', proposals, work } : writeUnavailable
+    fetched = await fetchDomainJson({
+      url,
+      headers: proposalHeaders(accessToken, false),
+      cache: 'no-store',
+      credentials: 'omit',
+      signal,
+      maxBytes: WRITE_LIST_BYTES
+    })
   } catch {
     return writeUnavailable
   }
+
+  if (!fetched.okJson) {
+    return writeStatusFailure(fetched.status)
+  }
+
+  const proposals = parseMatrixGoogleWriteProposalList(fetched.value)
+  const work = parseMatrixGoogleWorkProposalList(fetched.value)
+
+  return proposals && work ? { state: 'ok', proposals, work } : writeUnavailable
 }
 
 /**
@@ -538,51 +572,57 @@ export async function requestMatrixGoogleWriteAction(
   input: MatrixGoogleWriteActionInput,
   signal: AbortSignal
 ): Promise<MatrixGoogleWriteActionAnswer> {
-  const response = await fetch(proposalsUrl(resource, input.proposalId, input.action), {
-    method: 'POST',
-    headers: proposalHeaders(accessToken, true),
-    body: JSON.stringify({ digest: input.digest }),
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal
-  })
-
-  if (!json(response)) {
-    return writeFailure(response)
-  }
-
-  const status = MATRIX_GOOGLE_WRITE_STATUS[input.action]
+  const url = proposalsUrl(resource, input.proposalId, input.action)
+  let fetched
 
   try {
-    const value = record(await readDomainJson(response, WRITE_ANSWER_BYTES))
-
-    if (!value || value.proposalId !== input.proposalId || value.digest !== input.digest || value.status !== status) {
-      return writeUnavailable
-    }
-
-    if (exactKeys(value, ['proposalId', 'digest', 'status'])) {
-      return { state: 'ok', status }
-    }
-
-    // Additive P0-GG1 execution outcome on approve: never report confirmed when the provider execution failed or is unknown.
-    if (input.action === 'approve' && exactKeys(value, ['proposalId', 'digest', 'status', 'execution'])) {
-      const execution = record(value.execution)
-
-      if (!execution) { return writeUnavailable }
-
-      if (execution.outcome === 'succeeded' && (exactKeys(execution, ['outcome']) ||
-          (exactKeys(execution, ['outcome', 'receipt']) && record(execution.receipt)))) {
-        return { state: 'ok', status }
-      }
-
-      if (execution.outcome === 'failed' && (exactKeys(execution, ['outcome']) ||
-          (exactKeys(execution, ['outcome', 'error']) && typeof execution.error === 'string'))) {
-        return { state: 'refused' }
-      }
-    }
-
-    return writeUnavailable
+    fetched = await fetchDomainJson({
+      url,
+      method: 'POST',
+      headers: proposalHeaders(accessToken, true),
+      body: { digest: input.digest },
+      cache: 'no-store',
+      credentials: 'omit',
+      signal,
+      maxBytes: WRITE_ANSWER_BYTES
+    })
   } catch {
     return writeUnavailable
   }
+
+  if (!fetched.okJson) {
+    return writeStatusFailure(fetched.status)
+  }
+
+  const status = MATRIX_GOOGLE_WRITE_STATUS[input.action]
+  const value = record(fetched.value)
+
+  if (!value || value.proposalId !== input.proposalId || value.digest !== input.digest || value.status !== status) {
+    return writeUnavailable
+  }
+
+  if (exactKeys(value, ['proposalId', 'digest', 'status'])) {
+    return { state: 'ok', status }
+  }
+
+  // Additive P0-GG1 execution outcome on approve: never report confirmed when the provider execution failed or is unknown.
+  if (input.action === 'approve' && exactKeys(value, ['proposalId', 'digest', 'status', 'execution'])) {
+    const execution = record(value.execution)
+
+    if (!execution) { return writeUnavailable }
+
+    if (execution.outcome === 'succeeded' && (exactKeys(execution, ['outcome']) ||
+        (exactKeys(execution, ['outcome', 'receipt']) && record(execution.receipt)))) {
+      return { state: 'ok', status }
+    }
+
+    if (execution.outcome === 'failed' && (exactKeys(execution, ['outcome']) ||
+        (exactKeys(execution, ['outcome', 'error']) && typeof execution.error === 'string'))) {
+      return { state: 'refused' }
+    }
+  }
+
+  return writeUnavailable
 }
 
 /** The account's owner seam: `MatrixAccount.appScope` and `MatrixAccount.s1Request`. */

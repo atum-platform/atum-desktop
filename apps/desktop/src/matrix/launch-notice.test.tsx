@@ -232,7 +232,7 @@ describe('the assistant’s launch, in its own chat', () => {
 
     expect(screen.getByText('Unlock your assistant on this Mac')).toBeTruthy()
     expect(screen.queryByLabelText('Recovery key')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }))
     await waitFor(() => expect(native.securitySheet.open).toHaveBeenCalledWith({ kind: 'recoveryRestore' }))
     expect(native.command).not.toHaveBeenCalled()
   })

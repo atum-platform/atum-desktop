@@ -356,4 +356,36 @@ describe('snapshot-atoms slice isolation & referential stability', () => {
     })
     expect(store.$account.get()).toBe(accountBeforeMetadata)
   })
+
+  it('keeps $account stable when messages arrive or stream while updating $openRoom', () => {
+    const base = makeReadySnapshot()
+    const store = createMatrixSnapshotStore(base)
+    const accountBefore = store.$account.get()
+    const openRoomBefore = store.$openRoom.get()
+
+    store.publish(
+      makeReadySnapshot({
+        messages: [
+          ...base.messages,
+          makeMessage('$m4', { body: 'Streaming chunk 1', timestamp: 4_000 })
+        ]
+      })
+    )
+
+    expect(store.$account.get()).toBe(accountBefore)
+    expect(store.$openRoom.get()).not.toBe(openRoomBefore)
+    expect(store.$openRoom.get().messages).toHaveLength(4)
+
+    store.publish(
+      makeReadySnapshot({
+        messages: [
+          ...base.messages,
+          makeMessage('$m4', { body: 'Streaming chunk 1 + chunk 2', timestamp: 4_000 })
+        ]
+      })
+    )
+
+    expect(store.$account.get()).toBe(accountBefore)
+    expect(store.$openRoom.get().messages[3]?.body).toBe('Streaming chunk 1 + chunk 2')
+  })
 })

@@ -393,6 +393,7 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
 
 /** Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them. */
 const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
+  'messages',
   'presence',
   'degraded',
   'cacheOnly',
@@ -420,8 +421,27 @@ function sameExcept<T extends object>(left: T, right: T, ignored: ReadonlySet<ke
     return true
   }
 
-  for (const key of new Set([...Object.keys(left), ...Object.keys(right)]) as Set<keyof T>) {
-    if (!ignored.has(key) && !shallowEqualValue(left[key], right[key])) {
+  const leftKeys = Object.keys(left) as Array<keyof T>
+
+  for (let i = 0; i < leftKeys.length; i++) {
+    const key = leftKeys[i]!
+
+    if (!ignored.has(key)) {
+      const a = left[key]
+      const b = right[key]
+
+      if (!Object.is(a, b) && !shallowEqualValue(a, b)) {
+        return false
+      }
+    }
+  }
+
+  const rightKeys = Object.keys(right) as Array<keyof T>
+
+  for (let i = 0; i < rightKeys.length; i++) {
+    const key = rightKeys[i]!
+
+    if (!ignored.has(key) && !Object.prototype.hasOwnProperty.call(left, key) && right[key] !== undefined) {
       return false
     }
   }

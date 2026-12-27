@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { MatrixSubscriptionsStatus } from '../../shared/matrix-subscriptions'
 import { strictWireObject } from '../../shared/strict-wire-object'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 
 /**
  * The account-wide OpenCode Go connection (`atum.provider-connections/1`, migration 0335).
@@ -270,36 +270,25 @@ export async function requestMatrixProviderConnections(
     disconnect: 'provider-connections/disconnect'
   } as const
 
-  const response = await fetch(`${resource}/${routes[action]}`, {
+  const fetched = await fetchDomainJson({
+    url: `${resource}/${routes[action]}`,
     method: action === 'status' ? 'GET' : 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      ...(action === 'status' ? {} : { 'Content-Type': 'application/json; charset=utf-8' })
-    },
-    ...(action === 'status' ? {} : { body: JSON.stringify(body) }),
+    token: accessToken,
+    headers: action === 'status' ? undefined : { 'Content-Type': 'application/json; charset=utf-8' },
+    ...(action === 'status' ? {} : { body }),
     cache: 'no-store',
     credentials: 'omit',
-    redirect: 'error',
-    signal
+    signal,
+    maxBytes: MAX_RESPONSE_BYTES,
+    readStatuses: 'any',
+    swallowJsonError: true
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (fetched.status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return { status: response.status, value: null }
-  }
-
-  try {
-    return { status: response.status, value: await readDomainJson(response, MAX_RESPONSE_BYTES) }
-  } catch {
-    return { status: response.status, value: null }
-  }
+  return { status: fetched.status, value: fetched.okJson ? fetched.value : null }
 }
 
 export interface MatrixProviderConnectionsScope {

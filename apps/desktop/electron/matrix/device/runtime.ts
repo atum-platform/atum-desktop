@@ -594,6 +594,7 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
         await host?.stop()
         egress.closeAll()
         await egress.stop()
+        await audit.flush?.()
         cleanArtifacts()
       })()
 

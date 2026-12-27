@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+import { z } from 'zod'
+
 import type { MatrixRecoveryKey } from '../../shared/matrix-security'
 import type { EncryptedStore } from '../encrypted-store'
 
@@ -117,15 +119,31 @@ const RECOVERY_KEY = /^[A-Za-z0-9 ]{1,256}$/
 const KEY_ID = /^[!-~]{1,255}$/
 const SOURCES = new Set<MatrixOwnerKeySource>(['created', 'typed', 'approved', 'icloud', 'migrated'])
 
+const ownerBindingSchema = z.object({
+  issuer: z.string().min(1),
+  subject: z.string().min(1),
+  userId: z.string().startsWith('@')
+})
+
+const storedOwnerKeySchema = z.discriminatedUnion('v', [
+  ownerBindingSchema.extend({
+    v: z.literal(1),
+    key: z.string().regex(RECOVERY_KEY),
+    keyId: z.string().regex(KEY_ID).optional(),
+    source: z.enum(['created', 'typed', 'approved', 'icloud', 'migrated']),
+    custody: z.literal('device').optional(),
+    savedAt: z.number()
+  }),
+  ownerBindingSchema.extend({
+    v: z.literal(2),
+    deviceId: z.string().min(1),
+    id: z.string().regex(KEY_ID),
+    key: z.string().regex(RECOVERY_KEY)
+  })
+])
+
 function validBinding(binding: MatrixOwnerBinding): boolean {
-  return (
-    typeof binding?.issuer === 'string' &&
-    binding.issuer.length > 0 &&
-    typeof binding.subject === 'string' &&
-    binding.subject.length > 0 &&
-    typeof binding.userId === 'string' &&
-    binding.userId.startsWith('@')
-  )
+  return ownerBindingSchema.safeParse(binding).success
 }
 
 /** One entry per person: a hash, so the file lists nobody in the clear. */
@@ -203,51 +221,37 @@ export class MatrixOwnerKeys {
       return undefined
     }
 
-    let value: Partial<StoredOwnerKey> | Partial<PendingOwnerKey>
+    let rawValue: unknown
 
     try {
-      value = JSON.parse(raw)
+      rawValue = JSON.parse(raw)
     } catch {
       throw new Error('matrix_vault_unavailable')
     }
 
+    const parsed = storedOwnerKeySchema.safeParse(rawValue)
+
     // Read back exactly the person it was kept for: a hash collision or an edited file
     // never hands one person's key to another, and never reads as "nothing kept" either.
     if (
-      !value ||
-      value.issuer !== binding.issuer ||
-      value.subject !== binding.subject ||
-      value.userId !== binding.userId ||
-      typeof value.key !== 'string' ||
-      !RECOVERY_KEY.test(value.key)
+      !parsed.success ||
+      parsed.data.issuer !== binding.issuer ||
+      parsed.data.subject !== binding.subject ||
+      parsed.data.userId !== binding.userId
     ) {
       throw new Error('matrix_vault_unavailable')
     }
 
-    if (value.v === 2) {
-      if (typeof value.id !== 'string' || !KEY_ID.test(value.id) || typeof value.deviceId !== 'string' || !value.deviceId) {
-        throw new Error('matrix_vault_unavailable')
-      }
-
-      return { deviceId: value.deviceId, id: value.id, key: value.key }
-    }
-
-    if (
-      value.v !== 1 ||
-      !SOURCES.has(value.source as MatrixOwnerKeySource) ||
-      (value.keyId !== undefined && (typeof value.keyId !== 'string' || !KEY_ID.test(value.keyId))) ||
-      (value.custody !== undefined && value.custody !== 'device') ||
-      typeof value.savedAt !== 'number'
-    ) {
-      throw new Error('matrix_vault_unavailable')
+    if (parsed.data.v === 2) {
+      return { deviceId: parsed.data.deviceId, id: parsed.data.id, key: parsed.data.key }
     }
 
     return {
-      key: value.key,
-      ...(value.keyId ? { keyId: value.keyId } : {}),
-      source: value.source as MatrixOwnerKeySource,
-      ...(value.custody ? { custody: value.custody } : {}),
-      savedAt: value.savedAt
+      key: parsed.data.key,
+      ...(parsed.data.keyId ? { keyId: parsed.data.keyId } : {}),
+      source: parsed.data.source,
+      ...(parsed.data.custody ? { custody: parsed.data.custody } : {}),
+      savedAt: parsed.data.savedAt
     }
   }
 

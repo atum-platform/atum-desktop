@@ -166,12 +166,14 @@ function stopped(marker: string | undefined, expectedHome: string): boolean {
   }
 }
 
-export function repairMatrixAgentHome(argv: readonly string[]) {
+export async function repairMatrixAgentHome(argv: readonly string[]) {
   const input = argumentsFrom(argv)
   const from = path.join(input.profiles, input.from)
   const home = path.join(input.profiles, input.home)
-  const fromEvidence = matrixAgentHomeEvidence(from)
-  const homeEvidence = matrixAgentHomeEvidence(home)
+  const [fromEvidence, homeEvidence] = await Promise.all([
+    matrixAgentHomeEvidence(from),
+    matrixAgentHomeEvidence(home)
+  ])
 
   if (
     fromEvidence.soul?.sha256 !== input.expectedFromSoul ||
@@ -222,7 +224,7 @@ export function repairMatrixAgentHome(argv: readonly string[]) {
       restore: from
     })
   } else {
-    repairMatrixAgentHomeBinding({
+    await repairMatrixAgentHomeBinding({
       profiles: input.profiles,
       owner: input.owner,
       agent: input.agent,
@@ -235,11 +237,14 @@ export function repairMatrixAgentHome(argv: readonly string[]) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    process.stdout.write(`${JSON.stringify(repairMatrixAgentHome(process.argv.slice(2)))}\n`)
-  } catch (error) {
-    const code = error instanceof Error ? error.message : 'matrix_agent_home_repair_failed'
-    process.stdout.write(`${JSON.stringify({ error: code })}\n`)
-    process.exitCode = 1
-  }
+  void repairMatrixAgentHome(process.argv.slice(2)).then(
+    report => {
+      process.stdout.write(`${JSON.stringify(report)}\n`)
+    },
+    error => {
+      const code = error instanceof Error ? error.message : 'matrix_agent_home_repair_failed'
+      process.stdout.write(`${JSON.stringify({ error: code })}\n`)
+      process.exitCode = 1
+    }
+  )
 }

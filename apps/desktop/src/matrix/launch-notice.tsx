@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
@@ -15,8 +15,11 @@ import { LAUNCH_STEPS, launchPercent, launchStepIndex } from './launch-progress'
 import { useModelPickerCopy } from './model-picker-copy'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
 import { useSecurityCopy } from './security-copy'
-import { RecoveryKeyPanel } from './security-panel'
 import { SubscriptionConnectDialog } from './subscriptions'
+
+const LazyRecoveryKeyPanel = lazy(() =>
+  import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
+)
 
 /** A step still running this long says it can take a minute (the launch's own timing). */
 const LONG_AFTER_MS = 30_000
@@ -251,12 +254,14 @@ export function MatrixLaunchNotice({
       )}
       {recovery && snapshot.identity && (
         <div className="mt-2 max-w-md" data-matrix-launch-recovery>
-          <RecoveryKeyPanel
-            intent={intent}
-            key={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
-            launch
-            snapshot={snapshot}
-          />
+          <Suspense fallback={null}>
+            <LazyRecoveryKeyPanel
+              intent={intent}
+              key={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
+              launch
+              snapshot={snapshot}
+            />
+          </Suspense>
         </div>
       )}
       {actions}

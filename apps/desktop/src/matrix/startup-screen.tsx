@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useReducedMotion } from '@/hooks/use-reduced-motion'
@@ -32,9 +32,12 @@ import { LAUNCH_STEPS, launchGatePercent, launchPercent, launchStepIndex } from 
 import { MatrixOwnerDeviceRepairNotice } from './owner-device-repair-notice'
 import { matrixReadinessCopy } from './readiness-copy'
 import { useSecurityCopy } from './security-copy'
-import { RecoveryKeyPanel } from './security-panel'
 import { MatrixSignOutConfirm } from './sign-out'
 import { SubscriptionConnectDialog } from './subscriptions'
+
+const LazyRecoveryKeyPanel = lazy(() =>
+  import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
+)
 
 /** A gate blocked this long adds the connection hint (plan 2026-09-26-reliable-local-first-chat §4.5). */
 export const MATRIX_STARTUP_HELP_AFTER_MS = 2 * 60_000
@@ -851,12 +854,14 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
                   is the part that may run past the window's foot, never the button. */}
               {recoveryRequired && snapshot.identity ? (
                 <div className="atum-launch-card">
-                  <RecoveryKeyPanel
-                    intent={intent}
-                    key={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
-                    launch
-                    snapshot={snapshot}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyRecoveryKeyPanel
+                      intent={intent}
+                      key={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
+                      launch
+                      snapshot={snapshot}
+                    />
+                  </Suspense>
                 </div>
               ) : (
                 // Recovery resumes the launch by itself: its own panel is the one action.

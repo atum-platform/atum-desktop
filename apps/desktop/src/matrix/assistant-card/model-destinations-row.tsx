@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { ChevronRight } from '@/lib/icons'
@@ -34,10 +34,13 @@ import { executionDeviceRealName } from '../execution-device-name'
 import { executionMachinesCopy } from '../execution-machines-copy'
 import { MacPinNotice } from '../mac-pin-notice'
 import { agentModelName, lastAgentModelLabel } from '../model-names'
-import { MatrixModelPicker } from '../model-picker'
 import { useModelPickerCopy } from '../model-picker-copy'
 
 import { ModelDailyCapRow } from './model-daily-cap-row'
+
+const LazyMatrixModelPicker = lazy(() =>
+  import('../model-picker').then(module => ({ default: module.MatrixModelPicker }))
+)
 
 const BADGE = 'shrink-0 rounded-full bg-(--atum-hover) px-1.5 py-0.5 text-[10px] leading-none text-(--atum-ink-muted)'
 
@@ -385,93 +388,113 @@ export function ModelDestinationsRow({
 
         const local = choice.kind === 'mac' && choice.thisMac === true && currentHome === choice.id
 
+        const fallbackTrigger = (
+          <button
+            aria-haspopup="dialog"
+            className="atum-settings-row atum-settings-link"
+            data-assistant-card-model-destination={choice.kind}
+            onClick={() => setOpenFor(choice.id)}
+            type="button"
+          >
+            {glyph}
+            <span className="atum-settings-row-title shrink-0">
+              {cloudOnly ? (rowLabel ?? copy.modelPicker) : destinationName(locale, choice)}
+            </span>
+            <span className="atum-card-row-value ms-auto" title={label}>
+              {label}
+            </span>
+            <ChevronRight aria-hidden className="atum-settings-chevron" />
+          </button>
+        )
+
         return (
-          <MatrixModelPicker
-            agentHome={cardHome(choice)}
-            agentPrincipal={agent.principal}
-            cloud={choice.kind === 'cloud'}
-            cloudChoiceFailed={choice.kind === 'cloud' && !cloudPending && !cloudConfirmed}
-            cloudChoicePending={choice.kind === 'cloud' && cloudPending}
-            connected={
-              choice.external
-                ? {
-                    provider:
-                      choice.external.source === 'chatgpt_plan'
-                        ? 'openai-codex'
-                        : choice.external.source.slice('own_key:'.length),
-                    model: choice.external.model
-                  }
-                : undefined
-            }
-            contentClassName="z-[150] w-[27rem]"
-            destinationDefault={choice.external ? undefined : choice.current}
-            destinationDefaultConfirmed={cloudConfirmed}
-            disabled={false}
-            fail={() => undefined}
-            home={homeFor(choice)}
-            key={choice.id}
-            local={local}
-            managed
-            onOpenChange={next => {
-              if (next) {
-                setOpenFor(choice.id)
-              } else {
-                setOpenFor(current => (current === choice.id ? undefined : current))
+          <Suspense fallback={fallbackTrigger} key={choice.id}>
+            <LazyMatrixModelPicker
+              agentHome={cardHome(choice)}
+              agentPrincipal={agent.principal}
+              cloud={choice.kind === 'cloud'}
+              cloudChoiceFailed={choice.kind === 'cloud' && !cloudPending && !cloudConfirmed}
+              cloudChoicePending={choice.kind === 'cloud' && cloudPending}
+              connected={
+                choice.external
+                  ? {
+                      provider:
+                        choice.external.source === 'chatgpt_plan'
+                          ? 'openai-codex'
+                          : choice.external.source.slice('own_key:'.length),
+                      model: choice.external.model
+                    }
+                  : undefined
               }
-            }}
-            open={openFor === choice.id}
-            preferenceScope={preferenceScope}
-            room={{
-              id: `assistant-card:${agent.principal}:${choice.id}`,
-              name: destinationName(locale, choice),
-              membership: 'join',
-              encrypted: true,
-              assistant: true
-            }}
-            side="bottom"
-            subscriptionBridge={local ? cardSubscriptions(homeView, choice) : undefined}
-            trigger={answering => {
-              // A cloud row names what answers now, as the composer's chip does: a Mac plan's
-              // model while one is selected, else this choice's own model.
-              // Until the agent's real model is known, the chip's own placeholder (its last known model, or loading).
-              const named = choice.kind === 'cloud' && answering.pending
-                ? answering.pending
-                : choice.kind === 'cloud' && answering.plan ? answering.plan : label
+              contentClassName="z-[150] w-[27rem]"
+              destinationDefault={choice.external ? undefined : choice.current}
+              destinationDefaultConfirmed={cloudConfirmed}
+              disabled={false}
+              fail={() => undefined}
+              home={homeFor(choice)}
+              local={local}
+              managed
+              onOpenChange={next => {
+                if (next) {
+                  setOpenFor(choice.id)
+                } else {
+                  setOpenFor(current => (current === choice.id ? undefined : current))
+                }
+              }}
+              open={openFor === choice.id}
+              preferenceScope={preferenceScope}
+              room={{
+                id: `assistant-card:${agent.principal}:${choice.id}`,
+                name: destinationName(locale, choice),
+                membership: 'join',
+                encrypted: true,
+                assistant: true
+              }}
+              side="bottom"
+              subscriptionBridge={local ? cardSubscriptions(homeView, choice) : undefined}
+              trigger={answering => {
+                // A cloud row names what answers now, as the composer's chip does: a Mac plan's
+                // model while one is selected, else this choice's own model.
+                // Until the agent's real model is known, the chip's own placeholder (its last known model, or loading).
+                const named = choice.kind === 'cloud' && answering.pending
+                  ? answering.pending
+                  : choice.kind === 'cloud' && answering.plan ? answering.plan : label
 
-              // The level other than the model's default, as the chip says it (T3's trigger).
-              const shown = choice.kind === 'cloud' && answering.effort ? `${named} · ${answering.effort}` : named
+                // The level other than the model's default, as the chip says it (T3's trigger).
+                const shown = choice.kind === 'cloud' && answering.effort ? `${named} · ${answering.effort}` : named
 
-              return (
-              <button
-                aria-haspopup="dialog"
-                className="atum-settings-row atum-settings-link"
-                data-assistant-card-model-destination={choice.kind}
-                type="button"
-              >
-                {glyph}
-                <span className="atum-settings-row-title shrink-0">
-                  {cloudOnly ? (rowLabel ?? copy.modelPicker) : destinationName(locale, choice)}
-                </span>
-                {/* Before Work's plans are known a cloud row names nothing, never a guess (owner 2026-11-29). */}
-                {choice.kind === 'cloud' && answering.loading ? (
-                  <span aria-hidden className="atum-card-row-value ms-auto" data-assistant-card-model-loading>
-                    <span className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" />
+                return (
+                <button
+                  aria-haspopup="dialog"
+                  className="atum-settings-row atum-settings-link"
+                  data-assistant-card-model-destination={choice.kind}
+                  type="button"
+                >
+                  {glyph}
+                  <span className="atum-settings-row-title shrink-0">
+                    {cloudOnly ? (rowLabel ?? copy.modelPicker) : destinationName(locale, choice)}
                   </span>
-                ) : (
-                  <span className="atum-card-row-value ms-auto" title={shown}>
-                    {shown}
-                  </span>
-                )}
-                {!cloudOnly && !choice.external && !choice.shelf && choice.current === view.recommended && (
-                  <span className={BADGE} data-assistant-card-model-recommended>
-                    {copy.modelRecommended}
-                  </span>
-                )}
-                <ChevronRight aria-hidden className="atum-settings-chevron" />
-              </button>
-              )
-            }}
-          />
+                  {/* Before Work's plans are known a cloud row names nothing, never a guess (owner 2026-11-29). */}
+                  {choice.kind === 'cloud' && answering.loading ? (
+                    <span aria-hidden className="atum-card-row-value ms-auto" data-assistant-card-model-loading>
+                      <span className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" />
+                    </span>
+                  ) : (
+                    <span className="atum-card-row-value ms-auto" title={shown}>
+                      {shown}
+                    </span>
+                  )}
+                  {!cloudOnly && !choice.external && !choice.shelf && choice.current === view.recommended && (
+                    <span className={BADGE} data-assistant-card-model-recommended>
+                      {copy.modelRecommended}
+                    </span>
+                  )}
+                  <ChevronRight aria-hidden className="atum-settings-chevron" />
+                </button>
+                )
+              }}
+            />
+          </Suspense>
         )
       })}
       <MacPinNotice

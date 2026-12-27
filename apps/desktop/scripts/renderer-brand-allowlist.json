@@ -10,15 +10,8 @@
     "hermes-tt-embed",
     "hermes-tw-embed"
   ],
-  "src/components/chat/code-editor-surface.tsx": [
-    ".cm-hermes-active-block",
-    "cm-hermes-active-block"
-  ],
   "src/components/chat/composer-dock.ts": [
     "rounded-2xl border border-border/65 shadow-nous text-[length:var(--conversation-tool-font-size)]"
-  ],
-  "src/components/notifications.tsx": [
-    "pointer-events-auto border border-(--stroke-nous) bg-popover/95 shadow-nous backdrop-blur-md"
   ],
   "src/components/ui/dialog.tsx": [
     "fixed left-1/2 top-1/2 z-[130] pointer-events-auto flex max-h-[85vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-(--ui-chat-bubble-background) text-[length:var(--conversation-text-font-size)] text-foreground shadow-nous duration-200 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
@@ -90,9 +83,6 @@
   ],
   "src/store/native-app-recency.ts": [
     "hermes.desktop.atum.nativeApps.lastUsedByAccount.v1"
-  ],
-  "src/store/panes.ts": [
-    "hermes.desktop.paneStates.v1"
   ],
   "src/store/surfaces.ts": [
     "hermes.desktop.atum.surfaces.profile.v1:"

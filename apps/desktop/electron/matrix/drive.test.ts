@@ -449,13 +449,13 @@ it('opens and closes one bounded preview lease without exposing its native path'
   const view = await f.enrolled()
   const row = view.rows.find(entry => entry.name === 'plan.pdf')!
 
-  const preview = f.drive.preview(row.id)
+  const preview = await f.drive.preview(row.id)
   expect(preview).toMatchObject({ name: 'plan.pdf', kind: 'pdf', size: 16 })
   expect(JSON.stringify(preview)).not.toContain(f.root)
   expect(JSON.stringify(preview)).not.toContain('path')
   expect(f.drive.resolvePreview(preview.token)).toBe(file)
 
-  const replacement = f.drive.preview(row.id)
+  const replacement = await f.drive.preview(row.id)
   expect(f.drive.resolvePreview(preview.token)).toBeNull()
   expect(f.options.closeNativePreview).toHaveBeenCalledWith(preview.token)
   expect(f.drive.resolvePreview(replacement.token)).toBe(file)

@@ -16,6 +16,8 @@ import {
 } from '../../shared/matrix-models'
 import { type MatrixStoreRunJob, matrixStoreRunJob } from '../../shared/matrix-store-schedules'
 
+import { fetchDomainJson } from './domain-http'
+
 // The managed context is the line-up's 1M tokens (LB9), roughly 4 MB of prompt text before Hermes
 // compacts, so a 4 MiB cap could refuse a long conversation outright. Aligned with the cloud broker's
 // 16 MiB request ceiling; the gateway itself has no general body cap. A loopback memory guard, not a
@@ -242,38 +244,23 @@ export class MatrixManagedModel {
         return null
       }
 
-      let response: Response
-
       try {
-        response = await fetch(`${this.options.gateway}/v1/models`, {
-          redirect: 'error',
-          headers: { Authorization: `Bearer ${bearer}`, Accept: 'application/json' },
-          signal: signal ? AbortSignal.any([signal, bound]) : bound
+        const fetched = await fetchDomainJson({
+          url: `${this.options.gateway}/v1/models`,
+          token: bearer,
+          signal: signal ? AbortSignal.any([signal, bound]) : bound,
+          maxBytes: 1024 * 1024
         })
-      } catch {
-        return null
-      }
 
-      if (response.status === 401 && !refresh) {
-        await response.body?.cancel().catch(() => {})
+        if (fetched.status === 401 && !refresh) {
+          continue
+        }
 
-        continue
-      }
-
-      if (response.status !== 200) {
-        await response.body?.cancel().catch(() => {})
-
-        return null
-      }
-
-      try {
-        const text = await response.text()
-
-        if (text.length > 1024 * 1024) {
+        if (!fetched.okJson) {
           return null
         }
 
-        const list = (JSON.parse(text) as { data?: unknown }).data
+        const list = (fetched.value as { data?: unknown } | null)?.data
 
         return Array.isArray(list) && list.some(entry => (entry as { id?: unknown } | null)?.id === model)
       } catch {

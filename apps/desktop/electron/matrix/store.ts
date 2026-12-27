@@ -13,7 +13,7 @@ import { MATRIX_STORE_HIRE_SKILLS } from '../../shared/matrix-store-schedules'
 import { DESKTOP_VERSION_HEADER, desktopVersionHeaderValue } from '../desktop-version-header'
 import { writeFileDurably } from '../work/session/files'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 import {
   storeCatalog,
   storeEntitlement,
@@ -304,41 +304,35 @@ export async function requestMatrixStore(
   const key = input && typeof input === 'object' && 'idempotencyKey' in input ? input.idempotencyKey : undefined
   const version = desktopVersionHeaderValue(desktopVersion)
 
-  const response = await fetch(`${resource}/store/${endpoint}`, {
+  const fetched = await fetchDomainJson({
+    url: `${resource}/store/${endpoint}`,
     method: input === undefined ? 'GET' : 'POST',
+    token,
     headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
       // Understanding plus this desktop's existing Mac delivery, never Cloud admission. Free
       // official Hub skills are handed to the Skills Hub (store-contract.ts `storeCatalog`).
       'Atum-Store-Capabilities': 'agents.schedules.1,skills.hub.1,skills.prefix.1,store.ownership.1',
-      ...(input === undefined ? {} : { 'Content-Type': 'application/json' }),
       ...(typeof key === 'string' ? { 'Idempotency-Key': key } : {}),
       ...(version ? { [DESKTOP_VERSION_HEADER]: version } : {})
     },
-    ...(input === undefined ? {} : { body: JSON.stringify(input) }),
-    redirect: 'error',
-    signal
+    ...(input === undefined ? {} : { body: input }),
+    signal,
+    maxBytes: 1024 * 1024
   })
 
-  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    if (response.status === 401) {
+  if (!fetched.okJson) {
+    if (fetched.status === 401) {
       throw new Error('matrix_store_authentication')
     }
 
-    if (definiteStoreRefusal(response.status)) {
-      throw new MatrixStoreResponseError(response.status)
+    if (definiteStoreRefusal(fetched.status)) {
+      throw new MatrixStoreResponseError(fetched.status)
     }
 
     throw new Error('matrix_store_unavailable')
   }
 
-  const value = await readDomainJson(response, 1024 * 1024)
-  signal.throwIfAborted()
-
-  return value
+  return fetched.value
 }
 
 const empty = (): MatrixStoreSnapshot => ({ state: 'loading', items: [], entitlements: [], purchases: [], pending: [] })

@@ -1,81 +1,107 @@
+import { z } from 'zod'
+
 import type { MatrixWalletHistory, MatrixWalletState, MatrixWalletView } from '../../shared/matrix-wallet'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 
-const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
+const safeIntSchema = z.number().int().refine(Number.isSafeInteger)
+const countSchema = safeIntSchema.refine(value => value >= 0)
+const timestampSchema = z
+  .string()
+  .max(40)
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::\d{2})?)$/)
+  .refine(value => Number.isFinite(Date.parse(value)))
+const uuidSchema = z.string().regex(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i)
+const labelSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)
+const cursorSchema = z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/)
 
-const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
-const count = (value: unknown): value is number => integer(value) && value >= 0
+const allowanceSchema = z.discriminatedUnion('state', [
+  z.object({
+    kind: z.enum(['founding', 'standard']),
+    state: z.literal('granted'),
+    amount: countSchema.refine(value => value > 0),
+    grantedAt: timestampSchema
+  }),
+  z.object({
+    kind: z.enum(['founding', 'standard']),
+    state: z.literal('deferred'),
+    amount: countSchema.refine(value => value > 0),
+    grantedAt: z.null()
+  })
+])
 
-const timestamp = (value: unknown): value is string =>
-  typeof value === 'string' && value.length <= 40 && Number.isFinite(Date.parse(value)) &&
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::\d{2})?)$/.test(value)
+const walletViewSchema = z.object({
+  unit: z.literal('micro_proton'),
+  balances: z
+    .object({
+      available: countSchema,
+      paid: countSchema,
+      earned: countSchema,
+      promo: countSchema,
+      held: countSchema
+    })
+    .refine(b => b.available === b.paid + b.earned + b.promo),
+  allowance: allowanceSchema.nullable(),
+  checkoutOpen: z.boolean()
+})
 
-const uuid = (value: unknown): value is string =>
-  typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
+const walletHistoryEntrySchema = z.object({
+  id: uuidSchema,
+  at: timestampSchema,
+  kind: labelSchema,
+  status: labelSchema,
+  amount: safeIntSchema,
+  reference: z.string().max(200).nullable(),
+  closedAt: timestampSchema.nullable()
+})
 
-const label = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value)
+const walletHistorySchema = z
+  .object({
+    entries: z
+      .array(walletHistoryEntrySchema)
+      .max(50)
+      .refine(entries => new Set(entries.map(entry => entry.id)).size === entries.length),
+    next: cursorSchema.nullable()
+  })
+  .refine(value => value.entries.length > 0 || value.next === null)
 
 function invalid(): never { throw new Error('matrix_wallet_invalid') }
 
 export function matrixWalletView(value: unknown): MatrixWalletView {
-  if (!object(value) || value.unit !== 'micro_proton' || !object(value.balances) || typeof value.checkoutOpen !== 'boolean') {
-    invalid()
-  }
+  const parsed = walletViewSchema.safeParse(value)
 
-  const { available, paid, earned, promo, held } = value.balances
+  if (!parsed.success) { invalid() }
 
-  if (![available, paid, earned, promo, held].every(count) || available !== (paid as number) + (earned as number) + (promo as number)) {
-    invalid()
-  }
-
-  let allowance: MatrixWalletView['allowance'] = null
-
-  if (value.allowance !== null) {
-    const entry = value.allowance
-
-    if (!object(entry) || (entry.kind !== 'founding' && entry.kind !== 'standard') ||
-      (entry.state !== 'granted' && entry.state !== 'deferred') || !count(entry.amount) || entry.amount === 0 ||
-      (entry.state === 'granted' ? !timestamp(entry.grantedAt) : entry.grantedAt !== null)) { invalid() }
-
-    allowance = { kind: entry.kind, state: entry.state, amount: entry.amount, grantedAt: entry.grantedAt as string | null }
-  }
+  const data = parsed.data
 
   return {
-    unit: 'micro_proton',
-    balances: { available: available as number, paid: paid as number, earned: earned as number, promo: promo as number, held: held as number },
-    allowance,
-    checkoutOpen: value.checkoutOpen
+    unit: data.unit,
+    balances: data.balances,
+    allowance: data.allowance
+      ? { ...data.allowance, grantedAt: data.allowance.grantedAt ?? null }
+      : null,
+    checkoutOpen: data.checkoutOpen
   }
 }
 
 export function matrixWalletCursor(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 256 && /^[A-Za-z0-9_-]+$/.test(value)
+  return cursorSchema.safeParse(value).success
 }
 
 export function matrixWalletHistory(value: unknown): MatrixWalletHistory {
-  if (!object(value) || !Array.isArray(value.entries) || value.entries.length > 50 ||
-    !(value.next === null || matrixWalletCursor(value.next))) { invalid() }
+  const parsed = walletHistorySchema.safeParse(value)
 
-  const ids = new Set<string>()
+  if (!parsed.success) { invalid() }
 
-  const entries = value.entries.map(entry => {
-    if (!object(entry) || !uuid(entry.id) || ids.has(entry.id) || !timestamp(entry.at) ||
-      !label(entry.kind) || !label(entry.status) || !integer(entry.amount) ||
-      !(entry.reference === null || (typeof entry.reference === 'string' && entry.reference.length <= 200)) ||
-      !(entry.closedAt === null || timestamp(entry.closedAt))) { invalid() }
-
-    ids.add(entry.id)
-
-    return { id: entry.id, at: entry.at, kind: entry.kind, status: entry.status, amount: entry.amount,
-      reference: entry.reference as string | null, closedAt: entry.closedAt as string | null }
-  })
-
-  if (entries.length === 0 && value.next !== null) { invalid() }
-
-  return { entries, next: value.next as string | null }
+  return {
+    entries: parsed.data.entries.map(entry => ({
+      ...entry,
+      reference: entry.reference ?? null,
+      closedAt: entry.closedAt ?? null
+    })),
+    next: parsed.data.next ?? null
+  }
 }
 
 /** Fixed ledger resources, never a client-named principal or an arbitrary URL. */
@@ -85,25 +111,22 @@ export async function readMatrixWallet(
   if (before !== undefined && (kind !== 'history' || !matrixWalletCursor(before))) { invalid() }
   const query = kind === 'history' ? `?${new URLSearchParams({ limit: '50', ...(before ? { before } : {}) })}` : ''
 
-  const response = await fetch(`${resource}/wallet${kind === 'history' ? '/history' : ''}${query}`, {
-    headers: { Authorization: `Bearer ${grant.accessToken}`, Accept: 'application/json' },
-    redirect: 'error', signal
+  const result = await fetchDomainJson({
+    url: `${resource}/wallet${kind === 'history' ? '/history' : ''}${query}`,
+    token: grant.accessToken,
+    signal,
+    maxBytes: kind === 'history' ? 128 * 1024 : 16_384
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (result.status === 401) {
     throw new Error('matrix_wallet_authentication')
   }
 
-  if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!result.okJson) {
     throw new Error('matrix_wallet_unavailable')
   }
 
-  const value = await readDomainJson(response, kind === 'history' ? 128 * 1024 : 16_384)
-  signal.throwIfAborted()
-
-  return kind === 'wallet' ? matrixWalletView(value) : matrixWalletHistory(value)
+  return kind === 'wallet' ? matrixWalletView(result.value) : matrixWalletHistory(result.value)
 }
 
 export interface MatrixWalletScope { accountKey: string; generation: number }

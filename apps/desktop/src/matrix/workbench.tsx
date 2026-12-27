@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
@@ -45,6 +46,7 @@ import { $matrixDrivePdfLease } from './drive-finder'
 import type { MatrixPanelContext } from './panel-context'
 import { roomAgentActivity, snapshotForRoom } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
+import { INITIAL_MATRIX_SNAPSHOT, useMatrixSnapshotStore } from './snapshot-atoms'
 import { MatrixTerminalPane, useMatrixTerminalRead } from './terminal'
 import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-document-actions'
 import { matrixTextDocumentLease } from './text-document-lease'
@@ -266,13 +268,24 @@ export function MatrixWorkbench({
 
   const recentScopeKey = recentScope ? `${recentScope.accountId}\u0000${recentScope.roomId}` : ''
   const recentStorage = useMemo(matrixWorkbenchRecentStorage, [])
+  const openRoomSnapshot = useStore(useMatrixSnapshotStore().$openRoom)
+  const liveMessages =
+    openRoomSnapshot !== INITIAL_MATRIX_SNAPSHOT &&
+    openRoomSnapshot.roomId === snapshot.roomId &&
+    openRoomSnapshot.identity?.userId === snapshot.identity?.userId
+      ? openRoomSnapshot.messages
+      : snapshot.messages
+  const liveSnapshot = useMemo(
+    () => (liveMessages === snapshot.messages ? snapshot : { ...snapshot, messages: liveMessages }),
+    [liveMessages, snapshot]
+  )
   const botApp = directAppBot(snapshot)
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
 
   const botApiRoom = Boolean(
     botApp &&
       room &&
-      isBotApiRoomForApp(snapshot.messages, botApp, room.encrypted, {
+      isBotApiRoomForApp(liveMessages, botApp, room.encrypted, {
         room,
         ownUserId: snapshot.identity?.userId
       })
@@ -303,7 +316,7 @@ export function MatrixWorkbench({
       : undefined
 
   // The agent's panel reads the snapshot as this room's agent sees it, so another agent's state shows.
-  const agentView = useMemo(() => snapshotForRoom(snapshot), [snapshot])
+  const agentView = useMemo(() => snapshotForRoom(liveSnapshot), [liveSnapshot])
 
   // The panel's Stop is the composer's: one hook over the same chat signals. The room's own agent
   // activity (room-agent.ts), so another Mac-run agent's work shows here too.
@@ -1092,7 +1105,7 @@ export function MatrixWorkbench({
             {room && deskAgent && screenBinding === scopedTabState.screenBinding ? <MatrixAgentComputerPane
               active={selected === 'screen' && !hidden}
               agent={deskAgent}
-              askEventId={agentScreenAskEvent(snapshot.messages, deskAgent.userId)}
+              askEventId={agentScreenAskEvent(liveMessages, deskAgent.userId)}
               binding={{ agentPrincipal: deskAgent.principal, roomId: room.id }}
               bridge={computer}
               browserFocusRequest={scopedTabState.screenBrowserSerial}
@@ -1101,7 +1114,7 @@ export function MatrixWorkbench({
               name={deskName}
               onExpand={onExpand}
               takeRequest={scopedTabState.screenTakeSerial}
-              target={computerTarget(snapshot, deskAgent)}
+              target={computerTarget(liveSnapshot, deskAgent)}
               transport={effectiveScreenTransport}
             /> : <p className="atum-screen-line" role="status">{computerCopy[locale].unavailable}</p>}
           </div>
