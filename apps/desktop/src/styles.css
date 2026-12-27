@@ -2551,6 +2551,23 @@ html[data-atum-vibrancy] [data-atum-shell] .atum-sidebar::before {
   background: var(--atum-row-selected);
 }
 
+/* A chat's photos, files and links usually answer at once: a placeholder shows only for a slow read,
+   never as a flash before the answer. */
+[data-matrix-person-info-loading] {
+  animation: atum-placeholder-in 120ms ease-out 300ms backwards;
+}
+
+@keyframes atum-placeholder-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The selection moves in the same frame as the chat it opens; only the pointer's hover fades in. */
+[data-atum-roster] .atum-row:is(:not(:hover), [aria-current='page'], [data-current='true']) {
+  transition: none;
+}
+
 /* An open context menu keeps its row identified while focus is in the menu. */
 [data-atum-roster]
   .atum-row:not([aria-current='page'], [data-current='true'])[data-state='open'] {

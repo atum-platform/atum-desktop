@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -13,9 +13,13 @@ import type {
 import { createPersonalContactsStore } from './contacts/store'
 import { PersonalContactsProvider } from './contacts/use-personal-contacts'
 import {
+  forgetMatrixRoomShared,
   matrixConversationInfo,
   matrixRoomSharedRefreshed,
-  resetMatrixRoomSharedThumbnailsForTest
+  readThumbnail,
+  reconcileMatrixRoomShared,
+  resetMatrixRoomSharedThumbnailsForTest,
+  useMatrixRoomShared
 } from './person-info-model'
 import { MatrixPersonInfoPanel } from './person-info-panel'
 
@@ -181,7 +185,10 @@ function panel(room: MatrixRoom, snapshot: MatrixSnapshot) {
 const section = (name: MatrixRoomSharedSection) =>
   window.document.querySelector<HTMLElement>(`[data-matrix-person-info-section="${name}"]`)!
 
-beforeEach(() => resetMatrixRoomSharedThumbnailsForTest())
+beforeEach(() => {
+  resetMatrixRoomSharedThumbnailsForTest()
+  forgetMatrixRoomShared()
+})
 afterEach(() => cleanup())
 
 describe('which chats get the conversation info panel', () => {
@@ -399,6 +406,107 @@ describe('the conversation info panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await waitFor(() => expect(names()).toEqual(['$new', '$a', '$b', '$c']))
     expect(command).toHaveBeenCalledWith(expect.objectContaining({ section: 'files', from: 'p2' }))
+  })
+
+  it('shows a chat opened before whole at once, reads it again, and forgets it with the account', async () => {
+    let reads = 0
+
+    const command = vi.fn(async (value: MatrixCommand): Promise<unknown> => {
+      if (value.kind !== 'roomShared') {
+        return null
+      }
+
+      if (value.section === 'files') {
+        reads++
+      }
+
+      return {
+        section: value.section,
+        items: value.section === 'files' ? [item({ id: `$${reads}`, kind: 'file', name: `file-${reads}.pdf`, at: reads })] : [],
+        source: 'device',
+        unreadable: 0
+      }
+    })
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+
+    const loading = () => window.document.querySelector('[data-matrix-person-info-loading]')
+    renderPanel(linh)
+    expect(loading()).toBeTruthy()
+    await waitFor(() => expect(section('files').textContent).toContain('file-1.pdf'))
+    cleanup()
+
+    // Back in the chat: no placeholder frame, then the fresh read replaces what was kept.
+    renderPanel(linh)
+    expect(loading()).toBeNull()
+    expect(section('files').textContent).toContain('file-1.pdf')
+    await waitFor(() => expect(section('files').textContent).toContain('file-2.pdf'))
+    expect(section('files').textContent).not.toContain('file-1.pdf')
+    cleanup()
+
+    forgetMatrixRoomShared()
+    renderPanel(linh)
+    expect(loading()).toBeTruthy()
+    expect(section('files').textContent).not.toContain('file-2.pdf')
+  })
+
+  it.each<[string, Partial<MatrixSnapshot>]>([
+    ['a shared room on another account', { identity: { userId: '@other:test', deviceId: 'OWNER' } }],
+    ['a device replacement', { identity: { userId: owner, deviceId: 'OTHER' } }],
+    ['revocation', { identity: null, state: 'signed_out', rooms: [] }],
+    ['a closed port', { rooms: [] }],
+    ['removal from the roster', { rooms: [group] }],
+    ['a departure', { departedRoomIds: [linh.id] }],
+    ['a redaction', { redactedEventIds: ['$private'] }]
+  ])('purges files and pictures before the next render after %s', async (_reason, change) => {
+    const { command } = bridge({
+      files: [{ items: [item({ id: '$private', kind: 'file', name: 'private.pdf' })], source: 'device', unreadable: 0 }]
+    })
+
+    renderPanel(linh)
+    await waitFor(() => expect(section('files').textContent).toContain('private.pdf'))
+    cleanup()
+    await readThumbnail(linh.id, '$private')
+    command.mockClear()
+
+    reconcileMatrixRoomShared(snapshotFor(linh), snapshotFor(group, change))
+    await readThumbnail(linh.id, '$private')
+    expect(command).toHaveBeenCalledOnce()
+    renderPanel(linh)
+    expect(section('files').textContent).not.toContain('private.pdf')
+  })
+
+  it('evicts old previews across hundreds of visits and preserves the latest room', async () => {
+    bridge({ files: [{ items: [item({ id: '$file', kind: 'file' })], source: 'server', unreadable: 0 }] })
+    const usePreview = (id: string) => useMatrixRoomShared(id, 'files', 3, '', true)
+    const view = renderHook(usePreview, { initialProps: '!0:test' })
+
+    for (let index = 1; index <= 200; index++) {
+      await act(async () => view.rerender(`!${index}:test`))
+    }
+
+    view.unmount()
+    const first = renderHook(usePreview, { initialProps: '!0:test' })
+    const last = renderHook(usePreview, { initialProps: '!200:test' })
+
+    expect(first.result.current.state).toBe('loading')
+    expect(last.result.current.state).toBe('ready')
+    await act(async () => {})
+  })
+
+  it('discards queued pictures and never keeps a picture that finishes after revocation', async () => {
+    let finish!: (value: string) => void
+    const command = vi.fn().mockReturnValue(new Promise<string>(resolve => { finish = resolve }))
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    const pending = Array.from({ length: 5 }, (_, index) => readThumbnail(linh.id, `$private${index}`))
+
+    forgetMatrixRoomShared()
+    finish('data:image/png;base64,OLD')
+    await Promise.all(pending)
+    expect(command).toHaveBeenCalledTimes(4)
+    command.mockResolvedValue('data:image/png;base64,NEW')
+    await expect(readThumbnail(linh.id, '$private0')).resolves.toBe('data:image/png;base64,NEW')
   })
 
   it('reads a chat without encryption the same way, and offers a retry when a read fails', async () => {

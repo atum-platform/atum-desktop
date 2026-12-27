@@ -13,13 +13,21 @@ interface ThreadScrollToBottomButtonProps {
   /** The composer floats over the viewport's foot and reports its height as `--atum-dock-height`:
    * sit just above it. (Without that variable this is the viewport's own foot.) */
   inViewport?: boolean
+  /** Whether this transcript is scrolled up, from the transcript itself. Without it the shared atom
+   * decides, which still holds the previous chat's answer while a new one renders. */
+  scrolledUp?: boolean
+  /** A room and its thread can both be open. Jump only in the transcript that owns this button. */
+  onJump?: () => void
 }
 
 /** Shared scroll control, without the legacy gateway's session/approval stores.
  * ThreadMessageList remains the only scroll owner. This just requests a jump. */
-export function ThreadScrollToBottomButton({ approval = false, inViewport = false }: ThreadScrollToBottomButtonProps) {
+export function ThreadScrollToBottomButton({
+  approval = false, inViewport = false, onJump = requestScrollToBottom, scrolledUp
+}: ThreadScrollToBottomButtonProps) {
   const { t } = useI18n()
-  const visible = useStore($threadJumpButtonVisible)
+  const sharedVisible = useStore($threadJumpButtonVisible)
+  const visible = scrolledUp ?? sharedVisible
   const hasShownRef = useRef(false)
 
   if (visible) {
@@ -46,7 +54,7 @@ export function ThreadScrollToBottomButton({ approval = false, inViewport = fals
         data-state={state}
         onClick={() => {
           triggerHaptic('selection')
-          requestScrollToBottom()
+          onJump()
         }}
         style={{
           bottom: inViewport

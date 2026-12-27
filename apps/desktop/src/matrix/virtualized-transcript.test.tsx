@@ -171,6 +171,22 @@ describe('MatrixVirtualTimeline', () => {
     expect(mountedRows.length).toBeLessThan(80)
   })
 
+  it('renders the newest messages in its first commit, never the oldest or none', () => {
+    const rendered: string[] = []
+    const onRowRender = (id: string) => void rendered.push(id)
+    const view = render(<TranscriptHarness initialMessages={makeMessages(250)} onRowRender={onRowRender} />)
+
+    expect(view.container.querySelector('[data-matrix-message-id="$msg-249"]')).toBeTruthy()
+    expect(rendered).not.toContain('$msg-0')
+    expect(view.container.querySelector<HTMLElement>('[role="log"]')!.dataset.following).toBe('true')
+
+    // The next chat starts at its own end, with no jump button carried over.
+    view.rerender(<TranscriptHarness initialMessages={makeMessages(120, '$next')} key="next" sessionKey="!next:test" />)
+    expect(view.container.querySelector('[data-matrix-message-id="$next-119"]')).toBeTruthy()
+    expect(view.container.querySelector('[data-matrix-message-id^="$msg-"]')).toBeNull()
+    expect(view.container.querySelector('.thread-jump-button')?.getAttribute('data-state')).toBe('idle')
+  })
+
   it('mounts off-screen target messages on revealMessageId and ensureVirtualMessageMounted (REQ-CHAT-HISTORY-JUMP-01)', async () => {
     const view = render(
       <TranscriptHarness initialMessages={makeMessages(200)} revealMessageId="$msg-5" />
@@ -190,6 +206,23 @@ describe('MatrixVirtualTimeline', () => {
     await waitFor(() => {
       expect(view.container.querySelector('[data-matrix-message-id="$msg-120"]')).toBeTruthy()
     })
+  })
+
+  it('jumps to the latest reply without pulling the underlying room out of history', () => {
+    const view = render(
+      <>
+        <TranscriptHarness initialMessages={makeMessages(90)} revealMessageId="$msg-4" />
+        <TranscriptHarness initialMessages={makeMessages(12)} revealMessageId="$msg-2" sessionKey="!room:test:$root" />
+      </>
+    )
+    const [room, thread] = view.container.querySelectorAll<HTMLButtonElement>('.thread-jump-button')
+
+    expect(room!.dataset.state).toBe('in')
+    expect(thread!.dataset.state).toBe('in')
+    fireEvent.click(thread!)
+    expect(thread!.getAttribute('aria-hidden')).toBe('true')
+    expect(room!.dataset.state).toBe('in')
+    expect(room!.tabIndex).toBe(0)
   })
 
   it('restores a hidden reader and adopts the new viewport height on return', () => {

@@ -424,6 +424,41 @@ describe('a screen switch moves no panel; only the toggle animates', () => {
     }
   })
 
+  it('opens or closes the workspace with a new conversation at once, and still animates its toggle', () => {
+    const phases: string[] = []
+
+    const at = (workspaceSubject: string, workspaceOpen: boolean) =>
+      shell({
+        workspace: motion => {
+          phases.push(motion.phase)
+
+          return <section data-testid="workspace-slot" />
+        },
+        workspaceOpen,
+        workspaceSubject
+      })
+
+    const view = render(at('!a', false))
+    const split = () => screen.getByTestId('main-slot').parentElement!
+
+    // The next chat brings its panel: mounted, full width, no entering phase.
+    view.rerender(at('!b', true))
+    expect(screen.getByTestId('workspace-slot')).toBeTruthy()
+    expect(split().style.gridTemplateColumns).toBe('minmax(0, 60fr) minmax(0, 40fr)')
+    expect(split().hasAttribute('data-atum-motion-instant')).toBe(true)
+
+    // A chat without one takes it away, and one with it brings it back, just as directly.
+    view.rerender(at('!c', false))
+    expect(split().style.gridTemplateColumns).toBe('minmax(0, 1fr) minmax(0, 0fr)')
+    view.rerender(at('!b', true))
+    expect(new Set(phases)).toEqual(new Set(['open']))
+
+    view.rerender(at('!b', false))
+    expect(phases.at(-1)).toBe('exiting')
+    expect(split().hasAttribute('data-atum-motion-instant')).toBe(false)
+    view.unmount()
+  })
+
   it('closes a split workspace with the screen switch at once, not over its exit motion', () => {
     const view = render(shell({ workspace: () => <section data-testid="workspace-slot" />, workspaceOpen: true }))
     const split = () => screen.getByTestId('main-slot').parentElement!
