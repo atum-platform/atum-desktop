@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import type { MatrixSnapshot } from '../../../shared/matrix'
+import { strictWireObject } from '../../../shared/strict-wire-object'
 
 import type { MacKnowledgeSource, MacSourceConsentSnapshot } from './contract'
 
@@ -59,48 +62,40 @@ const off = (): MacSourceConsentSnapshot => ({
   teamSpaces: false
 })
 
+const ConsentRecordSchema = z.union([
+  strictWireObject({
+    version: z.literal(1),
+    messages: z.boolean(),
+    browser: z.boolean(),
+    location: z.boolean()
+  }).transform((row): MacSourceConsentSnapshot => ({ ...on(), messages: row.messages, browser: row.browser, location: row.location })),
+  strictWireObject({
+    version: z.union([z.literal(2), z.literal(STORE_VERSION)]),
+    google: z.boolean(),
+    folders: z.boolean(),
+    messages: z.boolean(),
+    browser: z.boolean(),
+    location: z.boolean(),
+    teamSpaces: z.boolean()
+  }).transform((row): MacSourceConsentSnapshot => ({
+    google: row.google,
+    folders: row.folders,
+    messages: row.messages,
+    browser: row.browser,
+    location: row.location,
+    teamSpaces: row.teamSpaces
+  }))
+])
+
 function parse(value: string | null): MacSourceConsentSnapshot | null {
   if (!value) {
     return null
   }
 
   try {
-    const row = JSON.parse(value) as Record<string, unknown>
+    const parsed = ConsentRecordSchema.safeParse(JSON.parse(value))
 
-    if (!row || Array.isArray(row)) {
-      return null
-    }
-
-    // Slice 1 wrote v1 with the three newly gated Mac sources. Preserve every explicit off
-    // choice while the new prompt-free sources adopt the owner's on-by-default decision.
-    if (
-      Object.keys(row).sort().join(',') === 'browser,location,messages,version' &&
-      row.version === 1 &&
-      typeof row.messages === 'boolean' &&
-      typeof row.browser === 'boolean' &&
-      typeof row.location === 'boolean'
-    ) {
-      return { ...on(), messages: row.messages, browser: row.browser, location: row.location }
-    }
-
-    return Object.keys(row).sort().join(',') ===
-        'browser,folders,google,location,messages,teamSpaces,version' &&
-      (row.version === 2 || row.version === STORE_VERSION) &&
-      typeof row.google === 'boolean' &&
-      typeof row.folders === 'boolean' &&
-      typeof row.messages === 'boolean' &&
-      typeof row.browser === 'boolean' &&
-      typeof row.location === 'boolean' &&
-      typeof row.teamSpaces === 'boolean'
-      ? {
-          google: row.google,
-          folders: row.folders,
-          messages: row.messages,
-          browser: row.browser,
-          location: row.location,
-          teamSpaces: row.teamSpaces
-        }
-      : null
+    return parsed.success ? parsed.data : null
   } catch {
     return null
   }

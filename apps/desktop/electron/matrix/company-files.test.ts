@@ -79,6 +79,17 @@ describe('native company Drive files adapter', () => {
     await expect(requestMatrixCompanyFile('https://api.test', grant, input, AbortSignal.timeout(2000))).rejects.toMatchObject({ code: 'invalid' })
   })
 
+  it('accepts a bare reserved state only when polling, never as an upload reservation', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ schemaVersion: 1, state: 'reserved', requestId, file })))
+    const signal = AbortSignal.timeout(2000)
+    await expect(requestMatrixCompanyFile('https://api.test', grant, {
+      action: 'reserve', companyId, channelId, requestId, name: file.name, contentType: file.content_type, size: file.size, sha256
+    }, signal)).rejects.toMatchObject({ code: 'invalid' })
+    await expect(requestMatrixCompanyFile('https://api.test', grant, {
+      action: 'status', companyId, channelId, requestId
+    }, signal)).resolves.toMatchObject({ state: 'reserved' })
+  })
+
   it('accepts only the closed recovery states for reserve replay and status polling', async () => {
     const ready = { schemaVersion: 1, state: 'ready', requestId, file,
       resource: { storage: 'storage-users-1', space: '00000000-0000-4000-8000-e49db4f83c68', opaque: '00000000-0000-4000-8000-3850afc27747' }, etag: '"team-space-v1"' }

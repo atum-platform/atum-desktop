@@ -40,11 +40,11 @@ import {
 import type { NativeGrant } from './authorization'
 import type { DeviceSigner } from './device/device-key'
 import { readDomainJson } from './domain'
+import { isJsonContentType, isValidBearerToken, normalizeResourceBase, readJsonSafely } from './domain-http'
 import { matchesMatrixIdentity, requireMatrixCaller } from './ipc-policy'
 
 const MAX_RESPONSE_BYTES = 64 * 1024
 const MAX_ERROR_RESPONSE_BYTES = 4 * 1024
-const MAX_BEARER_TOKEN_LENGTH = 16_384
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/u
 const SIG64_B64U_RE = /^[A-Za-z0-9_-]{85}[AQgw]$/u
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
@@ -408,54 +408,6 @@ export async function buildSignedCompanyBaseMacSetRequest(
 
 // ------------------------------------------------------------------ HTTP Client Helpers
 
-function hasDisallowedBearerChar(token: string): boolean {
-  for (let index = 0; index < token.length; index += 1) {
-    const code = token.charCodeAt(index)
-
-    if (code <= 0x20 || code === 0x7f) {
-      return true
-    }
-  }
-
-  return /\s/u.test(token)
-}
-
-function isValidBearerToken(token: unknown): token is string {
-  return (
-    typeof token === 'string' &&
-    token.length > 0 &&
-    token.length <= MAX_BEARER_TOKEN_LENGTH &&
-    !hasDisallowedBearerChar(token)
-  )
-}
-
-function normalizeResourceBase(resource: string): string | null {
-  try {
-    const parsed = new URL(resource)
-    const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'
-
-    if (
-      (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return null
-    }
-
-    return parsed.href.replace(/\/+$/u, '')
-  } catch {
-    return null
-  }
-}
-
-function isJsonContentType(headers: Headers): boolean {
-  const value = headers.get('content-type')
-
-  return typeof value === 'string' && /^application\/json(?:\s*;|$)/iu.test(value)
-}
-
 export function buildCompanyBaseMacUrl(resource: string, companyId: string): string | null {
   const base = normalizeResourceBase(resource)
 
@@ -468,15 +420,9 @@ export function buildCompanyBaseMacUrl(resource: string, companyId: string): str
 
 async function mapCompanyBaseMacErrorResponse(response: Response): Promise<CompanyBaseMacFailure> {
   const fallback: CompanyBaseMacRefusalCode = STATUS_ERROR_FALLBACK[response.status] ?? 'unavailable'
+  const raw = await readJsonSafely(response, MAX_ERROR_RESPONSE_BYTES)
 
-  if (!isJsonContentType(response.headers)) {
-    await response.body?.cancel().catch(() => {})
-
-    return { ok: false, error: fallback, status: response.status }
-  }
-
-  try {
-    const raw = await readDomainJson(response, MAX_ERROR_RESPONSE_BYTES)
+  if (raw !== undefined) {
     const decoded = decodeCompanyBaseMacErrorResponse(raw)
 
     if (decoded && COMPANY_BASE_MAC_REFUSAL_STATUS[decoded.error] === response.status) {
@@ -487,8 +433,6 @@ async function mapCompanyBaseMacErrorResponse(response: Response): Promise<Compa
         ...(decoded.currentEpoch !== undefined ? { currentEpoch: decoded.currentEpoch } : {})
       }
     }
-  } catch {
-    // Fall back to canonical HTTP status mapping when error body is unreadable.
   }
 
   return { ok: false, error: fallback, status: response.status }

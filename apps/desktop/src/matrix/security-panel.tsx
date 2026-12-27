@@ -22,6 +22,7 @@ import { matrixPersonLabel } from './person-name'
 import { PersonSearch } from './person-search'
 import { useRosterCreateCopy } from './roster-create-copy'
 import { useSecurityCopy } from './security-copy'
+import { $matrixDeviceToShow } from './security-panel-atoms'
 import { SettingsLinkRow, SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
 
 /** How long an ended verification stays: "Verified" briefly, a cancel long enough to read. */
@@ -548,10 +549,7 @@ export function RecoveryKeyPanel({
   )
 }
 
-/** Asks the devices list to show one of the person's own devices (the title bar's reminder to
- * verify it, owner finding 1a): one-shot, read and cleared by the panel once that device's row
- * is on screen, with its Verify button focused. */
-export const $matrixDeviceToShow = atom<string | null>(null)
+export { $matrixDeviceToShow }
 
 /** "2 days ago", in the window's language. */
 function seenAgo(at: number, locale: string, now = Date.now()): string {

@@ -1,3 +1,7 @@
+import { z } from 'zod'
+
+import { strictWireObject } from './strict-wire-object'
+
 /**
  * Privacy-safe diagnostics for Matrix send/resend failures and auto-recoveries.
  * Every field is a closed enum or validated protocol scalar — NEVER message body,
@@ -156,27 +160,23 @@ export interface MatrixSendDiagnosticObservation {
   errcode?: MatrixSendDiagnosticErrcode
 }
 
-const OPERATIONS = new Set<string>(MATRIX_SEND_DIAGNOSTIC_OPERATIONS)
-const PHASES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_PHASES)
-const OUTCOMES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_OUTCOMES)
-const EVENT_STATUSES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_EVENT_STATUSES)
 const ERROR_KINDS = new Set<string>(MATRIX_SEND_DIAGNOSTIC_ERROR_KINDS)
 const CODES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_CODES)
 const ERRCODES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_ERRCODES)
 
-const ALLOWED_KEYS = new Set([
-  'roomId',
-  'operation',
-  'phase',
-  'outcome',
-  'errorKind',
-  'code',
-  'attempts',
-  'elapsedMs',
-  'eventStatus',
-  'httpStatus',
-  'errcode'
-])
+const MatrixSendDiagnosticSchema = strictWireObject({
+  roomId: z.string().max(1024).startsWith('!'),
+  operation: z.enum(MATRIX_SEND_DIAGNOSTIC_OPERATIONS),
+  phase: z.enum(MATRIX_SEND_DIAGNOSTIC_PHASES),
+  outcome: z.enum(MATRIX_SEND_DIAGNOSTIC_OUTCOMES),
+  errorKind: z.enum(MATRIX_SEND_DIAGNOSTIC_ERROR_KINDS),
+  code: z.enum(MATRIX_SEND_DIAGNOSTIC_CODES),
+  attempts: z.int().min(0).max(50),
+  elapsedMs: z.int().min(0).max(600_000),
+  eventStatus: z.enum(MATRIX_SEND_DIAGNOSTIC_EVENT_STATUSES),
+  httpStatus: z.int().min(100).max(599).optional(),
+  errcode: z.enum(MATRIX_SEND_DIAGNOSTIC_ERRCODES).optional()
+})
 
 export function sanitizeMatrixSendErrorKind(value: unknown): MatrixSendDiagnosticErrorKind {
   return typeof value === 'string' && ERROR_KINDS.has(value) ? (value as MatrixSendDiagnosticErrorKind) : 'unknown'
@@ -208,76 +208,16 @@ export function sanitizeMatrixSendCode(value: unknown): MatrixSendDiagnosticCode
 
 /** Validate a fresh diagnostic observation before main logs anything supplied by an SDK host. */
 export function parseMatrixSendDiagnostic(value: unknown): MatrixSendDiagnosticObservation | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  const parsed = MatrixSendDiagnosticSchema.safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const row = value as Record<string, unknown>
-
-  for (const key of Object.keys(row)) {
-    if (!ALLOWED_KEYS.has(key)) {
-      return undefined
-    }
-  }
-
-  if (
-    typeof row.roomId !== 'string' ||
-    !row.roomId.startsWith('!') ||
-    row.roomId.length > 1024 ||
-    typeof row.operation !== 'string' ||
-    !OPERATIONS.has(row.operation) ||
-    typeof row.phase !== 'string' ||
-    !PHASES.has(row.phase) ||
-    typeof row.outcome !== 'string' ||
-    !OUTCOMES.has(row.outcome) ||
-    typeof row.errorKind !== 'string' ||
-    !ERROR_KINDS.has(row.errorKind) ||
-    typeof row.code !== 'string' ||
-    !CODES.has(row.code) ||
-    typeof row.attempts !== 'number' ||
-    !Number.isInteger(row.attempts) ||
-    row.attempts < 0 ||
-    row.attempts > 50 ||
-    typeof row.elapsedMs !== 'number' ||
-    !Number.isInteger(row.elapsedMs) ||
-    row.elapsedMs < 0 ||
-    row.elapsedMs > 600_000 ||
-    typeof row.eventStatus !== 'string' ||
-    !EVENT_STATUSES.has(row.eventStatus)
-  ) {
-    return undefined
-  }
-
-  let httpStatus: number | undefined
-
-  if (row.httpStatus !== undefined) {
-    httpStatus = sanitizeMatrixSendHttpStatus(row.httpStatus)
-
-    if (httpStatus === undefined) {
-      return undefined
-    }
-  }
-
-  let errcode: MatrixSendDiagnosticErrcode | undefined
-
-  if (row.errcode !== undefined) {
-    if (typeof row.errcode !== 'string' || !ERRCODES.has(row.errcode)) {
-      return undefined
-    }
-
-    errcode = row.errcode as MatrixSendDiagnosticErrcode
-  }
+  const { httpStatus, errcode, ...rest } = parsed.data
 
   return {
-    roomId: row.roomId,
-    operation: row.operation as MatrixSendDiagnosticOperation,
-    phase: row.phase as MatrixSendDiagnosticPhase,
-    outcome: row.outcome as MatrixSendDiagnosticOutcome,
-    errorKind: row.errorKind as MatrixSendDiagnosticErrorKind,
-    code: row.code as MatrixSendDiagnosticCode,
-    attempts: row.attempts,
-    elapsedMs: row.elapsedMs,
-    eventStatus: row.eventStatus as MatrixSendDiagnosticEventStatus,
+    ...rest,
     ...(httpStatus !== undefined ? { httpStatus } : {}),
     ...(errcode !== undefined ? { errcode } : {})
   }

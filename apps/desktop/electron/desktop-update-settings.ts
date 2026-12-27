@@ -1,6 +1,6 @@
 import { execFile as execFileCallback } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,7 @@ import { z } from 'zod'
 import type { AtumUpdateChannel, AtumUpdateNotes } from '../shared/atum-update-flow'
 
 import type { DesktopUpdateNotes, DesktopUpdateSettings } from './t3-updates/settings-contract'
+import { writeFileDurably } from './work/session/files'
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/
 const STOCK_MIGRATION = 1
@@ -528,15 +529,7 @@ export function mergeDesktopUpdateConfig(file: string, patch: Record<string, unk
     // A missing or malformed legacy file is replaced by the caller's valid root settings.
   }
 
-  mkdirSync(path.dirname(file), { recursive: true })
-  const temporary = `${file}.${randomUUID()}.tmp`
-
-  try {
-    writeFileSync(temporary, `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
-    renameSync(temporary, file)
-  } finally {
-    rmSync(temporary, { force: true })
-  }
+  writeFileDurably(file, `${JSON.stringify({ ...record, ...patch }, null, 2)}\n`)
 }
 
 /** Normal app settings own the channel and last-seen version. Legacy Atum

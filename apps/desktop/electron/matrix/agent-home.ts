@@ -24,20 +24,11 @@
  * write, and content, that earlier home becomes the agent's. Homes another participant retains
  * or another agent is bound to are never candidates. Two or more candidates: nothing is adopted.
  */
-import { createHash, randomUUID } from 'node:crypto'
-import {
-  closeSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
+import { createHash } from 'node:crypto'
+import { lstatSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import path from 'node:path'
+
+import { writeFileDurably } from '../work/session/files'
 
 import { matrixHermesHome } from './hermes-runtime'
 
@@ -168,29 +159,8 @@ export function readMatrixAgentHomesStrict(profiles: string): MatrixAgentHomeInd
   }
 }
 
-function writeFileAtomicFsyncSync(file: string, content: string): void {
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  const staged = `${file}.${randomUUID()}.tmp`
-
-  try {
-    const fd = openSync(staged, 'wx', 0o600)
-
-    try {
-      writeFileSync(fd, content)
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-
-    renameSync(staged, file)
-  } catch (error) {
-    rmSync(staged, { force: true })
-    throw error
-  }
-}
-
 function writeMatrixAgentHomes(profiles: string, index: MatrixAgentHomeIndex): void {
-  writeFileAtomicFsyncSync(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`)
+  writeFileDurably(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`)
 }
 
 /**

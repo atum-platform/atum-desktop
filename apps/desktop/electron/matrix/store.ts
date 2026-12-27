@@ -11,6 +11,7 @@ import type {
 } from '../../shared/matrix-store'
 import { MATRIX_STORE_HIRE_SKILLS } from '../../shared/matrix-store-schedules'
 import { DESKTOP_VERSION_HEADER, desktopVersionHeaderValue } from '../desktop-version-header'
+import { writeFileDurably } from '../work/session/files'
 
 import { readDomainJson } from './domain'
 import {
@@ -232,31 +233,7 @@ export class FileStoreJournal implements StoreJournal {
     }
 
     const file = this.file(key)
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const temp = `${file}.${randomUUID()}.tmp`
-    let fd: number | undefined
-
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600)
-      fs.writeFileSync(fd, serialized)
-      fs.fsyncSync(fd)
-      fs.closeSync(fd)
-      fd = undefined
-      fs.renameSync(temp, file)
-      const directory = fs.openSync(path.dirname(file), 'r')
-
-      try {
-        fs.fsyncSync(directory)
-      } finally {
-        fs.closeSync(directory)
-      }
-    } finally {
-      if (fd !== undefined) {
-        fs.closeSync(fd)
-      }
-
-      fs.rmSync(temp, { force: true })
-    }
+    writeFileDurably(file, serialized, { requireDirectorySync: true })
   }
 }
 

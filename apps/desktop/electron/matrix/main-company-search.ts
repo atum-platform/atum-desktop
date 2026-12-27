@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { MatrixCompanyErrorCode } from '../../shared/matrix-company'
 import { MatrixCompanyNativeError } from '../../shared/matrix-company-ai'
 import {
@@ -11,12 +13,9 @@ import {
   type MatrixCompanySearchHit,
   MATRIX_COMPANY_MESSAGE_SEARCH_SNIPPET_MAX as SEARCH_SNIPPET_MAX
 } from '../../shared/matrix-company-search'
-import {
-  type MatrixCompanySearchFileType,
-  type MatrixCompanySearchTab,
-  parseMatrixCompanySearchQuery
-} from '../../shared/matrix-company-search-query'
+import { parseMatrixCompanySearchQuery } from '../../shared/matrix-company-search-query'
 import type { CompanyConversationDirectory15Response } from '../../shared/matrix-company-team-space'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import { MatrixCompanyError } from './company'
 import type { CompanyChannelDirectoryValue } from './company-directory'
@@ -34,69 +33,102 @@ const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
 const EVENT_ID = /^\$[!-~]{1,511}$/u
 const USER_ID = /^@[!-9;-~]{1,255}:[!-~]{1,255}$/u
+const NEXT_BATCH = /^[A-Za-z0-9._~-]+$/u
 const MAX_DATE_MS = 8_640_000_000_000_000
 
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
+const UuidSchema = z.string().regex(UUID)
+const RoomIdSchema = z.string().regex(ROOM_ID)
+const EventIdSchema = z.string().regex(EVENT_ID)
+const UserIdSchema = z.string().regex(USER_ID)
+const NextBatchSchema = z.string().max(4096).regex(NEXT_BATCH)
 
-function exact(value: Record<string, unknown>, keys: string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
-}
+const SearchRequestSchema = strictWireObject({
+  companyId: UuidSchema,
+  query: z.string().refine(
+    q => q.trim() === q && [...q].length >= 2 && [...q].length <= 200 && parseMatrixCompanySearchQuery(q).errors.length === 0
+  ),
+  limit: z.int().min(1).max(50),
+  tab: z.enum(['messages', 'files']).optional(),
+  fileType: z.enum(['all', 'images', 'pdfs', 'documents', 'other']).optional(),
+  nextBatch: NextBatchSchema.optional()
+})
+
+const SearchOpenRequestSchema = strictWireObject({
+  companyId: UuidSchema,
+  channelId: UuidSchema,
+  roomId: RoomIdSchema,
+  eventId: EventIdSchema,
+  threadRootId: EventIdSchema.optional()
+})
+
+const SearchResultFileSchema = strictWireObject({
+  name: z.string().min(1).refine(name => [...name].length <= 512),
+  type: z.enum(['images', 'pdfs', 'documents', 'other']),
+  mimeType: z.string().max(255).optional(),
+  size: z.int().min(0).optional()
+})
+
+const SearchResultItemSchema = strictWireObject({
+  channelId: UuidSchema,
+  roomId: RoomIdSchema,
+  channelName: z.string(),
+  eventId: EventIdSchema,
+  sender: UserIdSchema,
+  snippet: z.string().min(1).refine(text => [...text].length <= SEARCH_SNIPPET_MAX + 2),
+  at: z.int().min(0).max(MAX_DATE_MS),
+  threadRootId: EventIdSchema.optional(),
+  file: SearchResultFileSchema.optional()
+})
+
+const SearchValueSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  companyId: UuidSchema,
+  query: z.string(),
+  coverage: strictWireObject({
+    eligibleRooms: z.int().min(0),
+    searchedRooms: z.int().min(0),
+    truncated: z.boolean(),
+    source: z.enum(['server', 'loaded_history']).optional(),
+    encryptedRooms: z.int().min(0).optional()
+  }),
+  results: z.array(SearchResultItemSchema),
+  nextBatch: NextBatchSchema.optional()
+})
 
 function invalid(): never {
   throw new MatrixCompanyError('invalid')
 }
 
 export function parseMatrixCompanySearchRequest(value: unknown): MatrixCompanyMessageSearchRequest {
-  if (!object(value)) {return invalid()}
+  const parsed = SearchRequestSchema.safeParse(value)
 
-  const keys = ['companyId', 'query', 'limit', ...(value.tab === undefined ? [] : ['tab']),
-    ...(value.fileType === undefined ? [] : ['fileType']), ...(value.nextBatch === undefined ? [] : ['nextBatch'])]
+  if (!parsed.success) {return invalid()}
 
-  const tab = (value.tab ?? 'messages') as MatrixCompanySearchTab
-  const fileType = (value.fileType ?? 'all') as MatrixCompanySearchFileType
-
-  if (!exact(value, keys) || !UUID.test(String(value.companyId)) || typeof value.query !== 'string' ||
-    value.query.trim() !== value.query || [...value.query].length > 200 || !['messages', 'files'].includes(tab) ||
-    !['all', 'images', 'pdfs', 'documents', 'other'].includes(fileType) ||
-    [...value.query].length < 2 || parseMatrixCompanySearchQuery(value.query).errors.length > 0 ||
-    (value.nextBatch !== undefined && (typeof value.nextBatch !== 'string' || value.nextBatch.length > 4096 ||
-      !/^[A-Za-z0-9._~-]+$/u.test(value.nextBatch))) ||
-    !Number.isSafeInteger(value.limit) || Number(value.limit) < 1 || Number(value.limit) > 50) {
-    return invalid()
-  }
+  const data = parsed.data
 
   return {
-    companyId: value.companyId as string,
-    query: value.query,
-    limit: Number(value.limit),
-    ...(value.tab === undefined ? {} : { tab }),
-    ...(value.fileType === undefined ? {} : { fileType }),
-    ...(value.nextBatch === undefined ? {} : { nextBatch: value.nextBatch as string })
+    companyId: data.companyId,
+    query: data.query,
+    limit: data.limit,
+    ...(data.tab === undefined ? {} : { tab: data.tab }),
+    ...(data.fileType === undefined ? {} : { fileType: data.fileType }),
+    ...(data.nextBatch === undefined ? {} : { nextBatch: data.nextBatch })
   }
 }
 
 export function parseMatrixCompanySearchOpenRequest(value: unknown): MatrixCompanyMessageSearchOpenRequest {
-  if (!object(value)) { return invalid() }
+  const parsed = SearchOpenRequestSchema.safeParse(value)
 
-  const keys = value.threadRootId === undefined
-    ? ['companyId', 'channelId', 'roomId', 'eventId']
-    : ['companyId', 'channelId', 'roomId', 'eventId', 'threadRootId']
+  if (!parsed.success) { return invalid() }
 
-  if (!exact(value, keys) ||
-    !UUID.test(String(value.companyId)) || !UUID.test(String(value.channelId)) ||
-    !ROOM_ID.test(String(value.roomId)) || !EVENT_ID.test(String(value.eventId)) ||
-    (value.threadRootId !== undefined && !EVENT_ID.test(String(value.threadRootId)))) {
-    return invalid()
-  }
+  const data = parsed.data
 
   return {
-    companyId: value.companyId as string,
-    channelId: value.channelId as string,
-    roomId: value.roomId as string,
-    eventId: value.eventId as string,
-    ...(value.threadRootId === undefined ? {} : { threadRootId: value.threadRootId as string })
+    companyId: data.companyId,
+    channelId: data.channelId,
+    roomId: data.roomId,
+    eventId: data.eventId,
+    ...(data.threadRootId === undefined ? {} : { threadRootId: data.threadRootId })
   }
 }
 
@@ -136,62 +168,45 @@ function parseSearchValue(
   request: MatrixCompanyMessageSearchRequest,
   authorized: MatrixCompanyMessageSearchTarget[]
 ): MatrixCompanyMessageSearchValue {
-  if (!object(value) || !exact(value, ['schemaVersion', 'companyId', 'query', 'coverage', 'results',
-    ...(value.nextBatch === undefined ? [] : ['nextBatch'])]) ||
-    value.schemaVersion !== 1 || value.companyId !== request.companyId || value.query !== request.query ||
-    !object(value.coverage) || !exact(value.coverage, ['eligibleRooms', 'searchedRooms', 'truncated',
-      ...(value.coverage.source === undefined ? [] : ['source']),
-      ...(value.coverage.encryptedRooms === undefined ? [] : ['encryptedRooms'])]) ||
-    value.coverage.eligibleRooms !== authorized.length || !Number.isSafeInteger(value.coverage.searchedRooms) ||
-    Number(value.coverage.searchedRooms) < 0 || Number(value.coverage.searchedRooms) > authorized.length ||
-    typeof value.coverage.truncated !== 'boolean' ||
-    (value.coverage.source !== undefined && !['server', 'loaded_history'].includes(String(value.coverage.source))) ||
-    (value.coverage.encryptedRooms !== undefined && (!Number.isSafeInteger(value.coverage.encryptedRooms) ||
-      Number(value.coverage.encryptedRooms) < 0 || Number(value.coverage.encryptedRooms) > authorized.length)) ||
-    (value.nextBatch !== undefined && (typeof value.nextBatch !== 'string' || value.nextBatch.length > 4096 ||
-      !/^[A-Za-z0-9._~-]+$/u.test(value.nextBatch))) ||
-    !Array.isArray(value.results) || value.results.length > request.limit) {
+  const parsed = SearchValueSchema.safeParse(value)
+
+  if (!parsed.success) {
+    throw new Error('matrix_company_search_unavailable')
+  }
+
+  const data = parsed.data
+
+  if (
+    data.companyId !== request.companyId ||
+    data.query !== request.query ||
+    data.coverage.eligibleRooms !== authorized.length ||
+    data.coverage.searchedRooms > authorized.length ||
+    (data.coverage.encryptedRooms !== undefined && data.coverage.encryptedRooms > authorized.length) ||
+    data.results.length > request.limit
+  ) {
     throw new Error('matrix_company_search_unavailable')
   }
 
   const rooms = new Map(authorized.map(room => [room.roomId, room]))
   const ids = new Set<string>()
 
-  const results = value.results.map(raw => {
-    if (!object(raw)) { throw new Error('matrix_company_search_unavailable') }
+  for (const row of data.results) {
+    const room = rooms.get(row.roomId)
 
-    const keys = ['channelId', 'roomId', 'channelName', 'eventId', 'sender', 'snippet', 'at',
-      ...(raw.threadRootId === undefined ? [] : ['threadRootId']), ...(raw.file === undefined ? [] : ['file'])]
-
-    const room = typeof raw.roomId === 'string' ? rooms.get(raw.roomId) : undefined
-
-    if (!exact(raw, keys) || !room || raw.channelId !== room.channelId || raw.channelName !== room.channelName ||
-      typeof raw.eventId !== 'string' || !EVENT_ID.test(raw.eventId) || ids.has(raw.eventId) ||
-      typeof raw.sender !== 'string' || !USER_ID.test(raw.sender) || typeof raw.snippet !== 'string' ||
-      raw.snippet.length < 1 || [...raw.snippet].length > SEARCH_SNIPPET_MAX + 2 || !Number.isSafeInteger(raw.at) ||
-      Number(raw.at) < 0 || Number(raw.at) > MAX_DATE_MS ||
-      (raw.threadRootId !== undefined && (typeof raw.threadRootId !== 'string' || !EVENT_ID.test(raw.threadRootId))) ||
-      (raw.file !== undefined && (!object(raw.file) || !exact(raw.file, ['name', 'type',
-        ...(raw.file.mimeType === undefined ? [] : ['mimeType']), ...(raw.file.size === undefined ? [] : ['size'])]) ||
-        typeof raw.file.name !== 'string' || raw.file.name.length < 1 || [...raw.file.name].length > 512 ||
-        !['images', 'pdfs', 'documents', 'other'].includes(String(raw.file.type)) ||
-        (raw.file.mimeType !== undefined && (typeof raw.file.mimeType !== 'string' || raw.file.mimeType.length > 255)) ||
-        (raw.file.size !== undefined && (!Number.isSafeInteger(raw.file.size) || Number(raw.file.size) < 0))))) {
+    if (!room || row.channelId !== room.channelId || row.channelName !== room.channelName || ids.has(row.eventId)) {
       throw new Error('matrix_company_search_unavailable')
     }
 
-    ids.add(raw.eventId)
-
-    return raw as unknown as MatrixCompanyMessageSearchValue['results'][number]
-  })
+    ids.add(row.eventId)
+  }
 
   return {
     schemaVersion: 1,
     companyId: request.companyId,
     query: request.query,
-    coverage: value.coverage as MatrixCompanyMessageSearchValue['coverage'],
-    results,
-    ...(value.nextBatch === undefined ? {} : { nextBatch: value.nextBatch as string })
+    coverage: data.coverage,
+    results: data.results,
+    ...(data.nextBatch === undefined ? {} : { nextBatch: data.nextBatch })
   }
 }
 

@@ -7,6 +7,8 @@ const MINUTE_MS = 60_000
  * Shared visibility-aware minute clock atom.
  * Runs a single `setInterval(..., 60_000)` only while at least one subscriber is mounted and
  * the document is visible, replacing per-row timers across thread summaries, roster, and desk.
+ * Uses synchronous subscriber teardown rather than `nanostores`'s `onMount` (whose 1s unmount
+ * delay would leave a real-timer interval active across fake-timer transitions).
  */
 export const $minuteNow = atom<number>(Date.now())
 

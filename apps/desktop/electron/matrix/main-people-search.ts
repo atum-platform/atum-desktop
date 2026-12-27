@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { MatrixAliasRequest, MatrixAliasView } from '../../shared/matrix-aliases'
 import {
   type MatrixPeoplePrivacyResponse,
@@ -7,6 +9,7 @@ import {
   type MatrixPeopleSearchSdkCommand,
   type MatrixPeopleSearchValue
 } from '../../shared/matrix-people-search'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import { MatrixAliasError } from './aliases'
 import { requireMatrixCaller } from './ipc-policy'
@@ -14,6 +17,23 @@ import { requireMatrixCaller } from './ipc-policy'
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u
 const HANDLE = /^[a-z][a-z0-9_]{2,31}$/u
 const USER_ID = /^@[^:\s]+:[^\s]+$/u
+
+const PeopleSearchRequestSchema = strictWireObject({
+  query: z.string().refine(q => q === q.trim() && [...q].length >= 2 && [...q].length <= 80),
+  limit: z.int().min(1).max(25)
+})
+
+const PeopleSearchItemSchema = z.object({
+  userId: z.string().regex(USER_ID),
+  name: z.string().refine(name => name.trim().length > 0 && [...name].length <= 255),
+  handle: z.string().regex(HANDLE).optional(),
+  avatarUrl: z.string().optional()
+})
+
+const PeopleSearchValueSchema = z.object({
+  results: z.array(PeopleSearchItemSchema),
+  limited: z.boolean()
+})
 
 interface Context {
   event: Parameters<typeof requireMatrixCaller>[0]
@@ -31,43 +51,35 @@ function gate(context: Context) {
 }
 
 function parse(input: unknown): MatrixPeopleSearchRequest | null {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2) {
-    return null
-  }
-  const { query, limit } = input as Record<string, unknown>
-  return typeof query === 'string' && query === query.trim() && [...query].length >= 2 && [...query].length <= 80 &&
-    Number.isSafeInteger(limit) && Number(limit) >= 1 && Number(limit) <= 25 ? { query, limit: Number(limit) } : null
+  const parsed = PeopleSearchRequestSchema.safeParse(input)
+
+  return parsed.success ? parsed.data : null
 }
 
 function value(raw: unknown, limit: number): MatrixPeopleSearchValue {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  const parsed = PeopleSearchValueSchema.safeParse(raw)
+
+  if (!parsed.success || parsed.data.results.length > limit) {
     throw new Error('matrix_people_search_unavailable')
   }
-  const source = raw as { results?: unknown; limited?: unknown }
-  if (!Array.isArray(source.results) || source.results.length > limit || typeof source.limited !== 'boolean') {
-    throw new Error('matrix_people_search_unavailable')
-  }
+
   const seen = new Set<string>()
-  const results = source.results.map(item => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+  const results = parsed.data.results.map(person => {
+    if (seen.has(person.userId)) {
       throw new Error('matrix_people_search_unavailable')
     }
-    const person = item as Record<string, unknown>
-    if (!USER_ID.test(String(person.userId)) || seen.has(String(person.userId)) ||
-      typeof person.name !== 'string' || !person.name.trim() || [...person.name].length > 255 ||
-      (person.handle !== undefined && (typeof person.handle !== 'string' || !HANDLE.test(person.handle))) ||
-      (person.avatarUrl !== undefined && typeof person.avatarUrl !== 'string')) {
-      throw new Error('matrix_people_search_unavailable')
-    }
-    seen.add(String(person.userId))
+
+    seen.add(person.userId)
+
     return {
-      userId: String(person.userId),
+      userId: person.userId,
       name: person.name,
-      ...(person.handle ? { handle: person.handle as string } : {}),
-      ...(person.avatarUrl ? { avatarUrl: person.avatarUrl as string } : {})
+      ...(person.handle ? { handle: person.handle } : {}),
+      ...(person.avatarUrl ? { avatarUrl: person.avatarUrl } : {})
     }
   })
-  return { results, limited: source.limited }
+
+  return { results, limited: parsed.data.limited }
 }
 
 function refusal(error: unknown): MatrixPeopleSearchResponse {

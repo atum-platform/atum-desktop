@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import type { MatrixCheckoutIntent, MatrixCheckoutSnapshot, ProtonOrder } from '../../shared/matrix-checkout'
+import { writeFileDurably } from '../work/session/files'
 
 import { storeUuid } from './store-contract'
 
@@ -77,30 +78,7 @@ export class FileCheckoutJournal implements CheckoutJournal {
       throw new Error('matrix_checkout_invalid')
     }
 
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    const temp = `${file}.${randomUUID()}.tmp`
-    let fd: number | undefined
-
-    try {
-      fd = fs.openSync(temp, 'wx', 0o600)
-      fs.writeFileSync(fd, JSON.stringify({ version: 1, ...intent }))
-      fs.fsyncSync(fd)
-      fs.closeSync(fd)
-      fd = undefined
-      fs.renameSync(temp, file)
-      const directory = fs.openSync(path.dirname(file), 'r')
-
-      try {
-        fs.fsyncSync(directory)
-      } finally {
-        fs.closeSync(directory)
-      }
-    } finally {
-      if (fd !== undefined) {
-        fs.closeSync(fd)
-      }
-      fs.rmSync(temp, { force: true })
-    }
+    writeFileDurably(file, JSON.stringify({ version: 1, ...intent }), { requireDirectorySync: true })
   }
 }
 

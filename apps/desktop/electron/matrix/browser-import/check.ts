@@ -7,14 +7,16 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 
+import { assertPlainSqliteFiles } from '../sqlite-copy'
+
 import {
   chooseChromeProfile,
   type ChromeEnv,
   ChromeImportError,
   decryptCookieBytes,
-  deriveCookieKey,
-  discoverChromeProfiles,
-  listCookieHosts,
+  deriveCookieKeyAsync,
+  discoverChromeProfilesAsync,
+  listCookieHostsAsync,
   readChromeCookies,
   readSafeStoragePassword
 } from './chrome-cookies'
@@ -34,14 +36,14 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
   const lines: string[] = []
 
   try {
-    const profiles = discoverChromeProfiles(env)
+    const profiles = await discoverChromeProfilesAsync(env)
     const profile = chooseChromeProfile(profiles)
 
     if (!profile) {
       return { ok: false, lines: ['FAIL no Chrome profile with a cookie database was found'] }
     }
 
-    const hosts = listCookieHosts(profile, env)
+    const hosts = await listCookieHostsAsync(profile, env)
     const selection = selectSites(hosts)
     const left = selection.selections.filter(({ disposition }) => disposition === 'skipped_default').length
 
@@ -53,7 +55,7 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
     let key: Buffer
 
     try {
-      key = deriveCookieKey(password)
+      key = await deriveCookieKeyAsync(password)
     } finally {
       password.fill(0)
     }
@@ -68,13 +70,15 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
     }
 
     let version = 'unknown'
-    let db: DatabaseSync
+    let db: DatabaseSync | undefined
 
     try {
+      await assertPlainSqliteFiles(profile.cookiesPath)
       db = new DatabaseSync(profile.cookiesPath, { readOnly: true })
       db.prepare('SELECT 1 FROM cookies LIMIT 1').get()
     } catch {
       key.fill(0)
+      db?.close()
 
       return { ok: false, lines: [...lines, 'FAIL the cookie database is in use: quit Chrome and run this again'] }
     }
@@ -136,8 +140,8 @@ export async function chromeCheck(env: ChromeEnv): Promise<ChromeCheck> {
         }
       }
     } finally {
-      db.close()
       key.fill(0)
+      db.close()
     }
 
     lines.push(

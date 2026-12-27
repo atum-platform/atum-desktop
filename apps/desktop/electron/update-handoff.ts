@@ -1,5 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
+
+import { writeFileDurably } from './work/session/files'
 
 const MAX_AGE_MS = 30 * 60_000
 
@@ -36,10 +38,7 @@ export function restoredUpdateBounds(bounds: UpdateHandoffBounds, workArea: Upda
 
 export function saveUpdateBounds(directory: string, bounds: UpdateHandoffBounds): void {
   try {
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const temporary = path.join(directory, `bounds.${process.pid}.tmp`)
-    writeFileSync(temporary, JSON.stringify({ bounds, startedAt: Date.now() }), { mode: 0o600 })
-    renameSync(temporary, path.join(directory, 'bounds.json'))
+    writeFileDurably(path.join(directory, 'bounds.json'), JSON.stringify({ bounds, startedAt: Date.now() }))
   } catch {
     // A bounds preference never gates installing a verified update.
   }

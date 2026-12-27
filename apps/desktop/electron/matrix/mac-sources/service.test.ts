@@ -39,7 +39,7 @@ describe('the account-consented Mac source service', () => {
     utimesSync(stale, new Date(now - 7 * 60 * 60 * 1_000), new Date(now - 7 * 60 * 60 * 1_000))
     utimesSync(unrelated, new Date(now - 7 * 60 * 60 * 1_000), new Date(now - 7 * 60 * 60 * 1_000))
 
-    new MacSourcesService({
+    const service = new MacSourcesService({
       consent: () => ({ google: true, folders: true, messages: true, browser: true, location: true, teamSpaces: true }),
       fullDisk: () => 'granted',
       messages: { databasePath: files.databasePath },
@@ -49,11 +49,34 @@ describe('the account-consented Mac source service', () => {
         ownerLocation: vi.fn(async () => ({ enabled: true }))
       })
     })
+    await service.sweepReady
 
     const { existsSync } = await import('node:fs')
     expect(existsSync(stale)).toBe(false)
     expect(existsSync(recent)).toBe(true)
     expect(existsSync(unrelated)).toBe(true)
+  })
+
+  it('withholds history when consent is withdrawn or the caller aborts during the copy', async () => {
+    const files = await fixture()
+    let browser = true
+    const service = new MacSourcesService({
+      consent: () => ({ google: true, folders: true, messages: true, browser, location: true, teamSpaces: true }),
+      fullDisk: () => 'granted',
+      messages: files,
+      browser: { ...files, tmpDir: () => files.directory },
+      location: new MacLocationProvider({ timeZone: () => 'UTC', ownerLocation: vi.fn(async () => ({ enabled: true })) })
+    })
+    const request = { op: 'browser.history', browser: 'chrome', days: 30, limit: 10, mode: 'recent' }
+    const controller = new AbortController()
+    const read = () => service.request(request, { background: false }, controller.signal)
+    const first = read()
+    browser = false
+    await expect(first).resolves.toBe('{"error":"disabled"}')
+    browser = true
+    const second = read()
+    controller.abort()
+    await expect(second).rejects.toMatchObject({ name: 'AbortError' })
   })
 
   it('checks consent before touching a source and reports every closed error honestly', async () => {

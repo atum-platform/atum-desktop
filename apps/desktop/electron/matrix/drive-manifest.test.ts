@@ -99,7 +99,7 @@ function fixture() {
     })
   }
 
-  return { drive, root, home, enrolled, serve, requests }
+  return { drive, root, home, enrolled, serve, requests, owner }
 }
 
 const resource = (opaque: string) => ({ storage: 'storage', space: 'personal', opaque })
@@ -107,6 +107,17 @@ const resource = (opaque: string) => ({ storage: 'storage', space: 'personal', o
 it('is null until Drive is set up and enrolled on this Mac', async () => {
   const f = fixture()
   expect(await f.drive.manifestFor([])).toBeNull()
+})
+
+it('discards an in-flight manifest when the Drive account changes during the filesystem read', async () => {
+  const f = fixture()
+  writeFileSync(path.join(f.root, 'a.md'), 'alpha')
+  await f.enrolled()
+  f.serve(() => null)
+  const manifest = f.drive.manifestFor(['a.md'])
+  f.owner.subject = 'owner-b'
+  await expect(manifest).resolves.toBeNull()
+  expect(f.requests).toEqual([])
 })
 
 it('binds a clean file to its server version, and nothing else', async () => {
@@ -208,6 +219,12 @@ it('stops asking an engine that has stopped answering, so a device turn is never
     void f.drive.manifestFor(names).then(result => void (settled = result))
 
     for (let step = 0; step < 200 && settled === undefined; step += 1) {
+      // Let real fs.promises (lstat/realpath) settle before advancing fake Date/setTimeout.
+      for (let ioTick = 0; ioTick < 5_000 && settled === undefined && vi.getTimerCount() === 0; ioTick += 1) {
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+
+      if (settled !== undefined) { break }
       await vi.advanceTimersByTimeAsync(1_000)
     }
 

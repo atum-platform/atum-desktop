@@ -8,7 +8,7 @@ import { type Locale, useI18n } from '@/i18n'
 import { RefreshCw } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
-import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixIdentity } from '../../shared/matrix'
 import {
   MATRIX_CONSUMER_PLAN_NAMES,
   type MatrixConsumerPlan,
@@ -213,11 +213,7 @@ export function matrixGoogleDisclosureWarning(locale: Locale): string {
   return copy[locale].disclosureWarning
 }
 
-export function accountUsesAtumFree(agents: MatrixSnapshot['agents']): boolean {
-  return agents?.some(agent => agent.modelDestinations?.choices.some(
-    choice => choice.kind === 'cloud' && choice.external?.source === 'openrouter_free'
-  )) ?? false
-}
+export { accountUsesAtumFree } from './google-account-free'
 
 export function matrixGoogleFreeWarning(locale: Locale): string {
   return copy[locale].freeWarning

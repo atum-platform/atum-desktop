@@ -41,8 +41,8 @@ import {
   chooseChromeProfile,
   type ChromeEnv,
   ChromeImportError,
-  discoverChromeProfiles,
-  listCookieHosts,
+  discoverChromeProfilesAsync,
+  listCookieHostsAsync,
   readChromeCookies
 } from './chrome-cookies'
 import { BrowserImportHttpError, type BrowserImportTransport } from './client'
@@ -181,13 +181,13 @@ export class BrowserImportService {
     }
 
     // 1. What Chrome has: host names only.
-    const profile = chooseChromeProfile(discoverChromeProfiles(chrome))
+    const profile = chooseChromeProfile(await discoverChromeProfilesAsync(chrome))
 
     if (!profile) {
       throw new Unavailable('chrome_not_found')
     }
 
-    const selection = selectSites(listCookieHosts(profile, chrome))
+    const selection = selectSites(await listCookieHostsAsync(profile, chrome))
 
     if (selection.verified.includedSites.length === 0) {
       throw new Unavailable('nothing_to_import')

@@ -1,5 +1,7 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
+
+import { writeFileDurably } from './work/session/files'
 
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean
@@ -346,10 +348,7 @@ export class EncryptedStore {
     fileCache.delete(this.normalizedPath)
     mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 })
     chmodSync(dirname(this.filePath), 0o700)
-    const temporary = `${this.filePath}.tmp`
-    writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })
-    chmodSync(temporary, 0o600)
-    renameSync(temporary, this.filePath)
+    writeFileDurably(this.filePath, JSON.stringify(value))
     chmodSync(this.filePath, 0o600)
 
     try {

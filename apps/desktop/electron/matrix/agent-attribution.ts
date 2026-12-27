@@ -8,6 +8,7 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType, parseRetryAfter } from './domain-http'
 
 export type MatrixAgentAttributionInternalErrorCode = MatrixAgentAttributionErrorCode | 'cancelled'
 
@@ -21,24 +22,9 @@ export class MatrixAgentAttributionError extends Error {
 }
 
 const MAX_RESPONSE_BYTES = 32_768
-const RETRY_AFTER_MAX_SECONDS = 86_400
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function parseRetryAfter(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= RETRY_AFTER_MAX_SECONDS
-    ? seconds
-    : undefined
 }
 
 /**
@@ -141,7 +127,7 @@ export async function requestMatrixAgentAttribution(
     throw new MatrixAgentAttributionError('unavailable')
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
+  if (!isJsonContentType(response)) {
     await response.body?.cancel()
     throw new MatrixAgentAttributionError('unavailable')
   }

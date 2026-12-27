@@ -238,27 +238,39 @@ export function GroupPicker({
   }, [agents, directoryNow, members, ownerId])
 
   // A person's @handle, once the directory vouched for it, shows under their name and finds them.
-  const withHandle = (candidate: GroupCandidate): GroupCandidate =>
-    candidate.kind === 'person' && !candidate.handle && handles[candidate.id]
-      ? { ...candidate, handle: handles[candidate.id] }
-      : candidate
+  const all = useMemo(() => {
+    const withHandle = (candidate: GroupCandidate): GroupCandidate =>
+      candidate.kind === 'person' && !candidate.handle && handles[candidate.id]
+        ? { ...candidate, handle: handles[candidate.id] }
+        : candidate
 
-  const all = [
-    ...found,
-    ...directory.filter(each => !found.some(other => other.key === each.key)),
-    ...candidates.filter(each => !found.some(other => other.key === each.key) && !directory.some(other => other.key === each.key))
-  ].map(withHandle)
+    const seen = new Set<string>()
+    const merged: GroupCandidate[] = []
+
+    for (const list of [found, directory, candidates]) {
+      for (const candidate of list) {
+        if (!seen.has(candidate.key)) {
+          seen.add(candidate.key)
+          merged.push(withHandle(candidate))
+        }
+      }
+    }
+
+    return merged
+  }, [candidates, directory, found, handles])
+
   // Everyone the picker offers, asked once together, so each shows their @handle under the name.
-  useMatrixHandleContacts(
-    snapshot.identity?.userId,
-    all.filter(candidate => candidate.kind === 'person' && !candidate.handle).map(candidate => candidate.id),
-    Boolean(snapshot.domainEnabled)
+  const missingHandleIds = useMemo(
+    () => all.filter(candidate => candidate.kind === 'person' && !candidate.handle).map(candidate => candidate.id),
+    [all]
   )
+  useMatrixHandleContacts(snapshot.identity?.userId, missingHandleIds, Boolean(snapshot.domainEnabled))
   const inGroup = assistantsInGroup(candidates)
   const toggle = (candidate: GroupCandidate) => onToggle(candidate, inGroup)
   const shown = filterCandidates(all, filter, query)
   const sections = groupPickerSections(shown, { locale, query })
-  const isSelected = (candidate: GroupCandidate) => selected.some(each => each.key === candidate.key)
+  const selectedKeys = useMemo(() => new Set(selected.map(each => each.key)), [selected])
+  const isSelected = (candidate: GroupCandidate) => selectedKeys.has(candidate.key)
 
   // A query that could be someone's @name offers to look them up, unless they're already listed.
   const findable = parsed.kind === 'handle' ? parsed.handle : parsed.kind === 'matrixId' ? parsed.userId.slice(1) : null

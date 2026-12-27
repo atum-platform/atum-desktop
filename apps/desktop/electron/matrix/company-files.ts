@@ -1,7 +1,11 @@
+import { z } from 'zod'
+
 import type { MatrixCompanyFileRefV1 as MatrixCompanyFileRef } from '../../shared/matrix-company-files'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
@@ -11,18 +15,80 @@ const CONTENT_TYPE = /^[A-Za-z0-9!#$&^_.+-]{1,64}\/[A-Za-z0-9!#$&^_.+-]{1,63}$/u
 const SHA256 = /^[a-f0-9]{64}$/u
 const TOKEN = /^[A-Za-z0-9_-]{43}$/u
 
-const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-const exact = (value: Record<string, unknown>, names: readonly string[]) =>
-  Object.keys(value).sort().join(',') === [...names].sort().join(',')
-const uuid = (value: unknown): value is string => typeof value === 'string' && UUID.test(value)
-const fileName = (value: unknown): value is string =>
-  typeof value === 'string' && value.trim().length > 0 && [...value].length <= 255 &&
+const isFileName = (value: string): boolean =>
+  value.trim().length > 0 && [...value].length <= 255 &&
   [...value].every(character => character.codePointAt(0)! > 31 && character.codePointAt(0) !== 127)
-const contentType = (value: unknown): value is string => typeof value === 'string' && CONTENT_TYPE.test(value)
-const byteSize = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 20 * 1024 * 1024
-const sha256 = (value: unknown): value is string => typeof value === 'string' && SHA256.test(value)
+
+const UuidSchema = z.string().regex(UUID)
+const RoomIdSchema = z.string().regex(ROOM_ID)
+const EventIdSchema = z.string().regex(EVENT_ID)
+const TransactionIdSchema = z.string().regex(TRANSACTION_ID)
+const FileNameSchema = z.string().refine(isFileName)
+const ContentTypeSchema = z.string().regex(CONTENT_TYPE)
+const ByteSizeSchema = z.int().min(0).max(20 * 1024 * 1024)
+const Sha256Schema = z.string().regex(SHA256)
+const EtagSchema = z.string().min(1).max(512).regex(/^[!-~]+$/u)
+const ResourcePartSchema = z.string().min(1).max(255).regex(/^[!-~]+$/u)
+
+const ReadyResourceSchema = strictWireObject({
+  storage: ResourcePartSchema,
+  space: ResourcePartSchema,
+  opaque: ResourcePartSchema
+})
+
+const GrantSchema = strictWireObject({
+  token: z.string().regex(TOKEN),
+  expiresAtMs: z.int().min(0).max(Number.MAX_SAFE_INTEGER)
+})
+
+const FileRefSchema = strictWireObject({
+  v: z.literal(1),
+  company_id: UuidSchema,
+  channel_id: UuidSchema,
+  file_id: UuidSchema,
+  revision: z.literal(1),
+  name: FileNameSchema,
+  content_type: ContentTypeSchema,
+  size: ByteSizeSchema,
+  sha256: Sha256Schema
+})
+
+const RequestSchema = z.union([
+  strictWireObject({
+    action: z.literal('reserve'),
+    companyId: UuidSchema,
+    channelId: UuidSchema,
+    requestId: UuidSchema,
+    name: FileNameSchema,
+    contentType: ContentTypeSchema,
+    size: ByteSizeSchema,
+    sha256: Sha256Schema
+  }),
+  strictWireObject({
+    action: z.literal('status'),
+    companyId: UuidSchema,
+    channelId: UuidSchema,
+    requestId: UuidSchema
+  }),
+  strictWireObject({
+    action: z.literal('publish'),
+    companyId: UuidSchema,
+    channelId: UuidSchema,
+    requestId: UuidSchema,
+    fileId: UuidSchema,
+    revision: z.literal(1),
+    roomId: RoomIdSchema,
+    eventId: EventIdSchema,
+    matrixTransactionId: TransactionIdSchema
+  }),
+  strictWireObject({
+    action: z.literal('download'),
+    companyId: UuidSchema,
+    channelId: UuidSchema,
+    fileId: UuidSchema,
+    revision: z.literal(1)
+  })
+])
 
 export type MatrixCompanyFileErrorCode =
   | 'invalid'
@@ -194,61 +260,25 @@ function invalid(): never {
 
 /** No renderer URL, bearer, principal, provider object, or filesystem handle is admitted. */
 export function parseMatrixCompanyFileRequest(value: unknown): MatrixCompanyFileRequest {
-  if (!object(value)) {
-    return invalid()
-  }
+  const parsed = RequestSchema.safeParse(value)
 
-  switch (value.action) {
-    case 'reserve':
-      if (!exact(value, ['action', 'companyId', 'channelId', 'requestId', 'name', 'contentType', 'size', 'sha256']) ||
-        !uuid(value.companyId) || !uuid(value.channelId) || !uuid(value.requestId) || !fileName(value.name) ||
-        !contentType(value.contentType) || !byteSize(value.size) || !sha256(value.sha256)) {
-        return invalid()
-      }
-      return value as unknown as MatrixCompanyFileReserveRequest
-    case 'status':
-      if (!exact(value, ['action', 'companyId', 'channelId', 'requestId']) || !uuid(value.companyId) ||
-        !uuid(value.channelId) || !uuid(value.requestId)) {
-        return invalid()
-      }
-      return value as unknown as MatrixCompanyFileStatusRequest
-    case 'publish':
-      if (!exact(value, ['action', 'companyId', 'channelId', 'requestId', 'fileId', 'revision', 'roomId', 'eventId', 'matrixTransactionId']) ||
-        !uuid(value.companyId) || !uuid(value.channelId) || !uuid(value.requestId) || !uuid(value.fileId) ||
-        value.revision !== 1 || typeof value.roomId !== 'string' || !ROOM_ID.test(value.roomId) ||
-        typeof value.eventId !== 'string' || !EVENT_ID.test(value.eventId) || typeof value.matrixTransactionId !== 'string' ||
-        !TRANSACTION_ID.test(value.matrixTransactionId)) {
-        return invalid()
-      }
-      return value as unknown as MatrixCompanyFilePublishRequest
-    case 'download':
-      if (!exact(value, ['action', 'companyId', 'channelId', 'fileId', 'revision']) || !uuid(value.companyId) ||
-        !uuid(value.channelId) || !uuid(value.fileId) || value.revision !== 1) {
-        return invalid()
-      }
-      return value as unknown as MatrixCompanyFileDownloadRequest
-    default:
-      return invalid()
-  }
+  return parsed.success ? parsed.data : invalid()
 }
 
 function parseFile(value: unknown, companyId: string, channelId: string): MatrixCompanyFileRef {
-  if (!object(value) || !exact(value, ['v', 'company_id', 'channel_id', 'file_id', 'revision', 'name', 'content_type', 'size', 'sha256']) ||
-    value.v !== 1 || value.company_id !== companyId || value.channel_id !== channelId || !uuid(value.file_id) || value.revision !== 1 ||
-    !fileName(value.name) || !contentType(value.content_type) || !byteSize(value.size) || !sha256(value.sha256)) {
+  const parsed = FileRefSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.company_id !== companyId || parsed.data.channel_id !== channelId) {
     return invalid()
   }
 
-  return value as unknown as MatrixCompanyFileRef
+  return parsed.data
 }
 
 function parseGrant(value: unknown): MatrixCompanyFileGrant {
-  if (!object(value) || !exact(value, ['token', 'expiresAtMs']) || typeof value.token !== 'string' || !TOKEN.test(value.token) ||
-    typeof value.expiresAtMs !== 'number' || !Number.isSafeInteger(value.expiresAtMs) || value.expiresAtMs < 0 || value.expiresAtMs > Number.MAX_SAFE_INTEGER) {
-    return invalid()
-  }
+  const parsed = GrantSchema.safeParse(value)
 
-  return value as unknown as MatrixCompanyFileGrant
+  return parsed.success ? parsed.data : invalid()
 }
 
 function parseServerUrl(value: unknown): string {
@@ -258,78 +288,168 @@ function parseServerUrl(value: unknown): string {
 
   try {
     const url = new URL(value)
+
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
       !/^[A-Za-z0-9.-]+$/u.test(url.hostname)) {
       return invalid()
     }
+
     return url.origin
   } catch {
     return invalid()
   }
 }
 
-function parseReadyResource(value: unknown): { storage: string; space: string; opaque: string } {
-  const part = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 255 && /^[!-~]+$/u.test(v)
-  if (!object(value) || !exact(value, ['storage', 'space', 'opaque']) || !part(value.storage) || !part(value.space) || !part(value.opaque)) {
+const StatusReadySchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.literal('ready'),
+  requestId: UuidSchema,
+  file: z.unknown(),
+  resource: ReadyResourceSchema,
+  etag: EtagSchema
+})
+
+const StatusPublishedPlainSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.literal('published'),
+  requestId: UuidSchema,
+  file: z.unknown(),
+  roomId: RoomIdSchema,
+  eventId: EventIdSchema,
+  matrixTransactionId: TransactionIdSchema
+})
+
+const StatusPublishedWithResourceSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.literal('published'),
+  requestId: UuidSchema,
+  file: z.unknown(),
+  roomId: RoomIdSchema,
+  eventId: EventIdSchema,
+  matrixTransactionId: TransactionIdSchema,
+  resource: ReadyResourceSchema,
+  etag: EtagSchema
+})
+
+const StatusPendingSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.enum(['reserved', 'writing', 'unknown', 'cancelled']),
+  requestId: UuidSchema,
+  file: z.unknown()
+})
+
+const StatusSchema = z.union([
+  StatusReadySchema,
+  StatusPublishedWithResourceSchema,
+  StatusPublishedPlainSchema,
+  StatusPendingSchema
+])
+
+const ReserveResponseSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.literal('reserved'),
+  requestId: UuidSchema,
+  file: z.unknown(),
+  serverUrl: z.unknown(),
+  uploadGrant: z.unknown()
+})
+
+const PublishResponseSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.literal('published'),
+  file: z.unknown(),
+  roomId: RoomIdSchema,
+  eventId: EventIdSchema,
+  matrixTransactionId: TransactionIdSchema
+})
+
+const DownloadResponseSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  state: z.literal('ready'),
+  file: z.unknown(),
+  serverUrl: z.unknown(),
+  downloadGrant: z.unknown()
+})
+
+const PlatformErrorEnvelopeSchema = strictWireObject({
+  schemaVersion: z.literal(1),
+  status: z.int(),
+  headers: z.union([
+    strictWireObject({ cacheControl: z.literal('no-store') }),
+    strictWireObject({ cacheControl: z.literal('no-store'), retryAfterSeconds: z.int().min(1).max(86400) })
+  ]),
+  body: strictWireObject({
+    errcode: z.enum(['matrix_invalid', 'matrix_denied', 'matrix_not_found', 'matrix_conflict', 'matrix_limit', 'matrix_unavailable']),
+    reason: z.enum(['invalid', 'denied', 'revoked', 'not_found', 'space_preparing', 'upload_incomplete', 'upload_unknown', 'version_conflict', 'limit', 'provider_unavailable'])
+  })
+})
+
+function status(value: unknown, input: MatrixCompanyFileReserveRequest | MatrixCompanyFileStatusRequest): MatrixCompanyFileStatus {
+  const parsed = StatusSchema.safeParse(value)
+
+  if (!parsed.success || parsed.data.requestId !== input.requestId) {
     return invalid()
   }
-  return value as { storage: string; space: string; opaque: string }
-}
 
-function etag(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 1 && value.length <= 512 && /^[!-~]+$/u.test(value)
-}
+  const row = parsed.data
 
-function status(value: Record<string, unknown>, input: MatrixCompanyFileReserveRequest | MatrixCompanyFileStatusRequest): MatrixCompanyFileStatus {
-  if (value.requestId !== input.requestId) {
-    return invalid()
+  // A reserve reply in this state must have passed ReserveResponseSchema with a grant.
+  if (input.action === 'reserve' && row.state === 'reserved') { return invalid() }
+
+  const file = parseFile(row.file, input.companyId, input.channelId)
+
+  if (row.state === 'ready') {
+    return { schemaVersion: 1, state: 'ready', requestId: input.requestId, file, resource: row.resource, etag: row.etag }
   }
-  const file = parseFile(value.file, input.companyId, input.channelId)
-  if (value.state === 'ready') {
-    if (!exact(value, ['schemaVersion', 'state', 'requestId', 'file', 'resource', 'etag']) || !etag(value.etag)) {
+
+  if (row.state === 'published') {
+    if (row.matrixTransactionId !== `atum-cf-${input.requestId}`) {
       return invalid()
     }
-    return { schemaVersion: 1, state: 'ready', requestId: input.requestId, file, resource: parseReadyResource(value.resource), etag: value.etag }
-  }
-  if (value.state === 'published') {
-    const resourceNames = Object.hasOwn(value, 'resource') || Object.hasOwn(value, 'etag') ? ['resource', 'etag'] : []
-    const publishedEtag = value.etag
-    if (!exact(value, ['schemaVersion', 'state', 'requestId', 'file', 'roomId', 'eventId', 'matrixTransactionId', ...resourceNames]) ||
-      typeof value.roomId !== 'string' || !ROOM_ID.test(value.roomId) || typeof value.eventId !== 'string' || !EVENT_ID.test(value.eventId) ||
-      typeof value.matrixTransactionId !== 'string' || value.matrixTransactionId !== `atum-cf-${input.requestId}` ||
-      (resourceNames.length > 0 && !etag(publishedEtag))) {
-      return invalid()
+
+    return {
+      schemaVersion: 1,
+      state: 'published',
+      requestId: input.requestId,
+      file,
+      roomId: row.roomId,
+      eventId: row.eventId,
+      matrixTransactionId: row.matrixTransactionId,
+      ...('resource' in row ? { resource: row.resource, etag: row.etag } : {})
     }
-    return { schemaVersion: 1, state: 'published', requestId: input.requestId, file, roomId: value.roomId, eventId: value.eventId,
-      matrixTransactionId: value.matrixTransactionId,
-      ...(resourceNames.length ? { resource: parseReadyResource(value.resource), etag: publishedEtag as string } : {}) }
   }
-  if (!['reserved', 'writing', 'unknown', 'cancelled'].includes(String(value.state)) ||
-    !exact(value, ['schemaVersion', 'state', 'requestId', 'file'])) {
-    return invalid()
-  }
-  return { schemaVersion: 1, state: value.state as MatrixCompanyFileStatusPending['state'], requestId: input.requestId, file }
+
+  return { schemaVersion: 1, state: row.state, requestId: input.requestId, file }
 }
 
 function response(value: unknown, input: MatrixCompanyFileRequest): MatrixCompanyFileValue {
-  if (!object(value) || value.schemaVersion !== 1) {
-    return invalid()
-  }
-
   if (input.action === 'reserve') {
-    if (value.state === 'ready' || value.state === 'published' || value.state === 'writing' || value.state === 'unknown' || value.state === 'cancelled') {
+    const reserved = ReserveResponseSchema.safeParse(value)
+
+    if (!reserved.success) {
       return status(value, input)
     }
-    if (!exact(value, ['schemaVersion', 'state', 'requestId', 'file', 'serverUrl', 'uploadGrant']) || value.state !== 'reserved' || value.requestId !== input.requestId) {
+
+    if (reserved.data.requestId !== input.requestId) {
       return invalid()
     }
-    const file = parseFile(value.file, input.companyId, input.channelId)
+
+    const file = parseFile(reserved.data.file, input.companyId, input.channelId)
+
     if (file.name !== input.name || file.content_type !== input.contentType || file.size !== input.size || file.sha256 !== input.sha256) {
       return invalid()
     }
-    const uploadGrant = parseGrant(value.uploadGrant)
-    return { schemaVersion: 1, state: 'reserved', requestId: input.requestId, file, serverUrl: parseServerUrl(value.serverUrl),
-      uploadGrant: { expiresAtMs: uploadGrant.expiresAtMs, nativeGrant: uploadGrant.token } }
+
+    const uploadGrant = parseGrant(reserved.data.uploadGrant)
+
+    return {
+      schemaVersion: 1,
+      state: 'reserved',
+      requestId: input.requestId,
+      file,
+      serverUrl: parseServerUrl(reserved.data.serverUrl),
+      uploadGrant: { expiresAtMs: uploadGrant.expiresAtMs, nativeGrant: uploadGrant.token }
+    }
   }
 
   if (input.action === 'status') {
@@ -337,27 +457,43 @@ function response(value: unknown, input: MatrixCompanyFileRequest): MatrixCompan
   }
 
   if (input.action === 'publish') {
-    if (!exact(value, ['schemaVersion', 'state', 'file', 'roomId', 'eventId', 'matrixTransactionId']) || value.state !== 'published' ||
-      value.roomId !== input.roomId || value.eventId !== input.eventId || value.matrixTransactionId !== input.matrixTransactionId) {
+    const parsed = PublishResponseSchema.safeParse(value)
+
+    if (!parsed.success || parsed.data.roomId !== input.roomId || parsed.data.eventId !== input.eventId ||
+      parsed.data.matrixTransactionId !== input.matrixTransactionId) {
       return invalid()
     }
-    const file = parseFile(value.file, input.companyId, input.channelId)
+
+    const file = parseFile(parsed.data.file, input.companyId, input.channelId)
+
     if (file.file_id !== input.fileId || file.revision !== input.revision) {
       return invalid()
     }
+
     return { schemaVersion: 1, state: 'published', file, roomId: input.roomId, eventId: input.eventId, matrixTransactionId: input.matrixTransactionId }
   }
 
-  if (!exact(value, ['schemaVersion', 'state', 'file', 'serverUrl', 'downloadGrant']) || value.state !== 'ready') {
+  const parsed = DownloadResponseSchema.safeParse(value)
+
+  if (!parsed.success) {
     return invalid()
   }
-  const file = parseFile(value.file, input.companyId, input.channelId)
+
+  const file = parseFile(parsed.data.file, input.companyId, input.channelId)
+
   if (file.file_id !== input.fileId || file.revision !== input.revision) {
     return invalid()
   }
-  const downloadGrant = parseGrant(value.downloadGrant)
-  return { schemaVersion: 1, state: 'ready', file, serverUrl: parseServerUrl(value.serverUrl),
-    downloadGrant: { expiresAtMs: downloadGrant.expiresAtMs, nativeGrant: downloadGrant.token } }
+
+  const downloadGrant = parseGrant(parsed.data.downloadGrant)
+
+  return {
+    schemaVersion: 1,
+    state: 'ready',
+    file,
+    serverUrl: parseServerUrl(parsed.data.serverUrl),
+    downloadGrant: { expiresAtMs: downloadGrant.expiresAtMs, nativeGrant: downloadGrant.token }
+  }
 }
 
 async function platformError(response: Response): Promise<never> {
@@ -365,37 +501,33 @@ async function platformError(response: Response): Promise<never> {
     await response.body?.cancel()
     throw new MatrixCompanyFileError('authentication')
   }
+
   const code = ({ 400: 'invalid', 403: 'denied', 404: 'missing', 409: 'conflict', 429: 'limit', 503: 'unavailable' } as const)[response.status]
-  if (!code || !response.headers.get('content-type')?.startsWith('application/json')) {
+
+  if (!code || !isJsonContentType(response)) {
     await response.body?.cancel()
     throw new MatrixCompanyFileError('unavailable')
   }
+
   try {
-    const value = await readDomainJson(response, 16_384)
-    const valid = object(value) && exact(value, ['schemaVersion', 'status', 'headers', 'body']) && value.schemaVersion === 1 &&
-      value.status === response.status && object(value.headers) &&
-      (exact(value.headers, ['cacheControl']) || exact(value.headers, ['cacheControl', 'retryAfterSeconds'])) &&
-      value.headers.cacheControl === 'no-store' &&
-      (value.headers.retryAfterSeconds === undefined || (typeof value.headers.retryAfterSeconds === 'number' && Number.isSafeInteger(value.headers.retryAfterSeconds) && value.headers.retryAfterSeconds >= 1 && value.headers.retryAfterSeconds <= 86400)) &&
-      object(value.body) && exact(value.body, ['errcode', 'reason']) &&
-      ['matrix_invalid', 'matrix_denied', 'matrix_not_found', 'matrix_conflict', 'matrix_limit', 'matrix_unavailable'].includes(String(value.body.errcode)) &&
-      ['invalid', 'denied', 'revoked', 'not_found', 'space_preparing', 'upload_incomplete', 'upload_unknown', 'version_conflict', 'limit', 'provider_unavailable'].includes(String(value.body.reason))
-    if (!valid) {
+    const parsed = PlatformErrorEnvelopeSchema.safeParse(await readDomainJson(response, 16_384))
+
+    if (!parsed.success || parsed.data.status !== response.status) {
       throw new Error('invalid')
     }
-    const body = value.body as Record<string, unknown>
-    const retry = object(value.headers) && typeof value.headers.retryAfterSeconds === 'number'
-      ? value.headers.retryAfterSeconds
-      : undefined
+
+    const retry = 'retryAfterSeconds' in parsed.data.headers ? parsed.data.headers.retryAfterSeconds : undefined
+
     throw new MatrixCompanyFileError(
       code,
       code === 'limit' ? retry : undefined,
-      body.reason as MatrixCompanyFileFailureReason
+      parsed.data.body.reason
     )
   } catch (error) {
     if (error instanceof MatrixCompanyFileError) {
       throw error
     }
+
     throw new MatrixCompanyFileError('unavailable')
   }
 }
@@ -446,7 +578,7 @@ export async function requestMatrixCompanyFile(
   if (responseValue.status !== 200) {
     return platformError(responseValue)
   }
-  if (!responseValue.headers.get('content-type')?.startsWith('application/json')) {
+  if (!isJsonContentType(responseValue)) {
     await responseValue.body?.cancel()
     throw new MatrixCompanyFileError('unavailable')
   }

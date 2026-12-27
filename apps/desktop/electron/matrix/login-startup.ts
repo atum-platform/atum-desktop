@@ -1,9 +1,9 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
+import { readFileSync } from 'node:fs'
 
 import type { App, IpcMain, IpcMainInvokeEvent, Shell } from 'electron'
 
 import { MATRIX_LOGIN_STARTUP as channels, type MatrixLoginStartupStatus } from '../../shared/matrix-login-startup'
+import { writeFileDurably } from '../work/session/files'
 
 /** System Settings › General › Login Items (macOS 13+), the pane SMAppService itself opens. */
 export const LOGIN_ITEMS_SETTINGS_URL = 'x-apple.systempreferences:com.apple.LoginItems-Settings.extension'
@@ -59,10 +59,7 @@ export function fileLoginStartupMemory(file: string): MatrixLoginStartupMemory {
       return { decided: record.decided === true, announce: record.announce === true }
     },
     write(record) {
-      mkdirSync(path.dirname(file), { recursive: true })
-      const temporary = `${file}.${process.pid}.tmp`
-      writeFileSync(temporary, JSON.stringify({ decided: record.decided === true, announce: record.announce === true }))
-      renameSync(temporary, file)
+      writeFileDurably(file, JSON.stringify({ decided: record.decided === true, announce: record.announce === true }))
     }
   }
 }

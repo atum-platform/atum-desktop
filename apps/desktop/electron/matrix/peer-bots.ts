@@ -18,6 +18,7 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
 
 export type MatrixPeerBotInternalErrorCode = MatrixPeerBotErrorCode | 'cancelled'
 
@@ -33,7 +34,6 @@ export class MatrixPeerBotError extends Error {
 const MAX_LIST_BYTES = 262_144
 const MAX_ITEM_BYTES = 16_384
 const MAX_ERROR_BYTES = 2_048
-const RETRY_AFTER_MAX_SECONDS = 86_400
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -52,50 +52,11 @@ function hasAllowedKeys(
   )
 }
 
-function parseRetryAfter(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= RETRY_AFTER_MAX_SECONDS
-    ? seconds
-    : undefined
-}
-
-async function readErrorEnvelope(response: Response): Promise<{ error?: string; reason?: string }> {
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return {}
-  }
-
-  try {
-    const body = await readDomainJson(response, MAX_ERROR_BYTES)
-
-    if (!isPlainObject(body)) {
-      return {}
-    }
-
-    const error = typeof body.error === 'string' ? body.error : undefined
-
-    const reason =
-      isPlainObject(body.details) && typeof body.details.reason === 'string' ? body.details.reason : undefined
-
-    return { error, reason }
-  } catch {
-    return {}
-  }
-}
-
 async function throwPeerBotHttpError(response: Response): Promise<never> {
   const retryAfter = response.status === 429 ? parseRetryAfter(response.headers) : undefined
 
   if (response.status === 403) {
-    const { reason } = await readErrorEnvelope(response)
+    const { reason } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
 
     if (reason === 'invite_denied') {
       throw new MatrixPeerBotError('invite_denied')
@@ -109,7 +70,7 @@ async function throwPeerBotHttpError(response: Response): Promise<never> {
   }
 
   if (response.status === 503) {
-    const { error } = await readErrorEnvelope(response)
+    const { error } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
 
     if (error === 'matrix_503') {
       throw new MatrixPeerBotError('disabled')

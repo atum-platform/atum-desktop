@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import type { PlanAcknowledgment } from '../../shared/connection-catalog'
+import { writeFileDurably } from '../work/session/files'
 
 import { matrixAccountCodexScope, type MatrixHermesRuntimeConfig } from './hermes-runtime'
 
@@ -58,19 +58,12 @@ export function saveMatrixPlanAcknowledgment(
   acknowledgment: PlanAcknowledgment
 ): void {
   const target = location(config, owner)
-  const staging = path.join(target.directory, `.plan-acknowledgment-${randomUUID()}.tmp`)
 
   try {
     mkdirSync(target.directory, { recursive: true, mode: 0o700 })
     chmodSync(target.directory, 0o700)
-    writeFileSync(staging, JSON.stringify({ account: target.account, ...acknowledgment }) + '\n', {
-      flag: 'wx',
-      mode: 0o600
-    })
-    renameSync(staging, target.file)
+    writeFileDurably(target.file, `${JSON.stringify({ account: target.account, ...acknowledgment })}\n`)
   } catch {
     throw new Error('provider_terms_blocked')
-  } finally {
-    rmSync(staging, { force: true })
   }
 }

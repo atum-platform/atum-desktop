@@ -15,13 +15,12 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { readDomainJson } from './domain'
+import { isJsonContentType, isValidBearerToken, normalizeResourceBase, parseRetryAfter, readJsonSafely } from './domain-http'
 
 const MAX_PEOPLE_ROLES_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_DESCRIPTION_RESPONSE_BYTES = 16_384
 const MAX_PATCH_BODY_BYTES = 16_384
 const MAX_ERROR_RESPONSE_BYTES = 2_048
-const MAX_BEARER_TOKEN_LENGTH = 16_384
-const RETRY_AFTER_MAX_SECONDS = 86_400
 
 const STATUS_ERROR_CODE: Readonly<Record<number, CompanyPeopleRolesErrorCode>> = {
   400: 'invalid',
@@ -33,94 +32,20 @@ const STATUS_ERROR_CODE: Readonly<Record<number, CompanyPeopleRolesErrorCode>> =
   503: 'unavailable'
 }
 
-function hasDisallowedBearerChar(token: string): boolean {
-  for (let index = 0; index < token.length; index += 1) {
-    const code = token.charCodeAt(index)
-
-    if (code <= 0x20 || code === 0x7f) {
-      return true
-    }
-  }
-
-  return /\s/u.test(token)
-}
-
-function isValidBearerToken(token: unknown): token is string {
-  return (
-    typeof token === 'string' &&
-    token.length > 0 &&
-    token.length <= MAX_BEARER_TOKEN_LENGTH &&
-    !hasDisallowedBearerChar(token)
-  )
-}
-
-function normalizeResourceBase(resource: string): string | null {
-  try {
-    const parsed = new URL(resource)
-    const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'
-
-    if (
-      (parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) ||
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash
-    ) {
-      return null
-    }
-
-    return parsed.href.replace(/\/+$/u, '')
-  } catch {
-    return null
-  }
-}
-
-function isJsonContentType(headers: Headers): boolean {
-  const value = headers.get('content-type')
-
-  return typeof value === 'string' && /^application\/json(?:\s*;|$)/iu.test(value)
-}
-
-function parseRetryAfterSeconds(headers: Headers): number | undefined {
-  const raw = headers.get('Retry-After')?.trim()
-
-  if (!raw || !/^\d+$/u.test(raw)) {
-    return undefined
-  }
-
-  const seconds = Number(raw)
-
-  return Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= RETRY_AFTER_MAX_SECONDS
-    ? seconds
-    : undefined
-}
-
 async function mapErrorResponse(
   response: Response
 ): Promise<{ readonly outcome: CompanyPeopleRolesErrorCode; readonly retryAfterSeconds?: number }> {
-  const retryAfterSeconds = response.status === 429 ? parseRetryAfterSeconds(response.headers) : undefined
+  const retryAfterSeconds = response.status === 429 ? parseRetryAfter(response.headers) : undefined
   const statusOutcome: CompanyPeopleRolesErrorCode = STATUS_ERROR_CODE[response.status] ?? 'unavailable'
-
-  if (!isJsonContentType(response.headers)) {
-    await response.body?.cancel().catch(() => {})
-
-    return {
-      outcome: statusOutcome,
-      ...(statusOutcome === 'rate_limited' && retryAfterSeconds !== undefined ? { retryAfterSeconds } : {})
-    }
-  }
-
+  const body = await readJsonSafely(response, MAX_ERROR_RESPONSE_BYTES)
   let outcome: CompanyPeopleRolesErrorCode = statusOutcome
 
-  try {
-    const body = await readDomainJson(response, MAX_ERROR_RESPONSE_BYTES)
+  if (body !== undefined) {
     const decoded = decodeCompanyPeopleRolesErrorResponse(body)
 
     if (decoded && decoded.error === statusOutcome) {
       outcome = decoded.error
     }
-  } catch {
-    // Fall back to canonical HTTP status mapping when error body is unreadable.
   }
 
   return {

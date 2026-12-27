@@ -17,7 +17,7 @@ import {
   TEST_PASSWORD
 } from './__fixtures__/chrome-fixture'
 import { softwareRecipient } from './__fixtures__/software-keys'
-import { discoverChromeProfiles, readChromeCookies, type SecurityRunner } from './chrome-cookies'
+import { discoverChromeProfilesAsync, readChromeCookies, type SecurityRunner } from './chrome-cookies'
 import type * as ContractModule from './contract'
 import { type BrowserCookie, browserImportBundleBytes, type BrowserStorageStateBundle } from './contract'
 import { sealBrowserImport } from './envelope'
@@ -29,14 +29,21 @@ vi.mock('node:crypto', async importOriginal => {
 
   return {
     ...actual,
-    pbkdf2Sync: (...args: Parameters<typeof actual.pbkdf2Sync>) => {
-      const key = actual.pbkdf2Sync(...args)
+    pbkdf2: (
+      password: CryptoModule.BinaryLike,
+      salt: CryptoModule.BinaryLike,
+      iterations: number,
+      keylen: number,
+      digest: string,
+      callback: (err: Error | null, derivedKey: Buffer) => void
+    ) => {
+      actual.pbkdf2(password, salt, iterations, keylen, digest, (err, key) => {
+        if (!err && key && captured.capture) {
+          captured.keys.push(key)
+        }
 
-      if (captured.capture) {
-        captured.keys.push(key)
-      }
-
-      return key
+        callback(err, key)
+      })
     }
   }
 })
@@ -87,7 +94,7 @@ describe('reading Chrome zeroes what it held', () => {
 
     const runSecurity: SecurityRunner = async () => ({ status: 0, stdout: answer, stderr: '', timedOut: false })
     const env = chromeEnv(made, { runSecurity })
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
 
     const concat = Buffer.concat.bind(Buffer)
     const plaintexts: Buffer[] = []
@@ -123,6 +130,20 @@ describe('reading Chrome zeroes what it held', () => {
     }
   })
 
+  it('zeroes partial output on timeout and the derived key on a failed database read', async () => {
+    const made = fixture([{ dir: 'Default', cookies: standardCookies() }])
+    const stdout = Buffer.from('partial')
+    const env = chromeEnv(made, { runSecurity: async () => ({ status: null, stdout, stderr: '', timedOut: true }) })
+    const [profile] = await discoverChromeProfilesAsync(env)
+    await expect(readChromeCookies(profile!, env, () => true)).rejects.toMatchObject({ code: 'keychain_timeout' })
+    expect(isZero(stdout)).toBe(true)
+    captured.capture = true
+    await expect(readChromeCookies({ ...profile!, cookiesPath: profile!.cookiesPath + '.missing' }, chromeEnv(made), () => true))
+      .rejects.toMatchObject({ code: 'cookie_db_unreadable' })
+    expect(captured.keys).toHaveLength(1)
+    expect(isZero(captured.keys[0]!)).toBe(true)
+  })
+
   it('zeroes the Keychain answer on a refusal and on an empty secret too', async () => {
     const made = fixture([{ dir: 'Default', cookies: standardCookies() }])
     const refusal = Buffer.from('should-not-be-here')
@@ -136,7 +157,7 @@ describe('reading Chrome zeroes what it held', () => {
         runSecurity: async () => ({ status, stdout, stderr: 'User canceled the operation.', timedOut: false })
       })
 
-      const [profile] = discoverChromeProfiles(env)
+      const [profile] = await discoverChromeProfilesAsync(env)
       await expect(readChromeCookies(profile!, env, () => true)).rejects.toMatchObject({ code: expect.any(String) })
       expect(isZero(stdout)).toBe(true)
     }
@@ -146,7 +167,7 @@ describe('reading Chrome zeroes what it held', () => {
     const made = fixture([{ dir: 'Default', cookies: standardCookies() }])
     const security = fakeSecurity()
     const env = chromeEnv(made, { runSecurity: security })
-    const [profile] = discoverChromeProfiles(env)
+    const [profile] = await discoverChromeProfilesAsync(env)
 
     await readChromeCookies(profile!, env, () => true)
     await readChromeCookies(profile!, env, () => true)

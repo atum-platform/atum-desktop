@@ -99,6 +99,22 @@ describe('Team Space search box', () => {
     expect(screen.getByRole('listbox', { name: 'Search filters' })).toBeTruthy()
   })
 
+  it('keeps both tab entry points and neighbours of a focused result mounted', async () => {
+    const value = answer('launch')
+    const results = Array.from({ length: 100 }, (_, index) => ({
+      ...value.results[0]!, eventId: '$' + index, snippet: 'Hit ' + index
+    }))
+    const search = vi.fn(async () => ({ ok: true as const, value: { ...value, results } }))
+    const { box } = show({ bridge: { search, open: vi.fn() } })
+    fireEvent.change(box, { target: { value: 'launch' } })
+    fireEvent.submit(box.closest('form')!)
+    const last = await screen.findByText('Hit 99')
+    expect(screen.queryByText('Hit 50')).toBeNull()
+    fireEvent.focus(last.closest('button')!)
+    expect(screen.getByText('Hit 98')).toBeTruthy()
+    expect(screen.getByText('Hit 0')).toBeTruthy()
+  })
+
   it('jumps to a result through the bridge, then the window', async () => {
     const { box, open, onOpen } = show()
 

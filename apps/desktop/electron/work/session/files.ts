@@ -1,7 +1,14 @@
+import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-export function syncDirectory(path: string) {
+export interface DurableWriteOptions {
+  mode?: number
+  dirMode?: number
+  requireDirectorySync?: boolean
+}
+
+export function syncDirectory(path: string, required = false) {
   try {
     const fd = openSync(path, 'r')
 
@@ -10,35 +17,40 @@ export function syncDirectory(path: string) {
     } finally {
       closeSync(fd)
     }
-  } catch {
-    // Directory fsync is best effort off macOS/APFS.
+  } catch (error) {
+    // The purchase journals require a durable rename wherever directory fsync is supported.
+    if (required && process.platform !== 'win32') { throw error }
   }
 }
 
 /** Write-then-rename with fsync, so a crash leaves the old file or the new one, never half. */
-export function writeFileDurably(path: string, data: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = `${path}.next`
-  rmSync(temporary, { force: true })
+export function writeFileDurably(path: string, data: string, options?: DurableWriteOptions): void {
+  const mode = options?.mode ?? 0o600
+  const dirMode = options?.dirMode ?? 0o700
+  mkdirSync(dirname(path), { recursive: true, mode: dirMode })
+  const temporary = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
-  const fd = openSync(temporary, flags, 0o600)
+  const fd = openSync(temporary, flags, mode)
 
   try {
-    if (process.platform !== 'win32') {
-      fchmodSync(fd, 0o600)
+    try {
+      if (process.platform !== 'win32') {
+        fchmodSync(fd, mode)
+      }
+
+      writeFileSync(fd, data)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
     }
 
-    writeFileSync(fd, data)
-    fsyncSync(fd)
+    renameSync(temporary, path)
   } catch (error) {
-    closeSync(fd)
     rmSync(temporary, { force: true })
     throw error
   }
 
-  closeSync(fd)
-  renameSync(temporary, path)
-  syncDirectory(dirname(path))
+  syncDirectory(dirname(path), options?.requireDirectorySync)
 }
 
 export function readJson(path: string): unknown {

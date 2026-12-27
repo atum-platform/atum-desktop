@@ -302,7 +302,15 @@ export class DeviceOrigin {
 
     const at = this.now()
     const log = this.log()
-    const added = record.items.filter(item => !log.some(entry => entry.h === item.hash && entry.e === eventId))
+    const existing = new Set<string>()
+
+    for (const entry of log) {
+      if (entry.e === eventId) {
+        existing.add(entry.h)
+      }
+    }
+
+    const added = record.items.filter(item => !existing.has(item.hash))
 
     delete pending[transactionId]
     this.write({ pending, log: [...log, ...added.map(item => ({ h: item.hash, r: roomId, e: eventId, at }))] })

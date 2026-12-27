@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import { MATRIX_DEFAULT_MODEL, MATRIX_MODEL_NAME_PENDING, matrixModelName } from '../../shared/matrix-models'
 
 export const MANAGED_MODEL_AUTHORITY_STATES = [
@@ -14,10 +16,12 @@ export const MANAGED_MODEL_ACCESS_ALIASES = ['binh-minh', 'nguyet-thuc', 'nhat-t
 
 export type ManagedModelAccessAlias = (typeof MANAGED_MODEL_ACCESS_ALIASES)[number]
 
+const AliasSchema = z.enum(MANAGED_MODEL_ACCESS_ALIASES)
+
 export function parseManagedModelAccessAlias(value: unknown): ManagedModelAccessAlias | null {
-  return typeof value === 'string' && MANAGED_MODEL_ACCESS_ALIASES.includes(value as ManagedModelAccessAlias)
-    ? (value as ManagedModelAccessAlias)
-    : null
+  const parsed = AliasSchema.safeParse(value)
+
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -126,158 +130,101 @@ export type ManagedModelAccessSnapshot =
 
 const TEMPORARILY_UNAVAILABLE_MANAGED_MODELS = new Set(['nhat-thuc'])
 
-interface JsonRecord {
-  [key: string]: unknown
-}
+const NonNegSafeIntSchema = z.int().min(0)
+const BoundedProtonAmountSchema = z.number().finite().min(0).max(Number.MAX_SAFE_INTEGER)
 
-function isRecord(value: unknown): value is JsonRecord {
+const ManagedModelAccessAuthoritySchema = z.object({
+  state: z.enum(MANAGED_MODEL_AUTHORITY_STATES),
+  access_alias: AliasSchema,
+  billing_currency: z.literal('protons'),
+  reason: z.enum(['funding_required', 'model_reserved']).optional(),
+  alias_version: z.string().min(1).max(128).optional(),
+  display_name: z.string().min(1).max(128).optional(),
+  display_version: z.string().min(1).max(128).optional(),
+  available_protons: BoundedProtonAmountSchema.optional(),
+  held_protons: BoundedProtonAmountSchema.optional(),
+  next_quote_protons: BoundedProtonAmountSchema.optional()
+})
+
+const ManagedModelUsageTurnSchema = z.object({
+  reservation_id: z.string().min(1).max(64),
+  access_alias: AliasSchema,
+  display_name: z.unknown().optional(),
+  status: z.enum(MANAGED_MODEL_TURN_STATES),
+  actual_microcredits: NonNegSafeIntSchema.nullable().optional(),
+  quoted_microcredits: NonNegSafeIntSchema,
+  provider_calls: NonNegSafeIntSchema,
+  prompt_tokens: NonNegSafeIntSchema,
+  cache_hit_tokens: NonNegSafeIntSchema,
+  completion_tokens: NonNegSafeIntSchema,
+  started_at: z.string().min(1).max(64),
+  settled_at: z.string().min(1).max(64).nullable().optional()
+})
+
+const ManagedModelUsageHistorySchema = z.object({
+  turns: z.array(ManagedModelUsageTurnSchema).max(50)
+})
+
+function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-function boundedString(value: unknown, maximum: number): string | null {
-  return typeof value === 'string' && value.length > 0 && value.length <= maximum ? value : null
-}
+function projectUsageTurn(row: z.infer<typeof ManagedModelUsageTurnSchema>): ManagedModelUsageTurn {
+  const displayName =
+    typeof row.display_name === 'string' && row.display_name.length > 0 && row.display_name.length <= 80
+      ? row.display_name
+      : undefined
 
-function nonnegativeSafeInteger(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+  return {
+    reservation_id: row.reservation_id,
+    access_alias: row.access_alias,
+    ...(displayName ? { display_name: displayName } : {}),
+    status: row.status,
+    actual_microcredits: row.actual_microcredits ?? null,
+    quoted_microcredits: row.quoted_microcredits,
+    provider_calls: row.provider_calls,
+    prompt_tokens: row.prompt_tokens,
+    cache_hit_tokens: row.cache_hit_tokens,
+    completion_tokens: row.completion_tokens,
+    started_at: row.started_at,
+    settled_at: row.settled_at ?? null
+  }
 }
 
 export function parseManagedModelAccessAuthority(value: unknown): ManagedModelAccessAuthority | null {
-  if (!isRecord(value)) {
+  const parsed = ManagedModelAccessAuthoritySchema.safeParse(value)
+
+  if (!parsed.success) {
     return null
   }
 
-  const state = value.state as ManagedModelAuthorityState
-  const accessAlias = parseManagedModelAccessAlias(value.access_alias)
+  const data = parsed.data
 
-  if (!MANAGED_MODEL_AUTHORITY_STATES.includes(state) || !accessAlias || value.billing_currency !== 'protons') {
-    return null
+  return {
+    state: data.state,
+    access_alias: data.access_alias,
+    billing_currency: data.billing_currency,
+    ...(data.reason !== undefined ? { reason: data.reason } : {}),
+    ...(data.alias_version !== undefined ? { alias_version: data.alias_version } : {}),
+    ...(data.display_name !== undefined ? { display_name: data.display_name } : {}),
+    ...(data.display_version !== undefined ? { display_version: data.display_version } : {}),
+    ...(data.available_protons !== undefined ? { available_protons: data.available_protons } : {}),
+    ...(data.held_protons !== undefined ? { held_protons: data.held_protons } : {}),
+    ...(data.next_quote_protons !== undefined ? { next_quote_protons: data.next_quote_protons } : {})
   }
-
-  const result: ManagedModelAccessAuthority = { state, access_alias: accessAlias, billing_currency: 'protons' }
-
-  if (value.reason !== undefined) {
-    if (value.reason !== 'funding_required' && value.reason !== 'model_reserved') { return null }
-    result.reason = value.reason
-  }
-
-  for (const key of ['alias_version', 'display_name', 'display_version'] as const) {
-    if (value[key] === undefined) { continue }
-    const text = boundedString(value[key], 128)
-
-    if (!text) { return null }
-    result[key] = text
-  }
-
-  for (const key of ['available_protons', 'held_protons', 'next_quote_protons'] as const) {
-    const amount = value[key]
-
-    if (amount === undefined) { continue }
-
-    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || amount > Number.MAX_SAFE_INTEGER) {
-      return null
-    }
-
-    result[key] = amount
-  }
-
-  return result
 }
 
 export function parseManagedModelUsageTurn(value: unknown): ManagedModelUsageTurn | null {
-  if (!isRecord(value)) {
-    return null
-  }
+  const parsed = ManagedModelUsageTurnSchema.safeParse(value)
 
-  const reservationId = boundedString(value.reservation_id, 64)
-  const accessAlias = parseManagedModelAccessAlias(value.access_alias)
-  const status = boundedString(value.status, 32)
-  const startedAt = boundedString(value.started_at, 64)
-
-  if (
-    !reservationId ||
-    !accessAlias ||
-    !status ||
-    !MANAGED_MODEL_TURN_STATES.includes(status as ManagedModelTurnState) ||
-    !startedAt
-  ) {
-    return null
-  }
-
-  const counters = {} as Pick<
-    ManagedModelUsageTurn,
-    'cache_hit_tokens' | 'completion_tokens' | 'prompt_tokens' | 'provider_calls' | 'quoted_microcredits'
-  >
-
-  for (const key of [
-    'quoted_microcredits',
-    'provider_calls',
-    'prompt_tokens',
-    'cache_hit_tokens',
-    'completion_tokens'
-  ] as const) {
-    const number = nonnegativeSafeInteger(value[key])
-
-    if (number === null) {
-      return null
-    }
-
-    counters[key] = number
-  }
-
-  let actual: number | null = null
-
-  if (value.actual_microcredits !== undefined && value.actual_microcredits !== null) {
-    actual = nonnegativeSafeInteger(value.actual_microcredits)
-
-    if (actual === null) {
-      return null
-    }
-  }
-
-  let settledAt: string | null = null
-
-  if (value.settled_at !== undefined && value.settled_at !== null) {
-    settledAt = boundedString(value.settled_at, 64)
-
-    if (!settledAt) {
-      return null
-    }
-  }
-
-  const displayName = boundedString(value.display_name, 80)
-
-  return {
-    reservation_id: reservationId,
-    access_alias: accessAlias,
-    ...(displayName ? { display_name: displayName } : {}),
-    status: status as ManagedModelTurnState,
-    actual_microcredits: actual,
-    ...counters,
-    started_at: startedAt,
-    settled_at: settledAt
-  }
+  return parsed.success ? projectUsageTurn(parsed.data) : null
 }
 
 /** Parses the `{ turns: [...] }` body of `GET /api/managed-model/usage`; fails closed on any bad entry. */
 export function parseManagedModelUsageHistory(value: unknown): ManagedModelUsageTurn[] | null {
-  if (!isRecord(value) || !Array.isArray(value.turns) || value.turns.length > 50) {
-    return null
-  }
+  const parsed = ManagedModelUsageHistorySchema.safeParse(value)
 
-  const turns: ManagedModelUsageTurn[] = []
-
-  for (const entry of value.turns) {
-    const turn = parseManagedModelUsageTurn(entry)
-
-    if (!turn) {
-      return null
-    }
-
-    turns.push(turn)
-  }
-
-  return turns
+  return parsed.success ? parsed.data.turns.map(projectUsageTurn) : null
 }
 
 export function managedModelAccessFailure(status: number, value: unknown): ManagedModelAccessSnapshot {

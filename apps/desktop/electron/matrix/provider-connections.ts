@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 
+import { z } from 'zod'
+
 import type { MatrixSubscriptionsStatus } from '../../shared/matrix-subscriptions'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import { readDomainJson } from './domain'
 
@@ -53,57 +56,94 @@ export interface MatrixProviderConnectionSnapshot {
   }
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
-  )
-}
+function isPlainProto(value: unknown): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
 
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value)
+  const proto = Object.getPrototypeOf(value)
 
-  return actual.length === keys.length && actual.every(key => keys.includes(key))
-}
-
-function integer(value: unknown, min: number, max: number): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
+  return proto === Object.prototype || proto === null
 }
 
 const EFFORTS = ['low', 'medium', 'high'] as const
 
 export type MatrixProviderEffort = (typeof EFFORTS)[number]
 
-function parseModel(value: unknown, provider: ProviderConnection): MatrixProviderConnectionModel | undefined {
-  if (
-    !record(value) ||
-    !exact(value, ['id', 'displayName', 'efforts', 'defaultEffort', 'contextBudget', 'outputBudget']) ||
-    typeof value.id !== 'string' ||
-    !(provider === 'openrouter_free' ? MATRIX_FREE_MODEL_PATTERN : MATRIX_PROVIDER_MODEL_ID_PATTERN).test(value.id) ||
-    typeof value.displayName !== 'string' ||
-    [...value.displayName].length < 1 ||
-    [...value.displayName].length > 120 ||
-    !Array.isArray(value.efforts) ||
-    value.efforts.length > 3 ||
-    new Set(value.efforts).size !== value.efforts.length ||
-    !value.efforts.every(effort => EFFORTS.some(known => known === effort)) ||
-    !EFFORTS.some(effort => effort === value.defaultEffort) ||
-    !integer(value.contextBudget, 1, 2_000_000) ||
-    !integer(value.outputBudget, 1, 2_000_000)
-  ) {
-    return undefined
+const EffortSchema = z.enum(EFFORTS)
+const KeyHashSchema = z.string().regex(/^[a-f0-9]{64}$/u)
+const EligibleAgentsSchema = z.array(z.string().regex(UUID))
+const SafeNonNegInt = z.int().min(0).max(MAX_SAFE)
+
+const modelSchema = (provider: ProviderConnection) =>
+  z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+    id: z.string().regex(provider === 'openrouter_free' ? MATRIX_FREE_MODEL_PATTERN : MATRIX_PROVIDER_MODEL_ID_PATTERN),
+    displayName: z.string().refine(name => [...name].length >= 1 && [...name].length <= 120),
+    efforts: z.array(EffortSchema).max(3).refine(list => new Set(list).size === list.length),
+    defaultEffort: EffortSchema,
+    contextBudget: z.int().min(1).max(2_000_000),
+    outputBudget: z.int().min(1).max(2_000_000)
+  }))
+
+const connectionRowSchema = (provider: ProviderConnection) => {
+  const models = z.array(modelSchema(provider)).max(64)
+
+  if (provider === 'openrouter_free') {
+    return z.union([
+      z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+        provider: z.literal('openrouter_free'),
+        state: z.literal('connected'),
+        revision: SafeNonNegInt,
+        models,
+        modelPolicy: z.literal('subscription'),
+        connectedAt: SafeNonNegInt,
+        keyVersion: z.int().min(1).max(2_147_483_647),
+        keyHash: KeyHashSchema,
+        eligibleAgents: EligibleAgentsSchema
+      })),
+      z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+        provider: z.literal('openrouter_free'),
+        state: z.literal('disconnected'),
+        revision: SafeNonNegInt,
+        models,
+        modelPolicy: z.literal('none'),
+        keyHash: KeyHashSchema.optional(),
+        eligibleAgents: EligibleAgentsSchema
+      }))
+    ])
   }
 
-  return {
-    id: value.id,
-    displayName: value.displayName,
-    efforts: value.efforts as MatrixProviderEffort[],
-    defaultEffort: value.defaultEffort as MatrixProviderEffort,
-    contextBudget: value.contextBudget,
-    outputBudget: value.outputBudget
-  }
+  return z.union([
+    z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+      provider: z.literal(MATRIX_PROVIDER_CONNECTIONS_PROVIDER),
+      state: z.literal('connected'),
+      revision: SafeNonNegInt,
+      models,
+      modelPolicy: z.literal('subscription'),
+      connectedAt: SafeNonNegInt,
+      keyVersion: z.int().min(1).max(2_147_483_647)
+    })),
+    z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+      provider: z.literal(MATRIX_PROVIDER_CONNECTIONS_PROVIDER),
+      state: z.literal('disconnected'),
+      revision: SafeNonNegInt,
+      models,
+      modelPolicy: z.literal('none')
+    }))
+  ])
+}
+
+const StatusSchemas: Record<ProviderConnection, z.ZodTypeAny> = {
+  opencode_go: z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+    profile: z.literal(MATRIX_PROVIDER_CONNECTIONS_PROFILE),
+    revision: SafeNonNegInt,
+    connections: z.tuple([connectionRowSchema('opencode_go')])
+  })),
+  openrouter_free: z.custom<unknown>(isPlainProto).pipe(strictWireObject({
+    profile: z.literal(MATRIX_PROVIDER_CONNECTIONS_PROFILE),
+    revision: SafeNonNegInt,
+    connections: z.tuple([connectionRowSchema('openrouter_free')])
+  }))
 }
 
 /**
@@ -152,84 +192,40 @@ export function matrixSubscriptionsWithProviderConnections(
 export function parseMatrixProviderConnectionsStatus(
   value: unknown, provider: ProviderConnection = MATRIX_PROVIDER_CONNECTIONS_PROVIDER
 ): MatrixProviderConnectionSnapshot | undefined {
-  if (
-    !record(value) ||
-    !exact(value, ['profile', 'revision', 'connections']) ||
-    value.profile !== MATRIX_PROVIDER_CONNECTIONS_PROFILE ||
-    !integer(value.revision, 0, MAX_SAFE) ||
-    !Array.isArray(value.connections) ||
-    value.connections.length !== 1
-  ) {
+  const parsed = StatusSchemas[provider].safeParse(value)
+
+  if (!parsed.success) {
     return undefined
   }
 
-  const row = value.connections[0]
-
-  if (!record(row) || row.provider !== provider || !integer(row.revision, 0, MAX_SAFE)) {
-    return undefined
-  }
-
-  if (!Array.isArray(row.models) || row.models.length > 64) {
-    return undefined
-  }
-
-  const models = row.models.map(model => parseModel(model, provider))
-  const keyHash = provider === 'openrouter_free' && typeof row.keyHash === 'string' &&
-    /^[a-f0-9]{64}$/u.test(row.keyHash) ? row.keyHash : undefined
-  const eligibleAgents = provider === 'openrouter_free' && Array.isArray(row.eligibleAgents) &&
-    row.eligibleAgents.every(id => typeof id === 'string' && UUID.test(id)) ? row.eligibleAgents : undefined
-  const freeFields = [...(keyHash ? ['keyHash'] : []), ...(eligibleAgents ? ['eligibleAgents'] : [])]
-
-  if (provider === 'openrouter_free' && !eligibleAgents) {
-    return undefined
-  }
-
-  if (models.some(model => !model)) {
-    return undefined
-  }
-
-  if (row.state === 'connected') {
-    if (
-      !exact(row, ['provider', 'state', 'revision', 'models', 'modelPolicy', 'connectedAt', 'keyVersion', ...freeFields]) ||
-      (provider === 'openrouter_free' && !keyHash) ||
-      row.modelPolicy !== 'subscription' ||
-      !integer(row.connectedAt, 0, MAX_SAFE) ||
-      !integer(row.keyVersion, 1, 2_147_483_647) ||
-      row.revision > value.revision
-    ) {
-      return undefined
-    }
-
-    return {
-      revision: value.revision,
-      connection: {
-        state: 'connected',
-        revision: row.revision,
-        models: models as MatrixProviderConnectionModel[],
-        connectedAt: row.connectedAt,
-        ...(keyHash ? { keyHash } : {}),
-        ...(eligibleAgents ? { eligibleAgents } : {})
+  const data = parsed.data as {
+    revision: number
+    connections: [
+      {
+        state: 'connected' | 'disconnected'
+        revision: number
+        models: MatrixProviderConnectionModel[]
+        connectedAt?: number
+        keyHash?: string
+        eligibleAgents?: string[]
       }
-    }
+    ]
   }
+  const row = data.connections[0]
 
-  if (
-    row.state !== 'disconnected' ||
-    !exact(row, ['provider', 'state', 'revision', 'models', 'modelPolicy', ...freeFields]) ||
-    row.modelPolicy !== 'none' ||
-    row.revision > value.revision
-  ) {
+  if (row.revision > data.revision) {
     return undefined
   }
 
   return {
-    revision: value.revision,
+    revision: data.revision,
     connection: {
-      state: 'disconnected',
+      state: row.state,
       revision: row.revision,
-      models: models as MatrixProviderConnectionModel[],
-      ...(keyHash ? { keyHash } : {}),
-      ...(eligibleAgents ? { eligibleAgents } : {})
+      models: row.models,
+      ...(row.state === 'connected' && row.connectedAt !== undefined ? { connectedAt: row.connectedAt } : {}),
+      ...(row.keyHash ? { keyHash: row.keyHash } : {}),
+      ...(row.eligibleAgents ? { eligibleAgents: row.eligibleAgents } : {})
     }
   }
 }
@@ -243,18 +239,18 @@ function hasControlCharacter(value: string): boolean {
   })
 }
 
-export function parseMatrixOpenCodeGoKey(value: unknown): string | undefined {
-  if (
-    typeof value !== 'string' ||
-    Buffer.byteLength(value, 'utf8') < MATRIX_OPENCODE_GO_KEY_MIN_BYTES ||
-    Buffer.byteLength(value, 'utf8') > MATRIX_OPENCODE_GO_KEY_MAX_BYTES ||
-    [...value].length > MATRIX_OPENCODE_GO_KEY_MAX_BYTES ||
-    hasControlCharacter(value)
-  ) {
-    return undefined
-  }
+const OpenCodeGoKeySchema = z.string().refine(
+  value =>
+    Buffer.byteLength(value, 'utf8') >= MATRIX_OPENCODE_GO_KEY_MIN_BYTES &&
+    Buffer.byteLength(value, 'utf8') <= MATRIX_OPENCODE_GO_KEY_MAX_BYTES &&
+    [...value].length <= MATRIX_OPENCODE_GO_KEY_MAX_BYTES &&
+    !hasControlCharacter(value)
+)
 
-  return value
+export function parseMatrixOpenCodeGoKey(value: unknown): string | undefined {
+  const parsed = OpenCodeGoKeySchema.safeParse(value)
+
+  return parsed.success ? parsed.data : undefined
 }
 
 /** One fixed owner route; the bearer and base stay in native main. */

@@ -12,9 +12,8 @@ import { ATUM_RIGHT_CARD, ATUM_RIGHT_CARD_RESERVE, ATUM_RIGHT_CARD_RESERVE_END }
 import { AtumShellFrame } from '@/app/atum/shell-frame'
 import { AtumMainHeaderSurface, AtumNavSwitchSurface, type AtumShellDestination, AtumWindowControlsSurface } from '@/app/atum/shell-surface'
 import { ComposerSurface } from '@/app/chat/composer/composer-surface'
-import { AccountConnectSheet } from '@/app/connections/connect-sheet'
-import { FirstRunConnections } from '@/app/connections/first-run-connections'
 import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices } from '@/app/connections/first-run-controller'
+import { $accountConnect } from '@/app/connections/store'
 import { useFirstRunAutoPick } from '@/app/connections/use-first-run-auto-pick'
 import { workCopy } from '@/app/work/copy'
 import { WorkRelayMessageLine } from '@/app/work/relay-chrome'
@@ -64,7 +63,7 @@ import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-co
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
-import { matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
+import { matrixFirstRunPlace, matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
 import { matrixMessageLink, validMatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import { MATRIX_NOTES_SELF_ROOM_TYPE, matrixNotesSelfKnownRoom, matrixNotesSelfRoom } from '../../shared/matrix-notes-self'
 import type { MatrixPageId } from '../../shared/matrix-pages'
@@ -105,17 +104,15 @@ import { type AppBotOutcome, appBotOutcomeText, appBotOutcomeUnreadableLine, par
 import { MatrixPanelContextPill } from './app-bots/panel-context-pill'
 import { appPanelCramped } from './app-bots/panel-width'
 import type { AppBotRouteRequest } from './app-bots/route-request'
-import { AppBotSetupCard } from './app-bots/setup-card'
 import { appBotSetupMounted } from './app-bots/setup-reach'
 import { useAppBotComposerActions } from './app-bots/use-composer-actions'
 import { useAppBotHistory } from './app-bots/use-history'
 import { useOpenApp } from './app-bots/use-open-app'
 import { useAppCopy } from './app-copy'
 import { MatrixAppearance } from './appearance'
-import { MatrixApps } from './apps'
 import { $assistantCard, $assistantNameOverrides, AssistantCardHost, closeAssistantCard, openAssistantCard, settleAssistantNames, withAssistantNames } from './assistant-card'
 import { useAssistantCardCopy } from './assistant-card/copy'
-import { matrixAssistantPanelRoom } from './assistant-info-panel'
+import { matrixAssistantPanelRoom } from './assistant-info-model'
 import { matrixComposerHint, useAttentionCopy } from './attention-copy'
 import { MatrixAttentionAnnouncer, MatrixAttentionSection, useMatrixApprovalSheet, useMatrixAttentionSummary } from './attention-indicator'
 import { $matrixAppFaceUsers, bindMatrixAppFacesFromSnapshot, matrixAvatarFace, matrixRoomAvatarFace } from './avatar-face'
@@ -123,12 +120,11 @@ import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import { aboutAppBot, isMatrixFounderRefusal, MATRIX_ASSISTANT_NOT_READY, MATRIX_CHANNEL_ARCHIVED, MATRIX_TOO_MANY_MENTIONS, type MatrixChatFailure, matrixChatFailure, matrixChatFailureCopy, matrixFailureRetry, matrixFailureSubject, MatrixSendFailure, matrixSendFailure, matrixSendFailureRetryable, matrixSendHasPendingEvent, matrixSendTimedOut } from './chat-error'
 import { ChatMemoryComposerHoldNotice, ChatMemoryHeaderControl, ChatMemorySendGuardBanner, type ChatMemorySendIntent, ChatMemoryThreadStatus, useChatMemoryAccount, useChatMemorySendGuard } from './chat-memory-ui'
-import { MatrixChatSearch } from './chat-search'
 import { useChatSearchCopy } from './chat-search-copy'
 import { matrixChatTitle } from './chat-title'
 import { MatrixCheckInCard, MatrixCheckInsNotice } from './check-in-card'
 import { cloudRoomAgent, LinkedDocumentNotice, MatrixCloudAccessBand } from './cloud-status'
-import { MatrixCommandPalette, type MatrixPaletteAction } from './command-palette'
+import type { MatrixPaletteAction } from './command-palette'
 import { CompanyAIAnswer, companyAIAnswerProjection } from './company-ai-answer'
 import { companyAIMentionMatch, companyAIMentionUserIds, insertCompanyAIMention } from './company-ai-mention'
 import { companyAIAvailability, companyAIAvailabilityLine, CompanyAIAvatar, useCompanyAIRecheck, useCompanyAIStatus } from './company-ai-status'
@@ -171,7 +167,6 @@ import { MatrixExecutionPolicyControl } from './execution-policy-control'
 import { executionPolicyOffersChoice } from './execution-policy-trigger'
 import { firstSignInLanguage } from './first-language'
 import { MatrixFirstLearningTiles } from './first-learning-tiles'
-import { MatrixFirstRunCard, MatrixFirstRunPanel, matrixFirstRunPlace, MatrixFolderAccessRecovery } from './first-run-card'
 import { $firstRunGreetingFailed, $firstRunGreetingSent, firstRunGreetingSeed, firstRunGreetingSent, isFirstRunDialogueMessage, sendFirstRunGreeting, withoutFirstRunGreetingSeed } from './first-run-greeting'
 import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
@@ -182,8 +177,7 @@ import { $founderDraftOpen, closeFounderDraft, useFounderChatRequests } from './
 import { FounderHeaderIdentity } from './founder/header-identity'
 import { FounderIntroCard } from './founder/intro-card'
 import { isFounderRoom } from './founder/roster-founder'
-import { accountUsesAtumFree } from './google-connection-settings'
-import { MatrixGoogleWriteProposals } from './google-write-card'
+import { accountUsesAtumFree } from './google-account-free'
 import { AssistantGreeting } from './greeting'
 import { groupAssistantMode, groupAssistantRecipients, groupReplyMentions, groupTypedMentions } from './group-assistants'
 import { MatrixGroupHeaderTopic } from './group-details'
@@ -212,9 +206,7 @@ import { MatrixDeletedMessage, MatrixFailedSend, MatrixFileCard, MatrixFileSave,
 import { matrixMessageRenderKey, matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
 import { matrixDateTime, matrixNewDay, matrixTranscriptFormats } from './message-time'
 import { mobileChatCopy, useMobileCopy } from './mobile-copy'
-import { MatrixMobileSetup } from './mobile-setup'
 import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
-import { MatrixModelPicker } from './model-picker'
 import { matrixNativeApproval, MatrixNativeApprovalCard } from './native-command-approval'
 import { MatrixNavArrows } from './nav-arrows'
 import { type MatrixNavEntry, type MatrixNavScreen, recordMatrixNav, resetMatrixNav, setMatrixNavHandler } from './navigation-history'
@@ -229,13 +221,11 @@ import { PersonHandleLine } from './person-handle-line'
 import { bindMatrixHandleOwnerFromSnapshot, useMatrixChatPeople, useMatrixHandles, useMatrixPeople } from './person-handles'
 import { matrixPersonInfoCopy } from './person-info-copy'
 import { matrixConversationInfo } from './person-info-model'
-import { MatrixPersonInfoPanel } from './person-info-panel'
 import { matrixPersonLine, matrixTypingPersonName } from './person-name'
 import { $matrixScreenNew } from './plus-menu'
 import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
 import { privateCosGreetingMarkdown } from './private-cos-greeting'
 import { MatrixProfileAvatar } from './profile-avatar'
-import { MatrixProfileEditor } from './profile-editor'
 import { MatrixRailAccount, OwnAvatar, useOwnName } from './rail-account'
 import { useRailBadgeCopy } from './rail-badge-copy'
 import { matrixChatRailBadge, matrixDriveRailBadge, matrixStoreRailBadge, matrixWorkRailBadge, useMatrixDriveRailView, useMatrixStoreSeen, useMatrixWorkAttention } from './rail-badges'
@@ -262,7 +252,7 @@ import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProject
 import { matrixAgentConversationRoom } from './roster-preview'
 import { roomTypingUsers } from './roster-working'
 import { matrixTeamSpaceRoomCompanyId, matrixTeamSpaceRoomToOpen, matrixTeamSpaceSelection, rememberMatrixTeamSpaceRoom } from './screen-selection'
-import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
+import { $matrixDeviceToShow } from './security-panel-atoms'
 import { MatrixSendState } from './send-state'
 import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
 import { settingsIndexCopy } from './settings-index-copy'
@@ -311,7 +301,6 @@ import { ScheduleSendMenu } from './team-space/scheduled-posts'
 import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
 import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
-import { MatrixTerminalOffers } from './terminal'
 import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
 import { matrixThreadCopy } from './thread-copy'
 import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineProjection } from './timeline-history'
@@ -339,11 +328,25 @@ import { useMatrixWorkbenchCopy } from './workbench-copy'
 import { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope } from './workbench-scope'
 
 const LazyWorkScreen = lazy(() => import('@/app/work/work-screen').then(m => ({ default: m.WorkScreen })))
+const LazyAccountConnectSheet = lazy(() => import('@/app/connections/connect-sheet').then(m => ({ default: m.AccountConnectSheet })))
 const LazyCallExperienceHost = lazy(() => import('../calls/host').then(m => ({ default: m.CallExperienceHost })))
+const LazyAppBotSetupCard = lazy(() => import('./app-bots/setup-card').then(m => ({ default: m.AppBotSetupCard })))
+const LazyMatrixApps = lazy(() => import('./apps').then(m => ({ default: m.MatrixApps })))
+const LazyMatrixChatSearch = lazy(() => import('./chat-search').then(m => ({ default: m.MatrixChatSearch })))
+const LazyMatrixCommandPalette = lazy(() => import('./command-palette').then(m => ({ default: m.MatrixCommandPalette })))
 const LazyMatrixDrive = lazy(() => import('./drive').then(m => ({ default: m.MatrixDrive })))
 const LazyMatrixDriveSidebar = lazy(() => import('./drive').then(m => ({ default: m.MatrixDriveSidebar })))
 const LazyMatrixDriveTitle = lazy(() => import('./drive').then(m => ({ default: m.MatrixDriveTitle })))
+// The welcome and its Google action must appear together on the card's first frame.
+const LazyMatrixFirstRun = lazy(() => import('./first-run-card').then(m => ({ default: m.MatrixFirstRun })))
+const LazyMatrixGoogleWriteProposals = lazy(() => import('./google-write-card').then(m => ({ default: m.MatrixGoogleWriteProposals })))
+const LazyMatrixMobileSetup = lazy(() => import('./mobile-setup').then(m => ({ default: m.MatrixMobileSetup })))
+const LazyMatrixModelPicker = lazy(() => import('./model-picker').then(m => ({ default: m.MatrixModelPicker })))
+const LazyMatrixPersonInfoPanel = lazy(() => import('./person-info-panel').then(m => ({ default: m.MatrixPersonInfoPanel })))
+const LazyMatrixProfileEditor = lazy(() => import('./profile-editor').then(m => ({ default: m.MatrixProfileEditor })))
+const LazyVerificationPrompt = lazy(() => import('./security-panel').then(m => ({ default: m.VerificationPrompt })))
 const LazyMatrixSettingsSheet = lazy(() => import('./settings-sheet').then(m => ({ default: m.MatrixSettingsSheet })))
+const LazyMatrixTerminalOffers = lazy(() => import('./terminal').then(m => ({ default: m.MatrixTerminalOffers })))
 const LazyMatrixWorkbench = lazy(() => import('./workbench').then(m => ({ default: m.MatrixWorkbench })))
 
 const EMPTY_PALETTE_ACTIONS: MatrixPaletteAction[] = []
@@ -949,7 +952,9 @@ const MatrixEventMessageBubble = memo(
               <WorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
             )}
             {action?.firstRunGreetingReplyId === message.id && !message.own && (
-              <FirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" presentation="ask" {...action.firstRunConnections} />
+              <Suspense fallback={null}>
+                <LazyMatrixFirstRun connections={{ className: 'mt-(--ak-s2) max-w-[32.5rem]', presentation: 'ask', ...action.firstRunConnections }} />
+              </Suspense>
             )}
             {savedScope && saved && (
               <Tip label={savedCopy.marker}><span className={underText} data-matrix-saved-message><BookmarkFilled aria-hidden className="size-3.5 text-(--atum-accent)" /><span className="sr-only">{savedCopy.marker}</span></span></Tip>
@@ -2116,7 +2121,9 @@ const MatrixComposer = memo(function MatrixComposer({
       <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
       {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
-        <AppBotSetupCard app={recipientApp} onReadyChange={onBotSetupReady} snapshot={snapshot} />
+        <Suspense fallback={null}>
+          <LazyAppBotSetupCard app={recipientApp} onReadyChange={onBotSetupReady} snapshot={snapshot} />
+        </Suspense>
       )}
       {!botApiRoom && botOutcome?.state === 'notice' && (
         <NoticeBand className="mx-auto mb-3 w-[min(42rem,calc(100%-2rem))]" data-app-bot-outcome={botOutcome.code ?? 'notice'} role="status" tone="notice">
@@ -2246,18 +2253,20 @@ const MatrixComposer = memo(function MatrixComposer({
           }
           className={voiceNote.state.kind !== 'idle' ? 'hidden' : undefined}
           controls={room.assistant && (pickerHasModel || pickerConnectionsOnly) ? (
-            <MatrixModelPicker
-              agentPrincipal={roomAgent?.principal} assistantName={assistantName} capability={pickerConnectedModel?.capability}
-              cloud={cloudAnswering} cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
-              cloudChoiceFailed={cloudAnswering && !pickerLocal && roomAgent?.cloudModelPending !== true && !roomAgent?.cloudModel && roomAgent?.modelDestinations?.hereSaved !== true}
-              cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
-              cloudOnly={cloudOnly} connected={pickerConnectedModel}
-              destinationDefault={roomAgent?.modelDestinations?.here} destinationDefaultConfirmed={roomAgent?.modelDestinations?.hereSaved === true}
-              disabled={room.membership !== 'join' || snapshot.state !== 'ready'} fail={fail} here={pickerHere} home={roomAgent?.home}
-              lastFallback={matrixLatestAnswerFallback(contextMessages ?? snapshot.messages, roomAgent?.userId ?? snapshot.assistant?.userId)}
-              local={pickerLocal} managed={pickerManaged} onAdvanced={onModelSettings} onBackToAtum={backToAtum} onSubscriptions={onSubscriptions}
-              preferenceScope={`account:${snapshot.identity?.userId ?? 'signed-out'}`} room={room}
-            />
+            <Suspense fallback={null}>
+              <LazyMatrixModelPicker
+                agentPrincipal={roomAgent?.principal} assistantName={assistantName} capability={pickerConnectedModel?.capability}
+                cloud={cloudAnswering} cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
+                cloudChoiceFailed={cloudAnswering && !pickerLocal && roomAgent?.cloudModelPending !== true && !roomAgent?.cloudModel && roomAgent?.modelDestinations?.hereSaved !== true}
+                cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
+                cloudOnly={cloudOnly} connected={pickerConnectedModel}
+                destinationDefault={roomAgent?.modelDestinations?.here} destinationDefaultConfirmed={roomAgent?.modelDestinations?.hereSaved === true}
+                disabled={room.membership !== 'join' || snapshot.state !== 'ready'} fail={fail} here={pickerHere} home={roomAgent?.home}
+                lastFallback={matrixLatestAnswerFallback(contextMessages ?? snapshot.messages, roomAgent?.userId ?? snapshot.assistant?.userId)}
+                local={pickerLocal} managed={pickerManaged} onAdvanced={onModelSettings} onBackToAtum={backToAtum} onSubscriptions={onSubscriptions}
+                preferenceScope={`account:${snapshot.identity?.userId ?? 'signed-out'}`} room={room}
+              />
+            </Suspense>
           ) : undefined}
           input={
             <ComposerPrimitive.Input
@@ -3448,12 +3457,16 @@ const Conversation = memo(function Conversation({
     if (!room) { return undefined }
     if (firstRunHere || firstRunSkippedHere) {
       return (
-        <MatrixFirstRunCard
-          assistantName={assistantName} greeting={greetingReply?.body} greetingPending={welcomePending}
-          key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
-          resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
-          roomId={room.id} skipped={firstRunSkippedHere} snapshot={snapshot}
-        />
+        <Suspense fallback={null}>
+          <LazyMatrixFirstRun
+            card={{
+              assistantName, greeting: greetingReply?.body, greetingPending: welcomePending,
+              resendGreeting: welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined,
+              roomId: room.id, skipped: firstRunSkippedHere, snapshot
+            }}
+            key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
+          />
+        </Suspense>
       )
     }
     if (companyChannel && snapshot.historyStart && snapshot.roomId === room.id) {
@@ -3463,7 +3476,7 @@ const Conversation = memo(function Conversation({
       return <CompanyBotDmIntro accountKey={teamAccountKey} companyId={room.companyPrivateCos.companyId} />
     }
     if (defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId && firstRunConnectionsFacts) {
-      return <FirstRunConnections {...firstRunConnectionsFacts} />
+      return <Suspense fallback={null}><LazyMatrixFirstRun connections={firstRunConnectionsFacts} /></Suspense>
     }
     return undefined
   }, [
@@ -3552,8 +3565,14 @@ const Conversation = memo(function Conversation({
           {room.membership === 'join' && (
             <>
               {!channelArchived && snapshot.canSend === false && <NoticeBand tone="notice">{conversationCopy.cannotSend}</NoticeBand>}
-              {(defaultAssistantChat || firstRunHere) && <MatrixFolderAccessRecovery snapshot={snapshot} />}
-              {(room.assistant || cloudAgent) && <MatrixGoogleWriteProposals activity={snapshot.messages.at(-1)?.id} key={room.id} onWaiting={setGoogleWriteWaiting} roomId={room.id} />}
+              {(defaultAssistantChat || firstRunHere) && snapshot.firstRun === 'blocked' && (
+                <Suspense fallback={null}><LazyMatrixFirstRun recovery={{ snapshot }} /></Suspense>
+              )}
+              {(room.assistant || cloudAgent) && (
+                <Suspense fallback={null}>
+                  <LazyMatrixGoogleWriteProposals activity={snapshot.messages.at(-1)?.id} key={room.id} onWaiting={setGoogleWriteWaiting} roomId={room.id} />
+                </Suspense>
+              )}
               {room.assistant && !firstRunNoticesHeld && snapshot.identity && <MatrixMacSourcesNotice scope={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />}
               {workConsentAsk.asking && workConsentAsk.ask && <WorkConsentCard ask={workConsentAsk.ask} error={workConsentAsk.error} onAllow={() => void workConsentAsk.allow()} onDismiss={workConsentAsk.dismiss} phase={workConsentAsk.phase} />}
               <MatrixComposerSliceHost
@@ -3974,7 +3993,7 @@ const ConversationSliceHost = memo(function ConversationSliceHost(props: Omit<Co
 
 const MatrixChatSearchHost = memo(function MatrixChatSearchHost({ openRef, roomId }: { openRef: MutableRefObject<(() => void) | null>; roomId: string }) {
   const openRoom = useStore(useMatrixSnapshotStore().$openRoom)
-  return <MatrixChatSearch messages={withoutFirstRunGreetingSeed(openRoom).messages} openRef={openRef} roomId={roomId} />
+  return <Suspense fallback={null}><LazyMatrixChatSearch messages={withoutFirstRunGreetingSeed(openRoom).messages} openRef={openRef} roomId={roomId} /></Suspense>
 })
 
 const MatrixStartupScreenHost = memo(function MatrixStartupScreenHost({ onDone }: { onDone: () => void }) {
@@ -4221,6 +4240,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const leaveSideViews = () => { setWorkplaceActive(false); setDriveActive(false) }
   const clearTeamSpacePages = () => { setSettingsTrip(undefined); setWorkplacePage(undefined); setDriveActive(false); setWorkplaceActive(false) }
 
+  const [paletteEverOpened, setPaletteEverOpened] = useState(false)
+  const accountConnect = useStore($accountConnect)
+  useEffect(() => {
+    if (paletteOpen) { setPaletteEverOpened(true) }
+  }, [paletteOpen])
   const messageLinkRequest = useStore($matrixMessageLinkRequest)
   const inviteJoinRequest = useStore($matrixInviteJoinRequest)
   const pendingCompanyInvites = usePendingCompanyInvites(snapshot)
@@ -4392,6 +4416,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const roomView = snapshotForRoom(snapshot)
   const profileAgent = room?.assistant ? snapshot.agents?.find(a => a.userId === roomView.assistant?.userId) : undefined
   const appDestination = Boolean(snapshot.apps && snapshot.destination && snapshot.destination.kind !== 'room')
+  // Keep opened native guests attached to their host when a room hides them.
+  const [appsMounted, setAppsMounted] = useState(false)
+  useEffect(() => {
+    if (appDestination) { setAppsMounted(true) }
+  }, [appDestination])
   const activeAgentPrincipal = room?.agentPrincipal
 
   const driveTaskScope = useMemo<MatrixDriveTaskScope | undefined>(() =>
@@ -4938,7 +4967,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
       pinsOpen={pinsOpen} screenPrompt={conversationScreenPrompt} settled={settled} threadView={currentThreadView}
     />
   ) : matrixFirstRunPlace(snapshot) ? (
-    <MatrixFirstRunPanel fail={fail} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:panel`} name={matrixPrimaryAgentName(snapshot, shell.assistantName)} snapshot={snapshot} />
+    <Suspense fallback={null}>
+      <LazyMatrixFirstRun key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:panel`} panel={{ fail, name: matrixPrimaryAgentName(snapshot, shell.assistantName), snapshot }} />
+    </Suspense>
   ) : snapshot.agentRoster?.state === 'ready' && (matrixLaunchNoticeKind(snapshot.readiness) === 'starting' || matrixLaunchNoticeKind(snapshot.readiness) === 'blocked') ? (
     <MatrixLaunchNotice cloudOnly={cloudOnly} fail={fail} name={matrixPrimaryAgentName(snapshot, shell.assistantName)} onBackToAtum={switchDefaultToAtum} onOwnModel={openOwnModel} onPlanSignIn={openPlanSignIn} snapshot={snapshot} variant="panel" />
   ) : (
@@ -4955,13 +4986,21 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         }}
         view={!founderDraftShown && !workplaceActive && !driveActive && !appDestination ? profileAgent?.conversation : undefined}
       />
-      <VerificationPrompt snapshot={snapshot} />
+      {snapshot.security?.verification && (
+        <Suspense fallback={null}>
+          <LazyVerificationPrompt snapshot={snapshot} />
+        </Suspense>
+      )}
       {snapshot.deviceIsolation?.value === 'signed' && error === 'identity_review' && !settingsOpen && (
         <MatrixPeerIdentityPanel onResolved={() => setError(cur => (cur === 'identity_review' ? null : cur))} snapshot={snapshot} />
       )}
       {!workplaceActive && !driveActive && !appDestination && (
         <>
-          <MatrixTerminalOffers onOpened={(id, scope) => { setTerminalRequest({ id, scope, serial: Date.now() }); openWorkspace() }} scope={currentWorkbenchScope} snapshot={snapshot} />
+          {snapshot.roomId && Boolean(snapshot.terminals?.length) && Boolean(window.atumMatrix.terminals) && (
+            <Suspense fallback={null}>
+              <LazyMatrixTerminalOffers onOpened={(id, scope) => { setTerminalRequest({ id, scope, serial: Date.now() }); openWorkspace() }} scope={currentWorkbenchScope} snapshot={snapshot} />
+            </Suspense>
+          )}
           <MatrixWebPreviewOfferCard full={workspaceTabCount >= 32} offer={snapshot.webPreview} onOpened={value => { setBrowserRequest(value); openWorkspace() }} roomId={snapshot.roomId} scope={currentWorkbenchScope} />
         </>
       )}
@@ -5045,7 +5084,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
             {chat.skipToComposer}
           </a>
         )}
-        <AccountConnectSheet onLeave={() => { setSettingsOpen(false); setAccountMenuOpen(false); setMobileOpen(false); closeAssistantCard() }} />
+        {accountConnect && (
+          <Suspense fallback={null}>
+            <LazyAccountConnectSheet onLeave={() => { setSettingsOpen(false); setAccountMenuOpen(false); setMobileOpen(false); closeAssistantCard() }} />
+          </Suspense>
+        )}
         <AtumShellFrame
           compact={compact}
           main={() => [
@@ -5132,8 +5175,10 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                   </div>
                 </AtumMainHeaderSurface>
                 {!workplaceActive && statusStack}
-                {!workplaceActive && !driveActive && snapshot.apps && (
-                  <MatrixApps fail={fail} obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot) || isMatrixVerificationPending(snapshot.security?.verification)} shelfChips={compact || !sidebarShowing} snapshot={snapshot} storeNavigation={storeNavigation} />
+                {!workplaceActive && !driveActive && snapshot.apps && (appDestination || appsMounted) && (
+                  <Suspense fallback={null}>
+                    <LazyMatrixApps fail={fail} obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot) || isMatrixVerificationPending(snapshot.security?.verification)} shelfChips={compact || !sidebarShowing} snapshot={snapshot} storeNavigation={storeNavigation} />
+                  </Suspense>
                 )}
                 {driveActive ? (
                   <Suspense fallback={null}>
@@ -5219,14 +5264,16 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
           workspace={motion => (
             <>
               {chatInfoShown && conversationInfo && room && (
-                <MatrixPersonInfoPanel
-                  compact={compact} expanded={workspaceExpanded} fail={fail} hidden={false} info={conversationInfo} motion={motion}
-                  onClose={() => { setMatrixRightPanel('chat', false); closeWorkspace() }} onExpand={setWorkspaceExpanded}
-                  onPercentChange={setWorkspacePercent} onWidthChange={setSidePanelWidth} percent={workspacePercent}
-                  personalContactsActive={personalContactsActive} preferredWidth={sidePanelWidth} room={room} snapshot={snapshot}
-                  threadPreview={conversationInfo.kind === 'group' && snapshot.threads ? <GroupThreadPreview onOpen={openThreads} threads={snapshot.threads} /> : undefined}
-                  windowControls={compactWindowControls}
-                />
+                <Suspense fallback={null}>
+                  <LazyMatrixPersonInfoPanel
+                    compact={compact} expanded={workspaceExpanded} fail={fail} hidden={false} info={conversationInfo} motion={motion}
+                    onClose={() => { setMatrixRightPanel('chat', false); closeWorkspace() }} onExpand={setWorkspaceExpanded}
+                    onPercentChange={setWorkspacePercent} onWidthChange={setSidePanelWidth} percent={workspacePercent}
+                    personalContactsActive={personalContactsActive} preferredWidth={sidePanelWidth} room={room} snapshot={snapshot}
+                    threadPreview={conversationInfo.kind === 'group' && snapshot.threads ? <GroupThreadPreview onOpen={openThreads} threads={snapshot.threads} /> : undefined}
+                    windowControls={compactWindowControls}
+                  />
+                </Suspense>
               )}
               <Suspense fallback={null}>
                 <LazyMatrixWorkbench
@@ -5264,24 +5311,28 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
           workspacePercent={workspacePercent}
         />
       </div>
-      <MatrixCommandPalette
-        actions={paletteVisible ? paletteActions : []}
-        onCloseAutoFocus={event => {
-          event.preventDefault()
-          if (!paletteOwnerLive.current) { return }
-          const next = paletteFocusTarget.current; paletteFocusTarget.current = null
-          if (paletteFocusFrame.current !== null) { cancelAnimationFrame(paletteFocusFrame.current) }
-          paletteFocusFrame.current = requestAnimationFrame(() => {
-            if (next) { next() }
-            else if (!paletteBlocked) {
-              const back = paletteReturnFocus.current
-              const visible = back?.isConnected && back !== document.body && !back.closest('[hidden], [inert]')
-              ;(visible ? back : document.querySelector<HTMLElement>('[data-matrix-rail-account]'))?.focus()
-            }
-          })
-        }}
-        onOpenChange={setPaletteOpen} open={paletteVisible}
-      />
+      {(paletteVisible || paletteEverOpened) && (
+        <Suspense fallback={null}>
+          <LazyMatrixCommandPalette
+            actions={paletteVisible ? paletteActions : []}
+            onCloseAutoFocus={event => {
+              event.preventDefault()
+              if (!paletteOwnerLive.current) { return }
+              const next = paletteFocusTarget.current; paletteFocusTarget.current = null
+              if (paletteFocusFrame.current !== null) { cancelAnimationFrame(paletteFocusFrame.current) }
+              paletteFocusFrame.current = requestAnimationFrame(() => {
+                if (next) { next() }
+                else if (!paletteBlocked) {
+                  const back = paletteReturnFocus.current
+                  const visible = back?.isConnected && back !== document.body && !back.closest('[hidden], [inert]')
+                  ;(visible ? back : document.querySelector<HTMLElement>('[data-matrix-rail-account]'))?.focus()
+                }
+              })
+            }}
+            onOpenChange={open => { if (open) { setPaletteEverOpened(true) } setPaletteOpen(open) }} open={paletteVisible}
+          />
+        </Suspense>
+      )}
       <Suspense fallback={null}>
         <LazyMatrixSettingsSheet
           cloudOnly={cloudOnly} fail={fail} onClose={() => setSettingsOpen(false)}
@@ -5295,18 +5346,24 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         />
       </Suspense>
       {profileEditor && snapshot.identity && (
-        <MatrixProfileEditor
-          name={profileEditor.name}
-          onCloseAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-matrix-rail-account]')?.focus()) }}
-          onOpenChange={open => { if (!open) { setProfileEditor(null) } }}
-          open={profileEditorOpen}
-          scopeKey={`${snapshot.identity.userId}:${snapshot.identity.deviceId}:${snapshot.petScope ?? ''}`}
-          target={profileEditor.target}
-        />
+        <Suspense fallback={null}>
+          <LazyMatrixProfileEditor
+            name={profileEditor.name}
+            onCloseAutoFocus={event => { event.preventDefault(); requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-matrix-rail-account]')?.focus()) }}
+            onOpenChange={open => { if (!open) { setProfileEditor(null) } }}
+            open={profileEditorOpen}
+            scopeKey={`${snapshot.identity.userId}:${snapshot.identity.deviceId}:${snapshot.petScope ?? ''}`}
+            target={profileEditor.target}
+          />
+        </Suspense>
       )}
       <AssistantCardHost compact={compact} inPanel={principal => Boolean(matrixAssistantPanelRoom(snapshot, principal))} openChat={rosterOpen.current} snapshot={snapshot} />
       <CompanyBotProfileHost accountKey={teamAccountKey} compact={compact} roomId={snapshot.roomId ?? undefined} />
-      <MatrixMobileSetup onOpenChange={setMobileOpen} open={mobileOpen} snapshot={snapshot} />
+      {mobileOpen && (
+        <Suspense fallback={null}>
+          <LazyMatrixMobileSetup onOpenChange={setMobileOpen} open={mobileOpen} snapshot={snapshot} />
+        </Suspense>
+      )}
     </>
   )
 }

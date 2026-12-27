@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 import type { MatrixCompanyErrorCode } from '../../shared/matrix-company'
 import {
   type MatrixCompanyNativeContext,
@@ -12,6 +14,7 @@ import {
   type MatrixScheduledPostError,
   type MatrixScheduledPostsResult
 } from '../../shared/matrix-team-space-scheduled'
+import { strictWireObject } from '../../shared/strict-wire-object'
 
 import { requireMatrixCaller } from './ipc-policy'
 
@@ -103,14 +106,29 @@ export const teamSpaceWave2Routes = {
     ({ method: 'POST', path: `/companies/${companyId}/scheduled-posts/${postId}/cancel`, body })
 }
 
+const UuidSchema = z.string().regex(UUID)
+const RoomIdSchema = z.string().regex(ROOM_ID)
+const EventIdSchema = z.string().regex(EVENT_ID)
+const UserIdSchema = z.string().regex(USER_ID)
+const CursorSchema = z.string().regex(CURSOR)
+const DateMsSchema = z.int().min(0).max(MAX_DATE_MS)
+
+const CapabilitiesSchema = z.object({
+  schemaVersion: z.literal(1),
+  messageSearch: z.boolean(),
+  fileSearch: z.boolean(),
+  scheduledPosts: z.boolean(),
+  channelModeration: z.boolean()
+})
+
 export function parseTeamSpaceWave2Capabilities(value: unknown): TeamSpaceWave2Capabilities {
-  if (!object(value) || value.schemaVersion !== 1) {return malformed()}
+  const parsed = CapabilitiesSchema.safeParse(value)
 
-  const fields = ['messageSearch', 'fileSearch', 'scheduledPosts', 'channelModeration'] as const
+  if (!parsed.success) {return malformed()}
 
-  if (fields.some(field => typeof value[field] !== 'boolean')) {return malformed()}
+  const { messageSearch, fileSearch, scheduledPosts, channelModeration } = parsed.data
 
-  return Object.fromEntries(fields.map(field => [field, value[field]])) as unknown as TeamSpaceWave2Capabilities
+  return { messageSearch, fileSearch, scheduledPosts, channelModeration }
 }
 
 /**
@@ -162,62 +180,69 @@ export interface TeamSpaceMessageHitPage {
   partial: boolean
 }
 
+const MessageHitPageSchema = z.object({
+  schemaVersion: z.literal(1),
+  items: z.array(z.object({
+    targetId: UuidSchema,
+    roomId: RoomIdSchema,
+    eventId: EventIdSchema,
+    sender: UserIdSchema,
+    sentAtMs: DateMsSchema,
+    body: z.string().max(64 * 1024)
+  })).max(50),
+  nextCursor: CursorSchema.nullable(),
+  partial: z.boolean()
+})
+
 export function parseTeamSpaceMessagePage(value: unknown): TeamSpaceMessageHitPage {
-  if (!object(value) || value.schemaVersion !== 1 || !Array.isArray(value.items) || value.items.length > 50 ||
-    typeof value.partial !== 'boolean' || (value.nextCursor !== null && (typeof value.nextCursor !== 'string' || !CURSOR.test(value.nextCursor)))) {
-    return malformed()
-  }
+  const parsed = MessageHitPageSchema.safeParse(value)
 
-  const items = value.items.map(item => {
-    if (!object(item) || typeof item.targetId !== 'string' || !UUID.test(item.targetId) ||
-      typeof item.roomId !== 'string' || !ROOM_ID.test(item.roomId) || typeof item.eventId !== 'string' ||
-      !EVENT_ID.test(item.eventId) || typeof item.sender !== 'string' || !USER_ID.test(item.sender) ||
-      !Number.isSafeInteger(item.sentAtMs) || Number(item.sentAtMs) < 0 || Number(item.sentAtMs) > MAX_DATE_MS ||
-      typeof item.body !== 'string' || item.body.length > 64 * 1024) {
-      return malformed()
-    }
+  if (!parsed.success) {return malformed()}
 
-    return { targetId: item.targetId, roomId: item.roomId, eventId: item.eventId, sender: item.sender,
-      sentAtMs: Number(item.sentAtMs), body: item.body }
-  })
+  const { items, nextCursor, partial } = parsed.data
 
-  return { items, nextCursor: value.nextCursor as string | null, partial: value.partial }
+  return { items, nextCursor, partial }
 }
 
 export type TeamSpaceFileHit =
   | { fileId: string; roomId: string; eventId: string }
   | { fileId: string; audience: { kind: 'channel' | 'conversation'; id: string } }
 
+const FileHitItemSchema = z.union([
+  z.object({
+    file: z.object({ v: z.literal(1), file_id: UuidSchema }),
+    roomId: RoomIdSchema,
+    eventId: EventIdSchema
+  }).transform((row): TeamSpaceFileHit => ({ fileId: row.file.file_id, roomId: row.roomId, eventId: row.eventId })),
+  z.object({
+    file: z.object({
+      v: z.literal(2),
+      file_id: UuidSchema,
+      audience: z.union([
+        z.object({ kind: z.literal('channel'), channel_id: UuidSchema }),
+        z.object({ kind: z.literal('conversation'), conversation_id: UuidSchema })
+      ])
+    })
+  }).transform((row): TeamSpaceFileHit => ({
+    fileId: row.file.file_id,
+    audience: row.file.audience.kind === 'channel'
+      ? { kind: 'channel', id: row.file.audience.channel_id }
+      : { kind: 'conversation', id: row.file.audience.conversation_id }
+  }))
+])
+
+const FileHitPageSchema = z.object({
+  schemaVersion: z.literal(1),
+  items: z.array(FileHitItemSchema).max(50),
+  nextCursor: CursorSchema.nullable()
+})
+
 export function parseTeamSpaceFilePage(value: unknown): { items: TeamSpaceFileHit[]; nextCursor: string | null } {
-  if (!object(value) || value.schemaVersion !== 1 || !Array.isArray(value.items) || value.items.length > 50 ||
-    (value.nextCursor !== null && (typeof value.nextCursor !== 'string' || !CURSOR.test(value.nextCursor)))) {
-    return malformed()
-  }
+  const parsed = FileHitPageSchema.safeParse(value)
 
-  const items = value.items.flatMap((item): TeamSpaceFileHit[] => {
-    const file = object(item) ? item.file : undefined
+  if (!parsed.success) {return malformed()}
 
-    if (!object(item) || !object(file) || typeof file.file_id !== 'string' || !UUID.test(file.file_id)) {return malformed()}
-
-    if (file.v === 1) {
-      return typeof item.roomId === 'string' && ROOM_ID.test(item.roomId) && typeof item.eventId === 'string' &&
-        EVENT_ID.test(item.eventId)
-        ? [{ fileId: file.file_id, roomId: item.roomId, eventId: item.eventId }]
-        : malformed()
-    }
-
-    const audience = file.audience
-
-    if (file.v !== 2 || !object(audience)) {return malformed()}
-
-    const id = audience.kind === 'channel' ? audience.channel_id : audience.kind === 'conversation' ? audience.conversation_id : undefined
-
-    return typeof id === 'string' && UUID.test(id)
-      ? [{ fileId: file.file_id, audience: { kind: audience.kind as 'channel' | 'conversation', id } }]
-      : malformed()
-  })
-
-  return { items, nextCursor: value.nextCursor as string | null }
+  return { items: parsed.data.items, nextCursor: parsed.data.nextCursor }
 }
 
 /** The Shell's failure reasons, told in the words the scheduled list already has (Mattermost's). */
@@ -306,71 +331,83 @@ function invalid(): never {
   throw new MatrixCompanyNativeError('invalid')
 }
 
+const ScheduledDraftBodySchema = z.string()
+  .max(MATRIX_SCHEDULED_POST_BODY_MAX)
+  .refine(text => text.trim().length > 0 && !text.includes('\u0000'))
+
+const ScheduledFormattedBodySchema = z.string()
+  .min(1)
+  .max(MATRIX_SCHEDULED_POST_BODY_MAX * 4)
+  .refine(text => !text.includes('\u0000'))
+
+const ScheduledRequestSchema = z.union([
+  strictWireObject({ op: z.literal('available') }),
+  strictWireObject({ op: z.literal('list'), companyId: UuidSchema }),
+  strictWireObject({
+    op: z.literal('schedule'),
+    companyId: UuidSchema,
+    roomId: RoomIdSchema,
+    threadRootId: EventIdSchema.optional(),
+    body: ScheduledDraftBodySchema,
+    scheduledAt: DateMsSchema,
+    requestId: UuidSchema
+  }),
+  strictWireObject({
+    op: z.literal('update'),
+    companyId: UuidSchema,
+    id: UuidSchema,
+    roomId: RoomIdSchema,
+    expectedRevision: z.int().min(1),
+    threadRootId: EventIdSchema.optional(),
+    body: ScheduledDraftBodySchema,
+    formattedBody: ScheduledFormattedBodySchema.optional(),
+    scheduledAt: DateMsSchema,
+    requestId: UuidSchema
+  }),
+  strictWireObject({
+    op: z.literal('cancel'),
+    companyId: UuidSchema,
+    id: UuidSchema,
+    expectedRevision: z.int().min(1),
+    requestId: UuidSchema
+  })
+])
+
 export function parseTeamSpaceScheduledRequest(value: unknown): TeamSpaceScheduledRequest {
-  if (!object(value)) {return invalid()}
+  const parsed = ScheduledRequestSchema.safeParse(value)
 
-  const keys = Object.keys(value)
-  const only = (allowed: string[]) => keys.every(key => allowed.includes(key)) || invalid()
-  const uuid = (field: string) => typeof value[field] === 'string' && UUID.test(value[field]) ? value[field] : invalid()
+  if (!parsed.success) {return invalid()}
 
-  const draft = () => {
-    const body = value.body
-    const at = value.scheduledAt
+  const data = parsed.data
 
-    if (typeof body !== 'string' || !body.trim() || body.length > MATRIX_SCHEDULED_POST_BODY_MAX || body.includes('\u0000') ||
-      !Number.isSafeInteger(at) || Number(at) < 0 || Number(at) > MAX_DATE_MS ||
-      (value.threadRootId !== undefined && (typeof value.threadRootId !== 'string' || !EVENT_ID.test(value.threadRootId)))) {
-      return invalid()
+  if (data.op === 'schedule') {
+    return {
+      op: 'schedule',
+      companyId: data.companyId,
+      roomId: data.roomId,
+      requestId: data.requestId,
+      body: data.body,
+      scheduledAt: data.scheduledAt,
+      ...(data.threadRootId ? { threadRootId: data.threadRootId } : {})
     }
-
-    const formatted = value.formattedBody
-
-    if (formatted !== undefined && (typeof formatted !== 'string' || !formatted || formatted.length > MATRIX_SCHEDULED_POST_BODY_MAX * 4 ||
-      formatted.includes('\u0000'))) {
-      return invalid()
-    }
-
-    return { body, scheduledAt: Number(at), ...(value.threadRootId ? { threadRootId: value.threadRootId as string } : {}),
-      ...(typeof formatted === 'string' ? { formattedBody: formatted } : {}) }
   }
 
-  const revision = () => Number.isSafeInteger(value.expectedRevision) && Number(value.expectedRevision) > 0
-    ? Number(value.expectedRevision)
-    : invalid()
-
-  switch (value.op) {
-    case 'available':
-      only(['op'])
-
-      return { op: 'available' }
-
-    case 'list':
-      only(['op', 'companyId'])
-
-      return { op: 'list', companyId: uuid('companyId') }
-
-    case 'schedule':
-      only(['op', 'companyId', 'roomId', 'threadRootId', 'body', 'scheduledAt', 'requestId'])
-
-      return { op: 'schedule', companyId: uuid('companyId'),
-        roomId: typeof value.roomId === 'string' && ROOM_ID.test(value.roomId) ? value.roomId : invalid(),
-        requestId: uuid('requestId'), ...draft() }
-
-    case 'update':
-      only(['op', 'companyId', 'id', 'roomId', 'expectedRevision', 'threadRootId', 'body', 'formattedBody', 'scheduledAt', 'requestId'])
-
-      return { op: 'update', companyId: uuid('companyId'), id: uuid('id'),
-        roomId: typeof value.roomId === 'string' && ROOM_ID.test(value.roomId) ? value.roomId : invalid(),
-        expectedRevision: revision(), requestId: uuid('requestId'), ...draft() }
-
-    case 'cancel':
-      only(['op', 'companyId', 'id', 'expectedRevision', 'requestId'])
-
-      return { op: 'cancel', companyId: uuid('companyId'), id: uuid('id'), expectedRevision: revision(), requestId: uuid('requestId') }
-
-    default:
-      return invalid()
+  if (data.op === 'update') {
+    return {
+      op: 'update',
+      companyId: data.companyId,
+      id: data.id,
+      roomId: data.roomId,
+      expectedRevision: data.expectedRevision,
+      requestId: data.requestId,
+      body: data.body,
+      scheduledAt: data.scheduledAt,
+      ...(data.threadRootId ? { threadRootId: data.threadRootId } : {}),
+      ...(data.formattedBody ? { formattedBody: data.formattedBody } : {})
+    }
   }
+
+  return data
 }
 
 export interface TeamSpaceScheduledContext {

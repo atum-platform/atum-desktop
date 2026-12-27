@@ -1,3 +1,5 @@
+import type { ComponentProps } from 'react'
+
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { FirstRunConnections, type FirstRunPresentation } from '@/app/connections/first-run-connections'
 import { useFirstRunGreetingPhase } from '@/app/connections/first-run-controller'
@@ -9,7 +11,7 @@ import { useI18n } from '@/i18n'
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
 
-import { accountUsesAtumFree } from './google-connection-settings'
+import { accountUsesAtumFree } from './google-account-free'
 import { MatrixLaunchNotice, matrixLaunchNoticeKind } from './launch-notice'
 import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import { primaryAgent } from './room-agent'
@@ -18,6 +20,20 @@ import { TypingDots } from './typing-indicator'
 // Where the conversational first run belongs is one rule for the window and for main (which uses
 // it to know that the person's first words answer the welcome): shared/matrix-first-run-place.ts.
 export { matrixFirstRunPlace } from '../../shared/matrix-first-run-place'
+
+// Keep one lazy component identity when the welcome settles into an ordinary chat message.
+export function MatrixFirstRun(props:
+  | { card: ComponentProps<typeof MatrixFirstRunCard> }
+  | { panel: ComponentProps<typeof MatrixFirstRunPanel> }
+  | { connections: ComponentProps<typeof FirstRunConnections> }
+  | { recovery: ComponentProps<typeof MatrixFolderAccessRecovery> }
+) {
+  if ('card' in props) { return <MatrixFirstRunCard {...props.card} /> }
+  if ('panel' in props) { return <MatrixFirstRunPanel {...props.panel} /> }
+  if ('recovery' in props) { return <MatrixFolderAccessRecovery {...props.recovery} /> }
+
+  return <FirstRunConnections {...props.connections} />
+}
 
 const BUBBLE =
   'matrix-chat-bubble max-w-[32.5rem] rounded-[18px] bg-(--atum-user-bubble,var(--ak-fill-quiet)) px-4 py-2.5 text-pretty text-start text-(length:--atum-t-chat) leading-(--atum-lh-chat) text-(--atum-user-bubble-ink,var(--atum-ink))'
