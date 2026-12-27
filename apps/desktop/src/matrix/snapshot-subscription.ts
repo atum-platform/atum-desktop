@@ -20,6 +20,8 @@ import { createMatrixSnapshotDecoder, matrixSnapshotUpdate } from '../../shared/
 
 export const MATRIX_SNAPSHOT_RESYNC_WAIT_MS = 5_000
 export const MATRIX_DIRECT_PAGINATE_TIMEOUT_MS = 30_000
+/** How long the chat on screen may wait for its successor before the window fails closed to no chat. */
+export const MATRIX_DISPLAY_HANDOFF_WAIT_MS = 2_000
 
 interface DirectPersonalPaginator {
   eligible(roomId: string): boolean
@@ -119,6 +121,9 @@ export function subscribeMatrixSnapshots(
   let portActivated = false
   let outboundSequence = 0
   let resyncTimer: ReturnType<typeof setTimeout> | undefined
+  let handoffTimer: ReturnType<typeof setTimeout> | undefined
+  /** The window is showing a display that main and the SDK agreed on, for the current pair and scope. */
+  let displayDrawn = false
   let requestCounter = 0
   let oneShotListenerInstalled = false
 
@@ -179,23 +184,40 @@ export function subscribeMatrixSnapshots(
     return host === raw.host ? raw : { ...raw, host }
   }
 
+  const endHandoff = () => { clearTimeout(handoffTimer); handoffTimer = undefined }
+
   const commitComposed = () => {
     if (disposed || !controlState) { return }
 
-    const matchingDisplay =
+    const samePair =
       !controlState.clearChat &&
-      controlState.displayGeneration &&
+      Boolean(controlState.displayGeneration) &&
       activeGeneration === controlState.displayGeneration &&
-      displayDecisionRevision === controlState.decisionRevision &&
-      displaySelectionRevision === controlState.selectionRevision &&
       displayScopeKey === controlState.scopeKey
-        ? displaySnapshot
-        : undefined
 
-    // Both `controlState.host` (sanitized once in `applyControlState`) and `matchingDisplay`
+    const agreed =
+      samePair &&
+      displayDecisionRevision === controlState.decisionRevision &&
+      displaySelectionRevision === controlState.selectionRevision
+
+    // Selecting a chat moves main's control state and the SDK's display to the next revision over two
+    // channels, a few milliseconds apart. Between the two there is nothing new to draw: keep the frame
+    // the window already has and swap once both halves agree. Drawing the gap would empty the whole
+    // window (roster, chat, language and appearance) on every switch. Sign-out, revocation, another
+    // account or scope and a lost port never wait, and a display that stays away fails closed.
+    if (samePair && !agreed && displayDrawn) {
+      handoffTimer ??= setTimeout(() => { handoffTimer = undefined; displayDrawn = false; commitComposed() }, MATRIX_DISPLAY_HANDOFF_WAIT_MS)
+
+      return
+    }
+
+    endHandoff()
+    displayDrawn = agreed && Boolean(displaySnapshot)
+
+    // Both `controlState.host` (sanitized once in `applyControlState`) and `displaySnapshot`
     // (built solely from `parseDisplayPortSdkMessage` -> `filterAllowlistedDisplayUpdate`)
     // are already sanitized; avoid re-walking the entire snapshot tree on every delta/ephemeral tick.
-    listener(composeUiSnapshot(controlState, matchingDisplay))
+    listener(composeUiSnapshot(controlState, agreed ? displaySnapshot : undefined))
   }
 
   const clearChatBuffers = (keepSameOwnerCarry: boolean) => {
@@ -445,6 +467,8 @@ export function subscribeMatrixSnapshots(
     const ended = /sign_out|account|device_replaced|revoked|session_ended|expired|quitting/.test(revoke.reason)
 
     controlState = null
+    endHandoff()
+    displayDrawn = false
     listener({ state: ended ? 'signed_out' : 'connecting', identity: null, rooms: [], messages: [], roomId: null, error: null })
     detachActivePort(revoke.generation, true)
   })
@@ -460,6 +484,7 @@ export function subscribeMatrixSnapshots(
 
   return () => {
     disposed = true
+    endHandoff()
 
     if (activeDirectPaginator === paginator) { activeDirectPaginator = null }
     offChallenge(); offExpected(); offRevoke(); offControlState(); setWindowListener(false)

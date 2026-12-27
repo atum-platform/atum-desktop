@@ -15,7 +15,6 @@ import {
 } from 'react'
 import { useStickToBottom } from 'use-stick-to-bottom'
 
-import { useReducedMotion } from '@/hooks/use-reduced-motion'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import {
@@ -272,6 +271,12 @@ export function isVirtualizedGroup(indexInVisible: number, visibleCount: number,
   return indexInVisible < visibleCount - liveTail
 }
 
+/** Passes to settle an opening transcript inside one frame. */
+const MAX_PIN_PASSES = 5
+
+/** The reader taking hold of the transcript. From here on only use-stick-to-bottom follows it. */
+const READER_INPUTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
+
 export interface UseTranscriptViewportOptions {
   hasEarlierAppHistory?: boolean
   hasItems: boolean
@@ -284,8 +289,10 @@ export interface UseTranscriptViewportOptions {
   restoreDep?: unknown
   /** Called on session change before resetting pagination state. */
   onSessionReset?: () => void
-  /** Called before pinning to bottom (e.g., virtualizer.scrollToIndex(last)). */
+  /** Called before the reader's own jump to the bottom (e.g., virtualizer.scrollToIndex(last)). */
   onScrollToEnd?: () => void
+  /** Called after each pin of an opening transcript, before paint, so a virtualizer renders the rows now in view. */
+  onPinned?: (viewport: HTMLElement) => void
   /** When true, skip the session-switch bottom pin (e.g., jumping to a specific message). */
   skipSessionPinRef?: React.RefObject<boolean>
   /** Called when scrolled near the top and local hidden items should expand before calling `loadEarlier`. */
@@ -305,6 +312,7 @@ export function useTranscriptViewport({
   messageIds,
   onExpandLocalEarlier,
   onPagePrepended,
+  onPinned,
   onScrollToEnd,
   onSessionReset,
   restoreDep,
@@ -312,8 +320,7 @@ export function useTranscriptViewport({
   skipSessionPinRef,
   virtualized = false
 }: UseTranscriptViewportOptions) {
-  const reduceMotion = useReducedMotion()
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, state: follow, stopScroll } = useStickToBottom({
     initial: 'instant',
     resize: 'instant'
   })
@@ -323,11 +330,13 @@ export function useTranscriptViewport({
   const historyHasMoreRef = useRef(true)
   const historyGenerationRef = useRef(0)
   const historyPageRef = useRef<{ messageIds: ReadonlySet<string>; received: boolean } | null>(null)
+  const openingRef = useRef(false)
   const virtualizedRef = useRef(virtualized)
   virtualizedRef.current = virtualized
 
-  useEffect(() => setThreadAtBottom(isAtBottom), [isAtBottom])
-  useEffect(() => () => resetThreadScroll(), [])
+  // Before paint: the next chat never shows this one's scrolled-up state for a frame.
+  useLayoutEffect(() => setThreadAtBottom(isAtBottom), [isAtBottom])
+  useLayoutEffect(() => () => resetThreadScroll(), [])
 
   const scrollToEnd = useCallback(() => {
     onScrollToEnd?.()
@@ -372,45 +381,56 @@ export function useTranscriptViewport({
       return
     }
 
-    stopScroll()
-    onScrollToEnd?.()
+    openingRef.current = true
     el.scrollTop = el.scrollHeight
+    void scrollToBottom('instant')
+  }, [scrollRef, scrollToBottom, sessionKey, skipSessionPinRef])
 
-    if (reduceMotion) {
-      void scrollToBottom('instant')
+  // use-stick-to-bottom follows growth one frame late, so a chat still being laid out (measured rows,
+  // the composer dock's height, highlighted code) would paint short of its end and then jump. Until the
+  // reader first touches the transcript, growth is followed in the same frame: ResizeObserver runs after
+  // layout and before paint.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    const content = contentRef.current
 
+    if (!el || !content || typeof ResizeObserver === 'undefined') {
       return
     }
 
-    let frame = 0
-    let stableFrames = 0
-    let lastHeight = el.scrollHeight
+    const pin = () => {
+      const animating = follow.animation && follow.animation.behavior !== 'instant'
 
-    const settle = () => {
-      const node = scrollRef.current
-
-      if (!node || skipSessionPinRef?.current) {
+      if (!openingRef.current || !follow.isAtBottom || animating || skipSessionPinRef?.current || !el.clientHeight) {
         return
       }
 
-      const height = node.scrollHeight
-      stableFrames = height === lastHeight ? stableFrames + 1 : 0
-      lastHeight = height
-      node.scrollTop = height
+      // Rows rendered at the new offset can change the height again; settle it within this frame.
+      for (let pass = 0; pass < MAX_PIN_PASSES; pass++) {
+        const height = el.scrollHeight
+        el.scrollTop = height
+        onPinned?.(el)
 
-      if (stableFrames >= 2 || ++frame > 15) {
-        void scrollToBottom('instant')
-
-        return
+        if (el.scrollHeight === height) {
+          return
+        }
       }
-
-      rafId = requestAnimationFrame(settle)
     }
 
-    let rafId = requestAnimationFrame(settle)
+    const release = () => {
+      openingRef.current = false
+    }
 
-    return () => cancelAnimationFrame(rafId)
-  }, [onScrollToEnd, reduceMotion, scrollRef, scrollToBottom, sessionKey, skipSessionPinRef, stopScroll])
+    const observer = new ResizeObserver(pin)
+    observer.observe(content)
+    observer.observe(el)
+    READER_INPUTS.forEach(type => el.addEventListener(type, release, { capture: true, passive: true }))
+
+    return () => {
+      observer.disconnect()
+      READER_INPUTS.forEach(type => el.removeEventListener(type, release, { capture: true }))
+    }
+  }, [contentRef, follow, hasItems, onPinned, scrollRef, sessionKey, skipSessionPinRef])
 
   useLayoutEffect(() => {
     const el = scrollRef.current

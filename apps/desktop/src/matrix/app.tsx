@@ -220,7 +220,7 @@ import { useMatrixHandleContacts } from './person-handle-contacts'
 import { PersonHandleLine } from './person-handle-line'
 import { bindMatrixHandleOwnerFromSnapshot, useMatrixChatPeople, useMatrixHandles, useMatrixPeople } from './person-handles'
 import { matrixPersonInfoCopy } from './person-info-copy'
-import { matrixConversationInfo } from './person-info-model'
+import { forgetMatrixRoomShared, matrixConversationInfo } from './person-info-model'
 import { matrixPersonLine, matrixTypingPersonName } from './person-name'
 import { $matrixScreenNew } from './plus-menu'
 import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
@@ -1065,15 +1065,12 @@ function GuardedFailedSend({ failed, offline, onRetry, roomId }: { failed: boole
   )
 }
 
-function MatrixComposerRuntimeRef({ initialText, target }: { initialText?: string; target: MutableRefObject<ComposerRuntime | null> }) {
+function MatrixComposerRuntimeRef({ target }: { target: MutableRefObject<ComposerRuntime | null> }) {
   const runtime = useAssistantRuntime()
-  useEffect(() => {
+  useLayoutEffect(() => {
     target.current = runtime.thread.composer
-    if (initialText && !runtime.thread.composer.getState().text) {
-      runtime.thread.composer.setText(initialText)
-    }
     return () => { target.current = null }
-  }, [initialText, runtime, target])
+  }, [runtime, target])
   return null
 }
 
@@ -1966,6 +1963,8 @@ const MatrixComposer = memo(function MatrixComposer({
       await submitBox(body)
     }
   })
+  // The draft is in the box from its first render. Set in an effect, a chat with a draft shows an empty box first.
+  useState(() => { if (initialDraft) { runtime.thread.composer.setText(initialDraft) } })
 
   const submitBox = async (typed: string, intent?: ChatMemorySendIntent, retry = false) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
@@ -2118,7 +2117,7 @@ const MatrixComposer = memo(function MatrixComposer({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
+      <MatrixComposerRuntimeRef target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
       {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
         <Suspense fallback={null}>
@@ -4375,6 +4374,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
   const chatAccount = snapshot.identity?.userId
+  useLayoutEffect(() => forgetMatrixRoomShared, [chatAccount])
   const teamSpaceSelected = matrixTeamSpaceSelection(room, snapshot)
   const teamSpaceCompanyId = teamSpaceSelected ? matrixTeamSpaceRoomCompanyId(room, snapshot) : undefined
   useEffect(() => {
@@ -4396,7 +4396,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const founderDraftRequested = useStore($founderDraftOpen)
   const founderDraftShown = founderDraftRequested && Boolean(snapshot.founder?.offer)
   useEffect(() => { if (!snapshot.founder?.offer || snapshot.founder.roomId) { closeFounderDraft() } }, [snapshot.founder?.offer, snapshot.founder?.roomId])
-  useEffect(() => { if (snapshot.roomId) { closeFounderDraft() } }, [snapshot.roomId])
+  useLayoutEffect(() => { if (snapshot.roomId) { closeFounderDraft() } }, [snapshot.roomId])
 
   const threadRoom = room?.membership === 'join' && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room) || snapshot.threads !== undefined)
   const currentThreadView = threadRoom && threadView?.roomId === room.id ? threadView : null
@@ -4517,17 +4517,16 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   useEffect(() => { if (infoOrphaned) { setWorkspaceScope(null) } }, [infoOrphaned])
 
   const chatPanelWanted = useStore($matrixRightPanel).chat
-  const chatPanelScope = useRef<string | null>(null)
-  useEffect(() => {
-    const scope = (conversationInfo || assistantInfo) && room && !workplaceActive && !driveActive && !workActive ? currentWorkspaceScope : null
-    if (scope === chatPanelScope.current) { return }
-    chatPanelScope.current = scope
-    if (scope && chatPanelWanted && !compact && !workspaceOpen && window.innerWidth >= MATRIX_RIGHT_PANEL_MIN_WINDOW) {
+  const [seenPanelScope, setSeenPanelScope] = useState<string | null>(null)
+  const chatPanelScope = (conversationInfo || assistantInfo) && room && !workplaceActive && !driveActive && !workActive ? currentWorkspaceScope : null
+  // Adjusted while rendering, not in an effect: an effect paints the new chat without its panel first, then slides it back in.
+  if (chatPanelScope !== seenPanelScope) {
+    setSeenPanelScope(chatPanelScope)
+    if (chatPanelScope && chatPanelWanted && !compact && !workspaceOpen && window.innerWidth >= MATRIX_RIGHT_PANEL_MIN_WINDOW) {
       if (assistantInfo) { requestDesk(assistantInfo.principal) }
-      setWorkspaceKind('info'); setWorkspaceScope(scope); setWorkspaceExpanded(false)
+      setWorkspaceKind('info'); setWorkspaceScope(chatPanelScope); setWorkspaceExpanded(false)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new conversation is the only trigger.
-  }, [currentWorkspaceScope, Boolean(conversationInfo || assistantInfo), workplaceActive, driveActive, workActive])
+  }
 
   const panelAttempt = useRef(0)
   const [panelRequest, setPanelRequest] = useState<{ attempt: number; principal: string; roomId: string; fromRoomId?: string; focus?: 'name' | 'routines' }>()
@@ -4650,8 +4649,10 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     : snapshot.destination?.kind === 'discover' || (snapshot.apps && snapshot.destination?.kind === 'app') ? 'discover' : 'chat'
   const visibleChatRoomId = railDestination === 'chat' && conversationShellVisible && !appDestination ? room?.id : undefined
 
+  // The three effects below move the screen to where the newly selected room lives (chat, Team Space, off
+  // Work). Layout effects, so the frame in between (the room on the wrong screen) never paints.
   const workRoomId = useRef(room?.id)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prev = workRoomId.current; workRoomId.current = room?.id
     if (prev && room?.id && prev !== room.id && room.id !== supersededTeamSpaceRestore.current?.roomId) { setWorkActive(false) }
   }, [room?.id])
@@ -4679,13 +4680,13 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     ? resolveConversationLook({ snapshot, room, appearance: lookAppearance, accountData: lookPreview?.roomId === room.id ? lookPreview.look : room.look })
     : null, [chatShown, lookAppearance, lookPreview, room, snapshot])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!room || !teamSpaceSelected) { homeEscapeRoomId.current = null; return }
     if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination && !workOnScreen) { setWorkplaceActive(true) }
   }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workOnScreen])
 
   const workplaceSelectedRoomId = useRef(room?.id)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const prev = workplaceSelectedRoomId.current; workplaceSelectedRoomId.current = room?.id
     if (workplaceActive && room && room.id !== prev && room.membership === 'join' && !teamSpaceSelected && !settingsTrip && !driveActive && !appDestination) { setWorkplaceActive(false) }
   }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workplaceActive])
@@ -5309,6 +5310,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
           workspaceOpen={chatWorkspaceShown}
           workspaceOverFrame={chatWorkspaceOverFrame}
           workspacePercent={workspacePercent}
+          workspaceSubject={currentWorkspaceScope}
         />
       </div>
       {(paletteVisible || paletteEverOpened) && (

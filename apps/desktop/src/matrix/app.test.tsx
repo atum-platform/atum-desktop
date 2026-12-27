@@ -6455,6 +6455,68 @@ describe('isolated Matrix composition', () => {
     expect(JSON.parse(window.localStorage.getItem('io.atum.rightPanel') ?? '{}').chat).toBe(false)
   })
 
+  // REQ-DESKTOP-CHAT-SWITCH-FLASH-01 (owner 2026-12-27): "theres a flashing behavior when i switch between
+  // chats on desktop - i don't like that, shouldn't it be smooth switching?"
+  it('switches A → B → A in one step: the panel never leaves, the composer keeps each chat’s own draft', async () => {
+    setMatrixRightPanel('chat', true)
+
+    const command = vi.fn(async (value: Parameters<MatrixUiBridge['command']>[0]) =>
+      value.kind === 'roomShared' ? { section: value.section, items: [], source: 'device', unreadable: 0 } : null
+    )
+
+    const { emit } = fixture(undefined, 'en', undefined, command)
+
+    const person = (name: string) => ({
+      id: `!${name}:test`,
+      name,
+      membership: 'join' as const,
+      encrypted: true,
+      direct: true,
+      participants: ['owner', name].map(user => ({ userId: `@${user}:test`, membership: 'join' as const }))
+    })
+
+    const open = (name: string) =>
+      emit({
+        ...controlsState,
+        roomId: `!${name}:test`,
+        rooms: [...controlsState.rooms, person('linh'), person('quan')],
+        members: [{ userId: `@${name}:test`, name, membership: 'join', canRemove: false }],
+        messages: [{ ...controlsState.messages[0]!, id: `$${name}`, sender: `@${name}:test`, own: false, body: `Hello from ${name}` }]
+      })
+
+    const box = () => window.document.querySelector<HTMLTextAreaElement>('#matrix-composer')!
+    const panel = () => window.document.querySelector('[data-matrix-person-info="person"]')
+
+    open('linh')
+    await waitFor(() => expect(panel()).toBeTruthy())
+    fireEvent.change(box(), { target: { value: 'For Linh only' } })
+    expect(box().value).toBe('For Linh only')
+
+    // Every write to the split during both switches: it must keep its columns throughout.
+    const split = window.document.querySelector<HTMLElement>('[data-atum-main-split]')!
+    const columns = split.style.gridTemplateColumns
+    const writes: (string | null)[] = []
+    const watch = new MutationObserver(records => records.forEach(record => writes.push(record.oldValue)))
+    watch.observe(split, { attributeFilter: ['style'], attributeOldValue: true, attributes: true })
+
+    open('quan')
+    expect(panel()).toBeTruthy()
+    expect(window.document.body.textContent).toContain('Hello from quan')
+    expect(window.document.body.textContent).not.toContain('Hello from linh')
+    expect(box().value).toBe('')
+
+    open('linh')
+    expect(panel()).toBeTruthy()
+    expect(window.document.body.textContent).not.toContain('Hello from quan')
+    expect(box().value).toBe('For Linh only')
+
+    await act(async () => {})
+    watch.disconnect()
+    expect(columns).toContain('fr) minmax(0, ')
+    expect(writes).toEqual([])
+    expect(split.querySelectorAll('[data-atum-motion="entering"], [data-atum-motion="exiting"]')).toHaveLength(0)
+  })
+
   // Kit step 5 (owner 2026-11-24, primary-agent parity): an assistant's chat opens with its own card in
   // the right panel, the same card the sheet shows, minus only the sheet's Done and Message.
   it('opens the primary assistant’s chat with its card in the right panel, and the toggle brings it back', async () => {

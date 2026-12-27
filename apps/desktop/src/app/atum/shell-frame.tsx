@@ -43,6 +43,9 @@ export interface AtumShellFrameProps {
    * content, Work's native view above all, across the window.
    */
   screen?: string
+  /** The conversation the workspace belongs to. The panel is part of the chat's frame, so one that opens
+   * or closes because the chat changed does so instantly too; only the toggle animates. */
+  workspaceSubject?: string
   className?: string
 }
 
@@ -134,7 +137,8 @@ export function AtumShellFrame({
   workspaceInSplit,
   workspaceOpen,
   workspaceOverFrame,
-  workspacePercent
+  workspacePercent,
+  workspaceSubject = ''
 }: AtumShellFrameProps) {
   const sidebarOpen = !compact && sidebarShowing
   const sidebarInstant = useScreenSwitchInstant(sidebarOpen, screen)
@@ -142,15 +146,14 @@ export function AtumShellFrame({
   const drawerShown = compact && rosterDrawerOpen
   const rosterDrawerInstant = useScreenSwitchInstant(drawerShown, screen)
   const rosterDrawerMotion = useMotionPresence(drawerShown, 280, rosterDrawerInstant)
-  const workspaceInstant = useScreenSwitchInstant(workspaceOpen, screen)
+  const workspaceInstant = useScreenSwitchInstant(workspaceOpen, `${screen ?? ''}\n${workspaceSubject}`)
   const workspaceMotion = useMotionPresence(workspaceOpen, 280, workspaceInstant)
   const [workspaceMounted, setWorkspaceMounted] = useState(workspaceOpen)
 
-  useEffect(() => {
-    if (workspaceOpen) {
-      setWorkspaceMounted(true)
-    }
-  }, [workspaceOpen])
+  // During render, so the opening frame already holds the workspace.
+  if (workspaceOpen && !workspaceMounted) {
+    setWorkspaceMounted(true)
+  }
 
   const drawerOpen = compact && rosterDrawerOpen
   const rosterInFlow = !compact && sidebarShowing

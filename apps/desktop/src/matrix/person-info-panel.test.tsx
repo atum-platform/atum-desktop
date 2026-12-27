@@ -13,6 +13,7 @@ import type {
 import { createPersonalContactsStore } from './contacts/store'
 import { PersonalContactsProvider } from './contacts/use-personal-contacts'
 import {
+  forgetMatrixRoomShared,
   matrixConversationInfo,
   matrixRoomSharedRefreshed,
   resetMatrixRoomSharedThumbnailsForTest
@@ -181,7 +182,10 @@ function panel(room: MatrixRoom, snapshot: MatrixSnapshot) {
 const section = (name: MatrixRoomSharedSection) =>
   window.document.querySelector<HTMLElement>(`[data-matrix-person-info-section="${name}"]`)!
 
-beforeEach(() => resetMatrixRoomSharedThumbnailsForTest())
+beforeEach(() => {
+  resetMatrixRoomSharedThumbnailsForTest()
+  forgetMatrixRoomShared()
+})
 afterEach(() => cleanup())
 
 describe('which chats get the conversation info panel', () => {
@@ -399,6 +403,48 @@ describe('the conversation info panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await waitFor(() => expect(names()).toEqual(['$new', '$a', '$b', '$c']))
     expect(command).toHaveBeenCalledWith(expect.objectContaining({ section: 'files', from: 'p2' }))
+  })
+
+  it('shows a chat opened before whole at once, reads it again, and forgets it with the account', async () => {
+    let reads = 0
+
+    const command = vi.fn(async (value: MatrixCommand): Promise<unknown> => {
+      if (value.kind !== 'roomShared') {
+        return null
+      }
+
+      if (value.section === 'files') {
+        reads++
+      }
+
+      return {
+        section: value.section,
+        items: value.section === 'files' ? [item({ id: `$${reads}`, kind: 'file', name: `file-${reads}.pdf`, at: reads })] : [],
+        source: 'device',
+        unreadable: 0
+      }
+    })
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+
+    const loading = () => window.document.querySelector('[data-matrix-person-info-loading]')
+    renderPanel(linh)
+    expect(loading()).toBeTruthy()
+    await waitFor(() => expect(section('files').textContent).toContain('file-1.pdf'))
+    cleanup()
+
+    // Back in the chat: no placeholder frame, then the fresh read replaces what was kept.
+    renderPanel(linh)
+    expect(loading()).toBeNull()
+    expect(section('files').textContent).toContain('file-1.pdf')
+    await waitFor(() => expect(section('files').textContent).toContain('file-2.pdf'))
+    expect(section('files').textContent).not.toContain('file-1.pdf')
+    cleanup()
+
+    forgetMatrixRoomShared()
+    renderPanel(linh)
+    expect(loading()).toBeTruthy()
+    expect(section('files').textContent).not.toContain('file-2.pdf')
   })
 
   it('reads a chat without encryption the same way, and offers a retry when a read fails', async () => {

@@ -1,4 +1,11 @@
-import { defaultRangeExtractor, measureElement, observeElementRect, type Range, useVirtualizer } from '@tanstack/react-virtual'
+import {
+  defaultRangeExtractor,
+  measureElement,
+  observeElementOffset,
+  observeElementRect,
+  type Range,
+  useVirtualizer
+} from '@tanstack/react-virtual'
 import {
   memo,
   type ReactElement,
@@ -7,9 +14,11 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState
 } from 'react'
+import { flushSync } from 'react-dom'
 
 import {
   LIVE_TAIL_GROUPS,
@@ -183,11 +192,26 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
     }
   }, [])
 
+  // The virtualizer hears of a programmatic scroll with the next frame's scroll event, and re-renders
+  // rows it re-measured a frame late too. Report the offset through its own observer and render now, so
+  // the frame being laid out paints the right rows in the right places.
+  const reportOffset = useRef<((offset: number, isScrolling: boolean) => void) | null>(null)
+
+  const [, renderRows] = useReducer((count: number) => count + 1, 0)
+
+  const onPinned = useCallback((viewport: HTMLElement) => {
+    if (virtualizedRef.current) {
+      reportOffset.current?.(viewport.scrollTop, false)
+      flushSync(renderRows)
+    }
+  }, [])
+
   const { contentRef, isAtBottom, scrollRef, stopScroll } = useTranscriptViewport({
     hasEarlierAppHistory,
     hasItems: items.length > 0,
     loadEarlier,
     messageIds,
+    onPinned,
     onScrollToEnd,
     onSessionReset,
     restoreDep: items,
@@ -266,6 +290,17 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
     getItemKey,
     overscan: VIRTUAL_OVERSCAN,
     initialRect: JSDOM_INITIAL_RECT,
+    // A chat opens at its newest message: the first render mounts those rows, not the oldest ones.
+    initialOffset: () => Math.max(0, items.length * DEFAULT_ROW_ESTIMATE_PX - JSDOM_INITIAL_RECT.height),
+    observeElementOffset: (instance, cb) => {
+      reportOffset.current = cb
+      const stop = observeElementOffset(instance, cb)
+
+      return () => {
+        reportOffset.current = null
+        stop?.()
+      }
+    },
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, rect => {
         const el = instance.scrollElement
@@ -428,7 +463,7 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
           ))
         )}
       </TranscriptViewportShell>
-      <ThreadScrollToBottomButton inViewport />
+      <ThreadScrollToBottomButton inViewport scrolledUp={!isAtBottom} />
     </>
   )
 }

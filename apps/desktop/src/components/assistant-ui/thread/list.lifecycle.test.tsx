@@ -1,7 +1,9 @@
 import { AssistantRuntimeProvider, type ThreadMessageLike, useAuiState, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $threadJumpButtonVisible } from '@/store/thread-scroll'
 
 import { ThreadMessageList } from './list'
 
@@ -132,6 +134,14 @@ async function scrollTo(viewport: HTMLElement, top: number) {
   })
   await flush(50)
 }
+
+/** The browser's ResizeObserver round: after layout, before paint, with no frame in between. */
+const resized = (viewport: HTMLElement) =>
+  act(async () => {
+    const target = viewport.querySelector('[data-slot="aui_thread-content"]')!
+    const entry = { contentRect: { height: contentLayout(viewport).height }, target } as unknown as ResizeObserverEntry
+    resizeCallbacks.forEach(callback => callback([entry], {} as ResizeObserver))
+  })
 
 const update = (change: (messages: Message[]) => Message[]) => act(() => setMessages(change))
 
@@ -382,8 +392,9 @@ describe('earlier history keeps the reader on the same row', () => {
     await scrollTo(viewport, 20)
     view.rerender(<Harness initial={[]} loadEarlier={loadEarlier} sessionKey="room-b" />)
     await update(() => range('b', 12, 100))
-    await flush()
+    await resized(viewport)
     expect(viewport.scrollTop).toBe(700)
+    await flush()
 
     // The old room's page resolves late; it must not touch the new room.
     await act(async () => calls[0].resolve(true))
@@ -397,23 +408,56 @@ describe('earlier history keeps the reader on the same row', () => {
 
   it('keeps following new messages at the bottom', async () => {
     const { loadEarlier } = deferredPage()
-    const { view, viewport } = await mount(range('m', 10, 100), loadEarlier)
+    const { viewport } = await mount(range('m', 10, 100), loadEarlier)
 
+    // Once the reader has touched it, use-stick-to-bottom alone follows, to scrollHeight - 1 - clientHeight.
+    fireEvent.pointerDown(viewport)
     await update(messages => [...messages, message('live', 80)])
-    const content = view.container.querySelector('[data-slot="aui_thread-content"]')!
-    await act(async () => {
-      for (const callback of resizeCallbacks) {
-        callback(
-          [{ contentRect: { height: contentLayout(viewport).height }, target: content } as unknown as ResizeObserverEntry],
-          {} as ResizeObserver
-        )
-      }
-    })
+    await resized(viewport)
     await flush()
 
     expect(loadEarlier).not.toHaveBeenCalled()
-    // use-stick-to-bottom targets scrollHeight - 1 - clientHeight.
     expect(viewport.scrollTop).toBe(579)
     expect(viewport.getAttribute('data-following')).toBe('true')
+  })
+})
+
+// Owner report REQ-DESKTOP-CHAT-SWITCH-FLASH-01: a chat opened short of its end, then jumped.
+describe('an opening chat never paints short of its newest message', () => {
+  it('follows late layout in the same frame, before any animation frame runs', async () => {
+    const { loadEarlier } = deferredPage()
+    const view = render(<Harness initial={range('m', 10, 100)} loadEarlier={loadEarlier} sessionKey="room-a" />)
+    const viewport = view.container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    expect(viewport.scrollTop).toBe(500)
+    expect(viewport.getAttribute('data-following')).toBe('true')
+
+    // Measured rows, the composer dock's clearance: the content grows after the first commit.
+    heights.set('m9', 239)
+    await resized(viewport)
+    expect(viewport.scrollTop).toBe(639)
+  })
+
+  it('leaves a reader who scrolled up alone, and hands the next chat a clean start', async () => {
+    const { loadEarlier } = deferredPage()
+    const { view, viewport } = await mount(range('m', 10, 100), loadEarlier)
+
+    await scrollTo(viewport, 500)
+    fireEvent.wheel(viewport, { deltaY: -100 })
+    await scrollTo(viewport, 200)
+    expect($threadJumpButtonVisible.get()).toBe(true)
+    heights.set('m9', 400)
+    await resized(viewport)
+    expect(viewport.scrollTop).toBe(200)
+
+    // A keyed remount, as the app does per room: the old chat's jump button goes with it.
+    const jumps: boolean[] = []
+    const stop = $threadJumpButtonVisible.listen(value => jumps.push(value))
+    view.rerender(<Harness initial={range('b', 12, 100)} key="b" loadEarlier={loadEarlier} sessionKey="room-b" />)
+    await flush()
+    stop()
+    expect(jumps).toEqual([false])
+    const next = view.container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    expect(next.scrollTop).toBe(700)
+    expect(next.getAttribute('data-following')).toBe('true')
   })
 })

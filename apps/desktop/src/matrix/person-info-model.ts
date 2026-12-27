@@ -148,11 +148,37 @@ export function matrixRoomSharedRefreshed(
   }
 }
 
+/** The pages last shown, so returning to a chat shows its panel whole while the page is read again.
+ * In memory only, for this account ({@link forgetMatrixRoomShared}). */
+const KEPT_PAGES = 48
+const keptPages = new Map<string, SharedValue>()
+
+function keepPage(value: SharedValue) {
+  keptPages.delete(value.key)
+  keptPages.set(value.key, { ...value, loadingMore: false })
+
+  if (keptPages.size > KEPT_PAGES) {
+    keptPages.delete(keptPages.keys().next().value!)
+  }
+}
+
+/** Forgets every kept page: they belong to the account that is leaving. */
+export function forgetMatrixRoomShared() {
+  keptPages.clear()
+}
+
+function openingPage(key: string): SharedValue {
+  return (
+    keptPages.get(key) ?? { key, items: [], state: 'loading', unreadable: 0, headUnreadable: 0, loadingMore: false }
+  )
+}
+
 /**
  * One section of what a chat has shared, newest first: a bounded first read when the panel (or
  * "See all") opens, then one more bounded read per `loadMore`. When `revision` moves (something new
  * arrived in the open chat), the newest page is read again and merged into what is already loaded,
- * without a loading flash and without losing older pages. A read for another chat or section
+ * without a loading flash and without losing older pages. A chat opened before starts from what it last
+ * showed until its first read replaces it. A read for another chat or section
  * never lands in this one (generation guard).
  */
 export function useMatrixRoomShared(
@@ -161,17 +187,9 @@ export function useMatrixRoomShared(
   limit: number,
   revision = ''
 ): MatrixRoomSharedState {
-  const [value, setValue] = useState<SharedValue>({
-    key: '',
-    items: [],
-    state: 'loading',
-    unreadable: 0,
-    headUnreadable: 0,
-    loadingMore: false
-  })
-
   const [attempt, setAttempt] = useState(0)
   const key = `${roomId}\u0000${section}\u0000${limit}\u0000${attempt}`
+  const [value, setValue] = useState(() => openingPage(key))
   const live = useRef(key)
   live.current = key
   // The revision the newest page was last read at, and whether a re-read is under way.
@@ -183,7 +201,7 @@ export function useMatrixRoomShared(
 
     readAt.current = revision
     refreshing.current = false
-    setValue({ key, items: [], state: 'loading', unreadable: 0, headUnreadable: 0, loadingMore: false })
+    setValue(previous => (previous.key === key ? previous : openingPage(key)))
     window.atumMatrix
       .command({ kind: 'roomShared', roomId, section, limit })
       .then(raw => {
@@ -204,7 +222,12 @@ export function useMatrixRoomShared(
       })
       .catch(() => {
         if (current) {
-          setValue({ key, items: [], state: 'failed', unreadable: 0, headUnreadable: 0, loadingMore: false })
+          // A failed re-read keeps what is shown, as below.
+          setValue(previous =>
+            previous.key === key && previous.state === 'ready'
+              ? previous
+              : { key, items: [], state: 'failed', unreadable: 0, headUnreadable: 0, loadingMore: false }
+          )
         }
       })
 
@@ -215,6 +238,12 @@ export function useMatrixRoomShared(
   }, [key, limit, roomId, section])
 
   const ready = value.key === key && value.state === 'ready'
+
+  useEffect(() => {
+    if (ready) {
+      keepPage(value)
+    }
+  }, [ready, value])
 
   useEffect(() => {
     if (!ready || refreshing.current || readAt.current === revision) {
@@ -251,10 +280,7 @@ export function useMatrixRoomShared(
       })
   }, [key, limit, ready, revision, roomId, section, value])
 
-  const scoped: SharedValue =
-    value.key === key
-      ? value
-      : { key, items: [], state: 'loading', unreadable: 0, headUnreadable: 0, loadingMore: false }
+  const scoped = value.key === key ? value : openingPage(key)
 
   const loadMore = useCallback(() => {
     if (value.key !== key || !value.next || value.loadingMore) {
