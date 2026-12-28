@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { AtumAtom } from '@/components/brand/atum-atom'
@@ -24,11 +24,13 @@ describe('Loader', () => {
     expect(container.querySelector('.ak-spinner--lg')).toBeNull()
   })
 
-  it('keeps an old curve only where a surface asks for it by name', () => {
+  it('keeps an old curve only where a surface asks for it by name', async () => {
     const { container } = render(<Loader type="lemniscate-bloom" />)
 
-    expect(container.querySelector('.ak-spinner')).toBeNull()
-    expect(container.querySelector('svg path')).toBeTruthy()
+    await waitFor(() => {
+      expect(container.querySelector('.ak-spinner')).toBeNull()
+      expect(container.querySelector('svg path')).toBeTruthy()
+    })
   })
 })
 

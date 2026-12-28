@@ -213,7 +213,7 @@ describe('standard panel layout: every right pane adopts the card', () => {
     ['matrix/company-board.tsx', 'data-company-card-detail'],
     ['matrix/company-wallet.tsx', 'data-company-wallet'],
     ['matrix/company-project-brief.tsx', 'data-company-project-brief'],
-    ['matrix/app.tsx', 'data-matrix-thread-panel']
+    ['matrix/thread-panel.tsx', 'data-matrix-thread-panel']
   ])('%s marks %s as the standard right card', (file, marker) => {
     const text = readFileSync(join(SRC, file), 'utf8')
     const at = text.indexOf(marker)
