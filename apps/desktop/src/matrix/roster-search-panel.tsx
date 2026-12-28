@@ -38,7 +38,6 @@ export function MatrixRosterGlobalSearchPanel({
   onSearchThread,
   onSummaryChange,
   query,
-  resetSignal,
   searchScope,
   snapshot
 }: {
@@ -48,7 +47,6 @@ export function MatrixRosterGlobalSearchPanel({
   onSearchThread(roomId: string, threadRootId: string): void
   onSummaryChange(summary: { count: number; coverage: string; searching: boolean }): void
   query: string
-  resetSignal: number
   searchScope: MatrixRosterSearchScope
   snapshot: MatrixSnapshot
 }) {
@@ -65,16 +63,9 @@ export function MatrixRosterGlobalSearchPanel({
     globalSearching,
     hits,
     matchingChats,
-    resetSearch,
     searchableRooms,
     visibleHit
   } = useRosterSearch(snapshot, query, searchScope)
-
-  useEffect(() => {
-    if (resetSignal > 0) {
-      resetSearch(searchScope)
-    }
-  }, [resetSearch, resetSignal, searchScope])
 
   const resultCount = hits.length + files.length + globalPeople.length + matchingChats.length
   const coverageText = activeSearch && !globalSearching ? coverage.filter(Boolean).join(' · ') : ''

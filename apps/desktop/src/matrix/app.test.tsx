@@ -8393,6 +8393,11 @@ describe('isolated Matrix composition', () => {
 
     expect(await roster.findByText('Searched 3 chats')).toBeTruthy()
     expect(within(roster.getByRole('region', { name: 'Company channel' })).getByText('Alpha')).toBeTruthy()
+    fireEvent.click(within(roster.getByRole('region', { name: 'People group' })).getByRole('button', { name: /invoice 1042/ }))
+    await waitFor(() => expect((query as HTMLInputElement).value).toBe(''))
+    // Pasting the whole next query remounts the panel without a second keystroke.
+    fireEvent.change(query, { target: { value: 'invoice 1042' } })
+    await roster.findByRole('region', { name: 'People group' })
     emit({ ...state, rooms: state.rooms.filter(room => room.id !== groupId) })
     expect(roster.queryByRole('region', { name: 'People group' })).toBeNull()
   })

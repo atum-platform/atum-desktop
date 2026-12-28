@@ -7,13 +7,13 @@ import {
   type ServerResponse
 } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { isIP, type Socket } from 'node:net'
+import { connect, isIP, type Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 
 import {
   canonicalizeHost,
-  dialDirect,
   formatAuthority,
+  isValidHost,
   stripBrackets,
   stripHopByHop
 } from '@anthropic-ai/sandbox-runtime/dist/sandbox/parent-proxy.js'
@@ -125,19 +125,12 @@ function parseConnectTarget(target: string | undefined): { hostname: string; por
     return undefined
   }
 
-  const match = /^\[([^\]]+)\]:(\d+)$/.exec(target) ?? /^([^:]+):(\d+)$/.exec(target)
-
-  if (!match) {
+  const authority = parseAuthority(target, 0)
+  if (!authority || !isValidHost(authority.host) || target.startsWith('[') !== (isIP(authority.host) === 6)) {
     return undefined
   }
 
-  const port = Number(match[2])
-
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return undefined
-  }
-
-  return { hostname: match[1], port }
+  return { hostname: authority.host, port: authority.port }
 }
 
 export class EgressProxy {
@@ -232,7 +225,7 @@ export class EgressProxy {
     }
   }
 
-  private async handleConnect(req: IncomingMessage, socket: Duplex, initialHead: Buffer): Promise<void> {
+  private handleConnect(req: IncomingMessage, socket: Duplex, initialHead: Buffer): void {
     let head = initialHead
 
     socket.on('error', () => socket.destroy())
@@ -248,13 +241,8 @@ export class EgressProxy {
     }
 
     let decisionCaptureBytes = 0
-    let capturing = true
     const decisionData: Buffer[] = []
     const onDecisionData = (chunk: Buffer) => {
-      if (!capturing) {
-        return
-      }
-
       decisionCaptureBytes += chunk.length
 
       if (decisionCaptureBytes > MAX_DECISION_CAPTURE_BYTES) {
@@ -276,7 +264,7 @@ export class EgressProxy {
 
     const disarmDecisionWindow = () => {
       socket.removeListener('end', onDecisionWindowEof)
-      capturing = false
+      socket.removeListener('data', onDecisionData)
 
       if (decisionData.length) {
         head = Buffer.concat([head, ...decisionData])
@@ -292,7 +280,9 @@ export class EgressProxy {
       }
 
       disarmDecisionWindow()
-      socket.end(payload)
+      // Upgraded HTTP sockets allow half-open connections. A rejected client
+      // need not send FIN, so release the descriptor after flushing the status.
+      socket.end(payload, () => socket.destroy())
     }
 
     if (clientGone || socket.destroyed) {
@@ -333,43 +323,45 @@ export class EgressProxy {
       }
 
       const hostname = canonicalizeHost(requestedHost) ?? requestedHost
-      let upstream: Socket
-
-      try {
-        upstream = await dialDirect(hostname, port, this.lookupFor(port, generation))
-      } catch (err) {
-        if (isResolvedAddressDenied(err)) {
+      // Own the socket before DNS or TCP completes so Stop can cancel a pending dial.
+      const upstream = connect({ host: hostname, port, lookup: this.lookupFor(port, generation) })
+      this.trackSocket(upstream)
+      socket.once('close', () => upstream.destroy())
+      upstream.setTimeout(30_000, () => upstream.destroy(new Error('egress_connect_timeout')))
+      let established = false
+      upstream.on('error', err => {
+        if (established) {
+          socket.destroy()
+        } else if (isResolvedAddressDenied(err)) {
           endWithStatus(rawDenied(err.message))
         } else {
           endWithStatus('HTTP/1.1 502 Bad Gateway\r\n\r\n')
         }
+      })
 
-        return
-      }
+      upstream.once('connect', () => {
+        upstream.setTimeout(0)
+        if (clientGone || socket.destroyed || !this.live(generation)) {
+          upstream.destroy()
+          socket.destroy()
 
-      if (clientGone || socket.destroyed || !this.live(generation)) {
-        upstream.on('error', () => {})
-        upstream.destroy()
-        socket.destroy()
+          return
+        }
 
-        return
-      }
+        established = true
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        disarmDecisionWindow()
+        ;(socket as Socket).allowHalfOpen = true
 
-      this.trackSocket(upstream)
-      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-      disarmDecisionWindow()
-      ;(socket as Socket).allowHalfOpen = true
+        if (head.length) {
+          upstream.write(head)
+        }
 
-      if (head.length) {
-        upstream.write(head)
-      }
-
-      upstream.pipe(socket)
-      socket.pipe(upstream)
-
-      upstream.on('error', () => socket.destroy())
-      socket.on('close', () => upstream.destroy())
-      upstream.on('close', () => socket.destroy())
+        upstream.pipe(socket)
+        socket.pipe(upstream)
+        // Let a queued reply drain to a slow reader before closing the tunnel.
+        upstream.once('close', () => (socket as Socket).destroySoon())
+      })
     } catch {
       endWithStatus('HTTP/1.1 500 Internal Server Error\r\n\r\n')
     }
@@ -398,7 +390,7 @@ export class EgressProxy {
         return
       }
 
-      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname) {
+      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || !isValidHost(url.hostname)) {
         res.writeHead(400, { 'Content-Type': 'text/plain' })
         res.end('Bad Request')
 
@@ -481,6 +473,10 @@ export class EgressProxy {
       )
 
       proxyReq.on('socket', upstreamSocket => {
+        if (!this.live(generation) || req.socket.destroyed) {
+          upstreamSocket.destroy()
+          return
+        }
         this.trackSocket(upstreamSocket)
       })
 
@@ -532,7 +528,7 @@ export class EgressProxy {
     })
 
     server.on('connect', (req, socket, head) => {
-      void this.handleConnect(req, socket, head)
+      this.handleConnect(req, socket, head)
     })
 
     server.on('request', (req, res) => {

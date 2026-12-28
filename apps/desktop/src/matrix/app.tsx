@@ -2762,7 +2762,7 @@ const MatrixComposer = memo(function MatrixComposer({
             <MatrixComposerInput
               aria-describedby={fileTooLarge ? `matrix-file-too-large-${room.id}` : undefined}
               aria-label={composerPrompt}
-              className="min-h-[1.625rem] w-full resize-none bg-transparent px-1 py-1 text-(--atum-ink) outline-none"
+              className="min-h-[1.625rem] max-h-(--composer-input-max-height) w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-(--atum-ink) outline-none"
               data-slot="composer-rich-input"
               id={threadRootId ? 'matrix-thread-composer' : 'matrix-composer'}
               onBlur={() => { if (!composing.current) { void draftWriter?.flush().catch(() => {}) } }}
@@ -2811,7 +2811,7 @@ const MatrixComposer = memo(function MatrixComposer({
               }}
               onSelect={event => setMentionCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
               placeholder={pausedHint || ((running || (agentTyping && roomAgent?.runtime === 'hermes')) && room.assistant && !threadRootId && matrixAgentDeskSteers({ runtime: roomAgent?.runtime, running: Boolean(running) }) ? agentDeskComposerSteer(locale, assistantName) : composerPrompt)}
-              readOnly={chatMemory.composerHold === 'checking'}
+              readOnly={disabled || chatMemory.composerHold === 'checking'}
               ref={input}
               submitMode={paused || chatMemory.composerHold || chatMemory.held ? 'none' : 'enter'}
             />
@@ -4346,21 +4346,16 @@ const MatrixRoster = memo(function MatrixRoster({
   const localSetupRequired = snapshot.agentRoster?.state === 'ready' && (!primary || matrixAgentNeedsLocalSetup(primary, cloudOnly))
   const activeSearch = [...query.trim()].length >= 2
   const globalSearchOpen = activeSearch || searchScope === 'device'
-  const [searchResetSignal, setSearchResetSignal] = useState(0)
   const [externalSearchSummary, setExternalSearchSummary] = useState({ count: 0, coverage: '', searching: false })
 
   const changeSearchScope = (scope: MatrixRosterSearchScope) => {
     if (scope !== searchScope) {
-      setSearchResetSignal(n => n + 1)
       setSearchScope(scope)
       setQuery('')
     }
   }
 
-  const clearQuery = useCallback(() => {
-    setSearchResetSignal(n => n + 1)
-    setQuery('')
-  }, [])
+  const clearQuery = useCallback(() => setQuery(''), [])
   const eligibleRooms = snapshot.rooms.filter(r => isAssistantRoom(r, snapshot.identity?.userId, snapshot.assistant?.userId))
   const assistantRoom = rosterConversationRoom(eligibleRooms, snapshot.roomId, resolveProjectedConversation(eligibleRooms, snapshot.identity?.userId, snapshot.assistant?.userId).main)
 
@@ -4499,7 +4494,6 @@ const MatrixRoster = memo(function MatrixRoster({
               onSearchThread={onSearchThread}
               onSummaryChange={setExternalSearchSummary}
               query={query}
-              resetSignal={searchResetSignal}
               searchScope={searchScope}
               snapshot={snapshot}
             />

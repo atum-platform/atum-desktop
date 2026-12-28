@@ -140,6 +140,82 @@ describe('authenticated device proxy boundaries', () => {
     }
   })
 
+  it('rejects userinfo before authorization or resolution', async () => {
+    const record = vi.fn()
+    const proxy = new EgressProxy({ active: () => true, audit: { ...nullAuditWriter, record } })
+    const port = await proxy.start()
+
+    try {
+      expect(await request(port, proxy.authToken, 'user@localhost:443')).toContain('400')
+      expect((await proxyHttp(port, proxy.authToken, 'http://user@localhost/')).status).toBe(400)
+      expect(record).not.toHaveBeenCalled()
+    } finally {
+      await proxy.stop()
+    }
+  })
+
+  it('owns a pending CONNECT dial and fences its DNS result across Stop and regrant', async () => {
+    let release!: () => void
+    let started!: () => void
+    const resolving = new Promise<void>(resolve => { started = resolve })
+    const proxy = new EgressProxy({
+      active: () => true,
+      audit: nullAuditWriter,
+      addressGuard: createResolvedAddressGuard({
+        allowedDomains: ['127.0.0.1'],
+        resolve: (_host, _options, callback) => {
+          release = () => callback(null, [{ address: '127.0.0.1', family: 4 }])
+          started()
+        }
+      })
+    })
+    const port = await proxy.start()
+
+    try {
+      const result = request(port, proxy.authToken, 'pending.invalid:443')
+      await resolving
+      const sockets = [...proxy['sockets']]
+      expect(sockets).toHaveLength(2)
+      proxy.closeAll()
+      expect(sockets.every(socket => socket.destroyed)).toBe(true)
+      release()
+      expect(await result).not.toContain('200')
+    } finally {
+      await proxy.stop()
+    }
+  })
+
+  it('delivers the full reply after a CONNECT client half-closes its request', async () => {
+    const body = Buffer.alloc(256 * 1024, 97)
+    const upstream = createServer({ allowHalfOpen: true }, socket => {
+      socket.on('error', () => socket.destroy())
+      socket.resume()
+      socket.once('end', () => socket.end(body))
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    const proxy = new EgressProxy({
+      active: () => true, audit: nullAuditWriter,
+      addressGuard: createResolvedAddressGuard({ allowedDomains: ['127.0.0.1'] })
+    })
+    const client = connect(await proxy.start(), '127.0.0.1')
+
+    try {
+      const target = `127.0.0.1:${(upstream.address() as AddressInfo).port}`
+      const auth = Buffer.from(`srt:${proxy.authToken}`).toString('base64')
+      client.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\nProxy-Authorization: Basic ${auth}\r\n\r\n`)
+      const chunks: Buffer[] = []
+      for await (const chunk of client) {
+        chunks.push(chunk)
+        if (!client.writableEnded && Buffer.concat(chunks).includes('\r\n\r\n')) { client.end('request') }
+      }
+      expect(Buffer.concat(chunks).equals(Buffer.concat([Buffer.from('HTTP/1.1 200 Connection Established\r\n\r\n'), body]))).toBe(true)
+    } finally {
+      client.destroy()
+      await proxy.stop()
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+    }
+  })
+
   it('Stop closes both the client and an established CONNECT upstream', async () => {
     let upstreamSocket: Socket | undefined
     let closed!: () => void

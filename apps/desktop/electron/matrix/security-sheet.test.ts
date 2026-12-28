@@ -165,6 +165,9 @@ describe('C4B-1 §3.1 normal-UI secret stripping and isolated security sheet con
       action: { kind: 'approvalPick', index: 1 }
     })
     expect(validAction.action).toEqual({ kind: 'approvalPick', index: 1 })
+    expect(() => parseMatrixSecuritySheetActionRequest({
+      ...validAction, action: Object.create({ kind: 'approvalConfirm' })
+    })).toThrow('matrix_security_sheet_invalid')
 
     expect(() =>
       parseMatrixSecuritySheetActionRequest({

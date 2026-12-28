@@ -226,6 +226,8 @@ describe('C4B-1 §3.4 & §3.5 split control facts, display decisions, and direct
 
     // Reject privileged kinds, extra fields, and invalid shapes on UI -> SDK port.
     for (const denied of [
+      Object.create({ kind: 'resync', generation: 'gen-1', sequence: 1 }),
+      JSON.parse('{"kind":"resync","generation":"gen-1","sequence":1,"__proto__":{}}'),
       { kind: 'send', roomId: '!r:test', body: 'hi', generation: 'gen-1', sequence: 1 },
       { kind: 'ownerRestore', key: 'secret', generation: 'gen-1', sequence: 1 },
       { kind: 'verificationRespond', id: 'v1', action: 'confirm', generation: 'gen-1', sequence: 1 },

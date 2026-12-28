@@ -111,6 +111,7 @@ export function ComposerPlusMenu({
           onPointerEnter={() => void loadComposerPlusDropdown()}
           ref={triggerRef}
           size="icon"
+          type="button"
           variant="ghost"
         >
           <Plus aria-hidden className="size-4" />

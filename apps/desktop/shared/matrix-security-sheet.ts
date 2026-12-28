@@ -131,17 +131,15 @@ export interface MatrixUiSecuritySheetBridge {
 }
 
 function plainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) { return false }
+  const proto = Object.getPrototypeOf(value)
+
+  return proto === null || proto === Object.prototype
 }
 
 function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
-      return false
-    }
-  }
-
-  return true
+  const keys = Object.keys(obj)
+  return keys.length === allowed.size && keys.every(key => allowed.has(key))
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -390,7 +388,7 @@ export function stripNestedUiSecrets<T>(value: T, depth = 0, parent = ''): T {
       (typeof record.recommended === 'string' && item.every(plainRecord))
     )
     if ((key === 'emoji' && !statusEmoji) || (key === 'choices' && !displayChoices) ||
-        FORBIDDEN_NESTED_SECRET_KEYS.has(key) || (key === 'kept' && plainRecord(item)) || key === '__proto__') {
+        FORBIDDEN_NESTED_SECRET_KEYS.has(key) || (key === 'kept' && item !== null && typeof item === 'object') || key === '__proto__') {
       copy ??= { ...record }
       delete copy[key]
       continue
@@ -600,11 +598,11 @@ export function parseMatrixSecuritySheetIntent(value: unknown): MatrixSecuritySh
   }
 
   if (value.kind === 'verification') {
-    if (!hasOnlyAllowedKeys(value, VERIFICATION_INTENT_KEYS)) {
+    if (!hasOnlyAllowedKeys(value, Object.hasOwn(value, 'id') ? VERIFICATION_INTENT_KEYS : KIND_ONLY_KEYS)) {
       throw new Error('matrix_security_sheet_invalid')
     }
 
-    if (value.id === undefined) {
+    if (!Object.hasOwn(value, 'id') || value.id === undefined) {
       return { kind: 'verification' }
     }
 

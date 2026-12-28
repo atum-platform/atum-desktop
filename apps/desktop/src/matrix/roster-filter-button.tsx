@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -8,11 +8,10 @@ import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 
 import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 import type { MatrixRosterFilter } from './roster-filter'
+import type { MatrixRosterFilterMenu } from './roster-filter-menu'
 import { rosterSearchCopy } from './roster-message-results-copy'
 
-const loadMatrixRosterFilterMenu = () =>
-  import('./roster-filter-menu').then(module => ({ default: module.MatrixRosterFilterMenu }))
-const LazyMatrixRosterFilterMenu = lazy(loadMatrixRosterFilterMenu)
+const loadMatrixRosterFilterMenu = () => import('./roster-filter-menu')
 
 /**
  * The roster's filter, between its search and its plus, as Work's sidebar draws it (search, filter,
@@ -42,7 +41,7 @@ export function MatrixRosterFilterButton({
   const copy = useRosterCreateButtonCopy()
   const searchCopy = rosterSearchCopy(useI18n().locale)
   const [open, setOpen] = useState(false)
-  const [mounted, setMounted] = useState(false)
+  const [Menu, setMenu] = useState<typeof MatrixRosterFilterMenu | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
   const labels: Record<MatrixRosterFilter, string> = {
@@ -72,9 +71,10 @@ export function MatrixRosterFilterButton({
       return
     }
 
-    if (next) {
-      void loadMatrixRosterFilterMenu()
-      setMounted(true)
+    if (next && !Menu) {
+      // A Suspense reveal can outlast the plain search debounce even with a warm
+      // module. Mount as soon as the scope selector is available.
+      void loadMatrixRosterFilterMenu().then(module => setMenu(() => module.MatrixRosterFilterMenu))
     }
 
     setOpen(next)
@@ -124,22 +124,20 @@ export function MatrixRosterFilterButton({
           <Funnel aria-hidden className={active ? 'ak-icon fill-current' : 'ak-icon'} />
         </button>
       </Tip>
-      {(open || mounted) && (
-        <Suspense fallback={null}>
-          <LazyMatrixRosterFilterMenu
-            choices={choices}
-            labels={labels}
-            onOpenChange={setOpen}
-            onSearchScopeChange={onSearchScopeChange}
-            onValueChange={onValueChange}
-            open={open}
-            scoped={scoped}
-            searchCopy={searchCopy}
-            searchScope={searchScope}
-            triggerRef={triggerRef}
-            value={value}
-          />
-        </Suspense>
+      {Menu && (
+        <Menu
+          choices={choices}
+          labels={labels}
+          onOpenChange={setOpen}
+          onSearchScopeChange={onSearchScopeChange}
+          onValueChange={onValueChange}
+          open={open}
+          scoped={scoped}
+          searchCopy={searchCopy}
+          searchScope={searchScope}
+          triggerRef={triggerRef}
+          value={value}
+        />
       )}
     </span>
   )

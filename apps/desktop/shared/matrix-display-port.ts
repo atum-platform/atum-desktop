@@ -399,17 +399,16 @@ const SDK_PAGINATE_ERR_KEYS: ReadonlySet<string> = new Set(['kind', 'generation'
 const SDK_PAGE_KEYS: ReadonlySet<string> = new Set(['loaded', 'visible', 'hasMore', 'capped'])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) { return false }
+  const proto = Object.getPrototypeOf(value)
+
+  return proto === null || proto === Object.prototype
 }
 
 function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) {
-      return false
-    }
-  }
-
-  return true
+  // All fields on these closed wire messages are required, including the discriminant.
+  const keys = Object.keys(obj)
+  return keys.length === allowed.size && keys.every(key => allowed.has(key))
 }
 
 function isToken(value: unknown, max: number): value is string {

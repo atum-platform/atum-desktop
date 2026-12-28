@@ -3370,8 +3370,8 @@ const AGENT_HOME_ACCESS_TTL_MS = 5_000
 const agentHomeAccessCache = new Map<string, { accessible: boolean; checkedAt: number; pending?: Promise<void> }>()
 
 function markAgentHomeAccessible(home: string, accessible: boolean): void {
-  const existing = agentHomeAccessCache.get(home)
-  agentHomeAccessCache.set(home, { accessible, checkedAt: Date.now(), pending: existing?.pending })
+  // A completed mkdir supersedes any earlier probe, including its pending flag.
+  agentHomeAccessCache.set(home, { accessible, checkedAt: Date.now() })
 }
 
 function refreshAgentHomeAccessible(home: string): void {
@@ -3392,6 +3392,7 @@ function refreshAgentHomeAccessible(home: string): void {
       () => false
     )
     .then(accessible => {
+      if (agentHomeAccessCache.get(home) !== entry) { return }
       const changed = entry.accessible !== accessible
       entry.accessible = accessible
       entry.checkedAt = Date.now()
