@@ -2,7 +2,7 @@ import { lazy, type MutableRefObject, Suspense, useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
-import { AudioLines } from '@/lib/icons'
+import { AudioLines } from '@/lib/icons-core'
 
 export interface MatrixVoiceSessionActions {
   reviewing: boolean

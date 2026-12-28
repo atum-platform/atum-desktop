@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
-import { Plus } from '@/lib/icons'
+import { Plus } from '@/lib/icons-core'
 
 export interface MatrixPlusMenuItem {
   id: string

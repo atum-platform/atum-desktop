@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
 import type { AppManageRoles } from '../app-manage'
 import type { AppPanelPages } from '../app-panel'
@@ -17,7 +17,7 @@ import {
   type ParticipantRef
 } from '../atum-participants'
 import type { AppStarterChip } from '../bot-api-chips'
-import { strictWireObject } from '../strict-wire-object'
+import { strictWireObjectMini as strictWireObject } from '../strict-wire-object-mini'
 
 export const APP_MANIFEST_TTL_MS = 30_000
 export const APP_LAUNCH_PROFILE = 'atum.app-launch/1'
@@ -148,7 +148,7 @@ function protocolError(code: 'app_manifest_invalid' | 'app_launch_invalid'): nev
   throw new AppSurfaceError(code, 200)
 }
 
-const zNonEmpty = (max: number) => z.string().min(1).max(max)
+const zNonEmpty = (max: number) => z.string().check(z.minLength(1), z.maxLength(max))
 
 const LocalizedTextSchema = strictWireObject({
   vi: zNonEmpty(120),
@@ -157,26 +157,28 @@ const LocalizedTextSchema = strictWireObject({
 
 const zAppLocalPath = z
   .string()
-  .max(512)
-  .regex(APP_LOCAL_PATH_PATTERN)
-  .refine(path => {
-    if (path.split('/').some(segment => segment === '.' || segment === '..')) {
-      return false
-    }
+  .check(
+    z.maxLength(512),
+    z.regex(APP_LOCAL_PATH_PATTERN),
+    z.refine(path => {
+      if (path.split('/').some(segment => segment === '.' || segment === '..')) {
+        return false
+      }
 
-    try {
-      const resolved = new URL(path, 'https://sentinel.invalid')
+      try {
+        const resolved = new URL(path, 'https://sentinel.invalid')
 
-      return (
-        resolved.origin === 'https://sentinel.invalid' &&
-        resolved.pathname === path &&
-        !resolved.search &&
-        !resolved.hash
-      )
-    } catch {
-      return false
-    }
-  })
+        return (
+          resolved.origin === 'https://sentinel.invalid' &&
+          resolved.pathname === path &&
+          !resolved.search &&
+          !resolved.hash
+        )
+      } catch {
+        return false
+      }
+    })
+  )
 
 export function safeWebOriginText(value: unknown): string | null {
   if (typeof value !== 'string' || value.length === 0 || value.length > 2048) {
@@ -202,76 +204,75 @@ export function safeWebOriginText(value: unknown): string | null {
   }
 }
 
-const zSafeWebOrigin = z.string().transform((v, ctx) => {
-  const origin = safeWebOriginText(v)
+const zSafeWebOrigin = z.pipe(
+  z.string().check(z.refine(v => safeWebOriginText(v) !== null, { message: 'invalid_web_origin' })),
+  z.transform(v => safeWebOriginText(v)!)
+)
 
-  if (!origin) {
-    ctx.addIssue({ code: 'custom', message: 'invalid_web_origin' })
-
-    return z.NEVER
-  }
-
-  return origin
-})
-
-const zUuidLower = z.string().length(36).regex(UUID_PATTERN).transform(s => s.toLowerCase())
+const zUuidLower = z.pipe(
+  z.string().check(z.length(36), z.regex(UUID_PATTERN)),
+  z.transform(s => s.toLowerCase())
+)
 
 const ManifestRouteSchema = z.object({
-  id: zNonEmpty(64).regex(ROUTE_ID_PATTERN),
+  id: z.string().check(z.minLength(1), z.maxLength(64), z.regex(ROUTE_ID_PATTERN)),
   label: LocalizedTextSchema,
-  icon: zNonEmpty(64).regex(ICON_NAME_PATTERN),
+  icon: z.string().check(z.minLength(1), z.maxLength(64), z.regex(ICON_NAME_PATTERN)),
   path: zAppLocalPath,
   placements: z
     .array(z.enum(['menu', 'composer']))
-    .min(1)
-    .max(2)
-    .refine(list => new Set(list).size === list.length),
+    .check(z.minLength(1), z.maxLength(2), z.refine(list => new Set(list).size === list.length)),
   session: z.enum(['required', 'none'])
 })
 
-const ManifestLaunchSchema = strictWireObject({
-  profile: z.enum([APP_LAUNCH_PROFILE, APP_LAUNCH_V2_PROFILE]),
-  path: zAppLocalPath
-}).nullable()
-
-const ManifestEmbedSchema = strictWireObject({
-  profile: z.literal('atum.panel/1'),
-  chrome: z.literal('host')
-})
-  .nullable()
-  .optional()
-
-const AppManifestSchema = z
-  .object({
-    profile: z.literal(REMOTE_APP_MANIFEST_PROFILE),
-    manifest_version: zNonEmpty(32).regex(SEMVER_PATTERN),
-    app: z.object({
-      id: zUuidLower,
-      slug: zNonEmpty(64).regex(APP_ID_PATTERN),
-      app_version_id: zUuidLower,
-      name: LocalizedTextSchema,
-      verified: z.boolean(),
-      availability: z.enum(['available', 'unavailable', 'incompatible'])
-    }),
-    link: z
-      .object({
-        mode: z.enum(['none', 'external_account']),
-        state: z.enum(['never_linked', 'linked', 'unlinked'])
-      })
-      .refine(link => link.mode !== 'none' || link.state === 'never_linked'),
-    // A session-free legacy manifest may omit the launch declaration.
-    launch: ManifestLaunchSchema.default(null),
-    embed: ManifestEmbedSchema,
-    routes: z
-      .array(ManifestRouteSchema)
-      .max(32)
-      .refine(routes => new Set(routes.map(r => r.id)).size === routes.length)
+const ManifestLaunchSchema = z.nullable(
+  strictWireObject({
+    profile: z.enum([APP_LAUNCH_PROFILE, APP_LAUNCH_V2_PROFILE]),
+    path: zAppLocalPath
   })
-  .refine(m => m.launch !== null || !m.routes.some(route => route.session === 'required'))
-  .transform(({ embed, ...rest }): AppManifest => ({
+)
+
+const ManifestEmbedSchema = z.optional(
+  z.nullable(
+    strictWireObject({
+      profile: z.literal('atum.panel/1'),
+      chrome: z.literal('host')
+    })
+  )
+)
+
+const AppManifestSchema = z.pipe(
+  z
+    .object({
+      profile: z.literal(REMOTE_APP_MANIFEST_PROFILE),
+      manifest_version: z.string().check(z.minLength(1), z.maxLength(32), z.regex(SEMVER_PATTERN)),
+      app: z.object({
+        id: zUuidLower,
+        slug: z.string().check(z.minLength(1), z.maxLength(64), z.regex(APP_ID_PATTERN)),
+        app_version_id: zUuidLower,
+        name: LocalizedTextSchema,
+        verified: z.boolean(),
+        availability: z.enum(['available', 'unavailable', 'incompatible'])
+      }),
+      link: z
+        .object({
+          mode: z.enum(['none', 'external_account']),
+          state: z.enum(['never_linked', 'linked', 'unlinked'])
+        })
+        .check(z.refine(link => link.mode !== 'none' || link.state === 'never_linked')),
+      // A session-free legacy manifest may omit the launch declaration.
+      launch: z._default(ManifestLaunchSchema, null),
+      embed: ManifestEmbedSchema,
+      routes: z
+        .array(ManifestRouteSchema)
+        .check(z.maxLength(32), z.refine(routes => new Set(routes.map(r => r.id)).size === routes.length))
+    })
+    .check(z.refine(m => m.launch !== null || !m.routes.some(route => route.session === 'required'))),
+  z.transform(({ embed, ...rest }): AppManifest => ({
     ...(rest as AppManifest),
     ...(embed === undefined ? {} : { embed })
   }))
+)
 
 export function parseAppManifest(value: unknown): AppManifest {
   const parsed = AppManifestSchema.safeParse(value)
@@ -283,23 +284,26 @@ export function parseAppManifest(value: unknown): AppManifest {
   return parsed.data
 }
 
-const NetworkOriginsSchema = z
-  .array(
-    z.object({
-      origin: zSafeWebOrigin,
-      kinds: z.tuple([z.literal('connect')]).transform((): Array<'connect'> => ['connect'])
-    })
-  )
-  .max(MAX_APP_NETWORK_ORIGINS)
-  .refine(list => new Set(list.map(entry => entry.origin)).size === list.length)
-  .optional()
+const NetworkOriginsSchema = z.optional(
+  z
+    .array(
+      z.object({
+        origin: zSafeWebOrigin,
+        kinds: z.pipe(z.tuple([z.literal('connect')]), z.transform((): Array<'connect'> => ['connect']))
+      })
+    )
+    .check(
+      z.maxLength(MAX_APP_NETWORK_ORIGINS),
+      z.refine(list => new Set(list.map(entry => entry.origin)).size === list.length)
+    )
+)
 
 const ManifestResponseEnvelopeSchema = z.object({
   web_origin: zSafeWebOrigin,
   manifest: AppManifestSchema,
   network_origins: NetworkOriginsSchema,
-  participant_ref: z.unknown().optional(),
-  participant: z.unknown().optional()
+  participant_ref: z.optional(z.unknown()),
+  participant: z.optional(z.unknown())
 })
 
 export function parseAppManifestResponse(value: unknown): AppManifestResponse {
@@ -347,7 +351,7 @@ export function parseAppManifestResponse(value: unknown): AppManifestResponse {
 
 const LaunchIssueSchema = strictWireObject({
   launch_url: zNonEmpty(2048),
-  expires_at: zNonEmpty(64).regex(LAUNCH_EXPIRES_PATTERN)
+  expires_at: z.string().check(z.minLength(1), z.maxLength(64), z.regex(LAUNCH_EXPIRES_PATTERN))
 })
 
 export function parseAppLaunchIssue(
@@ -477,9 +481,9 @@ export interface BotPanelStatus {
 
 const BotPanelStatusSchema = strictWireObject({
   profile: z.literal('atum.bot-panel-status/1'),
-  attempt_id: z.string().regex(UUID_PATTERN),
+  attempt_id: z.string().check(z.regex(UUID_PATTERN)),
   state: z.enum(['pending', 'linked', 'unlinked', 'expired']),
-  binding_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+  binding_revision: z.int().check(z.gte(0), z.lte(Number.MAX_SAFE_INTEGER))
 })
 
 export function parseBotPanelStatus(value: unknown): BotPanelStatus | null {

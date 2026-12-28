@@ -2,7 +2,7 @@ import type * as React from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { iconSize, RosetteCheck, RosetteCheckFilled } from '@/lib/icons'
+import { iconSize, RosetteCheck, RosetteCheckFilled } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { VerificationTier } from '../../shared/verification'

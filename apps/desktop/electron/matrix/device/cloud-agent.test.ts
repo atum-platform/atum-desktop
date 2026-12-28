@@ -927,6 +927,34 @@ describe("the owner side of an agent's cloud enrollment", () => {
     enrollments.stop()
   })
 
+  it('coalesces renewed handoffs into one fresh read when a previous pump is still running', async () => {
+    const { call } = platform(['awaiting_trust'])
+    let release!: () => void
+    const first = new Promise<void>(resolve => { release = resolve })
+    const roster = vi.fn(async () => []).mockImplementationOnce(async () => { await first; return [] })
+    const enrollments = new CloudAgentEnrollment({
+      call,
+      ownerDevice: () => ownerDevice,
+      roster,
+      receive: async () => [],
+      send: async () => {},
+      recoveryKey: async () => null,
+      log: () => {},
+      pumpMs: 60_000
+    })
+
+    try {
+      await enrollments.begin(AGENT, signal())
+      await enrollments.begin(AGENT, signal())
+      await enrollments.begin(AGENT, signal())
+      expect(roster).toHaveBeenCalledTimes(1)
+      release()
+      await vi.waitFor(() => expect(roster).toHaveBeenCalledTimes(2))
+    } finally {
+      enrollments.stop()
+    }
+  })
+
   it('marks a live enrollment as reused so a cancelled move cannot revoke another attempt', async () => {
     const call = vi.fn(async (resource: S1Resource) => {
       if (resource.kind !== 'cloud-enrollments') {

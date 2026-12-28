@@ -1,6 +1,6 @@
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { useI18n } from '@/i18n'
-import { Check } from '@/lib/icons'
+import { Check } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { AppDescriptor } from '../../shared/app-catalog'

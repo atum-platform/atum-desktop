@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
 /**
  * REQ-AGENT-INCOGNITO-01 — Per-chat memory exclusion wire contract (`atum.chat-memory/1`).
@@ -133,19 +133,15 @@ export function findForbiddenChatMemoryTerms(text: string): string[] {
   return hits
 }
 
-export const ChatMemorySafeIntSchema = z
-  .number()
-  .int()
-  .min(0)
-  .max(CHAT_MEMORY_MAX_SAFE_INT)
+export const ChatMemorySafeIntSchema = z.int().check(z.gte(0), z.lte(CHAT_MEMORY_MAX_SAFE_INT))
 
 export const ChatMemoryRoomIdSchema = z
   .string()
-  .regex(CANONICAL_MATRIX_ROOM_ID_RE, 'must be a canonical Matrix room ID')
+  .check(z.regex(CANONICAL_MATRIX_ROOM_ID_RE, { message: 'must be a canonical Matrix room ID' }))
 
 export const ChatMemoryRequestIdSchema = z
   .string()
-  .regex(CHAT_MEMORY_UUID_RE, 'must be a canonical lowercase UUID')
+  .check(z.regex(CHAT_MEMORY_UUID_RE, { message: 'must be a canonical lowercase UUID' }))
 
 export const ChatMemoryRoomStateSchema = z.enum(CHAT_MEMORY_ROOM_STATES)
 export const ChatMemoryEnforcementStateSchema = z.enum(CHAT_MEMORY_ENFORCEMENT_STATES)
@@ -167,81 +163,83 @@ export const ChatMemoryRoomSchema = z
   .strictObject({
     roomId: ChatMemoryRoomIdSchema,
     eligible: z.boolean(),
-    ineligibleReason: ChatMemoryIneligibleReasonSchema.optional(),
+    ineligibleReason: z.optional(ChatMemoryIneligibleReasonSchema),
     capability: ChatMemoryCapabilitySchema,
     state: ChatMemoryRoomStateSchema,
     generation: ChatMemorySafeIntSchema,
     enforcement: ChatMemoryEnforcementStateSchema,
-    resumedAtMs: ChatMemorySafeIntSchema.optional(),
+    resumedAtMs: z.optional(ChatMemorySafeIntSchema),
     knowledgeBase: ChatMemoryKnowledgeBaseStateSchema
   })
-  .superRefine((room, ctx) => {
-    if (room.eligible && room.ineligibleReason !== undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['ineligibleReason'],
-        message: 'ineligibleReason must be omitted when eligible is true'
-      })
-    }
-
-    if (!room.eligible && room.ineligibleReason === undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['ineligibleReason'],
-        message: 'ineligibleReason is required when eligible is false'
-      })
-    }
-
-    if (room.generation === 0) {
-      if (room.state !== 'included') {
+  .check(
+    z.superRefine((room, ctx) => {
+      if (room.eligible && room.ineligibleReason !== undefined) {
         ctx.addIssue({
           code: 'custom',
-          path: ['state'],
-          message: "generation 0 (no row) must have state 'included'"
+          path: ['ineligibleReason'],
+          message: 'ineligibleReason must be omitted when eligible is true'
         })
       }
 
-      if (room.enforcement !== 'confirmed') {
+      if (!room.eligible && room.ineligibleReason === undefined) {
         ctx.addIssue({
           code: 'custom',
-          path: ['enforcement'],
-          message: "generation 0 (no row) must have enforcement 'confirmed'"
+          path: ['ineligibleReason'],
+          message: 'ineligibleReason is required when eligible is false'
         })
       }
 
-      if (room.resumedAtMs !== undefined) {
+      if (room.generation === 0) {
+        if (room.state !== 'included') {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['state'],
+            message: "generation 0 (no row) must have state 'included'"
+          })
+        }
+
+        if (room.enforcement !== 'confirmed') {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['enforcement'],
+            message: "generation 0 (no row) must have enforcement 'confirmed'"
+          })
+        }
+
+        if (room.resumedAtMs !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['resumedAtMs'],
+            message: 'generation 0 (no row) must omit resumedAtMs'
+          })
+        }
+
+        if (room.knowledgeBase !== 'none') {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['knowledgeBase'],
+            message: "generation 0 (no row) must have knowledgeBase 'none'"
+          })
+        }
+      }
+
+      if (room.resumedAtMs !== undefined && room.state !== 'included') {
         ctx.addIssue({
           code: 'custom',
           path: ['resumedAtMs'],
-          message: 'generation 0 (no row) must omit resumedAtMs'
+          message: "resumedAtMs is only valid when state is 'included'"
         })
       }
 
-      if (room.knowledgeBase !== 'none') {
+      if (room.state !== 'excluded' && room.enforcement === 'applying') {
         ctx.addIssue({
           code: 'custom',
-          path: ['knowledgeBase'],
-          message: "generation 0 (no row) must have knowledgeBase 'none'"
+          path: ['enforcement'],
+          message: "enforcement 'applying' is only valid while state is 'excluded'"
         })
       }
-    }
-
-    if (room.resumedAtMs !== undefined && room.state !== 'included') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['resumedAtMs'],
-        message: "resumedAtMs is only valid when state is 'included'"
-      })
-    }
-
-    if (room.state !== 'excluded' && room.enforcement === 'applying') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['enforcement'],
-        message: "enforcement 'applying' is only valid while state is 'excluded'"
-      })
-    }
-  })
+    })
+  )
 export type ChatMemoryRoom = z.infer<typeof ChatMemoryRoomSchema>
 
 /**
@@ -253,30 +251,32 @@ export const ChatMemoryListResponseSchema = z
     revision: ChatMemorySafeIntSchema,
     rooms: z.array(ChatMemoryRoomSchema)
   })
-  .superRefine((payload, ctx) => {
-    const seen = new Set<string>()
+  .check(
+    z.superRefine((payload, ctx) => {
+      const seen = new Set<string>()
 
-    for (let i = 0; i < payload.rooms.length; i += 1) {
-      const id = payload.rooms[i]!.roomId
+      for (let i = 0; i < payload.rooms.length; i += 1) {
+        const id = payload.rooms[i]!.roomId
 
-      if (seen.has(id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['rooms', i, 'roomId'],
-          message: `duplicate roomId: ${id}`
-        })
+        if (seen.has(id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['rooms', i, 'roomId'],
+            message: `duplicate roomId: ${id}`
+          })
+        }
+
+        seen.add(id)
       }
-
-      seen.add(id)
-    }
-  })
+    })
+  )
 export type ChatMemoryListResponse = z.infer<typeof ChatMemoryListResponseSchema>
 
 /**
  * `GET /api/matrix/v1/chat-memory?roomId=<id>` query parameters.
  */
 export const ChatMemoryGetQuerySchema = z.strictObject({
-  roomId: ChatMemoryRoomIdSchema.optional()
+  roomId: z.optional(ChatMemoryRoomIdSchema)
 })
 export type ChatMemoryGetQuery = z.infer<typeof ChatMemoryGetQuerySchema>
 
@@ -314,7 +314,7 @@ export type ChatMemoryGenerationConflictError = z.infer<typeof ChatMemoryGenerat
 export const ChatMemoryIneligibleErrorSchema = z.strictObject({
   error: z.literal('ineligible'),
   reason: ChatMemoryIneligibleReasonSchema,
-  room: ChatMemoryRoomSchema.optional()
+  room: z.optional(ChatMemoryRoomSchema)
 })
 export type ChatMemoryIneligibleError = z.infer<typeof ChatMemoryIneligibleErrorSchema>
 
@@ -329,7 +329,7 @@ export const ChatMemorySimpleErrorSchema = z.strictObject({
     'enforcement_unavailable',
     'unavailable'
   ]),
-  message: z.string().min(1).max(256).optional()
+  message: z.optional(z.string().check(z.minLength(1), z.maxLength(256)))
 })
 export type ChatMemorySimpleError = z.infer<typeof ChatMemorySimpleErrorSchema>
 

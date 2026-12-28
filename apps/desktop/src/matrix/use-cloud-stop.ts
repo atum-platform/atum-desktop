@@ -14,7 +14,7 @@ import {
   type MatrixStopRoute,
   matrixStopRoute
 } from './cloud-stop'
-import { matrixUnansweredOwnerMessage } from './no-reply-banner'
+import { matrixUnansweredOwnerMessage } from './no-reply-predicate'
 
 export interface MatrixCloudStop {
   /** The question the running cloud turn answers: Stop names it. Absent while nothing runs. */

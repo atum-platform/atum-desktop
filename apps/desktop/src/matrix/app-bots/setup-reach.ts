@@ -11,7 +11,7 @@
 
 import { appBotGuestState, type AppBotStatus } from '../../../shared/app-bot-status'
 import type { AppDescriptor } from '../../../shared/app-catalog'
-import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup, type AppBotIntakeTarget } from '../../../shared/app-intake'
+import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup, type AppBotIntakeTarget } from '../../../shared/app-intake-constants'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 
 import { appBotDisclosureVersion } from './catalog-helpers'

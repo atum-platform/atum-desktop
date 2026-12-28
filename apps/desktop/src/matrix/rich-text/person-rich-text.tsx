@@ -1,11 +1,37 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ComponentType, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { safeWebLink } from '@/lib/external-link'
 
 import { MATRIX_MARKDOWN_HOST, openMatrixMarkdownLink } from '../markdown-host'
 
 import { getLoadedParseMatrixHtml, loadParseMatrixHtml, type ParseMatrixHtmlFn } from './load-matrix-html'
-import { MatrixRichTextView } from './matrix-rich-text'
+import type { MatrixRichTextView as MatrixRichTextViewType } from './matrix-rich-text'
+
+type RichTextViewComponent = ComponentType<Parameters<typeof MatrixRichTextViewType>[0]>
+
+let loadedRichTextView: RichTextViewComponent | null = null
+let loadingRichTextView: Promise<RichTextViewComponent> | null = null
+
+function loadMatrixRichTextView(): Promise<RichTextViewComponent> {
+  if (loadedRichTextView) {
+    return Promise.resolve(loadedRichTextView)
+  }
+
+  if (!loadingRichTextView) {
+    loadingRichTextView = import('./matrix-rich-text')
+      .then(module => {
+        loadedRichTextView = module.MatrixRichTextView
+
+        return loadedRichTextView
+      })
+      .catch(error => {
+        loadingRichTextView = null
+        throw error
+      })
+  }
+
+  return loadingRichTextView
+}
 
 /**
  * A link in a person's Matrix HTML follows the same policy as their Markdown (markdown-host.ts):
@@ -41,19 +67,23 @@ export function MatrixPersonRichText({
   formattedBody: string
   onOpenLink?: (url: string) => void
 }) {
-  const [parseHtml, setParseHtml] = useState<ParseMatrixHtmlFn | null>(() => getLoadedParseMatrixHtml())
+  const [loaded, setLoaded] = useState<{ parseHtml: ParseMatrixHtmlFn; View: RichTextViewComponent } | null>(() => {
+    const parseHtml = getLoadedParseMatrixHtml()
+
+    return parseHtml && loadedRichTextView ? { parseHtml, View: loadedRichTextView } : null
+  })
 
   useEffect(() => {
-    if (parseHtml) {
+    if (loaded) {
       return
     }
 
     let active = true
 
-    void loadParseMatrixHtml()
-      .then(fn => {
+    void Promise.all([loadParseMatrixHtml(), loadMatrixRichTextView()])
+      .then(([parseHtml, View]) => {
         if (active) {
-          setParseHtml(() => fn)
+          setLoaded({ parseHtml, View })
         }
       })
       .catch(() => {})
@@ -61,17 +91,19 @@ export function MatrixPersonRichText({
     return () => {
       active = false
     }
-  }, [parseHtml])
+  }, [loaded])
 
   const document = useMemo(
-    () => (parseHtml ? parseHtml(formattedBody, { mode: 'person', resolveLink: resolvePersonLink, sourceBody }) : null),
-    [formattedBody, parseHtml, sourceBody]
+    () => (loaded ? loaded.parseHtml(formattedBody, { mode: 'person', resolveLink: resolvePersonLink, sourceBody }) : null),
+    [formattedBody, loaded, sourceBody]
   )
 
-  if (!document) {
+  if (!document || !loaded) {
     return <>{fallback}</>
   }
 
+  const View = loaded.View
+
   // Keyed by its source: an edit starts with its spoilers hidden and its sections closed again.
-  return <MatrixRichTextView document={document} key={formattedBody} mode="person" onOpenLink={onOpenLink} />
+  return <View document={document} key={formattedBody} mode="person" onOpenLink={onOpenLink} />
 }

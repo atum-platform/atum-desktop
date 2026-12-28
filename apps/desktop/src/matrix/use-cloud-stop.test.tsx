@@ -5,7 +5,7 @@ import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/mat
 
 import type * as CloudStop from './cloud-stop'
 import type { MatrixStopResult } from './cloud-stop'
-import type * as NoReplyBanner from './no-reply-banner'
+import type * as NoReplyPredicate from './no-reply-predicate'
 
 const state = vi.hoisted(() => ({
   target: undefined as string | undefined,
@@ -16,11 +16,11 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./cloud-status', () => ({ cloudRoomAgent: () => ({}) }))
-vi.mock('./no-reply-banner', async importOriginal => {
-  const actual = await importOriginal<typeof NoReplyBanner>()
+vi.mock('./no-reply-predicate', async importOriginal => {
+  const actual = await importOriginal<typeof NoReplyPredicate>()
   return {
     ...actual,
-    matrixUnansweredOwnerMessage: (...args: Parameters<typeof NoReplyBanner.matrixUnansweredOwnerMessage>) =>
+    matrixUnansweredOwnerMessage: (...args: Parameters<typeof NoReplyPredicate.matrixUnansweredOwnerMessage>) =>
       state.useRealTargeting ? actual.matrixUnansweredOwnerMessage(...args) : state.unanswered
   }
 })

@@ -1,90 +1,35 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
-import type { PersonalContact } from '../../shared/matrix-contacts'
 
+import {
+  $matrixContactInviteAccepted,
+  type ContactInviteAccepted,
+  contactInviteAcceptedOutcome,
+  type ContactInviteAcceptedOutcome,
+  PERSONAL_CONTACTS_MAX_LIMIT,
+  recordContactInviteAccepted
+} from './contact-invite-accepted-state'
 import { formatInviteNoticeCopy, useContactsInviteNoticeCopy } from './contacts-invite-notice-copy'
 import { usePersonalContacts } from './contacts/use-personal-contacts'
 import { directPartner } from './people'
 
+export {
+  $matrixContactInviteAccepted,
+  type ContactInviteAccepted,
+  contactInviteAcceptedOutcome,
+  type ContactInviteAcceptedOutcome,
+  PERSONAL_CONTACTS_MAX_LIMIT,
+  recordContactInviteAccepted
+}
+
 const LazyPersonalContactsDialog = lazy(() =>
   import('./contacts/contacts-dialog').then(m => ({ default: m.PersonalContactsDialog }))
 )
-
-/**
- * D0 (plan §4.6, Track 1A): what accepting a personal invitation did, said in the chat it opened.
- *
- * Desktop accepts a ready invitation by itself (`contact-invites.ts`), so this is its accept surface. It
- * says only what the account's own Personal Contacts book shows after the accept, which keeps it honest
- * whether or not the server's auto-connect switch is on:
- *
- * - `added`   the inviter is now a contact the invitation added: the post-accept line, the disclosure that
- *             both people were added to each other's Personal Contacts (never a company or Team Space) and
- *             can remove or block anytime, and that invitation contacts can't reach the assistant until Keep;
- * - `already` the inviter was saved before;
- * - `full`    the book is at its 500-contact limit;
- * - `skipped` the inviter was not added (switch off, a refused direction, a replay).
- *
- * Without the v2 `origin` field the book cannot say who added a row, so a contact created at or after the
- * accept started (with a little clock slack) counts as added by it.
- */
-export interface ContactInviteAccepted {
-  serial: number
-  userId: string
-  deviceId: string
-  inviter: string
-  /** When the accept request left this window (ms since epoch). */
-  startedAt: number
-  /** A fresh list must have landed before the notice can report an outcome. */
-  outcome?: ContactInviteAcceptedOutcome
-}
-
-export const $matrixContactInviteAccepted = atom<readonly ContactInviteAccepted[]>([])
-
-let acceptSerial = 0
-
-export function recordContactInviteAccepted(value: Omit<ContactInviteAccepted, 'serial'>): void {
-  const others = $matrixContactInviteAccepted.get().filter(item =>
-    item.userId === value.userId && item.deviceId === value.deviceId && item.inviter !== value.inviter
-  )
-
-  $matrixContactInviteAccepted.set([...others, { ...value, serial: ++acceptSerial }])
-}
-
-/** Clock slack between this Mac and the server when a v1 book cannot say who created a contact. */
-const CREATED_SLACK_MS = 120_000
-
-export type ContactInviteAcceptedOutcome = 'added' | 'already' | 'full' | 'skipped'
-
-/** Parity-tested against `PERSONAL_CONTACTS_MAX_COUNT` in `micro-copy-parity.test.ts` so eager boot skips `shared/matrix-contacts` Zod schemas. */
-export const PERSONAL_CONTACTS_MAX_LIMIT = 500
-
-export function contactInviteAcceptedOutcome(
-  contact: PersonalContact | undefined,
-  count: number,
-  startedAt: number
-): ContactInviteAcceptedOutcome {
-  if (contact) {
-    if (contact.origin === 'invite') {
-      return 'added'
-    }
-
-    if (contact.origin === 'manual') {
-      return 'already'
-    }
-
-    const created = Date.parse(contact.createdAt)
-
-    return Number.isFinite(created) && created >= startedAt - CREATED_SLACK_MS ? 'added' : 'already'
-  }
-
-  return count >= PERSONAL_CONTACTS_MAX_LIMIT ? 'full' : 'skipped'
-}
 
 export function ContactInviteAcceptedNotice({
   onOpenRoom,

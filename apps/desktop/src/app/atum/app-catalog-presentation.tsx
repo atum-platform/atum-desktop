@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { VerifiedMark } from '@/components/verified-mark'
-import { Spinner } from '@/lib/icons'
+import { Spinner } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { appLocalizedCopy } from '@/matrix/app-bots/catalog-helpers'
 

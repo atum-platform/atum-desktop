@@ -4,7 +4,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
-import { X } from '@/lib/icons'
+import { X } from '@/lib/icons-core'
 
 import type { MatrixBotApiMessage, MatrixMessage } from '../../shared/matrix'
 import { type MatrixLinkPreview, matrixLinkPreviewKey } from '../../shared/matrix-link-preview'

@@ -1,7 +1,7 @@
 import { ContextMenu as ContextMenuPrimitive } from 'radix-ui'
 import * as React from 'react'
 
-import { Codicon } from '@/components/ui/codicon'
+import { ChevronRight } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
@@ -124,7 +124,7 @@ function ContextMenuSubTrigger({
       {...props}
     >
       {children}
-      <Codicon className="ml-auto text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />
+      <ChevronRight aria-hidden className="ml-auto size-4 shrink-0 text-(--ui-text-tertiary)" />
     </ContextMenuPrimitive.SubTrigger>
   )
 }

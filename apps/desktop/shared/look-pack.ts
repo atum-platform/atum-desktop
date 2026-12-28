@@ -6,9 +6,9 @@
  * one bad layer turns that appearance into its plain pinned base. Asset bytes
  * are independently verified again in Electron main before Chromium sees them.
  */
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
-import { strictWireObject } from './strict-wire-object'
+import { strictWireObjectMini as strictWireObject } from './strict-wire-object-mini'
 
 export const LOOK_PACK_PROFILE = 'atum.look-pack/1' as const
 export const LOOK_GALLERY_PROFILE = 'atum.look-gallery/1' as const
@@ -138,39 +138,43 @@ const APPEARANCE_ROUTE_ID = /^[a-z][a-z0-9_-]{0,63}$/u
 /** Two placements of 32 parent routes, each with at most one iOS variant (look-pack v1.3). */
 const APPEARANCE_ROUTES_MAX = 128
 
-const zHex6 = z.string().regex(HEX6)
-const zHex8 = z.string().regex(HEX8)
-const zSha256 = z.string().regex(SHA256)
+const zHex6 = z.string().check(z.regex(HEX6))
+const zHex8 = z.string().check(z.regex(HEX8))
+const zSha256 = z.string().check(z.regex(SHA256))
 
-const zUuidLower = z
-  .string()
-  .regex(UUID)
-  .transform(s => s.toLowerCase())
+const zUuidLower = z.pipe(
+  z.string().check(z.regex(UUID)),
+  z.transform(s => s.toLowerCase())
+)
 
-const zInt = (min: number, max: number) => z.number().int().min(min).max(max)
+const zInt = (min: number, max: number) => z.int().check(z.gte(min), z.lte(max))
 const zFont = z.enum(['system-sans', 'system-serif', 'be-vietnam-pro', 'literata'])
 const zRadius = z.enum(['none', 'sm', 'md', 'lg', 'xl', 'pill', 'xl-tail-start', 'xl-tail-end'])
 const zAppearanceMode = z.enum(['light', 'dark', 'automatic'])
 
 // z.record skips __proto__ before applying its locale key validator.
 const LocalizedCopySchema = z
-  .custom<Record<string, unknown>>(
-    value => value !== null && typeof value === 'object' && !Object.hasOwn(value, '__proto__')
-  )
   .pipe(
+    z.custom<Record<string, unknown>>(
+      value => value !== null && typeof value === 'object' && !Object.hasOwn(value, '__proto__')
+    ),
     z.record(
-      z.string().regex(LOCALE),
+      z.string().check(z.regex(LOCALE)),
       z
-        .string()
-        .transform(s => s.trim())
-        .refine(s => s.length > 0 && [...s].length <= 40)
+        .pipe(
+          z.string(),
+          z.transform(s => s.trim())
+        )
+        .check(z.refine(s => s.length > 0 && [...s].length <= 40))
     )
   )
-  .refine(copy => {
-    const count = Object.keys(copy).length
+  .check(
+    z.refine(copy => {
+      const count = Object.keys(copy).length
 
-    return count >= 1 && count <= 16
-  })
+      return count >= 1 && count <= 16
+    })
+  )
 
 const AssetVariantSchema = strictWireObject({
   mime: z.enum(['image/svg+xml', 'image/webp', 'image/png']),
@@ -186,36 +190,42 @@ const AssetRefSchema = strictWireObject({
   kind: z.enum(['vector', 'raster']),
   width: zInt(1, 4096),
   height: zInt(1, 4096),
-  variants: z.array(AssetVariantSchema).min(1).max(6)
-}).refine(
-  ref =>
-    ref.width * ref.height <= 12_000_000 &&
-    new Set(ref.variants.map(v => `${v.use}:${v.mime}:${v.width}x${v.height}`)).size === ref.variants.length
+  variants: z.array(AssetVariantSchema).check(z.minLength(1), z.maxLength(6))
+}).check(
+  z.refine(
+    ref =>
+      ref.width * ref.height <= 12_000_000 &&
+      new Set(ref.variants.map(v => `${v.use}:${v.mime}:${v.width}x${v.height}`)).size === ref.variants.length
+  )
 )
 
 const LayerSchema = z
   .object({
     asset: AssetRefSchema,
     fit: z.enum(['cover', 'contain', 'tile']),
-    tile_px: zInt(32, 1200).nullable(),
+    tile_px: z.nullable(zInt(32, 1200)),
     position: z.enum(['center', 'top', 'bottom', 'start', 'end']),
     opacity: z
       .number()
-      .min(0.05)
-      .max(1)
-      .refine(opacity => Math.abs(opacity * 100 - Math.round(opacity * 100)) <= Number.EPSILON * 100)
+      .check(
+        z.gte(0.05),
+        z.lte(1),
+        z.refine(opacity => Math.abs(opacity * 100 - Math.round(opacity * 100)) <= Number.EPSILON * 100)
+      )
   })
-  .refine(entry => (entry.fit === 'tile') === (entry.tile_px !== null))
+  .check(z.refine(entry => (entry.fit === 'tile') === (entry.tile_px !== null)))
+
+const LayersArraySchema = z.array(LayerSchema).check(z.maxLength(2))
 
 /** Invalid layers never leave a partially painted ground: keep the base and drop them all. */
-const GroundSchema = z
-  .object({
+const GroundSchema = z.pipe(
+  z.object({
     tone: z.enum(['dark', 'light']),
     base: zHex6,
-    layers: z.unknown().optional()
-  })
-  .transform((row): LookPackGround => {
-    const parsedLayers = z.array(LayerSchema).max(2).safeParse(row.layers)
+    layers: z.optional(z.unknown())
+  }),
+  z.transform((row): LookPackGround => {
+    const parsedLayers = LayersArraySchema.safeParse(row.layers)
 
     return {
       tone: row.tone,
@@ -223,13 +233,15 @@ const GroundSchema = z
       layers: parsedLayers.success ? (parsedLayers.data as LookPackLayer[]) : []
     }
   })
+)
 
-const BackgroundSchema = z
-  .object({
+const BackgroundSchema = z.pipe(
+  z.object({
     light: GroundSchema,
-    dark: GroundSchema.nullable().optional()
-  })
-  .transform(row => ({ light: row.light, dark: row.dark ?? null }))
+    dark: z.optional(z.nullable(GroundSchema))
+  }),
+  z.transform(row => ({ light: row.light, dark: row.dark ?? null }))
+)
 
 const ChatTokensSchema = strictWireObject({
   colors: strictWireObject({
@@ -246,7 +258,7 @@ const ChatTokensSchema = strictWireObject({
     composer: zRadius
   }),
   fonts: strictWireObject({ ui: zFont, body: zFont }),
-  composer: strictWireObject({ fill: zHex6, ink: zHex6, action: zHex6, action_ink: zHex6 }).nullable()
+  composer: z.nullable(strictWireObject({ fill: zHex6, ink: zHex6, action: zHex6, action_ink: zHex6 }))
 })
 
 const DerivedGroundSchema = strictWireObject({
@@ -259,29 +271,30 @@ const DerivedGroundSchema = strictWireObject({
   scrim: zHex6
 })
 
-const StrictDerivedPairSchema = z
-  .object({
-    light: DerivedGroundSchema.optional(),
-    dark: DerivedGroundSchema.optional()
-  })
-  .transform(pair => ({
+const StrictDerivedPairSchema = z.pipe(
+  z.object({
+    light: z.optional(DerivedGroundSchema),
+    dark: z.optional(DerivedGroundSchema)
+  }),
+  z.transform(pair => ({
     ...(pair.light ? { light: pair.light } : {}),
     ...(pair.dark ? { dark: pair.dark } : {})
   }))
+)
 
 const PublisherSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('atum') }),
   z.object({ kind: z.literal('app'), app_id: zUuidLower })
 ])
 
-const AccentSchema = strictWireObject({ light: zHex6, dark: zHex6.nullable() }).nullable()
-const PageBaseSchema = z.object({ light: zHex6, dark: zHex6.nullable() })
+const AccentSchema = z.nullable(strictWireObject({ light: zHex6, dark: z.nullable(zHex6) }))
+const PageBaseSchema = z.object({ light: zHex6, dark: z.nullable(zHex6) })
 
 const PlainRecordSchema = z.custom<Record<string, unknown>>(
   value => value !== null && typeof value === 'object' && !Array.isArray(value)
 )
 
-function parseOptional<T>(schema: z.ZodType<T>, value: unknown): T | null {
+function parseOptional<T>(schema: z.ZodMiniType<T>, value: unknown): T | null {
   const parsed = schema.safeParse(value)
 
   return parsed.success ? parsed.data : null
@@ -338,10 +351,10 @@ const LookPackCoreSchema = z.object({
   publisher: PublisherSchema,
   name: LocalizedCopySchema,
   accent: AccentSchema,
-  chat: z.unknown().optional(),
-  panel: z.unknown().optional(),
-  panel_appearance: z.unknown().optional(),
-  start_card: z.unknown().optional(),
+  chat: z.optional(z.unknown()),
+  panel: z.optional(z.unknown()),
+  panel_appearance: z.optional(z.unknown()),
+  start_card: z.optional(z.unknown()),
   derived: StrictDerivedPairSchema
 })
 
@@ -436,7 +449,7 @@ export function decodePanelAppearance(value: unknown): LookPackPanelAppearance |
 
 const LookGallerySchema = z.object({
   profile: z.literal(LOOK_GALLERY_PROFILE),
-  items: z.array(z.unknown()).max(24)
+  items: z.array(z.unknown()).check(z.maxLength(24))
 })
 
 export function decodeLookGallery(value: unknown): LookPackPublished[] | null {

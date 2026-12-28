@@ -8,6 +8,8 @@ import type { MatrixAgentServiceStatus, MatrixMessage } from '../../shared/matri
 
 import { startVisibleInterval } from './visible-interval'
 
+export { matrixAgentReplyKind, matrixUnansweredOwnerMessage } from './no-reply-predicate'
+
 export const MATRIX_NO_REPLY_MS = 3 * 60_000
 export const MATRIX_SERVICE_STATUS_REFRESH_MS = 30_000
 
@@ -17,26 +19,6 @@ const COPY: Record<Locale, { generic(n: string): string; sendAgain: string; serv
   ja: { generic: n => `${n}はまだ返答できていません。Atumは可能になり次第返答します。`, sendAgain: 'もう一度送信', serverDown: (n, s) => `Atumのサーバーで${s}から問題が発生しています。${n}はサーバーが復旧すると返答します。` },
   zh: { generic: n => `${n}暂时还无法回复。Atum会在可以回复时尽快答复。`, sendAgain: '重新发送', serverDown: (n, s) => `Atum的服务器自${s}起出现故障。服务器恢复后，${n}会回复。` },
   'zh-hant': { generic: n => `${n}暫時還無法回覆。Atum會在可以回覆時儘快答覆。`, sendAgain: '重新傳送', serverDown: (n, s) => `Atum的伺服器自${s}起發生故障。伺服器恢復後，${n}會回覆。` }
-}
-
-export function matrixAgentReplyKind(m: MatrixMessage): 'answer' | 'notice' | undefined {
-  if (m.own || m.pending || m.failed || m.redacted || m.decryptionFailed) { return undefined }
-  if (m.notice) { return !m.progress && (m.replyTo || m.turn) ? 'notice' : undefined }
-  return m.interim ? undefined : 'answer'
-}
-
-export function matrixUnansweredOwnerMessage(messages: readonly MatrixMessage[], agentUserIds: ReadonlySet<string>, ignoredEventIds?: ReadonlySet<string>): MatrixMessage | null {
-  let unanswered: MatrixMessage[] = []
-  for (const m of messages) {
-    if (m.own) {
-      if (!m.pending && !m.failed && !m.redacted && !m.notice && !ignoredEventIds?.has(m.id)) { unanswered.push(m) }
-    } else if (agentUserIds.has(m.sender)) {
-      const kind = matrixAgentReplyKind(m)
-      if (kind === 'answer') { unanswered = [] }
-      else if (kind === 'notice') { unanswered = unanswered.filter(o => !(m.replyTo && o.id === m.replyTo) && !(m.turn && o.turn === m.turn)) }
-    }
-  }
-  return unanswered[0] ?? null
 }
 
 const displayTime = (locale: Locale, value: number) =>

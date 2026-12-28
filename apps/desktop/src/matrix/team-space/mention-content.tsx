@@ -1,8 +1,9 @@
 import { useMemo } from 'react'
 
-import { MarkdownContent, type MarkdownHost } from '@/components/assistant-ui/markdown-surface'
+import type { MarkdownHost } from '@/components/assistant-ui/markdown-surface'
 
 import type { MatrixMessage } from '../../../shared/matrix'
+import { LazyMarkdownContent } from '../lazy-markdown'
 import { MATRIX_MARKDOWN_HOST } from '../markdown-host'
 import { matrixMentionMarkdown } from '../matrix-mentions'
 import type { MatrixPeopleContext } from '../person-name'
@@ -40,5 +41,5 @@ export function TeamSpaceMentionContent({
     [rendered.labels]
   )
 
-  return <MarkdownContent host={host} isRunning={false} text={rendered.text} />
+  return <LazyMarkdownContent host={host} isRunning={false} text={rendered.text} />
 }

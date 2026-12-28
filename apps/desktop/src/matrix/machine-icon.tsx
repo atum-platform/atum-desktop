@@ -10,7 +10,7 @@
  */
 import type { ComponentType, SVGProps } from 'react'
 
-import { DeviceDesktop, Laptop } from '@/lib/icons'
+import { DeviceDesktop, Laptop } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { WorkRelayMachine, WorkRelayMachineKind } from '../../shared/matrix-work-relay'

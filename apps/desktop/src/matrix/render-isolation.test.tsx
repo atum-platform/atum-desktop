@@ -188,7 +188,10 @@ describe('MatrixApp render isolation (W1-3)', () => {
     await waitFor(() => {
       expect(view.container.querySelector('[data-matrix-message-id="$m1"]')).toBeTruthy()
       expect(view.container.querySelector('[data-matrix-message-id="$m2"]')).toBeTruthy()
-    })
+      // Rows mount with escaped text before the real Markdown renderer is ready.
+      expect(renderCounts.markdownByText.get('Older alpha message')).toBeGreaterThan(0)
+      expect(renderCounts.markdownByText.get('Older beta message')).toBeGreaterThan(0)
+    }, { timeout: 10_000 })
 
     // Let startup/initial effects settle, then snapshot baseline render counts.
     await act(async () => {

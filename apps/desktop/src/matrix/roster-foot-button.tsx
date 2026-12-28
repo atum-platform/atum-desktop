@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 import { useI18n } from '@/i18n'
-import { Compass } from '@/lib/icons'
+import { Compass } from '@/lib/icons-core'
 
 type DataAttributes = Record<`data-${string}`, boolean | string>
 
