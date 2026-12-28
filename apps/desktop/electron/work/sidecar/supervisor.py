@@ -38,6 +38,13 @@ class MainHeartbeat:
         self.previous = (now, wall)
         return self.missed >= 60
 
+    def resume(self, now, wall):
+        """Our own bounded pause (sampling) is neither a missed beat nor a suspended observer. Sleep still is."""
+        elapsed = now - self.previous[0]
+        if not 0 <= elapsed <= 45 or abs(wall - self.previous[1] - elapsed) > 1:
+            self.missed = 0
+        self.previous = (now, wall)
+
 
 def work_idle(homes):
     """Same active projection as Work's recovery index. Unknown or locked is busy."""
@@ -106,13 +113,25 @@ def watch_main(parent, logs):
         if not diagnosed:
             diagnosed = True
             record("main_heartbeat_lost awake_s=60")
+            sample = None
             try:
-                with tempfile.NamedTemporaryFile(dir=logs, delete=False) as sample:
-                    subprocess.run(["/usr/bin/sample", str(parent), "1", "-file", sample.name],
-                                   timeout=4, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                os.replace(sample.name, logs / "main-watchdog.sample")
+                with tempfile.NamedTemporaryFile(dir=logs, delete=False) as handle:
+                    sample = handle.name
+                # A first, cold sample of Electron takes well over ten seconds to symbolicate.
+                subprocess.run(["/usr/bin/sample", str(parent), "1", "-file", sample],
+                               timeout=30, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                os.replace(sample, logs / "main-watchdog.sample")
             except (OSError, subprocess.SubprocessError):
                 record("main_sample_failed")
+                try:
+                    if sample:
+                        os.unlink(sample)
+                except OSError:
+                    pass
+            # Sampling outlasts one tick. Counting it as a suspended observer would reset the
+            # window after every diagnosis and the frozen app would never be restarted.
+            observer.resume(time.monotonic(), time.time())
+            continue
         if not work_idle(homes):
             if idle_since is not False:
                 record("restart_deferred work_busy_or_unknown")
@@ -150,7 +169,14 @@ def watch_main(parent, logs):
                     record("main_exit_unconfirmed")
                     return
         record("main_relaunch")
-        subprocess.run(["/usr/bin/open", str(bundle)], timeout=15, check=True)
+        for _attempt in range(3):
+            try:
+                subprocess.run(["/usr/bin/open", str(bundle)], timeout=15, check=True)
+                return
+            except (OSError, subprocess.SubprocessError):
+                # LaunchServices may still be retiring the instance that just exited (-600).
+                record("main_relaunch_retry")
+                time.sleep(2)
         return
 
 

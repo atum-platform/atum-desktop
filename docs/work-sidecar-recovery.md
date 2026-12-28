@@ -40,6 +40,18 @@ TERM, KILL and kqueue exit confirmation, intercepting only sampling and app laun
 The Work HTTP regression uses a hanging connector and the cross-repository pipe check
 uses the real writer and verifier. No installed process was killed or replaced.
 
+Review pass (2026-12-28, one stacked commit). Sampling the installed main process took
+18.4 seconds cold and 2.4 to 3.3 seconds warm. The first build gave `sample` four seconds
+and counted that pause as a suspended observer, so each diagnosis reset the 60-second
+window: a virtual-clock run looped for 30 minutes with 26 failed samples and no restart.
+Sampling now has 30 seconds, keeps the window unless the Mac slept meanwhile, and removes
+its temporary file on failure. Opening the bundle is retried twice, two seconds apart,
+because LaunchServices can still be retiring the instance that just exited. The watchdog
+test compared an unresolved macOS temp path and failed as committed; it now resolves it.
+Updated Work re-reads a half-replaced grant pair for up to 150 ms (see its session log).
+Not changed: a restart budget spent on an attempt that is then called off still waits
+15 minutes, and a failed spawn of the observer leaves the app without one until relaunch.
+
 ## Headless startup and low disk space (2026-12-26)
 
 Before the first successful launch, the Work surface retries after 15, 30, 60, 120 and 240 seconds, then every five minutes. Wake and network recovery can bring forward a pending retry. Repeated first-run activation respects the timer. Opening a view, switching accounts or turning Work off cancels the retry. An old startup result cannot restart Work after it is turned off and back on. The `headless_start_failed` log records a Work code, a system error name or `unknown`.
