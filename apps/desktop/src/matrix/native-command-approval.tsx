@@ -5,67 +5,24 @@ import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { useI18n } from '@/i18n'
 import { Check, Terminal, X } from '@/lib/icons'
 
-import type { MatrixCommand, MatrixMessage } from '../../shared/matrix'
+import type { MatrixCommand } from '../../shared/matrix'
 import type { MatrixNativeMacBridge } from '../../shared/matrix-native-mac'
 import { matrixNativeMacCopy } from '../../shared/matrix-native-mac-copy'
 
-/**
- * Native Hermes asks before a command its smart approvals judge dangerous and unclear. On Matrix its
- * gateway posts one message (a fenced command, its reason, the typed `!approve` / `!deny` hints) and
- * seeds the reactions that answer it (`plugins/platforms/matrix/adapter.py`). The window draws that
- * message as one card, and answers with the same reaction on the same event: no new protocol, and a
- * reaction answers exactly the prompt it sits on, never a newer one. Approving asks for Touch ID first.
- */
-export const NATIVE_APPROVE_KEY = '✅'
-export const NATIVE_DENY_KEY = '❌'
-const DENY_KEYS = new Set(['❌', '❎'])
-export type MatrixNativeApprovalState = 'waiting' | 'approved' | 'denied' | 'closed'
+import {
+  type MatrixNativeApproval,
+  matrixNativeApproval,
+  type MatrixNativeApprovalState,
+  NATIVE_APPROVE_KEY,
+  NATIVE_DENY_KEY
+} from './native-approval-predicate'
 
-export interface MatrixNativeApproval {
-  command: string
-  /** Hermes's own words for why it asks, when it gave them. */
-  reason?: string
-  state: MatrixNativeApprovalState
-}
-
-/**
- * The approval this message is, or null. Language-free markers only: the gateway's typed commands
- * (never translated), one fenced block, and the answers its own sender seeded.
- */
-export function matrixNativeApproval(message: MatrixMessage): MatrixNativeApproval | null {
-  if (message.own || message.redacted || message.attachment || !message.id.startsWith('$')) {
-    return null
-  }
-
-  const body = message.body
-
-  if (!body.includes('`!approve') || !body.includes('`!deny`')) {
-    return null
-  }
-
-  const fence = /```[^\n]*\n([\s\S]*?)\n?```[^\S\n]*\n?([^\n]*)/u.exec(body)
-  const command = fence?.[1]?.trim()
-
-  if (!command) {
-    return null
-  }
-
-  const reasonLine = fence?.[2]?.trim() ?? ''
-  const split = reasonLine.indexOf(': ')
-  const reason = (split > 0 ? reasonLine.slice(split + 2) : reasonLine).trim()
-  const reactions = message.reactions ?? []
-  const own = (keys: (key: string) => boolean) => reactions.some(each => each.own && keys(each.key))
-  const seeded = reactions.some(each => each.key === NATIVE_APPROVE_KEY && each.senders.includes(message.sender))
-
-  const state: MatrixNativeApprovalState = own(key => key === NATIVE_APPROVE_KEY)
-    ? 'approved'
-    : own(key => DENY_KEYS.has(key))
-      ? 'denied'
-      : seeded
-        ? 'waiting'
-        : 'closed'
-
-  return { command, ...(reason ? { reason } : {}), state }
+export {
+  type MatrixNativeApproval,
+  matrixNativeApproval,
+  type MatrixNativeApprovalState,
+  NATIVE_APPROVE_KEY,
+  NATIVE_DENY_KEY
 }
 
 type Phase = 'idle' | 'approving' | 'denying' | 'failed' | 'unavailable'

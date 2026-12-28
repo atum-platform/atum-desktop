@@ -57,19 +57,23 @@ export interface I18nContextValue {
   t: Translations
 }
 
-const I18nContext = createContext<I18nContextValue>({
-  configLoadError: null,
-  hasConfiguredLocale: false,
-  isLoadingConfig: false,
-  isSavingLocale: false,
-  // The mounted app always owns an I18nProvider. English here keeps isolated
-  // components and emergency renders on the complete catalog.
-  locale: FALLBACK_LOCALE,
-  applyLocale: () => {},
-  saveError: null,
-  setLocale: async () => {},
-  t: getLoadedTranslations(FALLBACK_LOCALE)!
-})
+const I18nContext = createContext<I18nContextValue | null>(null)
+
+function fallbackI18nContextValue(): I18nContextValue {
+  // The mounted app always owns an I18nProvider. Reading the fallback catalog lazily here keeps
+  // `en.ts` out of eager module evaluation while preserving isolated renders and tests.
+  return {
+    configLoadError: null,
+    hasConfiguredLocale: false,
+    isLoadingConfig: false,
+    isSavingLocale: false,
+    locale: FALLBACK_LOCALE,
+    applyLocale: () => {},
+    saveError: null,
+    setLocale: async () => {},
+    t: getLoadedTranslations(FALLBACK_LOCALE)!
+  }
+}
 
 export interface I18nProviderProps {
   children: ReactNode
@@ -79,8 +83,8 @@ export interface I18nProviderProps {
 
 export function I18nProvider({ children, configClient = null, initialLocale }: I18nProviderProps) {
   const [locale, setLocaleState] = useState<Locale>(() => normalizeLocale(initialLocale))
-  const [retainedCatalog, setRetainedCatalog] = useState<Translations>(
-    () => getLoadedTranslations(normalizeLocale(initialLocale)) ?? getLoadedTranslations(FALLBACK_LOCALE)!
+  const [retainedCatalog, setRetainedCatalog] = useState<Translations | undefined>(
+    () => getLoadedTranslations(normalizeLocale(initialLocale)) ?? getLoadedTranslations(FALLBACK_LOCALE)
   )
   // The sync adapter mounts beneath this provider. Start in loading state so
   // it cannot seed/reset language before the existing config value arrives.
@@ -240,24 +244,31 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
 
   const t = loadedCatalog ?? retainedCatalog
 
-  const value = useMemo<I18nContextValue>(
-    () => ({
-      configLoadError,
-      hasConfiguredLocale,
-      isLoadingConfig,
-      isSavingLocale,
-      locale,
-      applyLocale,
-      saveError,
-      setLocale,
+  const value = useMemo<I18nContextValue | null>(
+    () =>
       t
-    }),
+        ? {
+            configLoadError,
+            hasConfiguredLocale,
+            isLoadingConfig,
+            isSavingLocale,
+            locale,
+            applyLocale,
+            saveError,
+            setLocale,
+            t
+          }
+        : null,
     [applyLocale, configLoadError, hasConfiguredLocale, isLoadingConfig, isSavingLocale, locale, saveError, setLocale, t]
   )
+
+  if (!value) {
+    return null
+  }
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }
 
 export function useI18n(): I18nContextValue {
-  return useContext(I18nContext)
+  return useContext(I18nContext) ?? fallbackI18nContextValue()
 }

@@ -2956,8 +2956,8 @@ describe('isolated Matrix composition', () => {
     expect(services.ready).toHaveBeenCalledOnce()
     expect(window.document.querySelector('[data-matrix-account-settings]')).toBeNull()
 
-    function railUpdate() {
-      const button = screen.getByRole('button', { name: 'Update ready — restart to install' })
+    async function railUpdate() {
+      const button = await screen.findByRole('button', { name: 'Update ready — restart to install' })
       const avatar = screen.getByRole('button', { name: 'Account: owner' })
       const foot = button.closest('[data-matrix-rail-foot]')!
       expect(foot.contains(avatar)).toBe(true)
@@ -2966,9 +2966,9 @@ describe('isolated Matrix composition', () => {
       return button
     }
 
-    railUpdate()
+    await railUpdate()
     fireEvent.click(window.document.querySelector('[data-atum-roster] [data-atum-sidebar-toggle]')!)
-    const update = railUpdate()
+    const update = await railUpdate()
     fireEvent.click(update)
     expect(await screen.findByText('Atum 1.0.1 is ready. Restart now?')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
@@ -9595,9 +9595,9 @@ describe('isolated Matrix composition', () => {
     const trigger = screen.getByRole('button', { name: 'Members (0)' })
     expect(trigger.closest('[data-atum-main-header]')).toBeTruthy()
     fireEvent.click(trigger)
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add members' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Add members' }))
     fireEvent.change(
-      within(screen.getByRole('dialog', { name: 'Add members' })).getByRole('textbox', {
+      within(await screen.findByRole('dialog', { name: 'Add members' })).getByRole('textbox', {
         name: 'Search names, or enter an @name'
       }),
       { target: { value: '@draft:test' } }
@@ -9610,10 +9610,10 @@ describe('isolated Matrix composition', () => {
     emit(state)
     fireEvent.click(screen.getByRole('button', { name: 'Members (0)' }))
     // The add picker's draft went with the room: it opens empty.
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add members' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Add members' }))
     expect(
       (
-        within(screen.getByRole('dialog', { name: 'Add members' })).getByRole('textbox', {
+        within(await screen.findByRole('dialog', { name: 'Add members' })).getByRole('textbox', {
           name: 'Search names, or enter an @name'
         }) as HTMLInputElement
       ).value
@@ -14018,8 +14018,13 @@ describe("Home's chat (launch night, second wave)", () => {
     const root = (id: string) => window.document.querySelector<HTMLElement>(`[data-matrix-message-id="${id}"]`)
     await waitFor(() => expect(root('$a')).toBeTruthy())
     expect(root('$fallback')).toBeNull()
-    const line = root('$a')!.querySelector<HTMLElement>('[data-matrix-subscription-fallback]')
-    expect(line?.textContent).toBe('Answered with a fallback')
+    const line = await waitFor(() => {
+      const found = root('$a')!.querySelector<HTMLElement>('[data-matrix-subscription-fallback]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+    expect(line.textContent).toBe('Answered with a fallback')
     expect(root('$a')!.textContent).not.toMatch(/Proton/u)
     // Your own question never carries it.
     expect(root('$q')?.querySelector('[data-matrix-subscription-fallback]')).toBeNull()
@@ -14264,7 +14269,7 @@ describe("Home's chat (launch night, second wave)", () => {
 
     fireEvent.change(screen.getByLabelText('Photos and videos'), { target: { files: [photo] } })
 
-    expect(mediaPrepare.image).toHaveBeenCalledExactlyOnceWith(photo, { signal: expect.any(AbortSignal) })
+    await waitFor(() => expect(mediaPrepare.image).toHaveBeenCalledExactlyOnceWith(photo, { signal: expect.any(AbortSignal) }))
     const chip = window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!
     expect(within(chip).getByText('beach.jpg')).toBeTruthy()
     expect(chip.querySelector('[data-matrix-staged-preview="preparing"]')).not.toBeNull()
@@ -14384,7 +14389,7 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.change(photos, { target: { files: [second] } })
     // Both wait in the box; only one decodes at a time.
     expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(2)
-    expect(signals).toHaveLength(1)
+    await waitFor(() => expect(signals).toHaveLength(1))
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove first.jpg' }))
     expect(signals[0]!.aborted).toBe(true)
@@ -14656,7 +14661,7 @@ describe("Home's chat (launch night, second wave)", () => {
     const box = screen.getByRole('textbox', { name: COMPOSER })
 
     expect(fireEvent.paste(box, clipboardPaste([shot]))).toBe(false)
-    expect(mediaPrepare.image).toHaveBeenCalledOnce()
+    await waitFor(() => expect(mediaPrepare.image).toHaveBeenCalledOnce())
     const pasted = mediaPrepare.image.mock.calls[0]![0]
     expect(pasted.name).toMatch(/^Pasted image \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.png$/)
     await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())

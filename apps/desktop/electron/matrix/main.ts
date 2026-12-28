@@ -287,7 +287,7 @@ import {
   MatrixAgentCreationRefused,
   MatrixAgentLifecycle,
   type MatrixCreatedAgent,
-  reconcileMatrixAgentSoul,
+  reconcileMatrixAgentSoulAsync,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
 import { MatrixAgentMcp, registerMatrixAgentMcpIpc, requestNativeAgentMcp } from './agent-mcp'
@@ -11055,19 +11055,25 @@ function refreshAgentSoul(agentRuntime: MatrixAgentRuntime, soul: string | undef
   // The primary's built-in persona says the name it goes by now, so a rename reaches it too.
   const primary = productAgent() === agentRuntime ? matrixPrimarySoulFallback(agentRuntime.name) : undefined
 
-  try {
-    const result = reconcileMatrixAgentSoul(agentHermesHome(agentRuntime, identity, runtime), soul, primary)
+  const home = agentHermesHome(agentRuntime, identity, runtime)
 
-    if (result !== 'absent') {
-      reconciledSouls.set(principal, revision)
-    }
+  void reconcileMatrixAgentSoulAsync(home, soul, primary)
+    .then(result => {
+      if (agentRuntime.closed) {
+        return
+      }
 
-    if (result === 'applied') {
-      console.warn(`[Matrix] assistant ${principal.slice(0, 8)} persona updated on this Mac (r${revision})`)
-    }
-  } catch (error) {
-    console.warn(`[Matrix] assistant ${principal.slice(0, 8)} persona not updated:`, setupFailureDetail(error))
-  }
+      if (result !== 'absent') {
+        reconciledSouls.set(principal, revision)
+      }
+
+      if (result === 'applied') {
+        console.warn(`[Matrix] assistant ${principal.slice(0, 8)} persona updated on this Mac (r${revision})`)
+      }
+    })
+    .catch(error => {
+      console.warn(`[Matrix] assistant ${principal.slice(0, 8)} persona not updated:`, setupFailureDetail(error))
+    })
 }
 
 /** After a roster read: any assistant enrolled here whose definition moved on. */

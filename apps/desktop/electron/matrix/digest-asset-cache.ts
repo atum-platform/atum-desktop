@@ -1,6 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
 import path from 'node:path'
+
+import { writeFileDurablyAsync } from '../work/session/files'
 
 const DIGEST = /^[a-f0-9]{64}$/u
 
@@ -84,16 +86,8 @@ export class DigestAssetDiskCache {
       return
     }
 
-    await mkdir(directory, { recursive: true, mode: 0o700 })
     const file = path.join(directory, `${sha256}.${extension}`)
-    const partial = path.join(directory, `.${randomUUID()}.partial`)
-
-    try {
-      await writeFile(partial, bytes, { mode: 0o600 })
-      await rename(partial, file)
-    } finally {
-      await rm(partial, { force: true }).catch(() => {})
-    }
+    await writeFileDurablyAsync(file, bytes, { mode: 0o600, dirMode: 0o700 })
 
     await this.trim(directory)
   }

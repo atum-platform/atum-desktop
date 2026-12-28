@@ -558,6 +558,36 @@ export class MatrixDrive {
     }
   }
 
+  private async savedRootChangeAsync(revision = this.revision): Promise<'identity' | 'missing' | 'marker' | undefined> {
+    const { binding, owner } = this
+
+    if (!binding || !owner || !this.engine || !this.current(revision)) { return undefined }
+
+    try {
+      await lstat(binding.root)
+    } catch {
+      return 'missing'
+    }
+
+    if (!this.current(revision) || this.binding !== binding || this.owner !== owner) { return undefined }
+
+    try {
+      if (!(await matchesBindingDirectoryAsync(binding))) { return 'identity' }
+    } catch {
+      return 'missing'
+    }
+
+    if (!this.current(revision) || this.binding !== binding || this.owner !== owner) { return undefined }
+
+    try {
+      await this.bindingSpaceAsync(binding, owner)
+    } catch {
+      return 'marker'
+    }
+
+    return undefined
+  }
+
   private savedRootChange(): 'identity' | 'missing' | 'marker' | undefined {
     const { binding, owner } = this
 
@@ -596,7 +626,8 @@ export class MatrixDrive {
 
     if (
       !binding || !folder || this.rootRebinds > 0 ||
-      binding.root !== path.resolve(folder) || this.savedRootChange() !== 'identity'
+      binding.root !== path.resolve(folder) || (await this.savedRootChangeAsync(revision)) !== 'identity' ||
+      !this.current(revision) || this.binding !== binding
     ) {
       return false
     }
@@ -692,7 +723,11 @@ export class MatrixDrive {
     revision = this.revision,
     alreadyBegun = false
   ): Promise<boolean> {
-    const change = this.savedRootChange()
+    const change = await this.savedRootChangeAsync(revision)
+
+    if (!this.current(revision)) {
+      return false
+    }
 
     if (!this.canAutoRebindDefault(change)) {
       return this.finishFolderRecovery(source, change, false, alreadyBegun)
@@ -2043,12 +2078,20 @@ export class MatrixDrive {
       }
 
       try {
-        this.root()
+        await this.rootAsync()
       } catch {
+        if (!this.current(revision) || listing !== this.listing) {
+          return this.view
+        }
+
         this.invalidateLocalRoot()
         await this.pendingTransition
         if (this.current(revision)) { this.publish() }
 
+        return this.view
+      }
+
+      if (!this.current(revision) || listing !== this.listing) {
         return this.view
       }
 
@@ -2072,10 +2115,18 @@ export class MatrixDrive {
         // disappeared current folder or a transient permissions failure). Retain the last good
         // rows and handles; actions repeat their own filesystem checks.
         try {
-          this.root()
+          await this.rootAsync()
+          if (!this.current(revision) || listing !== this.listing) {
+            return this.view
+          }
+
           this.view = { ...this.view, canBrowseLocally: true, listingStatus: 'stale' }
           this.options.changed(this.view)
         } catch {
+          if (!this.current(revision) || listing !== this.listing) {
+            return this.view
+          }
+
           this.invalidateLocalRoot()
           await this.pendingTransition
           if (this.current(revision)) { this.publish() }
@@ -2134,13 +2185,19 @@ export class MatrixDrive {
       throw new Error('matrix_drive_search_invalid')
     }
 
-    const root = this.requiredLocalBrowseRoot()
     const revision = this.revision
     const folder = this.folder
     const request = { id: requestId, controller: new AbortController() }
     this.searchRequest = request
 
     try {
+      const root = await this.requiredLocalBrowseRootAsync()
+      request.controller.signal.throwIfAborted()
+
+      if (!this.current(revision) || this.folder !== folder || this.searchRequest !== request) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+
       const result = await searchDriveNames(root, scope === 'folder' && folder ? path.join(root, folder) : root, query, {
         signal: request.controller.signal,
         check: () => {
@@ -2151,26 +2208,32 @@ export class MatrixDrive {
       })
 
       request.controller.signal.throwIfAborted()
-      this.requiredLocalBrowseRoot()
+      await this.requiredLocalBrowseRootAsync()
+      request.controller.signal.throwIfAborted()
       const handles = new Map<string, Row>()
+      const rows: MatrixDriveRow[] = []
 
-      const rows = result.rows.flatMap(match => {
+      for (const match of result.rows) {
         const kind = match.stat.isDirectory() ? 'folder' as const : 'file' as const
         const handle = { path: match.path, kind, dev: match.stat.dev, ino: match.stat.ino }
 
         try {
-          this.recheck(handle, root)
+          await this.recheckAsync(handle, root)
         } catch {
-          return []
+          continue
         }
 
         const id = randomUUID()
         handles.set(id, handle)
-
-        return [this.rowFacts({
+        rows.push(this.rowFacts({
           id, name: match.name, kind, size: match.stat.size, modifiedAt: match.stat.mtimeMs, folders: match.folders
-        }, handle)]
-      })
+        }, handle))
+      }
+
+      request.controller.signal.throwIfAborted()
+      if (!this.current(revision) || this.searchRequest !== request) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
 
       this.searchRows = handles
       const answer = { revision, query, rows, truncated: result.truncated }
@@ -4028,7 +4091,7 @@ export class MatrixDrive {
   async reveal(): Promise<void> {
     this.activate()
 
-    if (await this.options.openPath(this.requiredLocalBrowseRoot())) {
+    if (await this.options.openPath(await this.requiredLocalBrowseRootAsync())) {
       throw new Error('matrix_drive_open_failed')
     }
   }

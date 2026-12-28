@@ -12,7 +12,8 @@ import type {
   MatrixCompanyBotProfileBridge
 } from '../../../shared/matrix-company-bot-profile'
 
-import { $companyAdmin } from './admin-store'
+import { onTeamSpaceAccountChange } from './account-change'
+import { $companyAdminAccess } from './admin-revocation-atom'
 import { $companyDirectories } from './directory-store'
 import { teamSpaceKey } from './keys'
 
@@ -40,6 +41,8 @@ export function bindCompanyBotAccount(accountKey: string | null): void {
   activeAccount = accountKey
 }
 
+onTeamSpaceAccountChange(bindCompanyBotAccount)
+
 export function companyBotBridge(): MatrixCompanyBotProfileBridge | undefined {
   return typeof window === 'undefined' ? undefined : window.atumMatrix?.companyBotProfile
 }
@@ -66,10 +69,10 @@ export function companyBotLocalPortrait(accountKey: string, avatarMxc: string | 
 }
 
 function visibleProfile(key: string, profile: CompanyBotProfileView): CompanyBotProfileView {
-  const admin = $companyAdmin.get()[key]
-  const role = admin?.snapshot?.company.role
+  const admin = $companyAdminAccess.get()[key]
+  const role = admin?.role
 
-  if (profile.canEdit && (admin?.error === 'denied' || admin?.error === 'missing' || (role && role !== 'owner'))) {
+  if (profile.canEdit && (admin?.lost || (role && role !== 'owner'))) {
     const { definition: _private, ...member } = profile
 
     return { ...member, canEdit: false }
@@ -179,6 +182,26 @@ export function companyNameFor(accountKey: string, companyId: string | undefined
   return $companyDirectories.get()[accountKey]?.companies.find(company => company.id === companyId)?.displayName
 }
 
+export function companyBotFallbackNameFor(
+  accountKey: string,
+  companyId: string | undefined,
+  locale: Parameters<typeof matrixCompanyBotCopy>[0]
+): string {
+  return companyBotFallbackName(matrixCompanyBotCopy(locale), companyNameFor(accountKey, companyId))
+}
+
+export function subscribeCompanyBotNameStores(listener: () => void): () => void {
+  const unsubBots = $companyBots.listen(listener)
+  const unsubDirs = $companyDirectories.listen(listener)
+  const unsubAdmin = $companyAdminAccess.listen(listener)
+
+  return () => {
+    unsubBots()
+    unsubDirs()
+    unsubAdmin()
+  }
+}
+
 /**
  * The company bot as every Team Space surface names it: sidebar row, DM header, composer, intro card,
  * settings. Reads the canonical profile on first use; while it loads (or fails) the company default stands in.
@@ -188,9 +211,9 @@ export function useCompanyBot(accountKey: string, companyId: string | undefined)
   const copy = matrixCompanyBotCopy(locale)
   const key = companyId ? teamSpaceKey(accountKey, companyId) : ''
   const cached = useStore($companyBots, { keys: [key] })[key]
-  const admin = useStore($companyAdmin, { keys: [key] })[key]
-  const role = admin?.snapshot?.company.role
-  const lost = admin?.error === 'denied' || admin?.error === 'missing'
+  const admin = useStore($companyAdminAccess, { keys: [key] })[key]
+  const role = admin?.role
+  const lost = Boolean(admin?.lost)
   const revoked = Boolean(cached?.profile?.canEdit && (lost || (role && role !== 'owner')))
   const row = revoked ? undefined : cached
   const directories = useStore($companyDirectories, { keys: [accountKey] })

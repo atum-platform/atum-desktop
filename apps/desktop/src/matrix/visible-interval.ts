@@ -3,8 +3,8 @@ function isDocumentHidden(): boolean {
 }
 
 /**
- * Runs a periodic callback only while the document is visible, pausing ticks while the
- * window is hidden and optionally invoking once when visibility returns.
+ * Runs a periodic callback only while the document is visible. Actually clears the underlying
+ * interval timer while hidden (0 hidden-window wakeups) and re-arms on visibility return.
  */
 export function startVisibleInterval(
   callback: () => void,
@@ -13,24 +13,54 @@ export function startVisibleInterval(
 ): () => void {
   const { runOnVisible = true } = options
   let disposed = false
+  let timer: ReturnType<typeof globalThis.setInterval> | undefined
 
   const tick = () => {
     if (disposed || isDocumentHidden()) {
+      pause()
+
       return
     }
 
     callback()
   }
 
-  const timer = globalThis.setInterval(tick, intervalMs)
+  const pause = () => {
+    if (timer !== undefined) {
+      globalThis.clearInterval(timer)
+      timer = undefined
+    }
+  }
+
+  const arm = () => {
+    if (disposed || timer !== undefined || isDocumentHidden()) {
+      return
+    }
+
+    timer = globalThis.setInterval(tick, intervalMs)
+  }
 
   const onVisibilityChange = () => {
-    if (!disposed && !isDocumentHidden()) {
+    if (disposed) {
+      return
+    }
+
+    if (isDocumentHidden()) {
+      pause()
+
+      return
+    }
+
+    arm()
+
+    if (runOnVisible) {
       callback()
     }
   }
 
-  if (runOnVisible && typeof document !== 'undefined') {
+  arm()
+
+  if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange)
   }
 
@@ -40,9 +70,9 @@ export function startVisibleInterval(
     }
 
     disposed = true
-    globalThis.clearInterval(timer)
+    pause()
 
-    if (runOnVisible && typeof document !== 'undefined') {
+    if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }

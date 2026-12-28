@@ -1,5 +1,3 @@
-import { readDomainJson } from './domain'
-
 const MAX_BEARER_TOKEN_LENGTH = 16_384
 const DEFAULT_RETRY_AFTER_MAX_SECONDS = 86_400
 const DEFAULT_RETRY_AFTER_MS = 60_000
@@ -135,10 +133,12 @@ export interface FetchDomainJsonOptions {
   cache?: RequestCache
   credentials?: RequestCredentials
   fetch?: typeof fetch
-  /** Statuses whose JSON body should be read (default: `[200]`); `'ok'` reads 2xx, `'any'` reads every non-401 status. */
-  readStatuses?: readonly number[] | 'any' | 'ok'
+  /** Statuses whose JSON body should be read (default: `[200]`); `'ok'` reads 2xx, `'any'` reads every non-401 status, `'all'` reads every status including 401. */
+  readStatuses?: readonly number[] | 'any' | 'all' | 'ok' | ((status: number) => boolean)
   /** When true, malformed or oversized JSON bodies return `{ status, response, okJson: false, jsonError: true }` instead of throwing. */
   swallowJsonError?: boolean
+  /** When true, omit the default `Accept: application/json` header for callers with exact wire-header contracts. */
+  omitAccept?: boolean
 }
 
 export interface FetchDomainJsonResult {
@@ -149,6 +149,40 @@ export interface FetchDomainJsonResult {
   value?: unknown
 }
 
+/** Bounded response reader shared by the named domain operations. */
+export async function readDomainJson(response: Response, maximum = 16_384): Promise<unknown> {
+  const reader = response.body?.getReader()
+
+  if (!reader) {
+    throw new Error('matrix_domain_invalid')
+  }
+
+  let length = 0
+  const chunks: Uint8Array[] = []
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+
+      if (done) {
+        break
+      }
+
+      length += value.byteLength
+
+      if (length > maximum) {
+        throw new Error('matrix_domain_invalid')
+      }
+
+      chunks.push(value)
+    }
+
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+}
+
 /**
  * Shared bounded JSON request helper for Atum domain APIs: enforces `redirect: 'error'`,
  * `Accept: application/json`, case-insensitive JSON content-type checks, bounded `readDomainJson`,
@@ -157,7 +191,7 @@ export interface FetchDomainJsonResult {
 export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<FetchDomainJsonResult> {
   const requestFetch = options.fetch ?? fetch
   const headers: Record<string, string> = {
-    Accept: 'application/json',
+    ...(options.omitAccept ? {} : { Accept: 'application/json' }),
     ...(options.token !== undefined ? { Authorization: `Bearer ${options.token}` } : {}),
     ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     ...options.headers
@@ -174,11 +208,15 @@ export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<
   })
 
   const accepted =
-    response.status !== 401 &&
-    (options.readStatuses === 'any' ||
-      (options.readStatuses === 'ok'
-        ? response.ok
-        : (options.readStatuses ?? [200]).includes(response.status)))
+    options.readStatuses === 'all'
+      ? true
+      : typeof options.readStatuses === 'function'
+        ? options.readStatuses(response.status)
+        : response.status !== 401 &&
+          (options.readStatuses === 'any' ||
+            (options.readStatuses === 'ok'
+              ? response.ok
+              : (options.readStatuses ?? [200]).includes(response.status)))
 
   if (!accepted || !isJsonContentType(response)) {
     await response.body?.cancel().catch(() => {})

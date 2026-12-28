@@ -297,4 +297,45 @@ describe('how often the inbox is read', () => {
     await vi.advanceTimersByTimeAsync(3 * COMPANY_INVITE_INBOX_INTERVAL_MS)
     expect(source.request).toHaveBeenCalledTimes(1)
   })
+
+  it('ignores nudge() after stop() and pauses polling while document is hidden', async () => {
+    vi.useFakeTimers()
+    setCompanyInviteInboxAccount(A)
+    const source = bridge(async () => ({ ok: true, value: directory() }))
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden')
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    }
+
+    try {
+      setHidden(false)
+      const polling = startCompanyInviteInboxPolling(source, A)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.request).toHaveBeenCalledTimes(1)
+
+      // Hide document: timer is cleared, no background polls fire while hidden.
+      setHidden(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(3 * COMPANY_INVITE_INBOX_INTERVAL_MS)
+      expect(source.request).toHaveBeenCalledTimes(1)
+
+      // Return to visible: resumes immediately.
+      setHidden(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.request).toHaveBeenCalledTimes(2)
+
+      // Post-stop nudge() must be a complete no-op and never re-arm timers.
+      polling.stop()
+      polling.nudge()
+      await vi.advanceTimersByTimeAsync(3 * COMPANY_INVITE_INBOX_INTERVAL_MS)
+      expect(source.request).toHaveBeenCalledTimes(2)
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden)
+      } else {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      }
+    }
+  })
 })

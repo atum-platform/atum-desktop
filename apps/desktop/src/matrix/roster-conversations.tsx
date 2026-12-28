@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar, AppCatalogRow } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -36,11 +36,10 @@ import { matrixAgentAccessEnded, useMatrixCloudAccess } from './cloud-access'
 import { useConversationCopy } from './conversation-copy'
 import { resolveProjectedConversation } from './conversation-marker'
 import { useMatrixCopy } from './copy'
-import { executionPolicyAvailability, executionPolicyRosterLine } from './execution-policy-trigger'
+import { executionPolicyAvailability, executionPolicyRosterLine } from './execution-policy-availability'
 import { FounderAvatar } from './founder/founder-avatar'
 import { useFounderCopy } from './founder/founder-copy'
-import { $founderDraftOpen, closeFounderDraft, openFounderDraft, openFounderProfile } from './founder/founder-store'
-import { FounderProfileSheet } from './founder/profile-sheet'
+import { $founderDraftOpen, $founderProfileOpen, closeFounderDraft, openFounderDraft, openFounderProfile } from './founder/founder-store'
 import { useLaunchCopy } from './launch-copy'
 import { MatrixMemberAvatar } from './member-avatar'
 import { matrixDateTime, matrixRosterTime } from './message-time'
@@ -66,6 +65,31 @@ import { formatMatrixTypingLabel, formatMatrixTypingNames, RosterTypingIndicator
 import { type RequestAttribution, requestAttributionFor, UnverifiedAssistantPill, VerifiedAssistantPill } from './verified-assistant'
 import { includeRows, useListOffset, virtualRowLayout } from './virtual-row-layout'
 import { useWorkingCopy } from './working-copy'
+
+const LazyFounderProfileSheet = lazy(() =>
+  import('./founder/profile-sheet').then(module => ({ default: module.FounderProfileSheet }))
+)
+
+function LazyFounderProfileHost({ fail, onOpenChat, snapshot }: { fail(cause?: unknown): void; onOpenChat(): void; snapshot: MatrixSnapshot }) {
+  const open = useStore($founderProfileOpen)
+  const [mounted, setMounted] = useState(open)
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true)
+    }
+  }, [open])
+
+  if (!mounted && !open) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyFounderProfileSheet fail={fail} onOpenChat={onOpenChat} snapshot={snapshot} />
+    </Suspense>
+  )
+}
 
 interface MatrixRosterConversationsProps {
   snapshot: MatrixSnapshot
@@ -480,7 +504,7 @@ export function matrixAgentStatusLine(
     }
     if (agent.readiness.code && map[agent.readiness.code]) { return map[agent.readiness.code] }
   }
-  if (status === 'agentUnavailable' && agent.executionPolicy && !offersRetry) {
+  if (status === 'agentUnavailable' && agent.executionPolicy && !offersRetry && !cloudOnly) {
     const line = executionPolicyRosterLine(locale, agent.executionPolicy, cloudOnly)
     if (line) { return line }
   }
@@ -825,7 +849,7 @@ export function MatrixRosterConversations({
             profile={{ label: founderCopy.viewProfile, open: openFounderProfile }} room={founder} selected={founder.id === snapshot.roomId} snapshot={snapshot}
             subtitle={searching && founderHandle ? `@${founderHandle.replace(/^@/u, '')}` : undefined} typing={roomTyping(founder, founderCopy.name)} />
         )}
-        {projectionAll.founder && <FounderProfileSheet fail={fail} onOpenChat={onOpen} snapshot={snapshot} />}
+        {projectionAll.founder && <LazyFounderProfileHost fail={fail} onOpenChat={onOpen} snapshot={snapshot} />}
         {chatEntries.length > 40 ? (
           <div className="relative shrink-0" ref={chatListRef} style={{ height: chatEntryVirtualizer.getTotalSize() }}>
             {chatEntryVirtualizer.getVirtualItems().map(virtualRow => {

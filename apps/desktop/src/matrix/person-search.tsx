@@ -30,6 +30,7 @@ import { personHandleText } from './person-handle-line'
 import { useMatrixHandles } from './person-handles'
 import { useRosterCreateCopy } from './roster-create-copy'
 import { matrixRosterAgentName } from './roster-model'
+import { startVisibleInterval } from './visible-interval'
 
 /** Someone the search found: a person, or one of the owner's own assistants. */
 export interface FoundPerson {
@@ -174,14 +175,18 @@ export function useRetrySeconds(retryAt: number | undefined): number | undefined
     if (retryAt === undefined || retryAt <= Date.now()) {
       return
     }
-    const id = window.setInterval(() => {
+
+    let stop: (() => void) | undefined
+
+    stop = startVisibleInterval(() => {
       const now = Date.now()
       setClock({ retryAt, now })
       if (now >= retryAt) {
-        window.clearInterval(id)
+        stop?.()
       }
     }, 1000)
-    return () => window.clearInterval(id)
+
+    return () => stop?.()
   }, [retryAt])
 
   return retryAt === undefined ? undefined : Math.max(0, Math.ceil((retryAt - current.now) / 1000))

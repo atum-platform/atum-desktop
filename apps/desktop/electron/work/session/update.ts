@@ -11,7 +11,7 @@ import semver from 'semver'
 
 import type { WorkIncarnation, WorkStartOptions } from '../sidecar/process'
 
-import { readJson, syncDirectory, writeFileDurably } from './files'
+import { readJson, syncDirectoryAsync, writeFileDurably } from './files'
 import type { WorkSessionPaths } from './paths'
 import { redactPairingSecrets, WorkSessionError } from './redact'
 import type { ResetCoordinator } from './reset'
@@ -513,7 +513,7 @@ export class UpdateDriver {
 
       const manifest: Manifest = { id, from, to, files }
       writeFileDurably(join(paths.snapshot, 'manifest.json'), JSON.stringify(manifest))
-      syncDirectory(paths.update)
+      await syncDirectoryAsync(paths.update)
     } catch (error) {
       // No pending marker yet. Drop incomplete copies now so a low-disk retry can proceed.
       await rm(paths.snapshot, { recursive: true, force: true }).catch(() => undefined)
@@ -561,7 +561,7 @@ export class UpdateDriver {
         if (temporary) {await rename(temporary, live)}
         else {await rm(live, { force: true })} // Never combine an old WAL with a restored database.
       }
-      syncDirectory(paths.userdata)
+      await syncDirectoryAsync(paths.userdata)
     } finally {
       for (const temporary of staged.values()) {
         await rm(temporary, { force: true }).catch(() => undefined)

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 
+import { startVisibleInterval } from '../visible-interval'
+
 import type { CompanyChannelsState } from './channels-store'
 import type { CompanyConversationsState } from './conversations-store'
 
@@ -63,15 +65,13 @@ export function useAdmissionClock(intervalMs = 15_000, clock: () => number = Dat
 
   useEffect(() => {
     const tick = () => setNow(clock())
-    const timer = setInterval(tick, intervalMs)
+    const stop = startVisibleInterval(tick, intervalMs)
 
     window.addEventListener('focus', tick)
-    document.addEventListener('visibilitychange', tick)
 
     return () => {
-      clearInterval(timer)
+      stop()
       window.removeEventListener('focus', tick)
-      document.removeEventListener('visibilitychange', tick)
     }
   }, [clock, intervalMs])
 

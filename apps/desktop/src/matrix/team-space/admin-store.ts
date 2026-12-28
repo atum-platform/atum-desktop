@@ -7,6 +7,7 @@ import {
   companyPolicy3
 } from '../../../shared/matrix-company-team-space'
 
+import { $companyAdminAccess } from './admin-revocation-atom'
 import { teamSpaceKey } from './keys'
 import { requestTeamSpace, type TeamSpaceResult } from './request'
 
@@ -22,6 +23,20 @@ export interface CompanyAdminState {
 }
 
 export const $companyAdmin = map<Record<string, CompanyAdminState>>({})
+
+$companyAdmin.listen(state => {
+  const next: Record<string, { role?: string; lost: boolean }> = {}
+
+  for (const [key, entry] of Object.entries(state)) {
+    if (!entry) {continue}
+    next[key] = {
+      ...(entry.snapshot?.company.role ? { role: entry.snapshot.company.role } : {}),
+      lost: entry.error === 'denied' || entry.error === 'missing'
+    }
+  }
+
+  $companyAdminAccess.set(next)
+})
 
 // One sequence for every key, so an attempt number is never reused after a clear.
 let sequence = 0

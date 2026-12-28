@@ -9,6 +9,7 @@ import { PRIMARY_ASSISTANT_KEEPS_NAME } from '../../shared/matrix-assistant-name
 import {
   matrixAgentSoulText,
   reconcileMatrixAgentSoul,
+  reconcileMatrixAgentSoulAsync,
   replaceMatrixAgentSoul,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
@@ -203,5 +204,19 @@ describe('a persona changed on the assistant card reaches this Mac', () => {
       `# Linh\n\n${matrixPrimarySoul('Linh')}\n\n## What you do\n\nYou are Atum's planner.`
     )
     expect(renamePrimarySoul(renamePrimarySoul(stored, 'Linh'), 'Atum')).toBe(stored)
+  })
+
+  it('reconciles SOUL.md asynchronously without blocking or overwriting hand edits', async () => {
+    const target = home()
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nMeetings.')).toBe('absent')
+
+    await seedMatrixAgentSoul(target, async () => '# Lan\n\nMeetings.')
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nMeetings.')).toBe('matches')
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nCalendar.')).toBe('applied')
+    expect(soulOf(target)).toBe('# Lan\n\nCalendar.\n')
+
+    writeFileSync(join(target, 'SOUL.md'), '# Lan\n\nEdited locally.\n')
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nEmail.')).toBe('kept')
+    expect(soulOf(target)).toBe('# Lan\n\nEdited locally.\n')
   })
 })

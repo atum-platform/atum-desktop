@@ -1,7 +1,10 @@
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
+import { useI18n } from '@/i18n'
 import { Hash } from '@/lib/icons'
 
-import type { MatrixTeamSpaceCopy } from '../../../shared/matrix-team-space-copy'
+import { matrixCompanyBoardCopy } from '../../../shared/matrix-company-board-copy'
+import { type MatrixTeamSpaceCopy, matrixTeamSpaceCopy } from '../../../shared/matrix-team-space-copy'
+import { companyAIAvailability, companyAIAvailabilityLine } from '../company-ai-status'
 import type { CompanyAIView } from '../company-desktop-adapter'
 import type { MatrixHumanMention } from '../matrix-mentions'
 import { MatrixPersonAvatar } from '../member-avatar'
@@ -18,22 +21,28 @@ export type TeamSpaceMentionOption =
 /** The Chief of Staff while it can't answer: a quiet line in the menu, never a pickable target. */
 export interface TeamSpaceCompanyAINotice {
   view: CompanyAIView
-  line: string
+  line?: string
 }
 
 export function TeamSpaceMentionMenu({
   companyAINotice,
-  copy,
+  copy: providedCopy,
   onPick,
   options,
   selected
 }: {
   companyAINotice?: TeamSpaceCompanyAINotice
-  copy: MatrixTeamSpaceCopy
+  copy?: MatrixTeamSpaceCopy
   onPick(option: TeamSpaceMentionOption): void
   options: readonly TeamSpaceMentionOption[]
   selected: number
 }) {
+  const { locale } = useI18n()
+  const copy = providedCopy ?? matrixTeamSpaceCopy(locale)
+  const noticeLine = companyAINotice
+    ? companyAINotice.line ?? companyAIAvailabilityLine(companyAIAvailability(companyAINotice.view), matrixCompanyBoardCopy(locale)) ?? ''
+    : ''
+
   if (!options.length && !companyAINotice) {
     return null
   }
@@ -54,7 +63,7 @@ export function TeamSpaceMentionMenu({
             <span className="block truncate text-sm font-medium text-(--atum-ink-muted)">
               {companyAINotice.view.agent.displayName}
             </span>
-            <span className="block truncate text-xs text-(--atum-ink-muted)">{companyAINotice.line}</span>
+            <span className="block truncate text-xs text-(--atum-ink-muted)">{noticeLine}</span>
           </span>
         </p>
       )}

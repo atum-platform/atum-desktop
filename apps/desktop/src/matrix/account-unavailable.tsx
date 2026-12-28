@@ -8,47 +8,20 @@ import { useI18n } from '@/i18n'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 
+import { MATRIX_SNAPSHOT_UNAVAILABLE, matrixAccountUnavailable } from './account-unavailable-state'
 import { useMatrixCopy } from './copy'
 import { $matrixDesktopServices } from './desktop-services'
 import { MatrixLanguageSettings } from './language'
 import { useLaunchCopy } from './launch-copy'
 import { useSignInCopy } from './sign-in-copy'
 import { MatrixSignOutConfirm } from './sign-out'
-import { MATRIX_ENGINE_ERRORS } from './startup-screen'
+import { MATRIX_ENGINE_ERRORS } from './startup-blocking'
+
+export { MATRIX_SNAPSHOT_UNAVAILABLE, matrixAccountUnavailable }
 
 const LazyMatrixFeedbackForm = lazy(() =>
   import('./desktop-settings').then(module => ({ default: module.MatrixFeedbackForm }))
 )
-
-/** The renderer could not read main's first snapshot: nothing is known about an account. */
-export const MATRIX_SNAPSHOT_UNAVAILABLE = 'matrix_snapshot_unavailable'
-
-/** Errors about the account saved on this Mac (or about not knowing it), never the outcome
- * of a sign-in just tried. Never a session that is over: Try again could not bring it back,
- * so an ended session (`matrix_session_ended`) gets the sign-in with its notice (sign-in.tsx),
- * and a refused token alone (`matrix_signed_out`) is a question main puts to the sign-in
- * server before anything is shown . */
-const ACCOUNT_ERRORS = new Set([
-  MATRIX_SNAPSHOT_UNAVAILABLE,
-  'matrix_sign_out_pending',
-  'matrix_vault_unavailable',
-  'matrix_sdk_start_failed',
-  'matrix_sdk_stopped',
-  'matrix_disk_full'
-])
-
-/**
- * Whether the window, with no account it can open, is about an account saved here rather
- * than signing in: its session is in error with one of the account's own errors. Then it
- * shows MatrixAccountUnavailable, never the ways in, which a saved record would refuse
- * anyway (`matrix_sign_out_first`), or when the renderer could not read main's first
- * snapshot at all (then only Try again). Any other error, before or after a way in was
- * tried, is not about a saved account (a Mac that never signed in has none), so the sign-in
- * window shows it as a notice (sign-in.tsx).
- */
-export function matrixAccountUnavailable({ error, state }: Pick<MatrixSnapshot, 'error' | 'state'>): boolean {
-  return (state === 'error' || state === 'offline') && ACCOUNT_ERRORS.has(error ?? '')
-}
 
 /**
  * The compact window for an account it can't open: the saved sign-in can't be read, its

@@ -109,10 +109,12 @@ export function companyAIThreadStatusText(status: CompanyAIThreadStatus, copy: M
  */
 export function CompanyAIThreadStatusLine({
   accountKey,
+  asNotice = false,
   companyId,
   status
 }: {
   accountKey: string
+  asNotice?: boolean
   companyId: string
   status: CompanyAIThreadStatus
 }) {
@@ -125,7 +127,7 @@ export function CompanyAIThreadStatusLine({
     return null
   }
 
-  return (
+  const content = (
     <>
       {companyAIThreadStatusText(status, copy)}
       {status === 'unfunded' &&
@@ -144,4 +146,14 @@ export function CompanyAIThreadStatusLine({
         ))}
     </>
   )
+
+  if (asNotice) {
+    return (
+      <p className="text-sm text-(--atum-ink-muted)" data-company-ai-status={status} data-matrix-notice>
+        {content}
+      </p>
+    )
+  }
+
+  return content
 }

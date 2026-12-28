@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { protonBankName, type ProtonOrderPayment } from '../../../shared/matrix-checkout'
 import { ATUM_LINKS } from '../../matrix/atum-links'
 import { useMatrixLegalCopy } from '../../matrix/legal-copy'
+import { startVisibleInterval } from '../../matrix/visible-interval'
 
 /** Atum's purchase terms, the policy line under every QR card. */
 export const PROTON_PURCHASE_TERMS_URL = 'https://account.atumplatform.com/payments/protons'
@@ -31,9 +32,8 @@ export function useQrRemaining(expiresAt: null | string | undefined): null | num
   useEffect(() => {
     if (!Number.isFinite(expiry)) {return}
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000)
 
-    return () => window.clearInterval(timer)
+    return startVisibleInterval(() => setNow(Date.now()), 1_000)
   }, [expiry])
 
   return Number.isFinite(expiry) ? expiry - now : null

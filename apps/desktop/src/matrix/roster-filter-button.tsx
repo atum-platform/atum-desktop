@@ -13,7 +13,7 @@ import type { IconComponent } from '@/lib/phosphor-icon'
 
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 
-import { useRosterCreateCopy } from './roster-create-copy'
+import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 import type { MatrixRosterFilter } from './roster-filter'
 import { useRosterSearchCopy } from './roster-message-results'
 
@@ -52,7 +52,7 @@ export function MatrixRosterFilterButton({
   searchScope?: MatrixRosterSearchScope
   value: MatrixRosterFilter
 }) {
-  const copy = useRosterCreateCopy()
+  const copy = useRosterCreateButtonCopy()
   const searchCopy = useRosterSearchCopy()
 
   const labels: Record<MatrixRosterFilter, string> = {

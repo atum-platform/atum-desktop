@@ -18,7 +18,6 @@ import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { matrixBlockableInviter } from '../../shared/matrix-invitation'
 import { accountVerificationTier } from '../../shared/verification'
 
-import { MatrixAddMembers } from './add-members'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixAvatarFace } from './avatar-face'
 import { useChatCopy } from './chat-copy'
@@ -31,11 +30,16 @@ import { useModerationCopy } from './moderation-copy'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { useMatrixHandles } from './person-handles'
 import { matrixMemberLabel } from './person-name'
-import { MatrixReportDialog } from './report-dialog'
 import { personalGroupDetails, reportablePerson } from './roster-model'
 import { runMatrixCommand } from './text-document-actions'
 import { InviteAttributionCard } from './verified-assistant'
 
+const LazyMatrixAddMembers = lazy(() =>
+  import('./add-members').then(module => ({ default: module.MatrixAddMembers }))
+)
+const LazyMatrixReportDialog = lazy(() =>
+  import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
+)
 const LazyPendingPeerBotInviteBanner = lazy(() =>
   import('./assistant-card/peer-bot-invite-banner').then(module => ({ default: module.PendingPeerBotInviteBanner }))
 )
@@ -161,10 +165,12 @@ export function MatrixMembers({ onOpenChange, open, room, snapshot }: {
   const action = useConversationAction()
   const pickerCopy = useGroupPickerCopy()
   const [adding, setAdding] = useState(false)
+  const [addMounted, setAddMounted] = useState(false)
   const details = personalGroupDetails(room, snapshot)
   const [editing, setEditing] = useState<MatrixGroupDetailField | null>(null)
   const [confirm, setConfirm] = useState<MemberAction | null>(null)
   const [reporting, setReporting] = useState({ open: false, userId: '' })
+  const [reportMounted, setReportMounted] = useState(false)
   const ready = snapshot.state === 'ready' && !action.pending
   const joined = room.membership === 'join'
   const members: readonly MatrixMember[] = snapshot.members ?? []
@@ -239,7 +245,7 @@ export function MatrixMembers({ onOpenChange, open, room, snapshot }: {
                           <EyeOff aria-hidden />{ignored ? moderation.unignore : moderation.ignore}
                         </DropdownMenuItem>
                         {reportablePerson(room, snapshot, member.userId) && (
-                          <DropdownMenuItem data-matrix-report-person onSelect={() => setReporting({ open: true, userId: member.userId })}>
+                          <DropdownMenuItem data-matrix-report-person onSelect={() => { setReportMounted(true); setReporting({ open: true, userId: member.userId }) }}>
                             <Flag aria-hidden />{chat.reportPerson}
                           </DropdownMenuItem>
                         )}
@@ -264,7 +270,7 @@ export function MatrixMembers({ onOpenChange, open, room, snapshot }: {
           {joined && <MatrixAppBotInvites room={room} snapshot={snapshot} />}
           {joined && room.canInvite && (
             <button className="atum-row mt-3 -mx-2 flex h-10 items-center gap-2.5 px-2 text-left text-(length:--atum-t-control) font-medium text-(--atum-ink) disabled:opacity-45"
-              data-matrix-add-members-open disabled={!ready} onClick={() => setAdding(true)} type="button">
+              data-matrix-add-members-open disabled={!ready} onClick={() => { setAddMounted(true); setAdding(true) }} type="button">
               <span className="grid size-6 shrink-0 place-items-center rounded-(--atum-r-avatar-sm,6px) bg-(--atum-sunk) text-(--atum-ink-muted)">
                 <Plus aria-hidden className="size-4" />
               </span>
@@ -274,7 +280,11 @@ export function MatrixMembers({ onOpenChange, open, room, snapshot }: {
           {action.error && <NoticeBand className="mt-3" role="alert" tone="failure">{copy.error}</NoticeBand>}
         </DialogContent>
       </Dialog>
-      {joined && room.canInvite && <MatrixAddMembers members={members} onOpenChange={setAdding} open={open && adding} room={room} snapshot={snapshot} />}
+      {joined && room.canInvite && (addMounted || (open && adding)) && (
+        <Suspense fallback={null}>
+          <LazyMatrixAddMembers members={members} onOpenChange={setAdding} open={open && adding} room={room} snapshot={snapshot} />
+        </Suspense>
+      )}
       {!open && action.error && (
         <Tip label={copy.error}>
           <span className="inline-flex text-destructive" role="status">
@@ -282,9 +292,13 @@ export function MatrixMembers({ onOpenChange, open, room, snapshot }: {
           </span>
         </Tip>
       )}
-      <MatrixReportDialog body={chat.reportPersonBody} onOpenChange={v => setReporting(p => ({ ...p, open: v }))}
-        onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: room.id, userId: reporting.userId, ...(reason ? { reason } : {}) })}
-        open={open && reporting.open} title={chat.reportPersonTitle} />
+      {(reportMounted || (open && reporting.open)) && (
+        <Suspense fallback={null}>
+          <LazyMatrixReportDialog body={chat.reportPersonBody} onOpenChange={v => setReporting(p => ({ ...p, open: v }))}
+            onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: room.id, userId: reporting.userId, ...(reason ? { reason } : {}) })}
+            open={open && reporting.open} title={chat.reportPersonTitle} />
+        </Suspense>
+      )}
       {confirm && confirmation && (
         <ConfirmDialog cancelLabel={copy.cancel} confirmLabel={confirmation.label} description={confirmation.description}
           destructive={confirm.kind === 'ban' || confirm.kind === 'remove'} onClose={() => setConfirm(null)} onConfirm={async () => {

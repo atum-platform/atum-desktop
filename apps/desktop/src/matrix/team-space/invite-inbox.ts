@@ -202,15 +202,28 @@ export interface CompanyInviteInboxPolling {
 export function startCompanyInviteInboxPolling(bridge: MatrixCompanyBridge, accountKey: string): CompanyInviteInboxPolling {
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
+  let pendingWhileHidden = false
 
-  const arm = () => {
+  const isHidden = () =>
+    typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')
+
+  const clearTimer = () => {
     if (timer !== undefined) {
       clearTimeout(timer)
+      timer = undefined
     }
+  }
 
-    timer = undefined
+  const arm = () => {
+    clearTimer()
 
     if (stopped) {
+      return
+    }
+
+    if (isHidden()) {
+      pendingWhileHidden = true
+
       return
     }
 
@@ -220,7 +233,42 @@ export function startCompanyInviteInboxPolling(bridge: MatrixCompanyBridge, acco
     timer = setTimeout(read, wait)
   }
 
-  const read = () => void loadCompanyInviteInbox(bridge, accountKey).then(arm, arm)
+  const read = () => {
+    if (stopped) {
+      return
+    }
+
+    if (isHidden()) {
+      clearTimer()
+      pendingWhileHidden = true
+
+      return
+    }
+
+    pendingWhileHidden = false
+    void loadCompanyInviteInbox(bridge, accountKey).then(arm, arm)
+  }
+
+  const onVisibilityChange = () => {
+    if (stopped) {
+      return
+    }
+
+    if (isHidden()) {
+      clearTimer()
+      pendingWhileHidden = true
+
+      return
+    }
+
+    if (pendingWhileHidden) {
+      read()
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
 
   read()
 
@@ -228,9 +276,11 @@ export function startCompanyInviteInboxPolling(bridge: MatrixCompanyBridge, acco
     nudge: read,
     stop: () => {
       stopped = true
+      pendingWhileHidden = false
+      clearTimer()
 
-      if (timer !== undefined) {
-        clearTimeout(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
       }
     }
   }

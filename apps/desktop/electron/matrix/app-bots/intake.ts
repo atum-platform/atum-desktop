@@ -20,7 +20,7 @@ import {
 import { AppSurfaceError, REMOTE_APP_MANIFEST_PROFILE, safeWebOriginText } from '../../../shared/app-view/protocol'
 import { isCanonicalMatrixRoomId } from '../../../shared/matrix-app-bot-dm'
 import type { MatrixAccount } from '../account'
-import { readDomainJson } from '../domain'
+import { fetchDomainJson } from '../domain-http'
 
 import { appBotIntakeAuthorized } from './authority'
 
@@ -275,7 +275,6 @@ async function verifiedOrigin(port: IntakePort) {
 async function providerRequest(
   port: IntakePort, origin: string, token: string, expires: number, language: string, payload?: unknown
 ) {
-  const bodyText = payload ? JSON.stringify(payload) : undefined
   live(port)
   if (payload && port.canSubmit?.() === false) {
     return fail('app_surface_cancelled')
@@ -283,27 +282,23 @@ async function providerRequest(
   if (Date.now() >= expires) {
     return fail()
   }
-  const response = await fetch(origin + providerPath, {
+  const fetched = await fetchDomainJson({
+    url: origin + providerPath,
     method: payload ? 'POST' : 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-      'Accept-Language': language,
-      ...(payload ? { 'Content-Type': 'application/json' } : {})
-    },
-    ...(bodyText === undefined ? {} : { body: bodyText }),
+    token,
+    headers: { 'Accept-Language': language },
+    ...(payload ? { body: payload } : {}),
     credentials: 'omit',
-    redirect: 'error',
-    signal: AbortSignal.timeout(15_000)
+    signal: AbortSignal.timeout(15_000),
+    maxBytes: MAX_BODY,
+    readStatuses: 'all'
   })
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     return fail()
   }
-  const body = await readDomainJson(response, MAX_BODY)
   live(port)
-  return { status: response.status, body }
+  return { status: fetched.status, body: fetched.value }
 }
 
 async function redeem(port: IntakePort, body: Record<string, unknown>, binding: Binding): Promise<IntakeStatus> {
