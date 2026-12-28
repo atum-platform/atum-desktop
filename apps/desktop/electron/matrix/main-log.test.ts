@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MAIN_LOG_LIMIT, mirrorTaggedConsole } from './main-log'
 
@@ -25,6 +25,22 @@ afterEach(() => {
 })
 
 describe('mirrorTaggedConsole', () => {
+  it('drains ordinary bursts in order without a synchronous file append', async () => {
+    const { logger, target, read } = setup()
+    const sync = vi.spyOn(fs, 'appendFileSync')
+
+    try {
+      target.warn('[Matrix] first')
+      await new Promise(resolve => setImmediate(resolve))
+      target.warn('[Matrix] second')
+      await logger.flush()
+      expect(sync).not.toHaveBeenCalled()
+      expect(read()).toMatch(/first\n.*second\n$/u)
+    } finally {
+      sync.mockRestore()
+    }
+  })
+
   it('keeps the console output and appends tagged warnings and errors with a timestamp', async () => {
     const { logger, seen, target, read } = setup()
     target.warn('[Matrix] assistant setup did not finish:', 'model', 'matrix_setup_failed')

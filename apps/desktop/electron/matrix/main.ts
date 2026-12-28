@@ -235,6 +235,7 @@ import {
 import { type EventLoopWatchdog, startEventLoopWatchdog } from '../work/connector/loop-watchdog'
 import { writeFileDurablyAsync } from '../work/session/files'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
+import { startMainHeartbeat } from '../work/sidecar/main-heartbeat'
 import { startCompanyWorkRuntime } from '../work/sidecar/process'
 import {
   requestMatrixWorkPet,
@@ -12288,6 +12289,9 @@ async function start() {
   process.once('exit', mainLogMirror.flushSync)
   process.on('uncaughtExceptionMonitor', mainLogMirror.flushSync)
   app.on('will-quit', mainLogMirror.flushSync)
+  if (app.isPackaged && process.platform === 'darwin') {
+    app.once('before-quit', startMainHeartbeat(process.resourcesPath, app.getPath('logs')))
+  }
   const hostFacts = Promise.allSettled([
     prewarmBootSessionId(),
     prewarmMacComputerName(),

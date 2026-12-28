@@ -570,7 +570,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     let store = forwardGrantsStores.get(cacheKey)
 
     if (!store) {
-      store = new ForwardGrantsStore({ root: bound.root, accountKey: bound.key })
+      store = new ForwardGrantsStore({ root: bound.root, accountKey: bound.key, custody: mcpStore(bound) })
       forwardGrantsStores.set(cacheKey, store)
     }
 
@@ -645,19 +645,26 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       let grants: ForwardGrantsStore | undefined
       let grantsEnv: Record<string, string> = {}
+      const secret = randomBytes(32).toString('base64url')
 
       try {
         grants = forwardGrantsFor(bound)
         grants.sync()
+        grants.bindPolicy(secret, connectorSignal, () => {
+          const device = deps.deviceServiceId()
+
+          return matches(runtimeAccount()) && !signOutFence && !retiringSignOut && !(device && revokedDevices.has(device))
+        })
         grantsEnv = {
           ATUM_WORK_FORWARD_GRANTS_FILE: grants.filePath,
-          ATUM_WORK_MAC_ID: grants.localMacId
+          ATUM_WORK_MAC_ID: grants.localMacId,
+          ATUM_WORK_POLICY_OWNER: bound.key
         }
       } catch {
         deps.log('[atum-work] forward_grants_unavailable')
+        lifetime.abort()
+        throw new Error('forward_grants_unavailable')
       }
-
-      const secret = randomBytes(32).toString('base64url')
 
       const service = new ConnectorService(
         join(bound.root, 'work', 'connector-receipts.json'),
@@ -710,14 +717,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       } catch {
         const stillCurrent = matches(runtimeAccount())
 
-        lifetime.abort()
         await candidate.close()
 
-        if (!stillCurrent || signal.aborted) {
+        if (!stillCurrent || !matches(runtimeAccount())) {
+          lifetime.abort()
           throw new Error('work_account_changed')
         }
 
-        connectorEnvironment = grantsEnv
+        // The startup pipe still carries the verifier key even without an HTTP listener.
+        connectorEnvironment = { ...grantsEnv, ATUM_WORK_CONNECTOR_TOKEN: secret }
         deps.log('[atum-work] connector_unavailable')
 
         return
@@ -1541,6 +1549,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     Boolean(deps.firstRunNeedsWork?.() && plans?.ready &&
       pickPublishedWorkSubscription(plans.capabilities, plans.labels))
 
+  const planDiagnostics = new Map<string, string>()
   const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown, probeFinished = false) => {
     const active = account()
 
@@ -1548,12 +1557,16 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         active.key !== running.accountKey || active.generation !== running.generation) {return}
 
     const capabilities = projectPlanCapabilities(providers, (plan, state, reason) => {
-      deps.log(`[atum-work] plan=${plan} state=${state} reason=${reason}`)
+      const diagnostic = `state=${state} reason=${reason}`
+      if (planDiagnostics.get(plan) === diagnostic) {return}
+      planDiagnostics.set(plan, diagnostic)
+      deps.log(`[atum-work] plan=${plan} ${diagnostic}`)
     })
 
     if (!Array.isArray(providers)) {return}
     const labels = projectPlanLabels(providers)
-    const previous = currentNativePlans(active)
+    // Already checked the incarnation, account and Work-off marker above in this same turn.
+    const previous = nativePlans?.incarnation === running ? nativePlans : undefined
     // Work 0.1.31+ hydrates disk-cached provider snapshots tagged `freshness: 'cached'` or `'live'`
     // immediately on boot; accept them right away while `server.refreshProviders` reconciles in background.
     const hasFreshnessTag = providers.some(
@@ -2827,6 +2840,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         boundBefore &&
         (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
       ) {
+        closeConnector()
         cancelFloorReads()
         void stopPeers()
         await retireCompanyWork()
@@ -2886,6 +2900,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey)
       })
       cancelFloorReads()
+      connectorLifetime?.abort()
       const ended = endPeerAccess(bound, 'device_removed')
 
       const revoke = Promise.all([

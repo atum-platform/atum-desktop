@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { z } from 'zod'
 
 import { writeFileDurably } from '../session/files'
+
+import type { SecretStore } from './t3-mcp-session'
 
 export type ForwardGrantAudience = 'owner_dm' | 'owner_schedule'
 
@@ -260,6 +262,7 @@ export interface ForwardGrantsStoreOptions {
   root: string
   accountKey: string
   now?: () => number
+  custody?: SecretStore
 }
 
 /**
@@ -279,6 +282,8 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
   private consentRevisionValue: number
   private allowedAgentsValue: string[]
   private readonly grantsByClient = new Map<string, ForwardGrant>()
+  private readonly custodyKey?: string
+  private policy?: { secret: string; current: () => boolean; sequence: number }
 
   constructor(options: ForwardGrantsStoreOptions) {
     if (!isNonEmptyString(options.accountKey)) {
@@ -308,7 +313,25 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
 
     const persistedGrants = readPrivateJson(this.filePath)
 
-    if (persistedGrants.status === 'ok' && Array.isArray(persistedGrants.value)) {
+    // The pipe key rotates with every child. Protect the import on subsequent boots separately,
+    // so the next launch cannot bless edited legacy rows with a fresh connector signature.
+    let trusted = true
+    if (options.custody) {
+      const saved = options.custody.get('forward-custody-v1')
+      const previous = readPrivateJson(`${this.filePath}.policy`)
+      this.custodyKey = saved ?? randomBytes(32).toString('base64url')
+      if (!saved) {
+        options.custody.set('forward-custody-v1', this.custodyKey)
+        trusted = previous.status === 'missing'
+      } else {
+        const seal = previous.status === 'ok' ? (previous.value as { body?: { seal?: unknown } } | null)?.body?.seal : undefined
+        trusted = typeof seal === 'string' && /^[a-f0-9]{64}$/u.test(seal) && persistedGrants.status === 'ok' &&
+          timingSafeEqual(Buffer.from(seal, 'hex'), this.seal(persistedGrants.value, this.grantStamp()))
+      }
+      if (!trusted) {this.allowedAgentsValue = []}
+    }
+
+    if (trusted && persistedGrants.status === 'ok' && Array.isArray(persistedGrants.value)) {
       const currentNow = this.now()
 
       for (const item of persistedGrants.value) {
@@ -330,6 +353,76 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
 
   get localMacId(): string {
     return this.localMacIdValue
+  }
+
+  private grantStamp(): string {
+    const stat = lstatSync(this.filePath, { bigint: true })
+
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.mode}`
+  }
+
+  private seal(grants: unknown, stamp: string): Buffer {
+    return createHmac('sha256', this.custodyKey!)
+      .update(JSON.stringify([this.accountKey, this.serializeState(), stamp, grants])).digest()
+  }
+
+  /** The connector pipe pins a fresh key per child. Never persist that key with the grants. */
+  bindPolicy(secret: string, signal: AbortSignal, current: () => boolean): void {
+    signal.throwIfAborted()
+    const policy = { secret, current, sequence: 0 }
+    this.policy = policy
+    try {
+      this.publishPolicy()
+    } catch (error) {
+      this.policy = undefined
+      throw error
+    }
+    signal.addEventListener('abort', () => {
+      if (this.policy !== policy) {return}
+      try {
+        // Rotate the signed inode even on close so an unobserved revoke cannot be replayed.
+        this.writeGrants(true)
+      } catch {
+        // publishPolicy also invalidates the previous signature on write failure.
+      } finally {
+        this.policy = undefined
+      }
+    }, { once: true })
+  }
+
+  private invalidatePolicy(): void {
+    try {
+      ensureSafeWorkDir(this.workDir)
+      unlinkSync(`${this.filePath}.policy`)
+    } catch {
+      // Missing, or the underlying storage itself is unavailable.
+    }
+  }
+
+  private publishPolicy(closing = false): void {
+    const policy = this.policy
+    if (!policy) {return}
+    try {
+      ensureSafeWorkDir(this.workDir)
+      const stamp = this.grantStamp()
+      const updatedAt = this.now()
+      const grants = [...this.grantsByClient.values()]
+      const expiresAt = grants.reduce((end, grant) => Math.max(end, grant.expiresAt), updatedAt)
+      const consentGranted = !closing && policy.current() && expiresAt > updatedAt
+      // Detached signature keeps native-forward.json readable by older Work builds. Binding the
+      // exact atomic replacement also rejects replay of a prior grant + signature after rotation.
+      const body = {
+        version: 1, accountId: this.accountKey, hostId: this.localMacId, generation: this.consentRevision,
+        sequence: ++policy.sequence, updatedAt, expiresAt, consentGranted, revoked: !consentGranted,
+        stamp, seal: this.custodyKey ? this.seal(grants, stamp).toString('hex') : undefined
+      }
+      const hmac = createHmac('sha256', policy.secret).update('atum-forward-policy-v1\n')
+        .update(JSON.stringify([body, grants])).digest('hex')
+      writeFileDurably(`${this.filePath}.policy`, JSON.stringify({ body, hmac }))
+    } catch (error) {
+      this.invalidatePolicy()
+      throw error
+    }
   }
 
   get consentRevision(): number {
@@ -418,7 +511,7 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     const onDiskGrants = readPrivateJson(this.filePath)
 
     if (onDiskGrants.status !== 'ok' || onDiskGrants.raw !== expectedGrants) {
-      writeFileDurably(this.filePath, expectedGrants)
+      this.writeGrants()
     }
   }
 
@@ -678,8 +771,14 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     writeFileDurably(this.statePath, this.serializeState())
   }
 
-  private writeGrants(): void {
-    ensureSafeWorkDir(this.workDir)
-    writeFileDurably(this.filePath, this.serializeGrants())
+  private writeGrants(closing = false): void {
+    try {
+      ensureSafeWorkDir(this.workDir)
+      writeFileDurably(this.filePath, this.serializeGrants())
+      this.publishPolicy(closing)
+    } catch (error) {
+      if (this.policy) {this.invalidatePolicy()}
+      throw error
+    }
   }
 }

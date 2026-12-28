@@ -19,6 +19,7 @@ import type { TrialContext, TrialHandle } from '../session/update'
 import { workCompileCacheEnvironment } from './compile-cache'
 import type { WorkDeliverableReply } from './deliverable-contract'
 import { bindWorkDesktopControl, type WorkDesktopUpdateHandler } from './desktop-control'
+import { trackWorkHome } from './main-heartbeat'
 import { loginShellPath } from './shell-environment'
 
 export const ATUM_WORK_PROVIDER = 'atum-managed'
@@ -306,6 +307,7 @@ export async function startCompanyWorkRuntime(
     child.once('error', () => resolve())
     child.once('close', () => resolve())
   })
+  trackWorkHome(home, exited)
   const unexpectedExit = exited.then(() => !stopping && !controller.signal.aborted && !input.signal?.aborted)
 
   const stop = (): Promise<void> => {
@@ -434,6 +436,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     child.once('close', () => resolve())
   })
 
+  trackWorkHome(home, exited)
   const stop = () => {
     child.stdin.end()
 
@@ -489,6 +492,9 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
         : {}),
       ...(credentials.ATUM_WORK_MAC_ID
         ? { ATUM_WORK_MAC_ID: credentials.ATUM_WORK_MAC_ID }
+        : {}),
+      ...(credentials.ATUM_WORK_POLICY_OWNER
+        ? { ATUM_WORK_POLICY_OWNER: credentials.ATUM_WORK_POLICY_OWNER }
         : {}),
       ...(credentials.ATUM_WORK_CONNECTOR_URL && credentials.ATUM_WORK_CONNECTOR_TOKEN
         ? { ATUM_WORK_DESKTOP_PEER_ENABLED: '1' }

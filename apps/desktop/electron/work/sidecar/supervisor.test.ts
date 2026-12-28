@@ -29,6 +29,82 @@ afterEach(() => {
 })
 
 describe.skipIf(!python || process.platform !== 'darwin')('supervisor child ownership', () => {
+  it('requires a sustained awake freeze, an idle projection for every home and a durable restart budget', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-watchdog-'))
+    dirs.push(dir)
+    execFileSync(python!, ['-I', '-B', '-c', `
+import importlib.util, sqlite3, sys, time
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("supervisor", sys.argv[1])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+watch = s.MainHeartbeat()
+assert not watch.tick(0, 0, True)
+for n in range(3, 60, 3):
+    assert not watch.tick(n, n, False)
+assert not watch.tick(60, 3660, False)  # lid sleep, monotonic clock paused
+assert not watch.tick(3660, 7260, False)  # observer itself descheduled
+for n in range(3, 60, 3):
+    assert not watch.tick(3660+n, 7260+n, False)
+assert watch.tick(3720, 7320, False)
+assert not watch.tick(3721, 7321, True)
+# The watchdog's own slow sample keeps the window. Sleep during it still resets.
+for n in range(3724, 3784, 3):
+    watch.tick(n, n + 3600, False)
+watch.resume(3802, 7402)
+assert watch.tick(3805, 7405, False)
+watch.resume(3810, 11010)
+assert not watch.tick(3813, 11013, False)
+home = Path(sys.argv[2]).resolve()  # the watchdog resolves its bundle; macOS temp is a symlink
+assert not s.work_idle([home])
+(home / "userdata").mkdir()
+db = sqlite3.connect(home / "userdata" / "statev2.sqlite")
+db.execute("CREATE TABLE orchestration_v2_projection_runs (status TEXT)")
+assert s.work_idle([home])
+for status in ['running','waiting','preparing','starting','queued']:
+    db.execute("INSERT INTO orchestration_v2_projection_runs VALUES (?)", (status,))
+    db.commit()
+    assert not s.work_idle([home])
+    db.execute("DELETE FROM orchestration_v2_projection_runs")
+db.commit()
+assert s.work_idle([home]) and not s.work_idle([home, home / 'other'])
+marker = home / "backoff"
+assert s.reserve_restart(marker, time.time())
+assert not s.reserve_restart(marker, time.time()+899)
+assert s.reserve_restart(marker, time.time()+901)
+
+# Drive the real recovery loop with a virtual clock and intercepted OS effects.
+from unittest.mock import MagicMock, patch
+s.__file__ = str(home / 'Fixture.app/Contents/Resources/work-runtime/supervisor.py')
+clock = [0]
+def poll(readable, _w, _e, timeout):
+    clock[0] += timeout
+    assert clock[0] < 200
+    return ([0] if clock[0] == 3 else [], [], [])
+queue = MagicMock(spec_set=s.select.kqueue)
+queue.control.side_effect = [[], [], [True]]
+with (patch.object(s.select, "select", poll), patch.object(s.select, "kqueue", return_value=queue),
+      patch.object(s.time, "monotonic", lambda: clock[0]), patch.object(s.time, "time", lambda: clock[0]),
+      patch.object(s.os, "read", return_value=b'[]\\n'), patch.object(s.os, "getppid", return_value=12345),
+      patch.object(s.os, "kill") as kill, patch.object(s.subprocess, "run") as run,
+      patch.object(s.time, "sleep") as pause):
+    opened = []
+    def ran(argv, **_):
+        if argv[0] == '/usr/bin/sample':
+            clock[0] += 20  # a cold sample of Electron outlasts several ticks
+        elif not opened:
+            opened.append(argv)  # LaunchServices is still retiring the killed instance
+            raise s.subprocess.CalledProcessError(1, argv)
+    run.side_effect = ran
+    s.watch_main(12345, home)
+    queue.close.assert_called_once()
+    assert clock[0] == 101
+    assert [c.args for c in kill.call_args_list] == [(12345, s.signal.SIGTERM), (12345, s.signal.SIGKILL)]
+    assert run.call_args.args[0] == ['/usr/bin/open', str(home / 'Fixture.app')] == opened[0]
+    pause.assert_called_once_with(2)
+`, supervisor, dir])
+  })
+
   it('passes the private Node channel only to the ordinary Work server', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ws-ipc-'))
     dirs.push(dir)

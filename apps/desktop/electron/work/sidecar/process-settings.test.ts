@@ -46,6 +46,7 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
         ATUM_WORK_CONNECTOR_URL: 'http://127.0.0.1:43210/ask',
         ATUM_WORK_CONNECTOR_TOKEN: 'fixture-connector-token',
         ATUM_WORK_FORWARD_GRANTS_FILE: grantsFile,
+        ATUM_WORK_POLICY_OWNER: 'fixture',
         ATUM_WORK_MAC_ID: macId
       }),
       revokeCredentials: () => undefined
@@ -99,11 +100,13 @@ def run(spec, children, channel):
             "ATUM_WORK_FORWARD_GRANTS_FILE": spec["environment"].get("ATUM_WORK_FORWARD_GRANTS_FILE"),
             "ATUM_WORK_DESKTOP_PEER_ENABLED": spec["environment"].get("ATUM_WORK_DESKTOP_PEER_ENABLED"),
             "ATUM_WORK_MAC_ID": spec["environment"].get("ATUM_WORK_MAC_ID"),
+            "ATUM_WORK_POLICY_OWNER": spec["environment"].get("ATUM_WORK_POLICY_OWNER"),
             "ATUM_WORK_CONNECTOR_URL": spec["environment"].get("ATUM_WORK_CONNECTOR_URL"),
         },
         "gatewayForwardGrantsEnv": {
             "ATUM_WORK_FORWARD_GRANTS_FILE": env.get("ATUM_WORK_FORWARD_GRANTS_FILE"),
             "ATUM_WORK_MAC_ID": env.get("ATUM_WORK_MAC_ID"),
+            "ATUM_WORK_POLICY_OWNER": env.get("ATUM_WORK_POLICY_OWNER"),
             "ATUM_WORK_CONNECTOR_URL": env.get("ATUM_WORK_CONNECTOR_URL"),
             "ATUM_WORK_CONNECTOR_TOKEN": env.get("ATUM_WORK_CONNECTOR_TOKEN"),
         },
@@ -153,11 +156,13 @@ actual.main()
           ATUM_WORK_FORWARD_GRANTS_FILE: grantsFile,
           ATUM_WORK_DESKTOP_PEER_ENABLED: '1',
           ATUM_WORK_MAC_ID: macId,
+          ATUM_WORK_POLICY_OWNER: 'fixture',
           ATUM_WORK_CONNECTOR_URL: 'http://127.0.0.1:43210/ask'
         },
         gatewayForwardGrantsEnv: {
           ATUM_WORK_FORWARD_GRANTS_FILE: null,
           ATUM_WORK_MAC_ID: null,
+          ATUM_WORK_POLICY_OWNER: null,
           ATUM_WORK_CONNECTOR_URL: null,
           ATUM_WORK_CONNECTOR_TOKEN: null
         }

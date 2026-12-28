@@ -29,8 +29,7 @@ export function mirrorTaggedConsole(
   let pendingBytes = 0
   let scheduled: NodeJS.Immediate | undefined
 
-  // A single owner of the batch, including on fatal exit. Never hand off lines to
-  // an asynchronous append that flushSync can neither await nor safely replay.
+  // Only fatal exit and shutdown use synchronous I/O. Never replay an in-flight batch.
   const flushSync = () => {
     if (scheduled) {
       clearImmediate(scheduled)
@@ -57,6 +56,26 @@ export function mirrorTaggedConsole(
     }
   }
 
+  let writing: Promise<void> | undefined
+  const flush = async (): Promise<void> => {
+    while (writing || pending) {
+      if (!writing) {
+        const batch = pending
+        pending = ''
+        pendingBytes = 0
+        writing = (async () => {
+          await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 })
+          const stat = await fs.promises.stat(file).catch(() => undefined)
+          if (stat && stat.size > MAIN_LOG_LIMIT) {
+            await fs.promises.rename(file, rotated).catch(() => undefined)
+          }
+          await fs.promises.appendFile(file, batch, { mode: 0o600 })
+        })().catch(() => undefined).finally(() => {writing = undefined})
+      }
+      await writing
+    }
+  }
+
   for (const level of ['warn', 'error'] as const) {
     const original = target[level].bind(target)
     target[level] = (...args: unknown[]) => {
@@ -65,13 +84,15 @@ export function mirrorTaggedConsole(
 
       try {
         const line = `${now().toISOString()} ${level} ${args.map(describe).join(' ')}\n`
+        const bytes = Buffer.byteLength(line)
+        if (pendingBytes + bytes > 64 * 1024) {return}
         pending += line
-        pendingBytes += Buffer.byteLength(line)
-
-        if (pendingBytes >= 64 * 1024) {
-          flushSync()
-        } else {
-          scheduled ??= setImmediate(flushSync)
+        pendingBytes += bytes
+        if (!writing) {
+          scheduled ??= setImmediate(() => {
+            scheduled = undefined
+            void flush()
+          })
         }
       } catch {
         // A diagnostic argument may itself be unprintable.
@@ -79,7 +100,7 @@ export function mirrorTaggedConsole(
     }
   }
 
-  return { flushSync, async flush() {flushSync()} }
+  return { flushSync, flush }
 }
 
 function describe(value: unknown): string {

@@ -12,6 +12,7 @@ import {
   FORWARD_GRANT_ROTATION_GRACE_MS,
   ForwardGrantsStore
 } from './forward-grants'
+import { memorySecretStore } from './t3-mcp-session'
 
 const START = 1_750_000_000_000
 const DAY = 86_400_000
@@ -31,6 +32,26 @@ describe('ForwardGrantsStore', () => {
     for (const root of roots.splice(0)) {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('rotates signatures on close and never re-signs tampered rows on restart', () => {
+    const options = { root: makeRoot(), accountKey: ACCOUNT_KEY, custody: memorySecretStore() }
+    const first = new ForwardGrantsStore(options)
+    const controller = new AbortController()
+    first.bindPolicy('first', controller.signal, () => true)
+    const grant = first.registerClient('fixture')
+    const policy = () => JSON.parse(readFileSync(`${first.filePath}.policy`, 'utf8'))
+    const active = policy()
+    controller.abort()
+    expect(policy().body.revoked).toBe(true)
+    expect(policy().body.stamp).not.toBe(active.body.stamp)
+
+    const second = new ForwardGrantsStore(options)
+    expect(second.grants()).toEqual([grant])
+    second.bindPolicy('second', new AbortController().signal, () => true)
+    expect(policy().hmac).not.toBe(active.hmac)
+    writeFileSync(first.filePath, JSON.stringify([{ ...grant, clientId: 'forged' }]))
+    expect(new ForwardGrantsStore(options).grants()).toEqual([])
   })
 
   it('creates mode-0600 non-symlink files atomically and keeps localMacId and consentRevision stable across reload', () => {
