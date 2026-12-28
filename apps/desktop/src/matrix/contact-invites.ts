@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 
-import { $matrixContactInviteAccepted, recordContactInviteAccepted } from './contact-invite-accepted-notice'
+import { $matrixContactInviteAccepted, recordContactInviteAccepted } from './contact-invite-accepted-state'
 import { directRoomWith } from './people'
 import type { PersonInviteOutcome } from './person-search'
 import { $matrixInviteJoinRequest, bindMatrixInviteJoinAccount, type MatrixInviteJoinRequest } from './team-space/invite-join'

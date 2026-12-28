@@ -1584,6 +1584,7 @@ export interface CloudEnrollmentAttempt {
 export class CloudAgentEnrollment {
   private handoff?: CloudOwnerHandoff
   private timer?: ReturnType<typeof setInterval>
+  private pumping?: Promise<void>
   private revocationTimer?: ReturnType<typeof setInterval>
   private revocationSweep?: Promise<void>
   private pendingRevocations = new Set<string>()
@@ -1915,6 +1916,22 @@ export class CloudAgentEnrollment {
     this.handoff.remember(enrollmentId)
   }
 
+  private pumpHandoff(): void {
+    if (!this.handoff || this.pumping) {
+      return
+    }
+
+    const run = this.handoff
+      .pump()
+      .catch(() => {})
+      .finally(() => {
+        if (this.pumping === run) {
+          this.pumping = undefined
+        }
+      })
+    this.pumping = run
+  }
+
   private watch(agentPrincipal: string): void {
     this.watching.add(agentPrincipal)
     this.timer ??= setInterval(() => {
@@ -1925,15 +1942,16 @@ export class CloudAgentEnrollment {
         return
       }
 
-      void this.handoff?.pump().catch(() => {})
+      this.pumpHandoff()
     }, this.deps.pumpMs ?? 5_000)
     this.timer.unref?.()
-    void this.handoff?.pump().catch(() => {})
+    this.pumpHandoff()
   }
 
   stop(): void {
     this.handoff?.stop()
     this.handoff = undefined
+    this.pumping = undefined
     clearInterval(this.timer)
     this.timer = undefined
     clearInterval(this.revocationTimer)

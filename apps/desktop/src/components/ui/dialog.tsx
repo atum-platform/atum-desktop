@@ -4,7 +4,7 @@ import * as React from 'react'
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { X } from '@/lib/icons'
+import { X } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { AppViewOverlayHold, useAppViewOverlayHold } from '@/store/use-app-view-overlay'
 

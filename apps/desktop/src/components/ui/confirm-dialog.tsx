@@ -12,7 +12,7 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
-import { AlertTriangle } from '@/lib/icons'
+import { AlertTriangle } from '@/lib/icons-core'
 
 interface ConfirmDialogProps {
   open: boolean

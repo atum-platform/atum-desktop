@@ -2,7 +2,7 @@ import type * as React from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Star } from '@/lib/icons'
+import { Star } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 export interface MainAgentBadgeProps extends Omit<React.ComponentProps<'span'>, 'children'> {

@@ -1,4 +1,5 @@
 import { type Dirent, mkdirSync, readdirSync } from 'node:fs'
+import { mkdir, readdir } from 'node:fs/promises'
 import path from 'node:path'
 
 /**
@@ -65,6 +66,37 @@ export function matrixCodexStoreMode(userData: string, accountKey?: string): Mat
     if (accountKey && ACCOUNT_KEY.test(accountKey)) {
       known.add(accountKey)
       rememberMatrixAccountOnThisMac(userData, accountKey)
+    }
+
+    return known.size >= 2 ? 'account' : 'shared'
+  } catch {
+    return 'account'
+  }
+}
+
+export async function matrixAccountsOnThisMacAsync(userData: string): Promise<string[]> {
+  let entries: Dirent[]
+
+  try {
+    entries = await readdir(path.join(userData, MATRIX_ACCOUNTS_FOLDER), { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return []
+    }
+
+    throw error
+  }
+
+  return entries.filter(entry => entry.isDirectory() && ACCOUNT_KEY.test(entry.name)).map(entry => entry.name)
+}
+
+export async function matrixCodexStoreModeAsync(userData: string, accountKey?: string): Promise<MatrixCodexStoreMode> {
+  try {
+    const known = new Set(await matrixAccountsOnThisMacAsync(userData))
+
+    if (accountKey && ACCOUNT_KEY.test(accountKey)) {
+      known.add(accountKey)
+      await mkdir(path.join(userData, MATRIX_ACCOUNTS_FOLDER, accountKey), { recursive: true, mode: 0o700 })
     }
 
     return known.size >= 2 ? 'account' : 'shared'

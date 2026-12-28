@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
 import type { MatrixIdentity, MatrixSnapshot } from './matrix'
 import type {
@@ -148,80 +148,74 @@ function omitUndefined<T extends Record<string, unknown>>(obj: T): T {
   return out as T
 }
 
-const VerificationUiSchema = z
-  .object({
-    id: z.string(),
-    userId: z.string(),
-    deviceId: z.string(),
-    incoming: z.boolean(),
-    state: z.enum(['requested', 'ready', 'started', 'compare', 'done', 'cancelled']),
-    flowId: z.string().min(1).optional().catch(undefined),
-    cancelCode: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/).optional().catch(undefined),
-    cancelledBy: z.enum(['self', 'peer']).optional().catch(undefined)
-  })
-  .strip()
+const VerificationUiSchema = z.object({
+  id: z.string(),
+  userId: z.string(),
+  deviceId: z.string(),
+  incoming: z.boolean(),
+  state: z.enum(['requested', 'ready', 'started', 'compare', 'done', 'cancelled']),
+  flowId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
+  cancelCode: z.catch(z.optional(z.string().check(z.regex(/^[A-Za-z0-9._-]{1,64}$/))), undefined),
+  cancelledBy: z.catch(z.optional(z.enum(['self', 'peer'])), undefined)
+})
 
-const ApprovalUiSchema = z
-  .object({
-    role: z.enum(['request', 'approve']),
-    state: z.enum(['asked', 'waiting', 'compare', 'unlocking', 'done', 'mismatch', 'declined', 'timeout', 'failed']),
-    since: z.number().finite(),
-    deviceName: z.string().min(1).optional().catch(undefined),
-    confirm: z.literal(true).optional().catch(undefined),
-    picked: z.literal(true).optional().catch(undefined),
-    failure: z.enum(['there', 'here']).optional().catch(undefined)
-  })
-  .strip()
+const ApprovalUiSchema = z.object({
+  role: z.enum(['request', 'approve']),
+  state: z.enum(['asked', 'waiting', 'compare', 'unlocking', 'done', 'mismatch', 'declined', 'timeout', 'failed']),
+  since: z.number(),
+  deviceName: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
+  confirm: z.catch(z.optional(z.literal(true)), undefined),
+  picked: z.catch(z.optional(z.literal(true)), undefined),
+  failure: z.catch(z.optional(z.enum(['there', 'here'])), undefined)
+})
 
-const ApprovalMarkerUiSchema = z
-  .object({
-    deviceId: z.string(),
-    requestedAt: z.number().finite(),
-    expiresAt: z.number().finite()
-  })
-  .strip()
+const ApprovalMarkerUiSchema = z.object({
+  deviceId: z.string(),
+  requestedAt: z.number(),
+  expiresAt: z.number()
+})
 
-const UnverifiedDeviceUiSchema = z
-  .object({
-    deviceId: z.string(),
-    name: z.string().optional().catch(undefined),
-    lastSeenAt: z.number().finite()
-  })
-  .strip()
+const UnverifiedDeviceUiSchema = z.object({
+  deviceId: z.string(),
+  name: z.catch(z.optional(z.string()), undefined),
+  lastSeenAt: z.number()
+})
 
-const zSafeInt = z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER)
+const zSafeInt = z.int().check(z.gte(Number.MIN_SAFE_INTEGER), z.lte(Number.MAX_SAFE_INTEGER))
 
-const SecurityUiSchema = z
-  .object({
-    recovery: z.enum(['idle', 'working', 'ready', 'failed']).catch('idle'),
-    verification: VerificationUiSchema.optional().catch(undefined),
-    backupAvailable: z.boolean().optional().catch(undefined),
-    restored: z.number().finite().optional().catch(undefined),
-    storage: z.enum(['present', 'absent']).optional().catch(undefined),
-    custody: z.literal('device').optional().catch(undefined),
-    kept: z.literal(true).optional().catch(undefined),
-    pendingRecovery: z.literal(true).optional().catch(undefined),
-    approvalMarker: ApprovalMarkerUiSchema.optional().catch(undefined),
-    approval: ApprovalUiSchema.optional().catch(undefined),
-    icloud: z.enum(['on', 'off']).optional().catch(undefined),
-    keyStale: z.literal(true).optional().catch(undefined),
-    identityChanges: zSafeInt.optional().catch(undefined),
-    ownDevicesChanges: zSafeInt.optional().catch(undefined),
-    unverifiedDevices: z
-      .array(z.unknown())
-      .transform(items => {
-        const devices = items.flatMap(item => {
-          const parsed = UnverifiedDeviceUiSchema.safeParse(item)
+const SecurityUiSchema = z.object({
+  recovery: z.catch(z.enum(['idle', 'working', 'ready', 'failed']), 'idle'),
+  verification: z.catch(z.optional(VerificationUiSchema), undefined),
+  backupAvailable: z.catch(z.optional(z.boolean()), undefined),
+  restored: z.catch(z.optional(z.number()), undefined),
+  storage: z.catch(z.optional(z.enum(['present', 'absent'])), undefined),
+  custody: z.catch(z.optional(z.literal('device')), undefined),
+  kept: z.catch(z.optional(z.literal(true)), undefined),
+  pendingRecovery: z.catch(z.optional(z.literal(true)), undefined),
+  approvalMarker: z.catch(z.optional(ApprovalMarkerUiSchema), undefined),
+  approval: z.catch(z.optional(ApprovalUiSchema), undefined),
+  icloud: z.catch(z.optional(z.enum(['on', 'off'])), undefined),
+  keyStale: z.catch(z.optional(z.literal(true)), undefined),
+  identityChanges: z.catch(z.optional(zSafeInt), undefined),
+  ownDevicesChanges: z.catch(z.optional(zSafeInt), undefined),
+  unverifiedDevices: z.catch(
+    z.optional(
+      z.pipe(
+        z.array(z.unknown()),
+        z.transform(items => {
+          const devices = items.flatMap(item => {
+            const parsed = UnverifiedDeviceUiSchema.safeParse(item)
 
-          return parsed.success ? [omitUndefined(parsed.data)] : []
+            return parsed.success ? [omitUndefined(parsed.data)] : []
+          })
+
+          return devices.length > 0 ? devices : undefined
         })
-
-        return devices.length > 0 ? devices : undefined
-      })
-      .optional()
-      .catch(undefined)
-  })
-  .strip()
+      )
+    ),
+    undefined
+  )
+})
 
 /**
  * Explicit allowlist for `MatrixVerification` in normal UI snapshots.
@@ -401,7 +395,7 @@ const SecuritySheetIntentSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('recoveryCreate') }),
   z.strictObject({ kind: z.literal('recoveryRestore') }),
   z.strictObject({ kind: z.literal('approval') }),
-  z.strictObject({ kind: z.literal('verification'), id: z.string().min(1).max(100).optional() })
+  z.strictObject({ kind: z.literal('verification'), id: z.optional(z.string().check(z.minLength(1), z.maxLength(100))) })
 ])
 
 const SecuritySheetActionSchema = z.discriminatedUnion('kind', [
@@ -415,14 +409,14 @@ const SecuritySheetActionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('approvalRetry') }),
   z.strictObject({ kind: z.literal('approvalDismiss') }),
   z.strictObject({ kind: z.literal('switchToRestore') }),
-  z.strictObject({ kind: z.literal('recoverySetUp'), id: z.string().min(1).max(100) }),
+  z.strictObject({ kind: z.literal('recoverySetUp'), id: z.string().check(z.minLength(1), z.maxLength(100)) }),
   z.strictObject({
     kind: z.literal('recoveryRestore'),
-    key: z.string().max(256).refine(k => k.trim().length > 0)
+    key: z.string().check(z.maxLength(256), z.refine(k => k.trim().length > 0))
   }),
   z.strictObject({
     kind: z.literal('verificationRespond'),
-    id: z.string().min(1).max(100),
+    id: z.string().check(z.minLength(1), z.maxLength(100)),
     action: z.enum(['accept', 'start', 'confirm', 'mismatch', 'cancel'])
   }),
   z.strictObject({
@@ -433,8 +427,8 @@ const SecuritySheetActionSchema = z.discriminatedUnion('kind', [
 
 const SecuritySheetActionRequestSchema = z.strictObject({
   version: z.literal(1),
-  token: z.string().min(16).max(128),
-  operationId: z.string().min(8).max(128),
+  token: z.string().check(z.minLength(16), z.maxLength(128)),
+  operationId: z.string().check(z.minLength(8), z.maxLength(128)),
   action: SecuritySheetActionSchema
 })
 

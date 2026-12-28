@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { useEffect, useMemo, useState } from 'react'
 
-import { ArrowUpRight } from '@/lib/icons'
+import { ArrowUpRight } from '@/lib/icons-core'
 
 import { cn } from './utils'
 

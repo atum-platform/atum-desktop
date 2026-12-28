@@ -56,6 +56,7 @@ import {
 import { executeNativeDriveImport } from './drive-import-native'
 import { searchDriveNames } from './drive-search'
 import { isDrivePathVisible } from './drive-visibility'
+import { raceWithTimeoutNative, sleepUnref } from './native-timers'
 
 type ConnectMode = 'manual' | 'launch' | 'choose' | 'automatic' | 'retry' | 'chained'
 
@@ -232,15 +233,7 @@ function isValidHelloFrame(message: Record<string, unknown>, issuer: string, ori
 }
 
 function raceWithTimeout<T>(pending: Promise<T>, ms: number, fallback: T): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  return Promise.race([
-    pending,
-    new Promise<T>(resolve => {
-      timer = setTimeout(() => resolve(fallback), Math.max(0, ms))
-      timer.unref?.()
-    })
-  ]).finally(() => clearTimeout(timer))
+  return raceWithTimeoutNative(pending, ms, fallback)
 }
 
 interface Owner {
@@ -1611,7 +1604,7 @@ export class MatrixDrive {
     return binding.root
   }
 
-  private async localBrowseRootAsync(): Promise<string | undefined> {
+  private async localBrowseRootAsync(listing?: number): Promise<string | undefined> {
     if (
       !this.binding ||
       !this.owner ||
@@ -1621,15 +1614,16 @@ export class MatrixDrive {
     }
 
     const revision = this.revision
+    const wasBrowsable = Boolean(this.view.canBrowseLocally || this.rows.size)
 
     try {
       return await this.rootAsync()
     } catch {
-      if (!this.current(revision)) {
+      if (!this.current(revision) || (listing !== undefined && listing !== this.listing)) {
         return undefined
       }
 
-      if (this.view.canBrowseLocally || this.rows.size) {
+      if (wasBrowsable && (this.view.canBrowseLocally || this.rows.size)) {
         await this.invalidateLocalRootAsync(revision)
       } else {
         this.openFolder = ''
@@ -2056,7 +2050,7 @@ export class MatrixDrive {
     }
 
     const wasBrowsable = Boolean(this.view.canBrowseLocally || this.rows.size)
-    const root = this.localBrowseRoot()
+    const root = await this.localBrowseRootAsync(listing)
 
     if (!root) {
       await this.pendingTransition
@@ -2065,6 +2059,10 @@ export class MatrixDrive {
         this.publish()
       }
 
+      return this.view
+    }
+
+    if (!this.current(revision) || listing !== this.listing) {
       return this.view
     }
 
@@ -3702,7 +3700,7 @@ export class MatrixDrive {
 
     // The queue wait and the request both spend the caller's budget, so the list ends at it.
     for (let waited = 0; this.metadataPending.size + this.metadataPreparing.size >= 4 && waited < 10_000 && Date.now() < deadline; waited += 50) {
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await sleepUnref(50)
     }
 
     if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size + this.metadataPreparing.size >= 4 || this.disconnecting || !this.binding || !this.owner) {

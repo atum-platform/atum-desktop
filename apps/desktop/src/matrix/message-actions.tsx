@@ -55,7 +55,7 @@ import {
   Refresh,
   Search,
   Trash2
-} from '@/lib/icons'
+} from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { MatrixReaction } from '../../shared/matrix'

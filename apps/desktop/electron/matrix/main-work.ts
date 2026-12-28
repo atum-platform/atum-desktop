@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { access } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { access, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
@@ -66,7 +66,6 @@ import { WorkPeerRuntime } from '../work/peer/runtime'
 import { ProviderUpdateCoordinator } from '../work/provider-updates/coordinator'
 import { createProviderUpdateWire } from '../work/provider-updates/wire'
 import { clearWorkPartition, partitionFor, type PinRef, WorkSession, workSessionPaths, WorkViewStateRecovery } from '../work/session'
-import { removeDurably } from '../work/session/files'
 import { workAccountRoot } from '../work/session/paths'
 import { createT3AuthCli } from '../work/session/t3-auth'
 import { verifyPinDigest, workPinSwapRefusal, type WorkUpdateSelection } from '../work/session/update'
@@ -104,6 +103,7 @@ import { createOwnerRelay, type WorkRelaySharedBootstrapResult } from '../work/s
 import { RelayPriority } from '../work/surface/relay-priority'
 
 import type { DeviceSigner } from './device/device-key'
+import { raceWithTimeoutNative } from './native-timers'
 import { matrixWindowVibrancy } from './window'
 import type { WorkDeliverables } from './work-deliverable'
 import { WorkDeliverableHost } from './work-deliverable-host'
@@ -482,27 +482,32 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  const removeLegacyMcpManifest = (root: string) => {
+  const removeLegacyMcpManifestAsync = async (root: string) => {
     try {
       const file = join(workSessionPaths({ root }).userdata, 'managed-mcp-servers.json')
-      removeDurably(file)
-      removeDurably(`${file}.next`)
+      await Promise.all([rm(file, { force: true }), rm(`${file}.next`, { force: true })])
     } catch {
       deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
     }
   }
 
-  try {
-    for (const entry of readdirSync(accountsDir, { withFileTypes: true })) {
-      if (entry.isDirectory() && /^[0-9a-f]{32}$/u.test(entry.name)) {
-        removeLegacyMcpManifest(join(accountsDir, entry.name))
+  const cleanupLegacyMcpManifestsAsync = async () => {
+    try {
+      const entries = await readdir(accountsDir, { withFileTypes: true })
+
+      await Promise.all(
+        entries
+          .filter(entry => entry.isDirectory() && /^[0-9a-f]{32}$/u.test(entry.name))
+          .map(entry => removeLegacyMcpManifestAsync(join(accountsDir, entry.name)))
+      )
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
       }
     }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
-    }
   }
+
+  void cleanupLegacyMcpManifestsAsync()
 
   // Resolve once per signed-in generation. A late /me answer cannot bind another account's Work.
   let owner: { accountKey: string; generation: number; principal: string } | undefined
@@ -626,7 +631,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     if (bound) {
       closeConnector()
-      removeLegacyMcpManifest(bound.root)
+      await removeLegacyMcpManifestAsync(bound.root)
       const lifetime = new AbortController()
       connectorLifetime = lifetime
       const connectorSignal = AbortSignal.any([signal, lifetime.signal])
@@ -1322,10 +1327,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       // The first settle waits (bounded) for its heartbeat, so the read it starts sees this Mac's liveness online.
       if (firstSettle && heartbeat) {
-        void Promise.race([
-          heartbeat.catch(() => undefined),
-          new Promise<void>(resolve => setTimeout(resolve, PUBLICATION_HEARTBEAT_WAIT_MS).unref())
-        ]).then(invalidate)
+        void raceWithTimeoutNative(heartbeat.catch(() => undefined), PUBLICATION_HEARTBEAT_WAIT_MS, undefined).then(invalidate)
       } else {
         invalidate()
       }

@@ -16,7 +16,7 @@
  * model face from account A. Browser storage is a convenience only: every read and write may fail,
  * and the window works without it.
  */
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 import {
@@ -181,24 +181,26 @@ function namesFrom(value: unknown): Map<MatrixModelId, string> {
   return names
 }
 
-const MachineSummarySchema = z.object({
-  onlineCount: z.int().min(0),
-  totalCount: z.int().min(0),
-  primaryName: z.unknown().optional(),
-  thisMac: z.unknown().optional(),
-  pinnedDeviceId: z.unknown().optional()
-}).refine(row => row.onlineCount <= row.totalCount)
+const MachineSummarySchema = z
+  .object({
+    onlineCount: z.int().check(z.gte(0)),
+    totalCount: z.int().check(z.gte(0)),
+    primaryName: z.optional(z.unknown()),
+    thisMac: z.optional(z.unknown()),
+    pinnedDeviceId: z.optional(z.unknown())
+  })
+  .check(z.refine(row => row.onlineCount <= row.totalCount))
 
 const FaceSnapshotSchema = z.object({
-  displayName: z.string().max(LABEL_MAX),
+  displayName: z.string().check(z.maxLength(LABEL_MAX)),
   provider: z.enum(AGENT_MODEL_FACE_PROVIDERS),
-  confirmedAt: z.int().min(0),
-  providerLabel: z.unknown().optional(),
-  plan: z.unknown().optional(),
-  model: z.unknown().optional(),
-  effort: z.unknown().optional(),
-  selectionRevision: z.unknown().optional(),
-  machineSummary: z.unknown().optional()
+  confirmedAt: z.int().check(z.gte(0)),
+  providerLabel: z.optional(z.unknown()),
+  plan: z.optional(z.unknown()),
+  model: z.optional(z.unknown()),
+  effort: z.optional(z.unknown()),
+  selectionRevision: z.optional(z.unknown()),
+  machineSummary: z.optional(z.unknown())
 })
 
 function parseMachineSummary(value: unknown): AgentModelFaceMachineSummary | undefined {

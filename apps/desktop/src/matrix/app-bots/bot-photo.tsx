@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 
 import type { MatrixBotApiMessage, MatrixBotApiPhoto } from '../../../shared/matrix'
 
 import { botApiCopy } from './bot-api-copy'
-import { MatrixBotApiText } from './bot-api-text'
+
+const LazyMatrixBotApiText = lazy(() =>
+  import('./bot-api-text').then(module => ({ default: module.MatrixBotApiText }))
+)
 
 type Media = (input: { appId: string; roomId: string; eventId: string }) => Promise<MatrixBotApiPhoto | null>
 
@@ -97,7 +100,9 @@ export function MatrixBotApiPhotoView({
   const description =
     formattedBody || caption || fallbackText ? (
       <figcaption className="text-[length:var(--atum-t-label)] text-(--atum-ink-muted)">
-        <MatrixBotApiText body={plainText} formattedBody={formattedBody} />
+        <Suspense fallback={<span className="whitespace-pre-wrap break-words">{plainText}</span>}>
+          <LazyMatrixBotApiText body={plainText} formattedBody={formattedBody} />
+        </Suspense>
       </figcaption>
     ) : null
 
@@ -107,7 +112,9 @@ export function MatrixBotApiPhotoView({
         <p className="text-[length:var(--atum-t-label)] text-(--atum-ink-muted)">{copy.photoUnavailable}</p>
         {description ?? (
           <figcaption className="text-[length:var(--atum-t-label)] text-(--atum-ink-muted)">
-            <MatrixBotApiText body={body} />
+            <Suspense fallback={<span className="whitespace-pre-wrap break-words">{body}</span>}>
+              <LazyMatrixBotApiText body={body} />
+            </Suspense>
           </figcaption>
         )}
       </figure>
@@ -150,7 +157,9 @@ export function MatrixBotApiPhotoView({
           <img alt={label} className="max-h-[78vh] w-full object-contain" src={loaded.url} />
           {(formattedBody || caption || fallbackText) && (
             <div className="text-center text-sm text-(--atum-ink-muted)">
-              <MatrixBotApiText body={plainText} formattedBody={formattedBody} />
+              <Suspense fallback={<span className="whitespace-pre-wrap break-words">{plainText}</span>}>
+                <LazyMatrixBotApiText body={plainText} formattedBody={formattedBody} />
+              </Suspense>
             </div>
           )}
         </DialogContent>

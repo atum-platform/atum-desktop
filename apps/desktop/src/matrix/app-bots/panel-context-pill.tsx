@@ -1,6 +1,6 @@
 import './chat-chips.css'
 
-import { X } from '@/lib/icons'
+import { X } from '@/lib/icons-core'
 
 import { type MatrixPanelContext, panelContextCopy } from '../panel-context'
 

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { AudioLines, Loader2, VolumeX } from '@/lib/icons'
+import { AudioLines, Loader2, VolumeX } from '@/lib/icons-core'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback-engine'
 import { $voicePlayback } from '@/store/voice-playback'
 

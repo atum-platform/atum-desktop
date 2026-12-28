@@ -30,7 +30,7 @@ import {
   Trash2,
   UserCircle,
   Users
-} from '@/lib/icons'
+} from '@/lib/icons-core'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 

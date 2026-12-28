@@ -4,7 +4,10 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const SRC_DIR = path.resolve(import.meta.dirname, '..')
-const ICONS_FILE = path.resolve(import.meta.dirname, 'icons.ts')
+const ICONS_FILES = [
+  path.resolve(import.meta.dirname, 'icons-core.ts'),
+  path.resolve(import.meta.dirname, 'icons-extra.ts')
+]
 
 function walkSourceFiles(dir: string): string[] {
   const results: string[] = []
@@ -28,7 +31,7 @@ function walkSourceFiles(dir: string): string[] {
 
 describe('Phosphor icon _FILL parity guardrail', () => {
   it('wires ICON_*_FILL for every icon used with fill-current or weight: fill in apps/desktop/src', () => {
-    const iconsSource = readFileSync(ICONS_FILE, 'utf8')
+    const iconsSource = ICONS_FILES.map(file => readFileSync(file, 'utf8')).join('\n')
     const filledIcons = new Set<string>()
 
     // Any icon wired with ICON_*_FILL either as resting (weight: 'fill') or { fill: ICON_*_FILL }.

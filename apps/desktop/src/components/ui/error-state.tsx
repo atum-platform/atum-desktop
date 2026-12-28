@@ -1,14 +1,13 @@
 import type { ComponentProps, ReactNode } from 'react'
 
-import { Codicon } from '@/components/ui/codicon'
-import { AlertTriangle, iconSize, Info } from '@/lib/icons'
+import { AlertCircle, AlertTriangle, iconSize, Info } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 // The single canonical error glyph (codicon's filled error mark). Use this
 // everywhere an error is surfaced (boundaries, dialogs, banners) so failures
 // read identically — one icon, one color, no background chip.
 export function ErrorIcon({ className, size = '1.75rem' }: { className?: string; size?: string }) {
-  return <Codicon className={cn('text-destructive', className)} name="error" size={size} />
+  return <AlertCircle aria-hidden className={cn('size-4 shrink-0 text-destructive', className)} style={{ height: size, width: size }} />
 }
 
 /**

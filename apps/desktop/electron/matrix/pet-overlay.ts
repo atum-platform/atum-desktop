@@ -74,7 +74,6 @@ interface Entry {
   lastIgnoreMouseEvents?: boolean
   hitDirty: boolean
   timer?: ReturnType<typeof setTimeout>
-  pointerTimer?: ReturnType<typeof setInterval>
   drag?: { cursor: { x: number; y: number }; bounds: { x: number; y: number } }
 }
 
@@ -112,32 +111,36 @@ export class MatrixPetOverlays {
   private displayEpoch = 0
   private readonly displayEventsSupported: boolean
   private pointersPaused = false
+  private pointerTimer?: ReturnType<typeof setInterval>
   private readonly onDisplaysChanged = () => {
     this.cachedDisplays = null
     this.displayEpoch += 1
 
+    if (!this.entries.size) {
+      return
+    }
+
+    const cursor = this.host.screen.getCursorScreenPoint()
+
     for (const entry of [...this.entries.values()]) {
       entry.hitDirty = true
-      this.pointer(entry)
+      this.pointer(entry, cursor)
     }
   }
   private readonly onPausePointers = () => {
     this.pointersPaused = true
-
-    for (const entry of this.entries.values()) {
-      clearInterval(entry.pointerTimer)
-      entry.pointerTimer = undefined
-    }
+    this.syncPointerTimer()
   }
   private readonly onResumePointers = () => {
     this.pointersPaused = false
 
     for (const entry of this.entries.values()) {
-      if (!entry.window.isDestroyed() && !entry.pointerTimer) {
+      if (!entry.window.isDestroyed()) {
         entry.hitDirty = true
-        entry.pointerTimer = setInterval(() => this.pointer(entry), 80)
       }
     }
+
+    this.syncPointerTimer()
   }
 
   constructor(private readonly host: MatrixPetOverlayHost) {
@@ -294,9 +297,7 @@ export class MatrixPetOverlays {
       window.showInactive()
     })
 
-    if (!this.pointersPaused) {
-      entry.pointerTimer = setInterval(() => this.pointer(entry), 80)
-    }
+    this.syncPointerTimer()
     void window.loadURL(this.host.url).catch(() => {
       if (this.entries.get(data.agentKey) === entry) {
         this.close(data.agentKey)
@@ -357,6 +358,8 @@ export class MatrixPetOverlays {
       this.close(key)
     }
 
+    this.syncPointerTimer()
+
     for (const channel of [IPC.drag, IPC.click, IPC.menu, IPC.popIn, IPC.setInteractive, IPC.submit]) {
       this.host.ipc.removeHandler(channel)
     }
@@ -375,13 +378,40 @@ export class MatrixPetOverlays {
     }
   }
 
+  private syncPointerTimer() {
+    if (!this.disposed && !this.pointersPaused && this.entries.size > 0) {
+      if (!this.pointerTimer) {
+        this.pointerTimer = setInterval(() => this.pollPointers(), 80)
+        this.pointerTimer.unref?.()
+      }
+    } else if (this.pointerTimer) {
+      clearInterval(this.pointerTimer)
+      this.pointerTimer = undefined
+    }
+  }
+
+  private pollPointers() {
+    if (this.disposed || this.pointersPaused || this.entries.size === 0) {
+      this.syncPointerTimer()
+
+      return
+    }
+
+    const cursor = this.host.screen.getCursorScreenPoint()
+
+    for (const entry of [...this.entries.values()]) {
+      this.pointer(entry, cursor)
+    }
+  }
+
   private retire(key: string, entry: Entry) {
     clearTimeout(entry.timer)
-    clearInterval(entry.pointerTimer)
 
     if (this.entries.get(key) === entry) {
       this.entries.delete(key)
     }
+
+    this.syncPointerTimer()
   }
 
   private now() {
@@ -531,12 +561,11 @@ export class MatrixPetOverlays {
     return this.overPetAt(entry, this.host.screen.getCursorScreenPoint(), entry.window.getBounds())
   }
 
-  private pointer(entry: Entry) {
+  private pointer(entry: Entry, cursor = this.host.screen.getCursorScreenPoint()) {
     if (entry.window.isDestroyed()) {
       return
     }
 
-    const cursor = this.host.screen.getCursorScreenPoint()
     const displayChanged = !this.displayEventsSupported || entry.displayEpoch !== this.displayEpoch
 
     if (entry.drag) {

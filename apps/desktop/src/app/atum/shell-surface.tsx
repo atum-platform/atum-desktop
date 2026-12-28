@@ -4,7 +4,7 @@ import { AtumBrandLockup } from '@/components/brand-mark'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip, TipSide } from '@/components/ui/tooltip'
 import { ATUM_TITLEBAR_LIGHTS_CONTENT_RESERVATION } from '@/lib/atum-shell-geometry'
-import { Briefcase, Compass, Folder, Laptop, LayoutSidebar, MessageCircle } from '@/lib/icons'
+import { Briefcase, Compass, Folder, Laptop, LayoutSidebar, MessageCircle } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { type SurfaceId, type SurfaceSet, type SurfaceState } from '@/store/surfaces'
 

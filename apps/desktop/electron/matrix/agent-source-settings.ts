@@ -12,6 +12,8 @@ import {
   type MatrixAgentSourceView
 } from '../../shared/matrix-agent-sources'
 
+import { raceWithTimeoutNative } from './native-timers'
+
 const GATES = new Set<string>(MATRIX_AGENT_SOURCE_GATES)
 
 function validChoice(gate: unknown, enabled: boolean): gate is MatrixAgentSourceGate | MatrixAgentSourceGate[] {
@@ -162,13 +164,8 @@ export class MatrixAgentSourceSettings {
 
   private async view(): Promise<MatrixAgentSourcesView> {
     const scope = this.requireScope()
-    let timer: ReturnType<typeof setTimeout> | undefined
     const refresh = Promise.resolve().then(() => this.dependencies.refresh?.()).catch(() => {})
-    let macs: MatrixAgentSourcesView['macs'] | undefined
-    try {
-      ;[macs] = await Promise.all([this.dependencies.macs?.(), Promise.race([refresh,
-        new Promise<void>(resolve => { timer = setTimeout(resolve, 3_000) })])])
-    } finally { clearTimeout(timer) }
+    const [macs] = await Promise.all([this.dependencies.macs?.(), raceWithTimeoutNative(refresh, 3_000, undefined)])
     this.assertCurrent(scope)
     // Capture gates/notice after network work, so a switch changed during the fetch wins.
     const view = projectMatrixAccountSources(this.dependencies.gates(), this.dependencies.facts())

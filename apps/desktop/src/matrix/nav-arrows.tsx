@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
-import { ArrowLeft, ArrowRight } from '@/lib/icons'
+import { ArrowLeft, ArrowRight } from '@/lib/icons-core'
 
 import { $matrixNavCan, stepMatrixNav } from './navigation-history'
 

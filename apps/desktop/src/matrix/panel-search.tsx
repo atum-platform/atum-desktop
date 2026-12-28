@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode, Ref } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { SearchIcon, SlidersHorizontal, X } from '@/lib/icons'
+import { SearchIcon, SlidersHorizontal, X } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 export interface MatrixPanelSearchProps extends Omit<ComponentProps<'input'>, 'className' | 'onChange' | 'ref' | 'value'> {

@@ -1,4 +1,4 @@
-import { Plus } from '@/lib/icons'
+import { Plus } from '@/lib/icons-core'
 
 import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 import { RosterFootButton } from './roster-foot-button'

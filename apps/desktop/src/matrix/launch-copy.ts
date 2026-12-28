@@ -1,5 +1,7 @@
 import { type Locale, useI18n } from '@/i18n'
 
+import { diskFullCopy } from './disk-full-copy'
+
 /**
  * The launch's own words (startup-screen.tsx, launch-notice.tsx): the quiet way out of a
  * launch that stops, and the assistant's warm-up shown in its chat once the window is open.
@@ -132,7 +134,7 @@ const copies: Record<Locale, LaunchCopy> = {
     unreachableHelp: 'You’re still signed in on this Mac. Check your connection, then try again.',
     engineTitle: 'Couldn’t open your chats',
     engineHelp: 'You’re still signed in on this Mac. Try again — if it keeps happening, send us feedback.',
-    diskFullHelp: 'This Mac’s disk is full. Free up some space and Atum reconnects on its own.',
+    diskFullHelp: diskFullCopy.en.diskFullHelp,
     stepFailed: 'Stopped here'
   },
   vi: {
@@ -186,7 +188,7 @@ const copies: Record<Locale, LaunchCopy> = {
     unreachableHelp: 'Tài khoản vẫn đăng nhập trên máy Mac này. Kiểm tra kết nối rồi thử lại.',
     engineTitle: 'Chưa mở được các cuộc trò chuyện',
     engineHelp: 'Tài khoản vẫn đăng nhập trên máy Mac này. Bấm Thử lại; nếu vẫn chưa được, hãy gửi phản hồi cho Atum.',
-    diskFullHelp: 'Ổ đĩa của máy Mac này đã đầy. Hãy giải phóng bớt dung lượng, Atum sẽ tự kết nối lại.',
+    diskFullHelp: diskFullCopy.vi.diskFullHelp,
     stepFailed: 'Dừng ở bước này'
   },
   ja: {
@@ -240,7 +242,7 @@ const copies: Record<Locale, LaunchCopy> = {
     engineTitle: 'チャットを開けませんでした',
     engineHelp:
       'この Mac ではログインしたままです。もう一度お試しください。繰り返し起きる場合はフィードバックをお送りください。',
-    diskFullHelp: 'この Mac のディスクがいっぱいです。空き容量を増やすと、Atum が自動で再接続します。',
+    diskFullHelp: diskFullCopy.ja.diskFullHelp,
     stepFailed: 'ここで停止しました'
   },
   zh: {
@@ -292,7 +294,7 @@ const copies: Record<Locale, LaunchCopy> = {
     unreachableHelp: '你在这台 Mac 上仍处于登录状态。请检查连接后重试。',
     engineTitle: '无法打开你的聊天',
     engineHelp: '你在这台 Mac 上仍处于登录状态。请重试；如果反复出现，请向我们发送反馈。',
-    diskFullHelp: '这台 Mac 的磁盘已满。请释放一些空间，Atum 会自动重新连接。',
+    diskFullHelp: diskFullCopy.zh.diskFullHelp,
     stepFailed: '在此步骤停止'
   },
   'zh-hant': {
@@ -344,7 +346,7 @@ const copies: Record<Locale, LaunchCopy> = {
     unreachableHelp: '你在這台 Mac 上仍處於登入狀態。請檢查連線後再試一次。',
     engineTitle: '無法開啟你的聊天',
     engineHelp: '你在這台 Mac 上仍處於登入狀態。請再試一次；如果反覆發生，請傳送意見回饋給我們。',
-    diskFullHelp: '這台 Mac 的磁碟已滿。請釋出一些空間，Atum 會自動重新連線。',
+    diskFullHelp: diskFullCopy['zh-hant'].diskFullHelp,
     stepFailed: '在此步驟停止'
   }
 }

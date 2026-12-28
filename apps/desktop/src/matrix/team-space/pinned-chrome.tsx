@@ -1,5 +1,5 @@
 import { Tip } from '@/components/ui/tooltip'
-import { PinFilled } from '@/lib/icons'
+import { PinFilled } from '@/lib/icons-core'
 
 import { usePinnedMessagesCopy } from './pinned-copy'
 

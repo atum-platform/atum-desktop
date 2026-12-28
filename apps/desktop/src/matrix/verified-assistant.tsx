@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Robot, RosetteCheck } from '@/lib/icons'
+import { Robot, RosetteCheck } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'

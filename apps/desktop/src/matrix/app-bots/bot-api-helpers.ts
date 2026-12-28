@@ -40,6 +40,12 @@ export function botApiAppForMessage(
   return apps?.find(app => app.bot?.user_id === message.sender)
 }
 
+/** An app's URL button is an app action (its sign-in, its checkout): the person's own browser, where their passwords and
+ * passkeys are, and where the app's flow already returns from. */
+export function openBotApiButtonLink(url: string): void {
+  void window.atumMatrix?.openLink(url).catch(() => {})
+}
+
 /** Lightweight, Zod-free mirror of `isBotApiRoom` in `app-bots/bot-api.ts` (parity-tested). */
 export function isBotApiRoom(
   messages: readonly MatrixMessage[],

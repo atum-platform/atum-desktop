@@ -408,7 +408,7 @@ describe('createMatrixWork', () => {
     }
   })
 
-  it('removes both legacy manifest files when Desktop starts while signed out', () => {
+  it('removes both legacy manifest files when Desktop starts while signed out', async () => {
     const { deps } = build({ scope: () => null })
     const root = join(deps.userData, 'work-accounts', 'a'.repeat(32))
     const { userdata } = workSessionPaths({ root })
@@ -419,8 +419,10 @@ describe('createMatrixWork', () => {
 
     createMatrixWork(deps)
 
-    expect(existsSync(manifest)).toBe(false)
-    expect(existsSync(`${manifest}.next`)).toBe(false)
+    await vi.waitFor(() => {
+      expect(existsSync(manifest)).toBe(false)
+      expect(existsSync(`${manifest}.next`)).toBe(false)
+    })
   })
 
   it('readies a cloud Hermes agent and exposes Work without any local agent enrollment', async () => {

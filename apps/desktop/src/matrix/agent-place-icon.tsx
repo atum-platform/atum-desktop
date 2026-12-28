@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 
 import { $work } from '@/app/work/store'
 import { Tip } from '@/components/ui/tooltip'
-import { Cloud } from '@/lib/icons'
+import { Cloud } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { MatrixAgentView } from '../../shared/matrix'
