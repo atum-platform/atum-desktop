@@ -26,12 +26,12 @@
  */
 import { createHash } from 'node:crypto'
 import { constants, lstatSync, readFileSync, renameSync } from 'node:fs'
-import { lstat, open, readdir } from 'node:fs/promises'
+import { lstat, open, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { z } from 'zod'
 
-import { writeFileDurably } from '../work/session/files'
+import { writeFileDurably, writeFileDurablyAsync } from '../work/session/files'
 
 import { matrixHermesHome } from './hermes-runtime'
 
@@ -39,6 +39,11 @@ export const MATRIX_AGENT_HOMES_FILE = 'agent-homes.json'
 const MATRIX_PROFILE_IMPORT_MARKER = '.atum-profile-import.json'
 
 const HEX = /^[a-f0-9]{64}$/
+
+// Host starts overlap with one another and synchronous repair/placement writes. A staged
+// snapshot may only replace the same revision it read. Retry with fresh claims on conflict.
+let indexRevision = 0
+const indexChanged = new Error('matrix_agent_homes_changed')
 
 export interface MatrixAgentHomeEntry {
   /** The home's folder name inside the profiles folder. */
@@ -60,6 +65,19 @@ export function matrixAgentHomeKey(owner: string, agent: string): string {
   return createHash('sha256')
     .update(JSON.stringify(['atum-agent-home/v1', owner, agent]))
     .digest('hex')
+}
+
+/** Async non-blocking variant of `isHome`. */
+async function isHomeAsync(profiles: string, home: string): Promise<boolean> {
+  if (!HEX.test(path.basename(home)) || path.resolve(path.dirname(home)) !== path.resolve(profiles)) {
+    return false
+  }
+
+  try {
+    return (await lstat(home)).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /** A real folder (never a link) directly inside the profiles folder. */
@@ -122,6 +140,40 @@ function parseMatrixAgentHomes(raw: string, strict = false): MatrixAgentHomeInde
   return { v: 1, homes }
 }
 
+/** Async tolerant index reader for main-process startup/reconciliation. */
+export async function readMatrixAgentHomesAsync(
+  profiles: string,
+  log: (line: string) => void = () => {}
+): Promise<MatrixAgentHomeIndex> {
+  const file = path.join(profiles, MATRIX_AGENT_HOMES_FILE)
+  let raw: string
+
+  try {
+    raw = await readFile(file, 'utf8')
+  } catch {
+    return { v: 1, homes: {} }
+  }
+
+  try {
+    return parseMatrixAgentHomes(raw)
+  } catch {
+    // Re-read in the same turn as quarantine. A valid replacement may already be in place.
+    return readMatrixAgentHomes(profiles, log)
+  }
+}
+
+export async function writeMatrixAgentHomesAsync(
+  profiles: string, index: MatrixAgentHomeIndex, revision = indexRevision, current?: () => boolean
+): Promise<void> {
+  await writeFileDurablyAsync(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`, {
+    beforeCommit: () => {
+      if (revision !== indexRevision) { throw indexChanged }
+      if (current && !current()) { throw new Error('matrix_agent_home_superseded') }
+      indexRevision++
+    }
+  })
+}
+
 /** The index, tolerant: missing is empty; unreadable is set aside (never guessed at) and empty. */
 export function readMatrixAgentHomes(profiles: string, log: (line: string) => void = () => {}): MatrixAgentHomeIndex {
   const file = path.join(profiles, MATRIX_AGENT_HOMES_FILE)
@@ -171,6 +223,7 @@ export function readMatrixAgentHomesStrict(profiles: string): MatrixAgentHomeInd
 
 function writeMatrixAgentHomes(profiles: string, index: MatrixAgentHomeIndex): void {
   writeFileDurably(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`)
+  indexRevision++
 }
 
 /**
@@ -600,10 +653,11 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
   }
 
   const key = matrixAgentHomeKey(input.owner, input.agent)
-  const index = readMatrixAgentHomes(input.profiles, input.log)
+  const index = await readMatrixAgentHomesAsync(input.profiles, input.log)
   const entry = index.homes[key]
-  const reserved = new Set(input.reserved.map(home => path.resolve(home)))
-  let bound = boundHome(input.profiles, entry)
+  const candidateBound = entry ? path.join(input.profiles, entry.home) : undefined
+  let bound = candidateBound && (await isHomeAsync(input.profiles, candidateBound)) ? candidateBound : undefined
+  const reserved = new Set((input.currentReserved?.() ?? input.reserved).map(home => path.resolve(home)))
 
   if (bound && reserved.has(path.resolve(bound))) {
     input.log(`[Matrix] agent ${input.agent.slice(0, 8)} home binding names another participant's home; ignored`)
@@ -639,7 +693,7 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
     }
 
     if (candidate.home) {
-      if (!isHome(input.profiles, candidate.home)) {return { home: current }}
+      if (!(await isHomeAsync(input.profiles, candidate.home))) {return { home: current }}
       home = candidate.home
       adoptedFrom = current
       input.log(
@@ -661,19 +715,26 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
     entry?.home !== name &&
     HEX.test(name) &&
     path.resolve(path.dirname(home)) === path.resolve(input.profiles) &&
-    (isHome(input.profiles, home) || !(await anyAdoptable(input, home, taken)))
+    ((await isHomeAsync(input.profiles, home)) || !(await anyAdoptable(input, home, taken)))
   ) {
     if (input.isQuiescent && !input.isQuiescent()) {
       return { home: current }
     }
 
     try {
-      const homes = readMatrixAgentHomes(input.profiles, input.log).homes
+      const revision = indexRevision
+      const homes = (await readMatrixAgentHomesAsync(input.profiles, input.log)).homes
+
+      if (input.isQuiescent && !input.isQuiescent()) {
+        return { home: current }
+      }
 
       // Other hosts and placement operations can bind or retain the candidate during the scan.
-      // Revalidate immediately before the synchronous index update and never return a lost claim.
+      // Revalidate immediately before the index update and never return a lost claim.
       if (homes[key]?.home !== entry?.home) {
-        const latest = boundHome(input.profiles, homes[key])
+        const latestCandidate = homes[key] ? path.join(input.profiles, homes[key]!.home) : undefined
+        const latest =
+          latestCandidate && (await isHomeAsync(input.profiles, latestCandidate)) ? latestCandidate : undefined
 
         const liveReserved = input.currentReserved?.() ?? input.reserved
 
@@ -681,14 +742,14 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
       }
 
       if (adoptedFrom && (
-        !isHome(input.profiles, home) ||
+        !(await isHomeAsync(input.profiles, home)) ||
         input.currentReserved?.().some(other => path.resolve(other) === path.resolve(home)) ||
         Object.entries(homes).some(([other, value]) => other !== key && value.home === name)
       )) {
         return { home: current }
       }
 
-      writeMatrixAgentHomes(input.profiles, {
+      await writeMatrixAgentHomesAsync(input.profiles, {
         v: 1,
         homes: {
           ...homes,
@@ -700,8 +761,12 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
             ...(homes[key]?.hosted ? { hosted: true as const } : {})
           }
         }
-      })
-    } catch {
+      }, revision, () =>
+        (!input.isQuiescent || input.isQuiescent()) &&
+        (!adoptedFrom || !input.currentReserved?.().some(other => path.resolve(other) === path.resolve(home)))
+      )
+    } catch (error) {
+      if (error === indexChanged) { return reconcileMatrixAgentHome(input) }
       // Unwritten: the retained record still holds this executor's home; a later start
       // records the binding.
       input.log(`[Matrix] agent ${input.agent.slice(0, 8)} home binding not written yet`)

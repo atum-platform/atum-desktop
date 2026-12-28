@@ -204,6 +204,17 @@ test('a refused placement leaves nothing attached for the token', async () => {
   assert.equal(attached.length, 0)
 })
 
+test('hide and close win while a PDF placement is still checking readiness', async () => {
+  const { attached, created, controller } = harness(undefined, { ready: true })
+  for (const cancel of ['hide', 'close', 'closeAll'] as const) {
+    const pending = controller.show('tok-1', { height: 100, width: 100, x: 0, y: 0 })
+    controller[cancel]('tok-1')
+    assert.deepEqual(await pending, { shown: false })
+  }
+  assert.equal(attached.length, 0)
+  assert.equal(created.length, 0)
+})
+
 test('a viewer session that is not ready refuses every placement without creating a view', async () => {
   const { attached, created, controller } = harness(undefined, { ready: false })
   assert.deepEqual(await controller.show('tok-1', { height: 100, width: 100, x: 0, y: 0 }), { shown: false })

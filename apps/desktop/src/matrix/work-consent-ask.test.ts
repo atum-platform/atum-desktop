@@ -228,6 +228,26 @@ describe('useWorkConsentAsk', () => {
     expect(result.current.phase).toBe('idle')
   })
 
+  it('discards a grant receipt when the account resets in the same turn as the tap', async () => {
+    const setAccountConsent = vi.fn(async () => ON_RECORD)
+    const { result } = renderHook(() => useWorkConsentAsk({
+      room: ROOM,
+      ownerUserId: OWNER,
+      assistantUserId: ASSISTANT,
+      messages: [notice('$late', { plan: 'chatgpt', scope: 'all', trigger: 'chat' })],
+      bridge: { setAccountConsent }
+    }))
+
+    await act(async () => {
+      const pending = result.current.allow()
+      resetAccountConnections()
+      expect(await pending).toBe(false)
+    })
+
+    expect(setAccountConsent).toHaveBeenCalledTimes(1)
+    expect($workAccountConsent.get().record).toBeNull()
+  })
+
   it('preserves alsoWhenScheduled: false when resuming a single paused plan on a chats-only account (P1-7)', async () => {
     syncWorkAccountConsentRecord(CHATS_ONLY_PAUSED)
     const setAccountConsent = vi.fn(async () => CHATS_ONLY_RESUMED)

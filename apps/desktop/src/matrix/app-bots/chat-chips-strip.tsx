@@ -8,7 +8,7 @@ import type { AppStarterChip, BotApiChipTone, BotApiNativeChatChip } from '../..
 import { isBotApiStartParam } from '../../../shared/bot-api-rich'
 import type { MatrixAppMenu } from '../../../shared/matrix'
 
-import { safeBotApiButtonUrl } from './bot-api'
+import { safeBotApiButtonUrl } from './bot-api-helpers'
 
 /** Locked accessibility copy (Neon, A3-W). Other locales read English. */
 const CHIPS_COPY = {

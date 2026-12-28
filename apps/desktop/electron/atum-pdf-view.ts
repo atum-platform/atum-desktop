@@ -209,6 +209,7 @@ function sanitizeBounds(input: unknown): AtumPdfViewBounds | null {
 export class AtumPdfViewController {
   private readonly views = new Map<string, { generation: number; loading: Promise<boolean> | null; url: string; view: PdfViewLike }>()
   private readonly attached = new Set<string>()
+  private readonly checking = new Map<string, symbol>()
 
   constructor(private readonly deps: AtumPdfViewDeps) {}
 
@@ -216,7 +217,7 @@ export class AtumPdfViewController {
    * Place the viewer for `token` at `bounds`, creating it on first use. Bounds
    * are clamped to the window so a stale rect cannot paint over the whole app.
    */
-  async show(rawToken: unknown, rawBounds: unknown): Promise<{ shown: boolean }> {
+  async show(rawToken: unknown, rawBounds: unknown, authorize?: () => Promise<boolean>): Promise<{ shown: boolean }> {
     const token = String(rawToken ?? '')
     const bounds = sanitizeBounds(rawBounds)
     const host = this.deps.host()
@@ -228,10 +229,22 @@ export class AtumPdfViewController {
       return { shown: false }
     }
 
-    if (this.deps.ready && !(await this.deps.ready())) {
-      this.hide(token)
-
-      return { shown: false }
+    // A hide, close or newer placement can arrive before a view record exists.
+    if (this.deps.ready || authorize) {
+      const check = Symbol()
+      this.checking.set(token, check)
+      try {
+        const ready = !this.deps.ready || await this.deps.ready()
+        if (this.checking.get(token) !== check) { return { shown: false } }
+        const allowed = ready && (!authorize || await authorize())
+        if (this.checking.get(token) !== check) { return { shown: false } }
+        if (!allowed) {
+          this.hide(token)
+          return { shown: false }
+        }
+      } finally {
+        if (this.checking.get(token) === check) { this.checking.delete(token) }
+      }
     }
 
     const target = this.deps.resolvePath(token)
@@ -332,6 +345,7 @@ export class AtumPdfViewController {
   /** Detach without destroying: the tab is off-screen but may come back. */
   hide(rawToken: unknown): void {
     const token = String(rawToken ?? '')
+    this.checking.delete(token)
     const record = this.views.get(token)
 
     if (!record) {
@@ -346,6 +360,7 @@ export class AtumPdfViewController {
 
   close(rawToken: unknown): void {
     const token = String(rawToken ?? '')
+    this.checking.delete(token)
     const record = this.views.get(token)
 
     if (!record) {
@@ -385,6 +400,7 @@ export class AtumPdfViewController {
   }
 
   closeAll(): void {
+    this.checking.clear()
     for (const token of [...this.views.keys()]) {
       this.close(token)
     }

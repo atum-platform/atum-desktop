@@ -27,7 +27,8 @@ import {
 } from '../../shared/matrix-profile'
 
 import type { NativeGrant } from './authorization'
-import { ownerLanguageAck, readCloudDisclosureVersion, readDomainJson } from './domain'
+import { ownerLanguageAck, readCloudDisclosureVersion } from './domain'
+import { fetchDomainJson } from './domain-http'
 import { TIME_ZONE_ACK_HEADER } from './time-zone'
 
 const REQUEST_TIMEOUT_MS = 10_000
@@ -935,18 +936,20 @@ async function requestJson(
   signal.throwIfAborted()
   const deadline = AbortSignal.timeout(timeoutMs)
   const requestSignal = AbortSignal.any([signal, deadline])
-  let response: Response
+  let result: Awaited<ReturnType<typeof fetchDomainJson>>
 
   try {
-    response = await fetch(endpoint(resource, path), {
-      ...init,
-      headers: {
-        ...extraHeaders,
-        Authorization: `Bearer ${grant.accessToken}`,
-        ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' })
-      },
-      redirect: 'error',
-      signal: requestSignal
+    result = await fetchDomainJson({
+      url: endpoint(resource, path),
+      method: init.method,
+      token: grant.accessToken,
+      headers: extraHeaders,
+      ...(init.body === undefined ? {} : { rawBody: init.body }),
+      omitAccept: true,
+      signal: requestSignal,
+      maxBytes: s => (s === 409 ? 16_384 : maximumResponseBytes),
+      readStatuses: s => s === 409 || (s >= 200 && s < 300),
+      swallowJsonError: true
     })
   } catch {
     signal.throwIfAborted()
@@ -955,38 +958,29 @@ async function requestJson(
 
   const err = (code: MatrixAgentDefinitionErrorCode, refusal?: MatrixAgentRefusalDetails) =>
     new MatrixAgentDefinitionError(code, refusal)
+  const { status, response, okJson, jsonError, value } = result
 
-  if (response.status === 401 || response.status === 403) {
-    await response.body?.cancel().catch(() => {})
+  if (status === 401 || status === 403) {
     throw err('denied')
   }
 
-  if (response.status === 404) {
-    await response.body?.cancel().catch(() => {})
+  if (status === 404) {
     throw err('missing')
   }
 
-  if (response.status === 409) {
-    throw err('conflict', await refusalDetails(response))
+  if (status === 409) {
+    throw err('conflict', okJson ? refusalDetails(value) : undefined)
   }
 
-  if (response.status === 400 || response.status === 422) {
-    await response.body?.cancel().catch(() => {})
+  if (status === 400 || status === 422) {
     throw invalid()
   }
 
-  if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
-    await response.body?.cancel().catch(() => {})
+  if (!response.ok || (!okJson && !jsonError)) {
     throw err('unavailable')
   }
 
-  try {
-    const value = await readDomainJson(response, maximumResponseBytes)
-    signal.throwIfAborted()
-    onResponseHeaders?.(response.headers)
-
-    return value
-  } catch {
+  if (jsonError) {
     signal.throwIfAborted()
 
     if (deadline.aborted) {
@@ -995,6 +989,11 @@ async function requestJson(
 
     throw invalid()
   }
+
+  signal.throwIfAborted()
+  onResponseHeaders?.(response.headers)
+
+  return value
 }
 
 function endpoint(resource: string, path: string): string {
@@ -1046,31 +1045,27 @@ function validPetText(value: string, maximumCharacters: number, maximumBytes: nu
   }
 }
 
-/** The closed refusal details a refusal body carries, read at most once. */
-async function refusalDetails(response: Response): Promise<MatrixAgentRefusalDetails | undefined> {
-  try {
-    const details = RefusalBodySchema.safeParse(await response.json()).data?.details
+/** The closed refusal details a refusal body carries, parsed once. */
+function refusalDetails(value: unknown): MatrixAgentRefusalDetails | undefined {
+  const details = RefusalBodySchema.safeParse(value).data?.details
 
-    if (!details) {
-      return undefined
-    }
-
-    const { reason, hire } = details
-
-    if (hire !== undefined) {
-      return {
-        reason,
-        hire: {
-          price_protons: hire.price_protons,
-          ...(hire.price_micro_protons !== undefined ? { price_micro_protons: hire.price_micro_protons } : {})
-        }
-      }
-    }
-
-    return reason !== undefined ? { reason } : undefined
-  } catch {
+  if (!details) {
     return undefined
   }
+
+  const { reason, hire } = details
+
+  if (hire !== undefined) {
+    return {
+      reason,
+      hire: {
+        price_protons: hire.price_protons,
+        ...(hire.price_micro_protons !== undefined ? { price_micro_protons: hire.price_micro_protons } : {})
+      }
+    }
+  }
+
+  return reason !== undefined ? { reason } : undefined
 }
 
 const invalid = (): MatrixAgentDefinitionError => new MatrixAgentDefinitionError('invalid')

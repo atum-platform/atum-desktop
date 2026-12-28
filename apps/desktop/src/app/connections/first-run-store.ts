@@ -1,4 +1,4 @@
-import { atom, computed } from 'nanostores'
+import { atom } from 'nanostores'
 
 import { $work, workPlansSettled } from '@/app/work/store'
 import { acknowledgeAgentPlanSelectionForAgent } from '@/matrix/agent-plans-store'
@@ -15,14 +15,23 @@ import type { MatrixCloudModelChoiceView } from '../../../shared/matrix-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
 import {
   type MatrixWorkBridge,
-  type MatrixWorkProjection,
   parseWorkAccountConsentRecord,
   type WorkAccountConsentRecord,
   type WorkAgentPlans
 } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
+import {
+  $firstRunAutoEnabled,
+  $firstRunDecision,
+  $firstRunPick,
+  $firstRunRepick,
+  bindFirstRunAccountSync,
+  resetFirstRunAccountAtomState,
+  workPlanKey
+} from './atoms'
+import { captureFirstRunAccount } from './first-run-controller'
+import { $firstRunPlanSettled } from './first-run-plan-settled'
 import {
   $workAccountConsent,
   beginWorkAccountConsentRead,
@@ -75,17 +84,7 @@ const EMPTY: FirstRunRecord = { enabled: true, manual: [], auto: {} }
 export const $firstRunLabels = atom<FirstRunLabels | undefined>(undefined)
 /** The account-wide OpenCode Go key connection, from the subscriptions read. */
 export const $firstRunOpenCodeGo = atom<boolean>(false)
-function workPlanKey(work: MatrixWorkProjection | null | undefined): string {
-  return `${work?.view ?? ''}:${work?.plansReady ?? ''}:${work?.planStatusRevision ?? 0}`
-}
-
-const $firstRunDecision = atom<{ pick: FirstRunPick; workKey: string } | undefined>(undefined)
-export const $firstRunPick = computed($firstRunDecision, decision => decision?.pick)
-/** Settings › Connections › "Pick the best plan automatically". */
-export const $firstRunAutoEnabled = atom<boolean>(true)
-/** The welcome uses a decision made for the provider catalog the account can currently use. */
-export const $firstRunPlanSettled = computed([$firstRunAutoEnabled, $firstRunDecision, $work], (enabled, decision, work) =>
-  !enabled || (decision?.workKey === workPlanKey(work) && workPlansSettled(work)))
+export { $firstRunAutoEnabled, $firstRunPick, $firstRunPlanSettled, $firstRunRepick }
 /** Rows that just turned Ready after a Connect, for their brief tint. */
 export const $firstRunJustReady = atom<ReadonlySet<FirstRunProvider>>(new Set())
 
@@ -129,12 +128,12 @@ function save(): void {
 
 /** The signed-in account (its Matrix user ID). A change starts from that account's own record. */
 export function bindFirstRunAccount(next: string | null): void {
+  const atomChanged = bindFirstRunAccountSync(next)
   if (next === account) {
     return
   }
 
   if (account !== null) {resetAccountConnections()}
-  resetFirstRunAsk()
   supersedeReads?.()
   supersedeReads = undefined
   pending = undefined
@@ -145,7 +144,9 @@ export function bindFirstRunAccount(next: string | null): void {
   $firstRunJustReady.set(new Set())
   record = next ? load(next) : { ...EMPTY, manual: [], auto: {} }
   $firstRunAutoEnabled.set(record.enabled)
-  $firstRunDecision.set(undefined)
+  if (atomChanged) {
+    $firstRunDecision.set(undefined)
+  }
 }
 
 /** The picker's hand pick for this assistant: the automatic step never touches it again. */
@@ -191,8 +192,6 @@ function flagJustReady(before: FirstRunLabels | undefined, after: FirstRunLabels
 export const FIRST_RUN_READY_TINT_MS = 1_600
 
 /** Bumped when a connection changed here (a Connect finished, Settings' switch turned on): the next pass re-picks. */
-export const $firstRunRepick = atom(0)
-
 export function requestFirstRunRepick(): void {
   $firstRunRepick.set($firstRunRepick.get() + 1)
 }
@@ -606,11 +605,10 @@ export function resetFirstRunForTests(): void {
   running = undefined
   $firstRunLabels.set(undefined)
   $firstRunOpenCodeGo.set(false)
-  $firstRunDecision.set(undefined)
   $firstRunAutoEnabled.set(true)
   $firstRunJustReady.set(new Set())
   resetWorkAccountConsent()
-  resetFirstRunAsk()
+  resetFirstRunAccountAtomState()
 }
 
 /** Tests only. */

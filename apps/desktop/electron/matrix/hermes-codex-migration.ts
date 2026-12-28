@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -175,7 +175,7 @@ export function migrateMatrixCodexAccounts(
       return 'pending'
     }
 
-    writeFileSync(marker, `${JSON.stringify({ completedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
+    writeFileDurably(marker, `${JSON.stringify({ completedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
 
     return 'migrated'
   } catch {

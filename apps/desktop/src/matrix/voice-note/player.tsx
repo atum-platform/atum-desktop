@@ -4,12 +4,9 @@ import { useI18n } from '@/i18n'
 import { Pause, Play } from '@/lib/icons'
 
 import { matrixVoiceNoteCopy } from './copy'
+import { voiceTime } from './trigger'
 
-export function voiceTime(milliseconds: number): string {
-  const seconds = Math.floor(milliseconds / 1000)
-
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-}
+export { voiceTime }
 
 export function VoiceWaveform({ waveform, progress = 0 }: { waveform: number[]; progress?: number }) {
   const bars = Array.from({ length: 30 }, (_, index) =>

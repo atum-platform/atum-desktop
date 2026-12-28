@@ -1,3 +1,4 @@
+import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
@@ -20,6 +21,7 @@ import type { CompanyPrivateCosDesktopAdapter } from '../company-desktop-adapter
 import { projectMatrixRoster } from '../roster-model'
 
 import { teamSpaceKey } from './keys'
+import { registerPrivateCosStore, usePrivateCosBoundRoomsKey } from './private-cos-atom'
 import {
   $companyPrivateCos,
   $companyPrivateCosDiscovery,
@@ -210,6 +212,13 @@ describe('capability and availability projection', () => {
     await expect(admitCompanyPrivateCosVisit(source, ACCOUNT, COMPANY, capability))
       .resolves.toMatchObject({ availability: 'ready', view: ready })
     expect(source.ensurePrivateCos).not.toHaveBeenCalled()
+    // The directory answered before the room bridge finished loading.
+    const hook = renderHook(usePrivateCosBoundRoomsKey)
+    act(() => registerPrivateCosStore($companyPrivateCos))
+    expect(hook.result.current).toBe(`${ACCOUNT}\t${ROOM}`)
+    act(() => clearCompanyPrivateCos(ACCOUNT))
+    expect(hook.result.current).toBe('')
+    hook.unmount()
   })
 
   it('projects the four UI states without widening the three frozen wire states', async () => {

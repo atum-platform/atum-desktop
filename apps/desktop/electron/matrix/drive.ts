@@ -756,6 +756,28 @@ export class MatrixDrive {
     return this.publish()
   }
 
+  private async forgetSavedFolderAsync(revision = this.revision): Promise<void> {
+    if (!this.binding) { return }
+
+    const key = this.key
+    const configDir = path.join(this.options.userData, 'drive-engine', key)
+    let needsCleanup: boolean
+    try {
+      needsCleanup = (await readdir(configDir)).length > 0
+    } catch (error) {
+      needsCleanup = (error as NodeJS.ErrnoException).code !== 'ENOENT'
+    }
+
+    if (!this.current(revision)) { return }
+    // Never release the saved root before its engine cleanup obligation is recorded.
+    if (needsCleanup) { this.options.store.setItem('drive-cleanup:' + key, 'pending') }
+    this.clearLocalBrowseState()
+    this.binding = undefined
+    this.clearFacts()
+    this.options.store.setItem('drive-root:' + key, '')
+    this.options.store.setItem('drive-enabled:' + key, '')
+  }
+
   private forgetSavedFolder(): void {
     if (!this.binding) { return }
 
@@ -1318,6 +1340,12 @@ export class MatrixDrive {
       const { active, files, bytes, etaSeconds, direction } = message as unknown as MatrixDriveProgress
       this.facts.progress = { active, files: { ...files }, bytes: { ...bytes }, etaSeconds, direction }
 
+      const publishProgress = () => {
+        this.displayedProgress = this.facts.progress
+        this.progressPublishedAt = Date.now()
+        this.publishFacts()
+      }
+
       const flush = () => {
         if (!this.current(revision) || this.process !== child) { return }
 
@@ -1355,15 +1383,13 @@ export class MatrixDrive {
           return
         }
 
-        this.displayedProgress = this.facts.progress
-        this.progressPublishedAt = Date.now()
-        this.publishFacts()
+        publishProgress()
       }
 
       const wait = Math.max(0, 500 - (Date.now() - this.progressPublishedAt))
 
       if (!wait) {
-        flush()
+        publishProgress()
       } else if (!this.timers.has('progress')) {
         this.timers.set('progress', wait, flush)
       }
@@ -1604,7 +1630,7 @@ export class MatrixDrive {
       }
 
       if (this.view.canBrowseLocally || this.rows.size) {
-        this.invalidateLocalRoot()
+        await this.invalidateLocalRootAsync(revision)
       } else {
         this.openFolder = ''
         this.folderToken = randomUUID()
@@ -1649,6 +1675,39 @@ export class MatrixDrive {
     delete this.view.folderLabel
     delete this.view.listingStatus
     delete this.view.listedAt
+  }
+
+  private async invalidateLocalRootAsync(revision = this.revision): Promise<void> {
+    if (await this.onlyMarkerMissingAsync()) {
+      if (!this.current(revision)) { return }
+
+      this.clearLocalBrowseState()
+      this.clearFacts()
+      const child = this.detachEngine()
+      this.state = 'error'
+      child?.kill('SIGTERM')
+
+      return
+    }
+
+    if (!this.current(revision)) { return }
+
+    const change = await this.savedRootChangeAsync(revision)
+
+    if (!this.current(revision)) { return }
+
+    if (!this.canAutoRebindDefault(change)) {
+      this.finishFolderRecovery('runtime', change, false)
+
+      return
+    }
+
+    this.beginFolderRecovery()
+    void this.trackTransition(async () => {
+      if (!this.current(revision)) { return }
+      await this.waitForFolderRecovery('runtime', revision, true)
+      if (this.current(revision)) { this.publish() }
+    })
   }
 
   private invalidateLocalRoot(): void {
@@ -2084,7 +2143,7 @@ export class MatrixDrive {
           return this.view
         }
 
-        this.invalidateLocalRoot()
+        await this.invalidateLocalRootAsync(revision)
         await this.pendingTransition
         if (this.current(revision)) { this.publish() }
 
@@ -2127,7 +2186,7 @@ export class MatrixDrive {
             return this.view
           }
 
-          this.invalidateLocalRoot()
+          await this.invalidateLocalRootAsync(revision)
           await this.pendingTransition
           if (this.current(revision)) { this.publish() }
         }
@@ -2535,7 +2594,7 @@ export class MatrixDrive {
         if (this.binding && (this.binding.root !== chosen || recoveringChangedFolder)) {
           // The old binding is released while every file stays where it is. An explicit choice of
           // the same path records its current identity; another choice moves Drive to that root.
-          this.forgetSavedFolder()
+          await this.forgetSavedFolderAsync(revision)
           this.log(
             recoveringChangedFolder
               ? 'changed saved folder explicitly rebound by the person'
@@ -2560,7 +2619,7 @@ export class MatrixDrive {
           if (cachedSavedProblem === 'folder_unavailable') {
             // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
             // its own `~/Atum/Drive` instead of asking for a folder.
-            this.forgetSavedFolder()
+            await this.forgetSavedFolderAsync(revision)
             this.log('saved folder unavailable; using the default folder')
           }
         }
@@ -3288,9 +3347,9 @@ export class MatrixDrive {
 
       // A disconnect (a sign-out) already started and cleared the problem; the person's Turn off
       // that arrives meanwhile still releases the folder that was waiting as changed.
-      return running.then(view => {
+      return running.then(async view => {
         if (this.disconnectBeganChanged && this.binding && this.key === key) {
-          this.forgetSavedFolder()
+          await this.forgetSavedFolderAsync(this.revision)
           this.log('changed saved folder forgotten by the person')
 
           return this.publish()
@@ -3325,7 +3384,7 @@ export class MatrixDrive {
     this.clearFacts()
 
     if (forgetChangedFolder) {
-      this.forgetSavedFolder()
+      await this.forgetSavedFolderAsync(revision)
       this.log('changed saved folder forgotten by the person')
     }
 
@@ -3877,6 +3936,28 @@ export class MatrixDrive {
       }
     } finally {
       await handle.close().catch(() => {})
+    }
+  }
+
+  /** Async main-only PDF resolver. Revalidates root custody and leased inode without blocking main. */
+  async resolvePreviewAsync(token: string): Promise<string | null> {
+    const preview = this.previews.get(token)
+    const revision = this.revision
+
+    if (!preview || preview.kind !== 'pdf') {
+      return null
+    }
+
+    try {
+      const root = await this.requiredLocalBrowseRootAsync()
+
+      const row = await this.recheckAsync(preview.row, root)
+
+      return this.current(revision) && this.previews.get(token) === preview ? row.path : null
+    } catch {
+      this.closePreview(token)
+
+      return null
     }
   }
 

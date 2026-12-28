@@ -18,7 +18,7 @@ import {
   parseExecutionStatusSnapshot
 } from '../../shared/execution-policy'
 
-import { fetchDomainJson } from './domain-http'
+import { cancelResponseBody, fetchDomainJson } from './domain-http'
 import { InFlightReadCoalescer } from './in-flight-read-coalescer'
 
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
@@ -74,7 +74,7 @@ export async function requestMatrixExecutionPolicy(
       signal
     })
 
-    await response.body?.cancel()
+    await cancelResponseBody(response)
 
     if (response.status === 401) {
       throw new Error('matrix_s1_authentication')

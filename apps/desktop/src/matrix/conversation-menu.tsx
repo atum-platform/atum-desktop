@@ -1,9 +1,6 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
 
-import { Button } from '@/components/ui/button'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
-import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,8 +9,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { NoticeBand } from '@/components/ui/error-state'
-import { Input } from '@/components/ui/input'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import {
@@ -37,15 +32,25 @@ import {
   Users
 } from '@/lib/icons'
 
-import { MATRIX_CHAT_TITLE_MAX, type MatrixRoom, type MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
 import { useChatCopy } from './chat-copy'
-import { focusDialogField, MatrixDialogHeader } from './dialog-header'
-import { MatrixRoomNotificationMenu } from './notification-level-menu'
-import { MatrixReportDialog } from './report-dialog'
 import { MATRIX_PIN_LIMIT } from './room-navigation'
 import { lowPriorityEligible, personalChatActions, personalGroupDetails, reportablePerson } from './roster-model'
 import { runMatrixCommand } from './text-document-actions'
+
+const LazyMatrixRoomNotificationMenu = lazy(() =>
+  import('./notification-level-menu').then(module => ({ default: module.MatrixRoomNotificationMenu }))
+)
+const LazyMatrixReportDialog = lazy(() =>
+  import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
+)
+const LazyMatrixRenameChat = lazy(() =>
+  import('./conversation-dialogs').then(module => ({ default: module.MatrixRenameChat }))
+)
+const LazyMatrixRoomEndConfirmDialog = lazy(() =>
+  import('./conversation-dialogs').then(module => ({ default: module.MatrixRoomEndConfirmDialog }))
+)
 
 export function useRoomFlag(synced: boolean) {
   const [pending, setPending] = useState<{ value: boolean; saved: boolean } | null>(null)
@@ -65,42 +70,6 @@ export function useRoomFlag(synced: boolean) {
   }
 }
 
-export function MatrixRenameChat({ current, onOpenChange, open, roomId, shared = false }: {
-  current: string; onOpenChange(open: boolean): void; open: boolean; roomId: string; shared?: boolean
-}) {
-  const chat = useChatCopy()
-  const { t } = useI18n()
-  const [name, setName] = useState(current)
-  const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => { if (open) { setName(current); setFailed(false) } }, [current, open])
-  const empty = shared && !name.trim()
-  const save = () => {
-    if (pending || empty) { return }
-    setPending(true); setFailed(false)
-    void runMatrixCommand(shared ? { kind: 'groupName', roomId, name: name.trim() } : { kind: 'chatTitle', roomId, title: name.trim() })
-      .then(() => onOpenChange(false))
-      .catch(() => setFailed(true))
-      .finally(() => setPending(false))
-  }
-  return (
-    <Dialog onOpenChange={v => !pending && onOpenChange(v)} open={open}>
-      <DialogContent aria-describedby={undefined} className="atum-sheet max-w-sm" data-matrix-rename onOpenAutoFocus={focusDialogField} showCloseButton={false}>
-        <MatrixDialogHeader description={shared ? chat.renameGroupHelp : chat.renameHelp} title={shared ? chat.renameGroupTitle : chat.renameTitle} />
-        <form id={`matrix-rename-${roomId}`} onSubmit={e => { e.preventDefault(); save() }}>
-          <Input aria-label={chat.renameLabel} className="atum-input" disabled={pending} maxLength={MATRIX_CHAT_TITLE_MAX}
-            onChange={e => setName(e.target.value)} onFocus={e => e.currentTarget.select()} value={name} />
-        </form>
-        {failed && <NoticeBand className="mt-3" role="alert" tone="failure">{chat.errorGeneric}</NoticeBand>}
-        <DialogFooter>
-          <Button disabled={pending} onClick={() => onOpenChange(false)} type="button" variant="ghost">{t.common.cancel}</Button>
-          <Button disabled={pending || empty} form={`matrix-rename-${roomId}`} type="submit">{chat.save}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 export function MatrixChatAwarenessDisclosure({ encrypted }: { encrypted: boolean }) {
   const { t } = useI18n()
   const copy = t.atum.awareness.roomInfo
@@ -113,42 +82,6 @@ export function MatrixChatAwarenessDisclosure({ encrypted }: { encrypted: boolea
         {encrypted ? copy.encrypted : copy.plain}
       </span>
     </DropdownMenuLabel>
-  )
-}
-
-export function MatrixRoomEndConfirmDialog({
-  ending,
-  onClose,
-  onCloseAutoFocus
-}: {
-  ending: { open: boolean; roomId: string; kind: 'delete' | 'leave' | 'block'; userId?: string } | null
-  onClose(): void
-  onCloseAutoFocus?: (event: Event) => void
-}) {
-  const chat = useChatCopy()
-  const [title, description, confirmLabel] = ending?.kind === 'block'
-    ? [chat.blockPersonTitle, chat.blockPersonBody, chat.blockPerson]
-    : ending?.kind === 'leave'
-      ? [chat.leaveTitle, chat.leaveBody, chat.leave]
-      : [chat.deleteChatTitle, chat.deleteChatBody, chat.delete]
-
-  return (
-    <ConfirmDialog
-      cancelLabel={chat.cancel}
-      confirmLabel={confirmLabel}
-      description={description}
-      destructive
-      onClose={onClose}
-      onCloseAutoFocus={onCloseAutoFocus}
-      onConfirm={async () => {
-        if (!ending) { return }
-        try {
-          await runMatrixCommand(ending.kind === 'block' ? { kind: 'ignore', userId: ending.userId!, ignored: true } : { kind: 'forget', roomId: ending.roomId })
-        } catch { throw new Error(chat.errorGeneric) }
-      }}
-      open={Boolean(ending?.open)}
-      title={title}
-    />
   )
 }
 
@@ -254,8 +187,8 @@ export function MatrixRoomCommonMenuItems({
 
 export function useMatrixChatActions(room: MatrixRoom, snapshot: MatrixSnapshot, fail: (cause?: unknown) => void) {
   const chat = useChatCopy()
-  const [ending, setEnding] = useState<{ open: boolean; roomId: string; kind: 'delete' | 'leave' | 'block'; userId?: string }>({ open: false, roomId: room.id, kind: 'delete' })
-  const [reporting, setReporting] = useState({ open: false, roomId: room.id, userId: '' })
+  const [ending, setEnding] = useState<{ open: boolean; roomId: string; kind: 'delete' | 'leave' | 'block'; userId?: string } | null>(null)
+  const [reporting, setReporting] = useState<{ open: boolean; roomId: string; userId: string } | null>(null)
   const low = useRoomFlag(Boolean(room.lowPriority))
   const mute = useRoomFlag(Boolean(room.muted))
   const ready = snapshot.state === 'ready'
@@ -266,10 +199,18 @@ export function useMatrixChatActions(room: MatrixRoom, snapshot: MatrixSnapshot,
 
   const dialogs = (
     <>
-      <MatrixReportDialog body={chat.reportPersonBody} onOpenChange={v => setReporting(p => ({ ...p, open: v }))}
-        onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: reporting.roomId, userId: reporting.userId, ...(reason ? { reason } : {}) })}
-        open={reporting.open} title={chat.reportPersonTitle} />
-      <MatrixRoomEndConfirmDialog ending={ending} onClose={() => setEnding(p => ({ ...p, open: false }))} />
+      {reporting && (
+        <Suspense fallback={null}>
+          <LazyMatrixReportDialog body={chat.reportPersonBody} onOpenChange={v => setReporting(p => p && { ...p, open: v })}
+            onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: reporting.roomId, userId: reporting.userId, ...(reason ? { reason } : {}) })}
+            open={reporting.open} title={chat.reportPersonTitle} />
+        </Suspense>
+      )}
+      {ending && (
+        <Suspense fallback={null}>
+          <LazyMatrixRoomEndConfirmDialog ending={ending} onClose={() => setEnding(p => p && { ...p, open: false })} />
+        </Suspense>
+      )}
     </>
   )
 
@@ -301,7 +242,8 @@ export function MatrixChatMenu(props: MatrixChatMenuProps) {
 function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, room, snapshot, title, variant = 'header' }: MatrixChatMenuProps) {
   const chat = useChatCopy()
   const [open, setOpen] = useState(false)
-  const [renaming, setRenaming] = useState({ open: false, roomId: room.id, current: '', shared: false })
+  const [openedOnce, setOpenedOnce] = useState(false)
+  const [renaming, setRenaming] = useState<{ open: boolean; roomId: string; current: string; shared: boolean } | null>(null)
   const { confirm, dialogs, report } = useMatrixChatActions(room, snapshot, fail)
   const flags = useRoomMenuFlags(room, (room.unreadNotifications ?? 0) > 0 || Boolean(room.markedUnread))
   const markable = variant === 'row' && (flags.unread.value || room.id !== snapshot.roomId)
@@ -309,9 +251,14 @@ function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, roo
 
   if (room.membership !== 'join') { return null }
 
+  const handleOpenChange = (next: boolean) => {
+    if (next) { setOpenedOnce(true) }
+    setOpen(next)
+  }
+
   return (
     <>
-      <DropdownMenu onOpenChange={setOpen} open={open}>
+      <DropdownMenu onOpenChange={handleOpenChange} open={open}>
         <Tip label={label}>
           <DropdownMenuTrigger asChild>
             <button aria-label={label} className="atum-icon-btn size-7 shrink-0" data-matrix-chat-menu={variant} type="button">
@@ -328,7 +275,13 @@ function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, roo
             fail={fail}
             flags={flags}
             markable={markable}
-            notifications={<MatrixRoomNotificationMenu fail={fail} room={room} snapshot={snapshot} />}
+            notifications={
+              openedOnce || open ? (
+                <Suspense fallback={null}>
+                  <LazyMatrixRoomNotificationMenu fail={fail} room={room} snapshot={snapshot} />
+                </Suspense>
+              ) : null
+            }
             onBackground={onBackground}
             onEnd={kind => confirm(kind)}
             onRename={shared => setRenaming({ open: true, roomId: room.id, current: room.title ?? title, shared })}
@@ -339,7 +292,11 @@ function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, roo
           />
         </DropdownMenuContent>
       </DropdownMenu>
-      <MatrixRenameChat current={renaming.current} onOpenChange={v => setRenaming(p => ({ ...p, open: v }))} open={renaming.open} roomId={renaming.roomId} shared={renaming.shared} />
+      {renaming && (
+        <Suspense fallback={null}>
+          <LazyMatrixRenameChat current={renaming.current} onOpenChange={v => setRenaming(p => p && { ...p, open: v })} open={renaming.open} roomId={renaming.roomId} shared={renaming.shared} />
+        </Suspense>
+      )}
       {dialogs}
     </>
   )

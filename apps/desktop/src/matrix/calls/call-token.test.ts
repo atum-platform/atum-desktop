@@ -145,4 +145,22 @@ describe('F-3 token route', () => {
     opts.identity = 'hashed-identity'
     await expect(requestCallToken(opts)).rejects.toMatchObject({ reason: 'invalid_token' })
   })
+
+  it('aborts immediately during retry backoff without firing zombie POST requests', async () => {
+    const controller = new AbortController()
+    const busy = respond(503, { errcode: 'M_UNAVAILABLE', reason: 'synapse_unavailable' }, { 'Retry-After': '5' })
+    const { opts, fetch } = options([busy, respond(200, good)])
+    delete opts.sleep
+    opts.signal = controller.signal
+
+    const started = Date.now()
+    const promise = requestCallToken(opts)
+    await Promise.resolve()
+    await Promise.resolve()
+    controller.abort(new Error('hung_up'))
+
+    await expect(promise).rejects.toThrow('hung_up')
+    expect(Date.now() - started).toBeLessThan(100)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
 })

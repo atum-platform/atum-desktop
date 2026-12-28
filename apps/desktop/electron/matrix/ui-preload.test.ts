@@ -1319,16 +1319,94 @@ describe('Matrix UI preload permissions watch throttling', () => {
       expect(electron.invoke).toHaveBeenCalledTimes(1)
       expect(electron.invoke).toHaveBeenLastCalledWith(MATRIX_PERMISSIONS_IPC.status)
 
-      vi.advanceTimersByTime(4_999)
+      await vi.advanceTimersByTimeAsync(4_999)
       expect(electron.invoke).toHaveBeenCalledTimes(1)
 
-      vi.advanceTimersByTime(1)
+      await vi.advanceTimersByTimeAsync(1)
       expect(electron.invoke).toHaveBeenCalledTimes(2)
 
       stop()
-      vi.advanceTimersByTime(10_000)
+      await vi.advanceTimersByTimeAsync(10_000)
       expect(electron.invoke).toHaveBeenCalledTimes(2)
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pauses interval completely while hidden, resumes on visible, and dedupes overlapping polls', async () => {
+    vi.useFakeTimers()
+    const origDocument = globalThis.document
+    const origWindow = globalThis.window
+    const docListeners = new Map<string, Set<() => void>>()
+    const winListeners = new Map<string, Set<() => void>>()
+    let visibilityState: DocumentVisibilityState = 'visible'
+
+    const fakeDoc = {
+      get visibilityState() {
+        return visibilityState
+      },
+      addEventListener: (event: string, fn: () => void) => {
+        if (!docListeners.has(event)) { docListeners.set(event, new Set()) }
+        docListeners.get(event)!.add(fn)
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        docListeners.get(event)?.delete(fn)
+      }
+    }
+    const fakeWin = {
+      addEventListener: (event: string, fn: () => void) => {
+        if (!winListeners.has(event)) { winListeners.set(event, new Set()) }
+        winListeners.get(event)!.add(fn)
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        winListeners.get(event)?.delete(fn)
+      }
+    }
+
+    vi.stubGlobal('document', fakeDoc)
+    vi.stubGlobal('window', fakeWin)
+
+    try {
+      electron.invoke.mockClear()
+      let resolveFirst!: (value: unknown) => void
+      electron.invoke.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
+      const listener = vi.fn()
+      const stop = bridge().permissions!.watch(listener)
+
+      expect(electron.invoke).toHaveBeenCalledTimes(1)
+      // Rapid focus while first poll is in-flight must be deduped.
+      for (const fn of winListeners.get('focus') ?? []) { fn() }
+      expect(electron.invoke).toHaveBeenCalledTimes(1)
+
+      resolveFirst({ platform: 'macos', permissions: { fullDisk: 'granted' } })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(listener).toHaveBeenCalledTimes(1)
+
+      // Hide window: timer must be cleared (0 wakeups while hidden).
+      visibilityState = 'hidden'
+      for (const fn of docListeners.get('visibilitychange') ?? []) { fn() }
+      electron.invoke.mockResolvedValue({ platform: 'macos', permissions: { fullDisk: 'denied' } })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(electron.invoke).toHaveBeenCalledTimes(1)
+
+      // Show window: resumes immediately and re-arms 5s interval.
+      visibilityState = 'visible'
+      for (const fn of docListeners.get('visibilitychange') ?? []) { fn() }
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(electron.invoke).toHaveBeenCalledTimes(2)
+      expect(listener).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(electron.invoke).toHaveBeenCalledTimes(3)
+
+      stop()
+      expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0)
+      expect(winListeners.get('focus')?.size ?? 0).toBe(0)
+    } finally {
+      vi.stubGlobal('document', origDocument)
+      vi.stubGlobal('window', origWindow)
       vi.useRealTimers()
     }
   })

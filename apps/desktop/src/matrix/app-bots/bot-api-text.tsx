@@ -7,7 +7,7 @@ import { resolveBotApiLink, safeBotApiLink } from '../rich-text/links'
 import { getLoadedParseMatrixHtml, loadParseMatrixHtml, type ParseMatrixHtmlFn } from '../rich-text/load-matrix-html'
 import { MatrixRichTextView } from '../rich-text/matrix-rich-text'
 
-import { safeBotApiButtonUrl } from './bot-api'
+import { safeBotApiButtonUrl } from './bot-api-helpers'
 
 export { safeBotApiLink }
 

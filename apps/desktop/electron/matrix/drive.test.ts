@@ -489,7 +489,10 @@ it('opens and closes one bounded preview lease without exposing its native path'
   expect(f.options.closeNativePreview).toHaveBeenCalledWith(preview.token)
   expect(f.drive.resolvePreview(replacement.token)).toBe(file)
 
+  await expect(f.drive.resolvePreviewAsync(replacement.token)).resolves.toBe(file)
+  const pending = f.drive.resolvePreviewAsync(replacement.token)
   f.drive.closePreview(replacement.token)
+  await expect(pending).resolves.toBeNull()
   expect(f.drive.resolvePreview(replacement.token)).toBeNull()
   expect(f.options.closeNativePreview).toHaveBeenCalledWith(replacement.token)
 })

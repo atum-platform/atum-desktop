@@ -236,7 +236,8 @@ import {
   requestPersonalContacts
 } from './contacts'
 import type { MatrixDiskReserve } from './disk-reserve'
-import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
+import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity } from './domain'
+import { fetchDomainJson } from './domain-http'
 import type { NativeCloudFileGrant } from './drive-task'
 import {
   agentCredential,
@@ -3065,43 +3066,44 @@ export class MatrixAccount {
     }
 
     const hasBody = options.body !== undefined
-    const response = await fetch(`${this.config.domain!.resource}${options.route}`, {
+    const { status, response, okJson, value } = await fetchDomainJson({
+      url: `${this.config.domain!.resource}${options.route}`,
       method: options.method ?? 'GET',
+      token: grant.accessToken,
       headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
         ...options.headers,
-        ...(hasBody ? { 'Content-Type': options.contentType ?? 'application/json' } : {})
+        ...(hasBody && options.contentType ? { 'Content-Type': options.contentType } : {})
       },
-      ...(hasBody ? { body: JSON.stringify(options.body) } : {}),
-      redirect: 'error',
+      ...(hasBody ? { body: options.body } : {}),
       cache: 'no-store',
       credentials: 'omit',
-      signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 15_000)
+      signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 15_000),
+      maxBytes: options.maxBytes ?? 64 * 1024,
+      omitAccept: true,
+      readStatuses: s => {
+        if (s === 401 && options.on401) {
+          return false
+        }
+
+        if (options.requireOk && (s < 200 || s >= 300)) {
+          return false
+        }
+
+        return true
+      },
+      swallowJsonError: Boolean(options.allowNonJson)
     })
 
-    if (response.status === 401 && options.on401) {
-      await response.body?.cancel()
+    if (status === 401 && options.on401) {
       throw options.on401()
     }
 
     if (options.requireOk && !response.ok) {
-      await response.body?.cancel()
-      throw (options.onNonJson ?? (() => new Error('matrix_app_unavailable')))(response.status)
+      throw (options.onNonJson ?? (() => new Error('matrix_app_unavailable')))(status)
     }
 
-    const isJson = Boolean(response.headers.get('content-type')?.startsWith('application/json'))
-    let value: unknown
-
-    if (!isJson) {
-      await response.body?.cancel()
-
-      if (!options.allowNonJson) {
-        throw (options.onNonJson ?? (() => new Error('matrix_app_unavailable')))(response.status)
-      }
-    } else if (options.allowNonJson) {
-      value = await readDomainJson(response, options.maxBytes ?? 64 * 1024).catch(() => undefined)
-    } else {
-      value = await readDomainJson(response, options.maxBytes ?? 64 * 1024)
+    if (!okJson && !options.allowNonJson) {
+      throw (options.onNonJson ?? (() => new Error('matrix_app_unavailable')))(status)
     }
 
     const current = this.domainOwner()
@@ -3126,19 +3128,20 @@ export class MatrixAccount {
     signal: AbortSignal | undefined
   ): Promise<MatrixOwnerLocationView> {
     const grant = await this.agentGrant()
-    const response = await fetch(`${this.config.domain!.resource}/owner-location`, {
+    const { okJson, value } = await fetchDomainJson({
+      url: `${this.config.domain!.resource}/owner-location`,
       method,
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        ...(body ? { 'Content-Type': 'application/json' } : {})
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      token: grant.accessToken,
+      ...(body ? { body } : {}),
       signal,
-      redirect: 'error',
       cache: 'no-store',
-      credentials: 'omit'
+      credentials: 'omit',
+      omitAccept: true,
+      maxBytes: 64 * 1024,
+      readStatuses: 'ok',
+      swallowJsonError: true
     })
-    const parsed = OwnerLocationSchema.safeParse(response.ok ? await response.json().catch(() => null) : null)
+    const parsed = OwnerLocationSchema.safeParse(okJson ? value : null)
 
     if (!parsed.success) {
       throw new Error('matrix_owner_location_unavailable')
@@ -4787,19 +4790,32 @@ export class MatrixAccount {
   }
 
   async renewAgentHire(assistantId: string, requestId: string, signal: AbortSignal): Promise<{ renewed: true } | { refused: 'short' }> {
-    const response = await fetch(`${this.config.domain!.resource}/agents/${encodeURIComponent(assistantId)}`, {
-      method: 'POST', headers: { Authorization: `Bearer ${(await this.agentGrant()).accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId }), signal, redirect: 'error', cache: 'no-store', credentials: 'omit'
+    const { status, response, okJson, value } = await fetchDomainJson({
+      url: `${this.config.domain!.resource}/agents/${encodeURIComponent(assistantId)}`,
+      method: 'POST',
+      token: (await this.agentGrant()).accessToken,
+      body: { requestId },
+      signal,
+      cache: 'no-store',
+      credentials: 'omit',
+      omitAccept: true,
+      maxBytes: 16 * 1024,
+      readStatuses: s => s === 409,
+      swallowJsonError: true
     })
-    if (response.status === 409) {
-      const body = await response.json().catch(() => null) as { details?: { reason?: string } } | null
+
+    if (status === 409 && okJson) {
+      const body = value as { details?: { reason?: string } } | null
+
       if (body?.details?.reason === 'hire_insufficient_protons') {
         return { refused: 'short' }
       }
     }
+
     if (!response.ok) {
       throw new Error('agent_hire_renew_unavailable')
     }
+
     return { renewed: true }
   }
 
@@ -4815,23 +4831,27 @@ export class MatrixAccount {
 
     return {
       request: async (action, locale) => {
-        const response = await fetch(`${resource}/agents/${encodeURIComponent(assistantId)}/routines`, {
+        const { response, okJson, value } = await fetchDomainJson({
+          url: `${resource}/agents/${encodeURIComponent(assistantId)}/routines`,
           method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ operation: 'first_learning', action, locale }),
+          token: accessToken,
+          body: { operation: 'first_learning', action, locale },
           signal: AbortSignal.timeout(20_000),
-          redirect: 'error',
           cache: 'no-store',
-          credentials: 'omit'
+          credentials: 'omit',
+          omitAccept: true,
+          maxBytes: 16 * 1024,
+          readStatuses: 'ok',
+          swallowJsonError: true
         })
 
         if (!response.ok) {
           throw new Error('first_run_google_unavailable')
         }
 
-        const result = await response.json() as Awaited<ReturnType<FirstRunGoogleAuthority['request']>>
+        const result = okJson ? (value as Awaited<ReturnType<FirstRunGoogleAuthority['request']>>) : null
 
-        if (!['created', 'existing', 'cancelled', 'in_flight'].includes(result.state)) {
+        if (!result || !['created', 'existing', 'cancelled', 'in_flight'].includes(result.state)) {
           throw new Error('first_run_google_invalid')
         }
 

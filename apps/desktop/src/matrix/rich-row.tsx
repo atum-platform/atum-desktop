@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
 import { ImageActionButton, ImageLightbox, type ImageLightboxStatus } from '@/components/chat/zoomable-image'
 import { useI18n } from '@/i18n'
@@ -14,8 +14,14 @@ import { evictThumbnail, readThumbnail } from './person-info-model'
 import { MatrixPollRow } from './poll/row'
 import { type RichContentCopy, useRichContentCopy } from './rich-content-copy'
 import { runMatrixCommand } from './text-document-actions'
-import { MatrixVoicePlayer, voiceTime } from './voice-note/player'
-import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
+import { voiceTime } from './voice-note/trigger'
+
+const LazyMatrixVoicePlayer = lazy(() =>
+  import('./voice-note/player').then(module => ({ default: module.MatrixVoicePlayer }))
+)
+const LazyMatrixVoiceTranscriptInline = lazy(() =>
+  import('./voice-note/transcript').then(module => ({ default: module.MatrixVoiceTranscriptInline }))
+)
 
 async function loadMedia(roomId: string, eventId: string, mime: string) {
   const bytes = await runMatrixCommand({ kind: 'download', roomId, eventId, inline: true })
@@ -525,15 +531,19 @@ export function MatrixRichRow({ message, room, save }: { message: MatrixMessage;
           data-matrix-voice-bubble
         >
           <div className="flex items-center gap-1">
-            <MatrixVoicePlayer
-              duration={rich.duration}
-              load={() => loadMedia(roomId, message.id, rich.mimeType)}
-              waveform={rich.waveform}
-            />
+            <Suspense fallback={<span className="h-7 flex-1" />}>
+              <LazyMatrixVoicePlayer
+                duration={rich.duration}
+                load={() => loadMedia(roomId, message.id, rich.mimeType)}
+                waveform={rich.waveform}
+              />
+            </Suspense>
             {save && <MatrixFileSave name={message.body} onSave={save} />}
           </div>
           {message.voiceTranscript && (
-            <MatrixVoiceTranscriptInline key={message.voiceTranscript.eventId} transcript={message.voiceTranscript} />
+            <Suspense fallback={null}>
+              <LazyMatrixVoiceTranscriptInline key={message.voiceTranscript.eventId} transcript={message.voiceTranscript} />
+            </Suspense>
           )}
         </div>
       )

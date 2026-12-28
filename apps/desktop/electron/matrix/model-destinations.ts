@@ -14,7 +14,7 @@ import {
 import { type MatrixShelfModelId, parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 
 import { matrixModelChoiceFenceConflict } from './cloud-model-choice'
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 
 /**
  * The owner's default model for every destination an agent can answer from, through the
@@ -596,36 +596,24 @@ export async function requestMatrixModelDestinations(
 
   const route = action === 'cap' ? 'model-daily-cap' : 'model-destinations'
 
-  const response = await fetch(`${resource}/agents/${encodeURIComponent(agentPrincipal)}/${route}`, {
+  const { status, okJson, value } = await fetchDomainJson({
+    url: `${resource}/agents/${encodeURIComponent(agentPrincipal)}/${route}`,
     method: action === 'read' ? 'GET' : 'PUT',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      ...(action !== 'read' ? { 'Content-Type': 'application/json' } : {})
-    },
-    ...(action !== 'read' ? { body: JSON.stringify(body) } : {}),
+    token: accessToken,
+    ...(action !== 'read' ? { body } : {}),
     cache: 'no-store',
     credentials: 'omit',
-    redirect: 'error',
-    signal
+    signal,
+    maxBytes: MAX_RESPONSE_BYTES,
+    readStatuses: 'any',
+    swallowJsonError: true
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return { status: response.status, value: null }
-  }
-
-  try {
-    return { status: response.status, value: await readDomainJson(response, MAX_RESPONSE_BYTES) }
-  } catch {
-    return { status: response.status, value: null }
-  }
+  return { status, value: okJson ? value : null }
 }
 
 export interface MatrixModelDestinationsOptions {

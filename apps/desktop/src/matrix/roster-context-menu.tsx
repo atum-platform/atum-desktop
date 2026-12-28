@@ -1,29 +1,34 @@
 import { createContext, lazy, type ReactElement, type ReactNode, Suspense, useContext, useRef, useState } from 'react'
 
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { useI18n } from '@/i18n'
-import { Info, Pencil, Trash2, UserCircle } from '@/lib/icons'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
-import { isAssistantNameLocked } from '../../shared/matrix-assistant-name-lock'
 
-import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
 import { useChatCopy } from './chat-copy'
-import { MatrixRenameChat, MatrixRoomCommonMenuItems, MatrixRoomEndConfirmDialog, useRoomMenuFlags } from './conversation-menu'
+import { useRoomMenuFlags } from './conversation-menu'
+import type { RosterMenuAction, RosterMenuHostActions } from './roster-context-menu-content'
 import { matrixRoomHasUnread } from './roster-preview'
 import { runMatrixCommand } from './text-document-actions'
 
+const LazyMatrixRenameChat = lazy(() =>
+  import('./conversation-dialogs').then(module => ({ default: module.MatrixRenameChat }))
+)
+const LazyMatrixRoomEndConfirmDialog = lazy(() =>
+  import('./conversation-dialogs').then(module => ({ default: module.MatrixRoomEndConfirmDialog }))
+)
 const LazyMatrixReportDialog = lazy(() =>
   import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
 )
 const LazyRetireAgent = lazy(() => import('./agent-roster').then(module => ({ default: module.RetireAgent })))
-
-interface RosterMenuHostActions {
-  rename(room: MatrixRoom, title: string, shared?: boolean): void
-  end(room: MatrixRoom, kind: 'delete' | 'leave' | 'block', returnTo?: HTMLElement | null, userId?: string): void
-  retire(agent: MatrixAgentView, name: string, returnTo?: HTMLElement | null): void
-  report(room: MatrixRoom, userId: string, returnTo?: HTMLElement | null): void
-}
+const LazyRosterRoomMenuItems = lazy(() =>
+  import('./roster-context-menu-content').then(module => ({ default: module.RosterRoomMenuItems }))
+)
+const LazyRosterAgentMenuItems = lazy(() =>
+  import('./roster-context-menu-content').then(module => ({ default: module.RosterAgentMenuItems }))
+)
+const LazyRosterAppMenuItems = lazy(() =>
+  import('./roster-context-menu-content').then(module => ({ default: module.RosterAppMenuItems }))
+)
 
 const RosterMenuContext = createContext<RosterMenuHostActions | null>(null)
 const refocus = (el: HTMLElement | null | undefined) => (e: Event) => { if (el?.isConnected) { e.preventDefault(); el.focus() } }
@@ -46,10 +51,16 @@ export function RosterMenuHost({ children }: { children: ReactNode }) {
     <RosterMenuContext value={host}>
       {children}
       {renaming && (
-        <MatrixRenameChat current={renaming.current} onOpenChange={open => setRenaming(p => p && { ...p, open })}
-          open={renaming.open} roomId={renaming.roomId} shared={renaming.shared} />
+        <Suspense fallback={null}>
+          <LazyMatrixRenameChat current={renaming.current} onOpenChange={open => setRenaming(p => p && { ...p, open })}
+            open={renaming.open} roomId={renaming.roomId} shared={renaming.shared} />
+        </Suspense>
       )}
-      <MatrixRoomEndConfirmDialog ending={ending} onClose={() => setEnding(p => p && { ...p, open: false })} onCloseAutoFocus={refocus(ending?.returnTo)} />
+      {ending && (
+        <Suspense fallback={null}>
+          <LazyMatrixRoomEndConfirmDialog ending={ending} onClose={() => setEnding(p => p && { ...p, open: false })} onCloseAutoFocus={refocus(ending.returnTo)} />
+        </Suspense>
+      )}
       {reporting && (
         <Suspense fallback={null}>
           <LazyMatrixReportDialog body={chat.reportPersonBody} onCloseAutoFocus={refocus(reporting.returnTo)}
@@ -74,12 +85,6 @@ function useRosterMenuHost(): RosterMenuHostActions {
   return host
 }
 
-interface RosterMenuAction { returnTo(): HTMLElement | null; opensDialog(): void }
-
-function RosterMenuItems({ items, action }: { items(action: RosterMenuAction): ReactNode; action: RosterMenuAction }) {
-  return items(action)
-}
-
 function RosterContextMenu({ children, items }: { children: ReactElement; items(action: RosterMenuAction): ReactNode }) {
   const row = useRef<HTMLSpanElement>(null)
   const keyboard = useRef(false)
@@ -87,13 +92,14 @@ function RosterContextMenu({ children, items }: { children: ReactElement; items(
   const dialog = useRef(false)
   const touch = useRef(false)
   const swallowClick = useRef(false)
+  const [openedOnce, setOpenedOnce] = useState(false)
   const action: RosterMenuAction = {
     returnTo: () => (keyboard.current ? (row.current?.querySelector<HTMLElement>('[data-roster-row]') ?? null) : null),
     opensDialog: () => { dialog.current = true }
   }
 
   return (
-    <ContextMenu onOpenChange={open => { swallowClick.current = open && touch.current }}>
+    <ContextMenu onOpenChange={open => { if (open) { setOpenedOnce(true) } swallowClick.current = open && touch.current }}>
       <ContextMenuTrigger asChild onClickCapture={e => { if (swallowClick.current) { swallowClick.current = false; e.preventDefault(); e.stopPropagation() } }}
         onContextMenu={() => { keyboard.current = openingByKeyboard.current; openingByKeyboard.current = false }}
         onKeyDown={e => {
@@ -112,7 +118,7 @@ function RosterContextMenu({ children, items }: { children: ReactElement; items(
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-52" data-matrix-roster-menu
         onCloseAutoFocus={e => { if (dialog.current || !keyboard.current) { e.preventDefault() } dialog.current = false }}>
-        <RosterMenuItems action={action} items={items} />
+        {openedOnce ? <Suspense fallback={null}>{items(action)}</Suspense> : null}
       </ContextMenuContent>
     </ContextMenu>
   )
@@ -129,27 +135,7 @@ export function RosterRoomMenu({ children, fail, profile, room, snapshot, title 
 
   return (
     <RosterContextMenu items={action => (
-      <>
-        {profile && (
-          <>
-            <ContextMenuItem data-matrix-view-profile onSelect={() => { action.opensDialog(); profile.open() }}>
-              <UserCircle aria-hidden />{profile.label}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        )}
-        <MatrixRoomCommonMenuItems
-          fail={fail}
-          flags={flags}
-          markable={flags.unread.value || room.id !== snapshot.roomId}
-          onEnd={(kind, userId) => { action.opensDialog(); host.end(room, kind, action.returnTo(), userId) }}
-          onRename={shared => { action.opensDialog(); host.rename(room, title, shared) }}
-          onReport={userId => { action.opensDialog(); host.report(room, userId, action.returnTo()) }}
-          room={room}
-          snapshot={snapshot}
-          surface="context"
-        />
-      </>
+      <LazyRosterRoomMenuItems action={action} fail={fail} flags={flags} host={host} profile={profile} room={room} snapshot={snapshot} title={title} />
     )}>
       {children}
     </RosterContextMenu>
@@ -159,31 +145,10 @@ export function RosterRoomMenu({ children, fail, profile, room, snapshot, title 
 export function RosterAgentMenu({ agent, children, name, onEditAgent, ready }: {
   agent: MatrixAgentView; children: ReactElement; name: string; onEditAgent?(agent: MatrixAgentView, focus?: 'name'): void; ready: boolean
 }) {
-  const { t } = useI18n()
-  const card = useAssistantCardLabelCopy()
   const host = useRosterMenuHost()
   return (
     <RosterContextMenu items={action => (
-      <>
-        {onEditAgent && (
-          <ContextMenuItem aria-label={`${card.menuEdit} ${name}`} data-matrix-edit-agent onSelect={() => { action.opensDialog(); onEditAgent(agent) }}>
-            <UserCircle aria-hidden />{card.menuEdit}
-          </ContextMenuItem>
-        )}
-        {onEditAgent && !isAssistantNameLocked(agent) && (
-          <ContextMenuItem aria-label={`${card.menuRename} ${name}`} data-matrix-rename-agent disabled={!ready} onSelect={() => { action.opensDialog(); onEditAgent(agent, 'name') }}>
-            <Pencil aria-hidden />{card.menuRename}
-          </ContextMenuItem>
-        )}
-        {!agent.isDefault && (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem disabled={!ready} onSelect={() => { action.opensDialog(); host.retire(agent, name, action.returnTo()) }} variant="destructive">
-              <Trash2 aria-hidden />{t.matrixShell.agentRetireAction(name)}
-            </ContextMenuItem>
-          </>
-        )}
-      </>
+      <LazyRosterAgentMenuItems action={action} agent={agent} host={host} name={name} onEditAgent={onEditAgent} ready={ready} />
     )}>
       {children}
     </RosterContextMenu>
@@ -191,13 +156,10 @@ export function RosterAgentMenu({ agent, children, name, onEditAgent, ready }: {
 }
 
 export function RosterAppMenu({ children, onInfo }: { children: ReactElement; onInfo?(): void }) {
-  const card = useAssistantCardLabelCopy()
   if (!onInfo) { return children }
   return (
     <RosterContextMenu items={action => (
-      <ContextMenuItem data-matrix-app-info onSelect={() => { action.opensDialog(); onInfo() }}>
-        <Info aria-hidden />{card.menuInfo}
-      </ContextMenuItem>
+      <LazyRosterAppMenuItems action={action} onInfo={onInfo} />
     )}>
       <div>{children}</div>
     </RosterContextMenu>

@@ -32,22 +32,45 @@ export interface CallTokenOptions {
   transports: readonly CallTransport[]
   sfuOrigins: readonly string[]
   fetch?: typeof fetch
-  sleep?: (ms: number) => Promise<void>
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  signal?: AbortSignal
 }
 
 const BACKOFF_REASONS = new Set(['registry_unknown', 'signer_unavailable', 'synapse_unavailable'])
 
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export async function requestCallToken(options: CallTokenOptions): Promise<CallTokenGrant> {
-  const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)))
+  const sleep = options.sleep ?? (ms => abortableSleep(ms, options.signal))
   const member = { id: `${options.userId}:${options.deviceId}`, claimed_device_id: options.deviceId }
   const body: CallTokenRequest = { room_id: options.roomId, slot_id: 'm.call#ROOM', member }
   let [membershipRetries, attempts] = [0, 1]
 
   for (;;) {
+    options.signal?.throwIfAborted()
     const response = await (options.fetch ?? fetch)(new URL(CALL_TOKEN_PATH, options.homeserverUrl), {
       method: 'POST',
       headers: { Authorization: `Bearer ${options.accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      ...(options.signal ? { signal: options.signal } : {})
     })
 
     const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>
@@ -62,6 +85,7 @@ export async function requestCallToken(options: CallTokenOptions): Promise<CallT
     if (response.status === 403 && reason === 'no_membership' && membershipRetries < 3) {
       membershipRetries += 1
       await sleep(2000 / 3) // three retries over two seconds
+      options.signal?.throwIfAborted()
 
       continue
     }
@@ -73,6 +97,7 @@ export async function requestCallToken(options: CallTokenOptions): Promise<CallT
       // Retry-After capped at 5 s; 5 s when absent (the gate forwards signer errors without headers).
       const after = Number(response.headers.get('retry-after'))
       await sleep(after > 0 ? Math.min(after * 1000, 5000) : 5000)
+      options.signal?.throwIfAborted()
 
       continue
     }

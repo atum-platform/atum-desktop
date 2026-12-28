@@ -11,11 +11,14 @@ import type { MatrixSnapshot } from '../../shared/matrix'
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
 import { runMatrixReadinessAction } from './launch-actions'
 import { useLaunchCopy } from './launch-copy'
+import { matrixLaunchNoticeKind } from './launch-notice-kind'
 import { LAUNCH_STEPS, launchPercent, launchStepIndex } from './launch-progress'
 import { useModelPickerStatusCopy } from './model-picker-status-copy'
-import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
+import { matrixReadinessCopy } from './readiness-copy'
 import { useSecurityCopy } from './security-copy'
 import { startVisibleInterval } from './visible-interval'
+
+export { matrixLaunchNoticeKind }
 
 const LazyRecoveryKeyPanel = lazy(() =>
   import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
@@ -26,22 +29,6 @@ const LazySubscriptionConnectDialog = lazy(() =>
 
 /** A step still running this long says it can take a minute (the launch's own timing). */
 const LONG_AFTER_MS = 30_000
-
-/**
- * What an assistant's readiness asks of its chat, if anything: still starting (the window
- * opened with the person's chats while the assistant wakes up), stopped with a reason and
- * the one action that helps, or paused while the watch sees trouble. A setup waiting out a
- * platform limit is said once for the whole window (app.tsx), so not here.
- */
-export function matrixLaunchNoticeKind(
-  readiness: MatrixSnapshot['readiness']
-): 'starting' | 'blocked' | 'degraded' | null {
-  if (!readiness || readiness.phase === 'ready' || matrixSetupCooldown(readiness) !== undefined) {
-    return null
-  }
-
-  return readiness.phase
-}
 
 /** The running step's own clock and a bar that never runs backwards (the launch's rules). */
 function useStepProgress(snapshot: MatrixSnapshot, active: boolean) {

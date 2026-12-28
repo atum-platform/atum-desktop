@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
@@ -14,8 +14,9 @@ import {
 import { runMatrixCommand } from '../text-document-actions'
 
 import { matrixVoiceNoteCopy } from './copy'
-import { MatrixVoicePlayer, voiceTime, VoiceWaveform } from './player'
+import { MatrixVoicePlayer, VoiceWaveform } from './player'
 import { type MatrixVoiceRecording, startMatrixVoiceRecording } from './recording'
+import { type MatrixVoiceSessionActions, voiceTime } from './trigger'
 
 type RecordingResult = NonNullable<Awaited<MatrixVoiceRecording['result']>>
 
@@ -288,4 +289,63 @@ export function MatrixVoiceLedge({ voice, disabled }: { voice: ReturnType<typeof
       </div>
     </div>
   )
+}
+
+/** Self-contained voice recording session mounted lazily when the composer mic button is clicked. */
+export function MatrixVoiceComposerSession({
+  actionsRef,
+  beforeSend,
+  disabled,
+  onIdle,
+  onSent,
+  roomId
+}: {
+  actionsRef?: MutableRefObject<MatrixVoiceSessionActions | null>
+  beforeSend?: () => Promise<boolean>
+  disabled: boolean
+  onIdle: () => void
+  onSent?: (eventId: string) => void
+  roomId: string
+}) {
+  const voice = useMatrixVoiceNote(roomId, onSent, beforeSend)
+  const sawNonIdle = useRef(false)
+  const onIdleRef = useRef(onIdle)
+  onIdleRef.current = onIdle
+
+  if (voice.state.kind !== 'idle') {
+    sawNonIdle.current = true
+  }
+
+  if (actionsRef) {
+    actionsRef.current = {
+      reviewing: voice.state.kind === 'review',
+      sendReview: check => {
+        if (voice.state.kind === 'review') {
+          void voice.send(voice.state.provider, check)
+        }
+      }
+    }
+  }
+
+  useEffect(() => () => {
+    if (actionsRef) {
+      actionsRef.current = null
+    }
+  }, [actionsRef])
+
+  useEffect(() => {
+    // StrictMode replays mount effects. Only the surviving mount may ask for the mic.
+    let live = true
+    queueMicrotask(() => { if (live) { void voice.start() } })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- start once on mount
+  }, [])
+
+  useEffect(() => {
+    if (sawNonIdle.current && voice.state.kind === 'idle') {
+      onIdleRef.current()
+    }
+  }, [voice.state.kind])
+
+  return <MatrixVoiceLedge disabled={disabled} voice={voice} />
 }

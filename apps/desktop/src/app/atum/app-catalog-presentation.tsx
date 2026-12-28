@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react'
 import { VerifiedMark } from '@/components/verified-mark'
 import { Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { appLocalizedCopy } from '@/matrix/app-bots/catalog-helpers'
 
-import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import type { AppDescriptor } from '../../../shared/app-catalog'
 import { appChatCopy } from '../../../shared/matrix-app-chat-copy'
 import { appVerificationTier } from '../../../shared/verification'
 

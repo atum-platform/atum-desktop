@@ -1,5 +1,3 @@
-import { browserUpdateUrl } from '../../shared/browser/update-restore'
-
 interface BrowserCheckpoint {
   urls: string[]
   selected: number
@@ -28,11 +26,14 @@ export function saveBrowserUpdate(storage: Storage, scope: string, record: Brows
   storage.setItem(key(scope), JSON.stringify({ version: 1, ...record, at: Date.now() }))
 }
 
-export function takeBrowserUpdate(storage: Storage, scope: string): BrowserCheckpoint | undefined {
+export async function takeBrowserUpdate(storage: Storage, scope: string, signal?: AbortSignal): Promise<BrowserCheckpoint | undefined> {
   try {
     const storageKey = key(scope)
     const raw = storage.getItem(storageKey)
     if (!raw) {return}
+    const { browserUpdateUrl } = await import('../../shared/browser/update-restore')
+    // An unmounted workbench must not consume the next mount's one-shot restore.
+    if (signal?.aborted || storage.getItem(storageKey) !== raw) {return}
     storage.removeItem(storageKey)
     const record = JSON.parse(raw)
     const age = Date.now() - record.at

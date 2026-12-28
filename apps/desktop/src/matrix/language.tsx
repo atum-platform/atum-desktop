@@ -9,7 +9,7 @@ import { detectInitialLocale, rememberSpokenLocale } from '@/i18n/loader'
 import { desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixSnapshot } from '../../shared/matrix'
 
-import { useMatrixDisplaySetting } from './display-settings'
+import { useMatrixDisplaySetting } from './display-setting-hook'
 import { forgetFirstLanguage, markInstallSeeded, pendingFirstLanguage } from './first-language'
 
 const LazyLanguageSwitcher = lazy(() =>

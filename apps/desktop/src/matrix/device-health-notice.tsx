@@ -1,10 +1,14 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
 import { type Locale, useI18n } from '@/i18n'
 
-import { MatrixOwnerDeviceRepairNotice, type OwnerDeviceRepairSnapshot } from './owner-device-repair-notice'
+import type { OwnerDeviceRepairSnapshot } from './owner-device-repair-notice'
+
+const LazyMatrixOwnerDeviceRepairNotice = lazy(() =>
+  import('./owner-device-repair-notice').then(module => ({ default: module.MatrixOwnerDeviceRepairNotice }))
+)
 
 interface DeviceHealthCopy {
   diskFullTitle: string
@@ -84,7 +88,11 @@ export function MatrixDeviceHealthNotice({ snapshot }: { snapshot: OwnerDeviceRe
 
   return (
     <>
-      <MatrixOwnerDeviceRepairNotice snapshot={snapshot} />
+      {Boolean(snapshot.deviceDamaged || snapshot.ownerDeviceRepair) && (
+        <Suspense fallback={null}>
+          <LazyMatrixOwnerDeviceRepairNotice snapshot={snapshot} />
+        </Suspense>
+      )}
       {snapshot.deviceAccessRepair && (
         <NoticeBand role="status" tone="notice">
           <div className="flex flex-col gap-1.5" data-matrix-device-access-repair>

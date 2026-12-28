@@ -74,7 +74,7 @@ describe('this Mac’s own health, once for the whole window', () => {
     const native = bridge()
     draw({ deviceDamaged: true })
 
-    expect(screen.getByText('This device needs to be re-verified')).toBeTruthy()
+    expect(await screen.findByText('This device needs to be re-verified')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }))
     await waitFor(() => expect(native.repairOwnerDevice).toHaveBeenCalledOnce())
     expect(native.signOut).not.toHaveBeenCalled()

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { appBotDisclosureVersion } from '../../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../../shared/app-history'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
+import { appBotDisclosureVersion } from './catalog-helpers'
 import { directAppBotForRoom } from './direct-app'
 
 interface HistoryState {

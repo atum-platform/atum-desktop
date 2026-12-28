@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
-import { PERSONAL_CONTACTS_MAX_COUNT, type PersonalContact } from '../../shared/matrix-contacts'
+import type { PersonalContact } from '../../shared/matrix-contacts'
 
 import { formatInviteNoticeCopy, useContactsInviteNoticeCopy } from './contacts-invite-notice-copy'
 import { usePersonalContacts } from './contacts/use-personal-contacts'
@@ -61,6 +61,9 @@ const CREATED_SLACK_MS = 120_000
 
 export type ContactInviteAcceptedOutcome = 'added' | 'already' | 'full' | 'skipped'
 
+/** Parity-tested against `PERSONAL_CONTACTS_MAX_COUNT` in `micro-copy-parity.test.ts` so eager boot skips `shared/matrix-contacts` Zod schemas. */
+export const PERSONAL_CONTACTS_MAX_LIMIT = 500
+
 export function contactInviteAcceptedOutcome(
   contact: PersonalContact | undefined,
   count: number,
@@ -80,7 +83,7 @@ export function contactInviteAcceptedOutcome(
     return Number.isFinite(created) && created >= startedAt - CREATED_SLACK_MS ? 'added' : 'already'
   }
 
-  return count >= PERSONAL_CONTACTS_MAX_COUNT ? 'full' : 'skipped'
+  return count >= PERSONAL_CONTACTS_MAX_LIMIT ? 'full' : 'skipped'
 }
 
 export function ContactInviteAcceptedNotice({

@@ -37,7 +37,6 @@ import {
   isTeamSpaceAction,
   isTeamSpaceEphemeral,
   isTeamSpaceRead,
-  type MatrixCompanyRefusalFamily,
   matrixCompanyRefusalFamily,
   type MatrixCompanyRefusalReason,
   parseMatrixCompanyRefusal,
@@ -46,7 +45,7 @@ import {
 
 import type { NativeGrant } from './authorization'
 import { parseTeamSpaceRequest, parseTeamSpaceResponse, type TeamSpaceHeaders, teamSpaceRoute } from './company-team-space'
-import { readDomainJson } from './domain'
+import { fetchDomainJson, parseRetryAfter } from './domain-http'
 
 const UUID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
@@ -856,29 +855,6 @@ const REFUSAL_STATUS: Readonly<Record<number, MatrixCompanyErrorCode>> = {
   429: 'limit'
 }
 
-/**
- * The typed reason of a refusal, when the platform named one the contract defines for that very
- * status. A body that is not a closed refusal says nothing: the status code stands alone.
- */
-async function refusalReason(
-  response: Response,
-  family: MatrixCompanyRefusalFamily
-): Promise<MatrixCompanyRefusalReason | undefined> {
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return undefined
-  }
-
-  try {
-    const refusal = parseMatrixCompanyRefusal(await readDomainJson(response, 4096), family)
-
-    return refusal && refusal.error === `matrix_${response.status}` ? refusal.reason : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** The configured native domain resource only; redirects cannot move a bearer token. */
 export async function requestMatrixCompany(
   resource: string,
@@ -892,40 +868,38 @@ export async function requestMatrixCompany(
 
   signal.throwIfAborted()
 
-  const response = await fetch(`${resource}${route.path}`, {
+  const { status, response, okJson, value: data } = await fetchDomainJson({
+    url: `${resource}${route.path}`,
     method: route.method,
+    token: grant.accessToken,
     headers: {
-      Authorization: `Bearer ${grant.accessToken}`,
-      Accept: 'application/json',
       'Atum-Company-Wire': route.wire,
-      ...(route.profile ? { [route.profile.header]: route.profile.value } : {}),
-      ...(!read ? { 'Content-Type': 'application/json' } : {})
+      ...(route.profile ? { [route.profile.header]: route.profile.value } : {})
     },
-    ...(!read ? { body: JSON.stringify(route.body) } : {}),
-    redirect: 'error',
+    ...(!read ? { body: route.body } : {}),
     credentials: 'omit',
     cache: 'no-store',
-    signal
+    signal,
+    maxBytes: s => (s === 200 ? 2 * 1024 * 1024 : 4096),
+    readStatuses: 'all',
+    swallowJsonError: true
   })
 
-  if (response.status !== 200) {
-    const code: MatrixCompanyErrorCode = REFUSAL_STATUS[response.status] ?? 'unavailable'
-    const retry = response.headers.get('Retry-After')
-    const seconds =
-      retry !== null && /^\d+$/.test(retry) && Number(retry) >= 1 && Number(retry) <= 86400
-        ? Number(retry)
-        : undefined
-    const reason = await refusalReason(response, matrixCompanyRefusalFamily(input.action))
+  if (status !== 200) {
+    const code: MatrixCompanyErrorCode = REFUSAL_STATUS[status] ?? 'unavailable'
+    const seconds = parseRetryAfter(response.headers)
+    const refusal = okJson ? parseMatrixCompanyRefusal(data, matrixCompanyRefusalFamily(input.action)) : undefined
+    const reason: MatrixCompanyRefusalReason | undefined =
+      refusal && refusal.error === `matrix_${status}` ? refusal.reason : undefined
+
     throw new MatrixCompanyError(code, code === 'limit' ? seconds : undefined, reason)
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!okJson) {
     throw new MatrixCompanyError('unavailable')
   }
 
   try {
-    const data = await readDomainJson(response, 2 * 1024 * 1024)
     signal.throwIfAborted()
 
     return parseMatrixCompanyResponse(data, input, response.headers)

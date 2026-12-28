@@ -16,7 +16,7 @@ import {
 import { isDirectAppBotRoom } from '../../../shared/bot-api-room'
 import type { MatrixAppMenu, MatrixRoom } from '../../../shared/matrix'
 
-import { safeBotApiButtonUrl } from './bot-api'
+import { safeBotApiButtonUrl } from './bot-api-helpers'
 import { MatrixBotApiText, openBotApiButtonLink } from './bot-api-text'
 
 type RouteTarget = Pick<Extract<BotApiRichButton, { kind: 'route' }>, 'route_id' | 'start_param' | 'url'>

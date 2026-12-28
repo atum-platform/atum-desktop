@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { matrixDiskHealth, matrixFreeBytes, watchMatrixDisk } from './disk-health'
+import { matrixDiskHealth, matrixFreeBytes, matrixFreeBytesAsync, watchMatrixDisk } from './disk-health'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -64,5 +64,32 @@ describe('free space on the disk that holds Atum’s data', () => {
     free = 1 * GB
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
     expect(changed).toHaveBeenLastCalledWith({ state: 'critical', freeGb: 2.5 })
+  })
+
+  it('supports async statfs reads, prevents overlap, and suppresses late callbacks after stop()', async () => {
+    const statfs = vi.fn(async () => ({ bavail: 1_000, bsize: 4_096 }))
+    await expect(matrixFreeBytesAsync('data-dir', statfs as never)).resolves.toBe(4_096_000)
+    await expect(
+      matrixFreeBytesAsync('/nowhere', (async () => {
+        throw new Error('ENOENT')
+      }) as never)
+    ).resolves.toBeUndefined()
+
+    let resolveRead!: (value: number | undefined) => void
+    const read = vi.fn(() => new Promise<number | undefined>(resolve => { resolveRead = resolve }))
+    const changed = vi.fn()
+    const watch = watchMatrixDisk({ read, changed, log: () => {} })
+
+    // Initial check in flight; overlapping check() is ignored.
+    expect(read).toHaveBeenCalledTimes(1)
+    watch.check()
+    expect(read).toHaveBeenCalledTimes(1)
+
+    // Stopping before resolution suppresses late changed() callback.
+    watch.stop()
+    resolveRead(2 * GB)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(changed).not.toHaveBeenCalled()
   })
 })

@@ -181,17 +181,17 @@ describe('the chat’s menu', () => {
     <MatrixChatMenu fail={vi.fn()} room={room} snapshot={snapshotFor(room)} title={room.title ?? room.name} />
   )
 
-  const rename = (name: string) => {
+  const rename = async (name: string) => {
     fireEvent.keyDown(screen.getByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
-    const field = screen.getByRole('textbox', { name: 'Name' })
+    const field = await screen.findByRole('textbox', { name: 'Name' })
     fireEvent.change(field, { target: { value: name } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
   }
 
   it('renames a group you may rename for everyone', async () => {
     const { command } = setup(menu, allowed)
-    rename('Weekend trip')
+    await rename('Weekend trip')
     expect(screen.getByRole('dialog', { name: 'Rename group' })).toBeTruthy()
     await waitFor(() =>
       expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'groupName', roomId: allowed.id, name: 'Weekend trip' })
@@ -200,7 +200,7 @@ describe('the chat’s menu', () => {
 
   it('keeps your own private name for a group you may not rename', async () => {
     const { command } = setup(menu, group)
-    rename('Mine')
+    await rename('Mine')
     expect(screen.getByRole('dialog', { name: 'Rename chat' })).toBeTruthy()
     await waitFor(() =>
       expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'chatTitle', roomId: group.id, title: 'Mine' })

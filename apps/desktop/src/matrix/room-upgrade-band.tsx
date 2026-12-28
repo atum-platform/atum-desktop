@@ -4,7 +4,7 @@ import { Info } from '@/lib/icons'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
-import { useConversationAction } from './conversation-controls'
+import { useConversationAction } from './conversation-membership'
 import { useRoomUpgradeCopy } from './room-upgrade-copy'
 
 function Line({ action, label, onClick, disabled }: { action: string; disabled: boolean; label: string; onClick(): void }) {

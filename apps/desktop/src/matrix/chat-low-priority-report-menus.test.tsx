@@ -118,7 +118,7 @@ describe('low priority', () => {
 
     fireEvent.contextMenu(screen.getByText('Friends'))
     const menu = screen.getByRole('menu')
-    const items = within(menu).getAllByRole('menuitem').map(item => item.textContent)
+    const items = (await within(menu).findAllByRole('menuitem')).map(item => item.textContent)
     expect(items.indexOf('Mark as low priority')).toBe(items.indexOf('Pin') + 1)
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Mark as low priority' }))
     await waitFor(() =>
@@ -139,7 +139,7 @@ describe('report a person', () => {
     const command = setup(header(linh))
     openHeaderMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report person' }))
-    const dialog = screen.getByRole('dialog', { name: 'Report this person?' })
+    const dialog = await screen.findByRole('dialog', { name: 'Report this person?' })
     expect(within(dialog).getByText('Atum’s moderators get the report. They aren’t blocked.')).toBeTruthy()
     expect(command).not.toHaveBeenCalled()
 
@@ -168,7 +168,7 @@ describe('report a person', () => {
 
     openHeaderMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report person' }))
-    const dialog = screen.getByRole('dialog', { name: 'Report this person?' })
+    const dialog = await screen.findByRole('dialog', { name: 'Report this person?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Report' }))
     expect(await within(dialog).findByRole('alert')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Report' }))
@@ -193,13 +193,15 @@ describe('report a person', () => {
 
     for (const row of ['Friends row', 'Atum row']) {
       fireEvent.contextMenu(screen.getByText(row))
-      expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: 'Report person' })).toBeNull()
-      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      const menu = screen.getByRole('menu')
+      await within(menu).findAllByRole('menuitem')
+      expect(within(menu).queryByRole('menuitem', { name: 'Report person' })).toBeNull()
+      fireEvent.keyDown(menu, { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
     }
 
     fireEvent.contextMenu(screen.getByText('Linh row'))
-    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Report person' }))
+    fireEvent.click(await within(screen.getByRole('menu')).findByRole('menuitem', { name: 'Report person' }))
     const dialog = await screen.findByRole('dialog', { name: 'Report this person?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Report' }))
     await waitFor(() =>

@@ -1,4 +1,5 @@
 import { statfsSync } from 'node:fs'
+import { statfs as statfsAsync } from 'node:fs/promises'
 
 /**
  * Free space on the disk that holds Atum's data (
@@ -32,6 +33,21 @@ export function matrixFreeBytes(path: string, statfs: typeof statfsSync = statfs
   }
 }
 
+/** Async non-blocking variant of `matrixFreeBytes` for main-process startup and periodic checks. */
+export async function matrixFreeBytesAsync(
+  path: string,
+  statfs: typeof statfsAsync = statfsAsync
+): Promise<number | undefined> {
+  try {
+    const stats = await statfs(path)
+    const free = Number(stats.bavail) * Number(stats.bsize)
+
+    return Number.isFinite(free) && free >= 0 ? free : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** What to tell the person, if anything. */
 export function matrixDiskHealth(freeBytes: number | undefined): MatrixDiskHealth | undefined {
   if (freeBytes === undefined || freeBytes >= MATRIX_DISK_LOW_BYTES) {
@@ -50,7 +66,7 @@ function decimalGb(bytes: number): number {
 }
 
 export interface MatrixDiskWatchOptions {
-  read(): number | undefined
+  read(): number | undefined | Promise<number | undefined>
   changed(health: MatrixDiskHealth | undefined): void
   log(line: string): void
   intervalMs?: number
@@ -63,9 +79,14 @@ export interface MatrixDiskWatchOptions {
 export function watchMatrixDisk(options: MatrixDiskWatchOptions): { check(): void; stop(): void } {
   let previous: MatrixDiskHealth | undefined
   let state: 'ok' | 'low' | 'critical' | undefined
+  let stopped = false
+  let inFlight = false
 
-  const check = () => {
-    const free = options.read()
+  const apply = (free: number | undefined) => {
+    if (stopped) {
+      return
+    }
+
     const health = matrixDiskHealth(free)
     const next = health?.state ?? 'ok'
 
@@ -80,12 +101,37 @@ export function watchMatrixDisk(options: MatrixDiskWatchOptions): { check(): voi
     }
   }
 
+  const check = () => {
+    if (stopped || inFlight) {
+      return
+    }
+
+    const result = options.read()
+
+    if (result && typeof (result as Promise<number | undefined>).then === 'function') {
+      inFlight = true
+      void (result as Promise<number | undefined>)
+        .then(free => apply(free))
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false
+        })
+
+      return
+    }
+
+    apply(result as number | undefined)
+  }
+
   check()
   const timer = setInterval(check, options.intervalMs ?? MATRIX_DISK_CHECK_MS)
   timer.unref?.()
 
   return {
     check,
-    stop: () => clearInterval(timer)
+    stop: () => {
+      stopped = true
+      clearInterval(timer)
+    }
   }
 }

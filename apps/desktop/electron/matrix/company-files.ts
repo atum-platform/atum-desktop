@@ -4,8 +4,7 @@ import type { MatrixCompanyFileRefV1 as MatrixCompanyFileRef } from '../../share
 import { strictWireObject } from '../../shared/strict-wire-object'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { isJsonContentType } from './domain-http'
+import { fetchDomainJson } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
@@ -496,40 +495,35 @@ function response(value: unknown, input: MatrixCompanyFileRequest): MatrixCompan
   }
 }
 
-async function platformError(response: Response): Promise<never> {
-  if (response.status === 401) {
-    await response.body?.cancel()
+const COMPANY_FILE_ERROR_STATUS = {
+  400: 'invalid',
+  403: 'denied',
+  404: 'missing',
+  409: 'conflict',
+  429: 'limit',
+  503: 'unavailable'
+} as const
+
+function platformError(status: number, okJson: boolean, value: unknown): never {
+  if (status === 401) {
     throw new MatrixCompanyFileError('authentication')
   }
 
-  const code = ({ 400: 'invalid', 403: 'denied', 404: 'missing', 409: 'conflict', 429: 'limit', 503: 'unavailable' } as const)[response.status]
+  const code = COMPANY_FILE_ERROR_STATUS[status as keyof typeof COMPANY_FILE_ERROR_STATUS]
 
-  if (!code || !isJsonContentType(response)) {
-    await response.body?.cancel()
+  if (!code || !okJson) {
     throw new MatrixCompanyFileError('unavailable')
   }
 
-  try {
-    const parsed = PlatformErrorEnvelopeSchema.safeParse(await readDomainJson(response, 16_384))
+  const parsed = PlatformErrorEnvelopeSchema.safeParse(value)
 
-    if (!parsed.success || parsed.data.status !== response.status) {
-      throw new Error('invalid')
-    }
-
-    const retry = 'retryAfterSeconds' in parsed.data.headers ? parsed.data.headers.retryAfterSeconds : undefined
-
-    throw new MatrixCompanyFileError(
-      code,
-      code === 'limit' ? retry : undefined,
-      parsed.data.body.reason
-    )
-  } catch (error) {
-    if (error instanceof MatrixCompanyFileError) {
-      throw error
-    }
-
+  if (!parsed.success || parsed.data.status !== status) {
     throw new MatrixCompanyFileError('unavailable')
   }
+
+  const retry = 'retryAfterSeconds' in parsed.data.headers ? parsed.data.headers.retryAfterSeconds : undefined
+
+  throw new MatrixCompanyFileError(code, code === 'limit' ? retry : undefined, parsed.data.body.reason)
 }
 
 /**
@@ -557,33 +551,31 @@ export async function requestMatrixCompanyFile(
       ? { requestId: input.requestId, fileId: input.fileId, revision: input.revision, roomId: input.roomId, eventId: input.eventId, matrixTransactionId: input.matrixTransactionId }
       : input.action === 'download' ? { revision: input.revision } : undefined
   signal.throwIfAborted()
-  let responseValue: Response
+  let result: Awaited<ReturnType<typeof fetchDomainJson>>
   try {
-    responseValue = await fetch(`${resource}${path}`, {
+    result = await fetchDomainJson({
+      url: `${resource}${path}`,
       method: read ? 'GET' : 'POST',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        ...(!read ? { 'Content-Type': 'application/json' } : {})
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      redirect: 'error',
+      token: grant.accessToken,
+      ...(body ? { body } : {}),
       credentials: 'omit',
       cache: 'no-store',
-      signal
+      signal,
+      maxBytes: s => (s === 200 ? 64 * 1024 : 16_384),
+      readStatuses: s => s === 200 || s in COMPANY_FILE_ERROR_STATUS,
+      swallowJsonError: true
     })
   } catch {
     throw new MatrixCompanyFileError(signal.aborted ? 'cancelled' : 'unavailable')
   }
-  if (responseValue.status !== 200) {
-    return platformError(responseValue)
+  if (result.status !== 200) {
+    return platformError(result.status, result.okJson, result.value)
   }
-  if (!isJsonContentType(responseValue)) {
-    await responseValue.body?.cancel()
+  if (!result.okJson) {
     throw new MatrixCompanyFileError('unavailable')
   }
   try {
-    const parsed = response(await readDomainJson(responseValue, 64 * 1024), input)
+    const parsed = response(result.value, input)
     signal.throwIfAborted()
     return parsed
   } catch (error) {

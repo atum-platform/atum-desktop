@@ -1,4 +1,3 @@
-import { atom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { AccountConnectionsView } from '../../../shared/account-connections'
@@ -9,6 +8,15 @@ import {
 } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
+import {
+  $firstRunAccountVersion,
+  $firstRunAsk,
+  $firstRunListOpen,
+  FIRST_RUN_ASK_START as ASK_START,
+  captureFirstRunAccount,
+  type FirstRunAskPhase,
+  type FirstRunAskState
+} from './atoms'
 import {
   captureWorkAccountConsentEpoch,
   recordWorkAccountConsentError,
@@ -76,33 +84,12 @@ export function useFirstRunGreetingPhase({
   return { phase, tryAgain }
 }
 
-/** True while a first-run Connections list is on screen with rows still unanswered. */
-export const $firstRunListOpen = atom(false)
+export { $firstRunAccountVersion, $firstRunAsk, $firstRunListOpen, type FirstRunAskPhase, type FirstRunAskState }
 
 /** Pure: the first chat's other notices wait for the welcome and for the Connections list or ask to be answered. */
 export function firstRunHoldsNotices(input: { firstRunHere: boolean; listOpen: boolean; askOpen?: boolean }): boolean {
   return input.firstRunHere || input.listOpen || Boolean(input.askOpen)
 }
-
-/**
- * The minute-one row (owner decision B2): Connect Google · Not now. `ask` until answered; `done` once Google is connected;
- * `later` after Not now (the way back is Settings › Connections). The state lives here, not in the row, because the row moves
- * from the welcome card into the transcript when first learning closes the welcome.
- */
-export type FirstRunAskPhase = 'ask' | 'done' | 'later'
-
-export interface FirstRunAskState {
-  phase: FirstRunAskPhase
-  /** Source gates connected during this account's first-run session (preserved across card -> transcript remount). */
-  connectedGates: readonly string[]
-  /** Prompt-free sources connect once on their own; only a late Google confirmation can extend that pass. */
-  autoPass: 'new' | 'running' | 'waiting-for-google' | 'done'
-}
-
-const ASK_START: FirstRunAskState = { phase: 'ask', connectedGates: [], autoPass: 'new' }
-
-export const $firstRunAsk = atom<FirstRunAskState>(ASK_START)
-export const $firstRunAccountVersion = atom(0)
 
 export type FirstRunAccountConsentBridge = Partial<Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent'>>
 
@@ -198,11 +185,7 @@ export function recordFirstRunConnectedGates(gates: readonly string[]): void {
   }
 }
 
-/** A prompt can outlive its window. Only its original account may take the next step. */
-export function captureFirstRunAccount(): () => boolean {
-  const version = $firstRunAccountVersion.get()
-  return () => $firstRunAccountVersion.get() === version
-}
+export { captureFirstRunAccount }
 
 /** Settles the minute-one row (`done` after Google connects, `later` after Not now). Only an open row moves. */
 export function settleFirstRunAsk(phase: Exclude<FirstRunAskPhase, 'ask'>): void {

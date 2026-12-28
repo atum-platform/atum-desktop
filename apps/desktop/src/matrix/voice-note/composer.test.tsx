@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type { MatrixCommand, MatrixUiBridge } from '../../../shared/matrix'
 
-import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './composer'
+import { MatrixVoiceComposerSession, MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './composer'
 import { startMatrixVoiceRecording } from './recording'
 
 vi.mock('./recording', () => ({ startMatrixVoiceRecording: vi.fn() }))
@@ -46,6 +47,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   Reflect.deleteProperty(window, 'atumMatrix')
+})
+
+it('starts a lazy session once under the desktop StrictMode root', async () => {
+  const f = fixture()
+  const view = render(
+    <StrictMode>
+      <MatrixVoiceComposerSession disabled={false} onIdle={() => {}} roomId="!room:test" />
+    </StrictMode>
+  )
+  await screen.findByRole('button', { name: 'Stop recording' })
+  expect(f.microphone).toHaveBeenCalledOnce()
+  view.unmount()
+  expect(f.recorder.cancel).toHaveBeenCalledOnce()
 })
 
 it('cancels locally without sending or invoking transcription', async () => {

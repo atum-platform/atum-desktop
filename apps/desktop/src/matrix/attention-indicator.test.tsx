@@ -70,11 +70,11 @@ describe('the account face says what waits', () => {
       { security: { recovery: 'idle', approval: { role: 'approve', state: 'asked', since: Date.now() } } },
       'Confirm new device'
     ]
-  ] as const)('names %s', (_, extra, label) => {
+  ] as const)('names %s', async (_, extra, label) => {
     draw({ ...base, ...(extra as Partial<MatrixSnapshot>) })
 
     expect(summary().textContent).toBe(`Needs you: ${label}`)
-    expect(screen.getByRole('region', { name: 'Notifications' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: 'Notifications' })).toBeTruthy()
   })
 
   it('is quiet with nothing waiting: no words, no list', () => {
@@ -105,7 +105,7 @@ describe('a device of the person’s that isn’t verified (0.20)', () => {
 })
 
 describe('an assistant whose ChatGPT sign-in ended', () => {
-  it('says so by name and opens that sign-in from its row, closing the face', () => {
+  it('says so by name and opens that sign-in from its row, closing the face', async () => {
     const onOpen = vi.fn()
     const onDone = vi.fn()
 
@@ -130,7 +130,7 @@ describe('an assistant whose ChatGPT sign-in ended', () => {
     )
 
     expect(summary().textContent).toBe('Needs you: Moon: connect ChatGPT')
-    fireEvent.click(screen.getByRole('button', { name: /^Moon: connect ChatGPT/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Moon: connect ChatGPT/ }))
     expect(onOpen).toHaveBeenCalledWith({ kind: 'plan_sign_in', principal: 'moon', tone: 'warn' })
     expect(onDone).toHaveBeenCalledOnce()
   })
@@ -170,7 +170,7 @@ describe('a new sign-in on another device', () => {
     draw({ ...base, newSignIn: signIn })
 
     expect(summary().textContent).toBe('Needs you: New sign-in on an iPhone')
-    expect(screen.getByText('New sign-in on an iPhone')).toBeTruthy()
+    expect(await screen.findByText('New sign-in on an iPhone')).toBeTruthy()
     expect(screen.getByText('Was this you?')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Sign it out' }))
     await waitFor(() => expect(endDeviceSession).toHaveBeenCalledExactlyOnceWith('PHONE'))
@@ -179,10 +179,10 @@ describe('a new sign-in on another device', () => {
     await waitFor(() => expect(dismissNewSignIn).toHaveBeenCalledExactlyOnceWith('PHONE'))
   })
 
-  it('says its label once in a list of several', () => {
+  it('says its label once in a list of several', async () => {
     draw({ ...base, newSignIn: signIn, deviceDamaged: true })
 
-    expect(screen.getByText('New sign-in on an iPhone')).toBeTruthy()
+    expect(await screen.findByText('New sign-in on an iPhone')).toBeTruthy()
     expect(screen.getByText('Was this you?')).toBeTruthy()
     expect(screen.queryByText('New sign-in on an iPhone. Was this you?')).toBeNull()
   })

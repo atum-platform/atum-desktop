@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+
+import { writeFileDurablyAsync } from '../session/files'
 
 const exec = promisify(execFile)
 
@@ -35,7 +37,7 @@ export function createWorkCompileCache(resources: string, userData: string) {
         env: { HOME: home, T3CODE_HOME: home, PATH: '/usr/bin:/bin', T3CODE_TELEMETRY_ENABLED: 'false', NODE_COMPILE_CACHE: directory }
       })
       signal.throwIfAborted()
-      await writeFile(receipt, stamp, { mode: 0o600 })
+      await writeFileDurablyAsync(receipt, stamp, { mode: 0o600 })
     } finally {
       await rm(home, { recursive: true, force: true })
     }
