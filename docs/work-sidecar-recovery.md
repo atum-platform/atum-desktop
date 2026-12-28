@@ -1,5 +1,45 @@
 # Work sidecar recovery
 
+## Main process freeze and native consent (2026-12-28)
+
+REQ-WORK-RELAY-DESKTOP-FREEZE-PERMANENT-FIX-01. Local source checkpoint; installed validation pending.
+
+The two hung-process samples land at Electron Framework 44.12.2 offset `0x7262c0`.
+The matching ARM64 image shows a function prologue after an indirect call at `0xacb94c`.
+The caller at `0xac9248` enters the dispatcher labeled `V8.InstallOptimizedFunctions`
+in its tracing branch. This identifies the optimization job cleanup path reached during
+Node callback processing. The captures do not identify why execution stopped there.
+In the hour ending at the incident, only two of 18 stall warnings had plan logging in
+the preceding ten seconds. The config subscription and explicit refresh both projected
+all four plans before deduplication. Log only transitions and drain tagged logs
+asynchronously with bounded buffering. A crash may lose a batch already being written.
+
+The packaged Mac runs `supervisor.py --watch-main` independently of the sidecar.
+Three-second heartbeats name every launched personal and company home. Sleep skew or
+a delayed observer resets the 60-second window. Check `main-watchdog.log` and the last
+`main-watchdog.sample` in the app log directory. A restart requires another 15 seconds
+of idle Work projections. Active, queued or unknown runs defer it. The observer signals
+only its own parent and uses kqueue to confirm exit before opening the same app bundle.
+The persistent restart marker allows at most one attempt per 15 minutes. Normal quit
+closes the pipe. A restart also closes the existing idle child pipes, so sessions may
+briefly reconnect. This check does not lock out a new run racing with termination.
+
+The Work grants store publishes a mode-0600 detached HMAC in `native-forward.json.policy`
+alongside the legacy array. The per-child key travels through the existing connector
+pipe; the account's encrypted store holds a separate key to authenticate rows on later
+boots. The first upgrade imports validated legacy grants. Rotation, revoke, sign-out
+and account replacement invalidate old file identities. Updated Work checks the signed
+pair before and after calls; old Work still uses the listener. A torn pair denies access.
+Consent mutations retain synchronous durable writes for immediate revocation. Ordinary
+MCP requests do no Desktop file I/O. Peer authorization and company scope stay separate.
+
+Verification: Electron tests cover real Python watchdog logic with intercepted signals,
+sleep and recovery, SQLite activity, plan log deduplication, grant rotation and sign-out.
+An accelerated disposable-parent probe with bundled Python 3.14 also exercised real
+TERM, KILL and kqueue exit confirmation, intercepting only sampling and app launch.
+The Work HTTP regression uses a hanging connector and the cross-repository pipe check
+uses the real writer and verifier. No installed process was killed or replaced.
+
 ## Headless startup and low disk space (2026-12-26)
 
 Before the first successful launch, the Work surface retries after 15, 30, 60, 120 and 240 seconds, then every five minutes. Wake and network recovery can bring forward a pending retry. Repeated first-run activation respects the timer. Opening a view, switching accounts or turning Work off cancels the retry. An old startup result cannot restart Work after it is turned off and back on. The `headless_start_failed` log records a Work code, a system error name or `unknown`.

@@ -1,4 +1,5 @@
 """Hold the Work home lock and retire children when Electron's pipe closes."""
+from contextlib import closing
 from datetime import UTC, datetime
 import fcntl
 import hashlib
@@ -18,6 +19,139 @@ import time
 
 def publish(kind, **values):
     print(json.dumps(dict(kind=kind, **values)), flush=True)
+
+
+class MainHeartbeat:
+    """Count only contiguous, awake time. A suspended observer isn't evidence against its parent."""
+    def __init__(self):
+        self.previous = None
+        self.missed = 0
+
+    def tick(self, now, wall, received):
+        if self.previous is not None:
+            elapsed = now - self.previous[0]
+            skew = wall - self.previous[1] - elapsed
+            if received or not 0 <= elapsed <= 7 or abs(skew) > 1:
+                self.missed = 0
+            else:
+                self.missed += elapsed
+        self.previous = (now, wall)
+        return self.missed >= 60
+
+
+def work_idle(homes):
+    """Same active projection as Work's recovery index. Unknown or locked is busy."""
+    import sqlite3
+    for home in homes:
+        path = Path(home) / "userdata" / "statev2.sqlite"
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)) as db:
+                if db.execute("SELECT 1 FROM orchestration_v2_projection_runs "
+                              "WHERE status IN ('queued','preparing','starting','running','waiting') LIMIT 1").fetchone():
+                    return False
+        except (sqlite3.Error, OSError, ValueError):
+            return False
+    return True
+
+
+def reserve_restart(marker, now):
+    # Persist the circuit breaker across app launches. If it can't be recorded, don't kill.
+    try:
+        if now - marker.lstat().st_mtime < 900:
+            return False
+    except FileNotFoundError:
+        pass
+    with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as handle:
+        handle.write(b"main_watchdog_restart\n")
+    os.replace(handle.name, marker)
+    return True
+
+
+def watch_main(parent, logs):
+    # An independent process, never the owner of Work's lock or any of its children.
+    bundle = Path(__file__).resolve().parents[3]
+    if parent <= 1 or bundle.suffix != ".app" or sys.platform != "darwin":
+        return
+    observer = MainHeartbeat()
+    pending = b""
+    homes = None
+    diagnosed = False
+    idle_since = None
+
+    def record(event):
+        try:
+            fd = os.open(logs / "main-watchdog.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "a") as log:
+                log.write(f"{datetime.now(UTC).isoformat()} pid={parent} {event}\n")
+        except OSError:
+            pass
+
+    while os.getppid() == parent:
+        readable = select.select([0], [], [], 3)[0]
+        if readable:
+            chunk = os.read(0, 65536)
+            if not chunk:
+                return  # explicit quit, update or ordinary parent exit
+            pending += chunk
+            while b"\n" in pending:
+                frame, pending = pending.split(b"\n", 1)
+                homes = json.loads(frame)
+        now, wall = time.monotonic(), time.time()
+        if not observer.tick(now, wall, bool(readable)):
+            idle_since = None
+            diagnosed = False
+            continue
+        if homes is None or pending:
+            continue
+        if not diagnosed:
+            diagnosed = True
+            record("main_heartbeat_lost awake_s=60")
+            try:
+                with tempfile.NamedTemporaryFile(dir=logs, delete=False) as sample:
+                    subprocess.run(["/usr/bin/sample", str(parent), "1", "-file", sample.name],
+                                   timeout=4, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                os.replace(sample.name, logs / "main-watchdog.sample")
+            except (OSError, subprocess.SubprocessError):
+                record("main_sample_failed")
+        if not work_idle(homes):
+            if idle_since is not False:
+                record("restart_deferred work_busy_or_unknown")
+            idle_since = False
+            continue
+        if not idle_since:
+            idle_since = now
+        if now - idle_since < 15:
+            continue
+        try:
+            if not reserve_restart(logs / ".main-restart", wall):
+                continue
+        except OSError:
+            record("restart_deferred storage_unavailable")
+            idle_since = None
+            continue
+        # Recheck after file I/O. Never act on a delayed heartbeat, EOF, a wake jump, or a recycled PID.
+        record("main_restart_requested work_idle")
+        if (not work_idle(homes) or time.monotonic() - now > 1 or abs(time.time() - wall) > 1
+                or select.select([0], [], [], 0)[0] or os.getppid() != parent):
+            continue
+        with closing(select.kqueue()) as queue:
+            event = select.kevent(parent, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                                  fflags=select.KQ_NOTE_EXIT)
+            queue.control([event], 0, 0)
+            if os.getppid() != parent:
+                return
+            os.kill(parent, signal.SIGTERM)
+            if not queue.control(None, 1, 5):
+                if (time.monotonic() - now > 7 or abs(time.time() - wall) > 7 or not work_idle(homes)
+                        or select.select([0], [], [], 0)[0] or os.getppid() != parent):
+                    continue
+                os.kill(parent, signal.SIGKILL)
+                if not queue.control(None, 1, 10):
+                    record("main_exit_unconfirmed")
+                    return
+        record("main_relaunch")
+        subprocess.run(["/usr/bin/open", str(bundle)], timeout=15, check=True)
+        return
 
 
 def processes():
@@ -510,7 +644,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:2] == ["--watch-main"]:
+            watch_main(int(sys.argv[2]), Path(sys.argv[3]))
+        else:
+            main()
     except Exception:
         # No child output, credentials, paths or spec are forwarded to Electron logs.
         sys.exit(1)

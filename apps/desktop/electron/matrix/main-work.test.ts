@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1066,7 +1066,7 @@ describe('createMatrixWork', () => {
   })
 
   it('starts headless t3 with verified Work 0.1.31 loopback desktopBootstrapToken and hydrates cached freshness without opening a hidden WebView', async () => {
-    const { work, published, bootstrapEvents } = build({ deviceServicesEndpoint: () => undefined }, true)
+    const { work, published, bootstrapEvents, logs } = build({ deviceServicesEndpoint: () => undefined }, true)
     const incarnation: WorkIncarnation = {
       id: 'headless-incarnation',
       accountKey: 'a'.repeat(64),
@@ -1106,7 +1106,7 @@ describe('createMatrixWork', () => {
       expect(startSession).not.toHaveBeenCalled()
 
       // Disk-cached provider snapshot tagged `freshness: 'cached'` settles plansReady immediately.
-      pushProviders([{
+      const snapshot = [{
         instanceId: 'codex',
         driver: 'codex',
         enabled: true,
@@ -1115,7 +1115,10 @@ describe('createMatrixWork', () => {
         freshness: 'cached',
         auth: { status: 'authenticated', type: 'chatgpt' },
         models: [{ slug: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', isCustom: false }]
-      }])
+      }]
+      pushProviders(snapshot)
+      pushProviders(snapshot)
+      expect(logs.filter(line => line.startsWith('[atum-work] plan='))).toHaveLength(4)
 
       await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ plansReady: true }))
       expect(bootstrapEvents.at(-1)).toMatchObject({ reason: 'plan_status' })
@@ -1448,6 +1451,9 @@ describe('createMatrixWork', () => {
       expect(macId).toBeTruthy()
       expect(connectorUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ask$/u)
       expect(connectorToken).toBeTruthy()
+      expect(capturedEnv!.ATUM_WORK_POLICY_OWNER).toBe('a'.repeat(64))
+      const signedPolicy = () => JSON.parse(readFileSync(`${grantsFile}.policy`, 'utf8'))
+      expect(lstatSync(`${grantsFile}.policy`).mode & 0o777).toBe(0o600)
 
       if (process.platform !== 'win32') {
         expect(lstatSync(grantsFile!).mode & 0o777).toBe(0o600)
@@ -1494,8 +1500,13 @@ describe('createMatrixWork', () => {
       })
 
       // Revoking immediately empties GET /native-consent and mode-0600 file.
+      const { body, hmac } = signedPolicy()
+      expect(body).toMatchObject({ consentGranted: true, revoked: false, hostId: macId, generation: 1 })
+      expect(hmac).toBe(createHmac('sha256', connectorToken!).update('atum-forward-policy-v1\n')
+        .update(JSON.stringify([body, payload.grants])).digest('hex'))
       capturedForwardGrants!.registerClient('previous-client')
       work.beginSignOut()
+      expect(signedPolicy().body).toMatchObject({ consentGranted: false, revoked: true, generation: 2 })
       expect(capturedForwardGrants!.consentRevision).toBe(2)
       expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual([])
       const afterRevoke = await realFetch(consentUrl, {
