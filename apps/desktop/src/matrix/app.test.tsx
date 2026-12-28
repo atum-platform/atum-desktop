@@ -707,7 +707,7 @@ describe('Team Space threads', () => {
     expect(channel.querySelector('[data-matrix-sender]')).toBeNull()
     // The formatting row waits behind the box's "Aa".
     expect(within(channel).queryByRole('toolbar', { name: 'Formatting' })).toBeNull()
-    fireEvent.click(within(channel).getByRole('button', { name: 'Formatting' }))
+    fireEvent.click(await within(channel).findByRole('button', { name: 'Formatting' }))
     expect(await within(channel).findByRole('toolbar', { name: 'Formatting' })).toBeTruthy()
     // A message keeps the line breaks the person wrote, as Slack's flat rows do.
     const multilineRow = channel.querySelector<HTMLElement>('[data-matrix-message-id="$multi"] .matrix-flat-message')

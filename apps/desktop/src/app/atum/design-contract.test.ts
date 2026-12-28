@@ -238,9 +238,9 @@ describe('Atum Team Space — R8 company chrome contract', () => {
   })
 
   it('orders member faces, search and the overflow menu without a standalone threads control', () => {
-    const faces = chat.indexOf('{companyChannel && <MatrixCompanyMembersButton snapshot={snapshot} />}')
+    const faces = chat.indexOf('<LazyMatrixCompanyMembersButton snapshot={snapshot} />')
     const search = chat.indexOf('{companyChannel && search}', faces)
-    const menu = chat.indexOf('<MatrixCompanyChannelMenu', search)
+    const menu = chat.indexOf('<LazyMatrixCompanyChannelMenu', search)
 
     expect(faces).toBeGreaterThan(0)
     expect(search).toBeGreaterThan(faces)

@@ -77,7 +77,7 @@ describe('AtumNavSwitchSurface', () => {
     }
   )
 
-  it('never adds a second attention mark across surface and updater states', () => {
+  it('never adds a second attention mark across surface and updater states', async () => {
     window.atumDesktopServices = {
       status: vi.fn(async () => $matrixDesktopServices.get()!),
       setEnabled: vi.fn(async () => $matrixDesktopServices.get()!),
@@ -125,7 +125,7 @@ describe('AtumNavSwitchSurface', () => {
           </I18nProvider>
         )
 
-        expect(rendered.container.querySelectorAll('[data-atum-update-pill]')).toHaveLength(1)
+        await waitFor(() => expect(rendered.container.querySelectorAll('[data-atum-update-pill]')).toHaveLength(1))
         expect(rendered.container.querySelectorAll('[data-update-attention]').length).toBeLessThanOrEqual(1)
         rendered.unmount()
       }
