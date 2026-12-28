@@ -143,6 +143,7 @@ export interface ComposerSendContext {
   roomMentionConfirmationRef: MutableRefObject<ComposerRoomMentionConfirmation | null>
   retryBoxRef: MutableRefObject<() => void>
   chatMemory: {
+    view: { room: { state: string; generation: number } | null }
     held: ChatMemoryHeldSend | null
     heldNow(): boolean
     isCurrent(): boolean

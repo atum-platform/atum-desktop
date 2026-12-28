@@ -4,6 +4,8 @@
  * startup and the app-panel preload do not pull `zod/v4-mini`.
  */
 
+import { readWireRecord } from './read-wire-record'
+
 export const APP_PANEL_CONTEXT_PROFILE = 'atum.panel-context/1'
 export const APP_PANEL_CONTEXT_NEGOTIATION_HEADER = 'Atum-Panel-Context-Profile'
 /** The key on the person's own `m.room.message` in the app's bot DM. */
@@ -89,32 +91,6 @@ const GUEST_HELLO_KEYS = new Set(['profile', 'type'])
 
 const utf8Encoder = new TextEncoder()
 
-/** Plain JSON object (works across structured-clone realms, refuses inherited fields, class instances, symbols & non-enumerable extras). */
-function isStrictPlainObject(value: unknown, allowedKeys: ReadonlySet<string>): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false
-  }
-
-  const prototype: unknown = Object.getPrototypeOf(value)
-
-  // A structured clone from another realm has a foreign `Object.prototype`; both end one step up.
-  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
-    return false
-  }
-
-  if (Object.hasOwn(value, '__proto__')) {
-    return false
-  }
-
-  for (const key of allowedKeys) {
-    if (key in value && !Object.hasOwn(value, key)) {
-      return false
-    }
-  }
-
-  return Reflect.ownKeys(value).every(key => typeof key === 'string' && allowedKeys.has(key))
-}
-
 function fitsPanelContextBytes(value: unknown): boolean {
   return utf8Encoder.encode(JSON.stringify(value)).length <= APP_PANEL_CONTEXT_MAX_BYTES
 }
@@ -141,8 +117,10 @@ export function isAppPanelContextLabel(value: unknown): value is string {
   )
 }
 
-export function parseAppPanelEntity(value: unknown): AppPanelEntity | null {
-  if (!isStrictPlainObject(value, ENTITY_KEYS)) {
+export function parseAppPanelEntity(input: unknown): AppPanelEntity | null {
+  const value = readWireRecord(input, ENTITY_KEYS)
+
+  if (!value) {
     return null
   }
 
@@ -171,8 +149,10 @@ export function parseAppPanelEntity(value: unknown): AppPanelEntity | null {
   return { kind, id }
 }
 
-function parseAppPanelGuestFocus(value: unknown): AppPanelGuestFocus | null {
-  if (!isStrictPlainObject(value, FOCUS_KEYS)) {
+function parseAppPanelGuestFocus(input: unknown): AppPanelGuestFocus | null {
+  const value = readWireRecord(input, FOCUS_KEYS)
+
+  if (!value) {
     return null
   }
 
@@ -194,8 +174,10 @@ function parseAppPanelGuestFocus(value: unknown): AppPanelGuestFocus | null {
 }
 
 /** One page message, whole or not at all. The nonce's currency is main's to check. */
-export function parseAppPanelGuestContext(value: unknown): AppPanelGuestContextMessage | null {
-  if (!isStrictPlainObject(value, GUEST_CONTEXT_KEYS)) {
+export function parseAppPanelGuestContext(input: unknown): AppPanelGuestContextMessage | null {
+  const value = readWireRecord(input, GUEST_CONTEXT_KEYS)
+
+  if (!value) {
     return null
   }
 
@@ -225,10 +207,8 @@ export function parseAppPanelGuestContext(value: unknown): AppPanelGuestContextM
   return fitsPanelContextBytes(message) ? message : null
 }
 
-export function isAppPanelGuestHello(value: unknown): boolean {
-  return (
-    isStrictPlainObject(value, GUEST_HELLO_KEYS) &&
-    value.profile === APP_PANEL_GUEST_PROFILE &&
-    value.type === 'hello'
-  )
+export function isAppPanelGuestHello(input: unknown): boolean {
+  const value = readWireRecord(input, GUEST_HELLO_KEYS)
+
+  return value?.profile === APP_PANEL_GUEST_PROFILE && value.type === 'hello'
 }

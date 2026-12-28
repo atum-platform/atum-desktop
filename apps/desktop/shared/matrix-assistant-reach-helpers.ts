@@ -2,6 +2,7 @@
  * Zero-Zod input validators and wire types for assistant reachability (`matrix-assistant-reach.ts`).
  * Used directly by Electron preload so the preload bundle does not pull Zod.
  */
+import { readWireRecord } from './read-wire-record'
 
 export interface AssistantReachUnblockInput {
   assistantId: string
@@ -22,20 +23,6 @@ const utf8Encoder = new TextEncoder()
 const UNBLOCK_ALLOWED_KEYS = new Set(['assistantId', 'visitorMxid', 'unblockAllAssistants'])
 const START_ALLOWED_KEYS = new Set(['ownerMxid'])
 
-function isStrictPlainRecord(value: unknown, allowedKeys: ReadonlySet<string>): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return false
-  }
-
-  for (const key of Object.keys(value)) {
-    if (!allowedKeys.has(key)) {
-      return false
-    }
-  }
-
-  return true
-}
-
 export function isValidAssistantReachAssistantId(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value)
 }
@@ -53,10 +40,12 @@ export function isValidAssistantReachVisitorMxid(value: unknown, ownerMxid?: str
 
 /** Platform #1229 unblock input: strict allowed keys only (`assistantId`, `visitorMxid`, optional boolean `unblockAllAssistants`). */
 export function parseAssistantReachUnblockInput(
-  value: unknown,
+  input: unknown,
   ownerMxid?: string
 ): AssistantReachUnblockInput | null {
-  if (!isStrictPlainRecord(value, UNBLOCK_ALLOWED_KEYS)) {
+  const value = readWireRecord(input, UNBLOCK_ALLOWED_KEYS)
+
+  if (!value) {
     return null
   }
 
@@ -78,8 +67,10 @@ export function parseAssistantReachUnblockInput(
 }
 
 /** `{ownerMxid}` and nothing else; a person who is not the caller (Shell's own `isHumanMxid` plus self). */
-export function parseContactAssistantStartInput(value: unknown, callerMxid?: string): ContactAssistantStartInput | null {
-  if (!isStrictPlainRecord(value, START_ALLOWED_KEYS)) {
+export function parseContactAssistantStartInput(input: unknown, callerMxid?: string): ContactAssistantStartInput | null {
+  const value = readWireRecord(input, START_ALLOWED_KEYS)
+
+  if (!value) {
     return null
   }
 

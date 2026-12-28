@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import type { ChatMemoryBridgeIdentity } from '../../shared/matrix-chat-memory'
 
@@ -30,7 +30,7 @@ export function chatMemoryBridgeAvailable(): boolean {
 }
 
 export function registerChatMemoryHooksModule(module: ChatMemoryHooksModule): void {
-  if ($chatMemoryHooksModule.get() === module) {
+  if ($chatMemoryHooksModule.get()?.chatMemoryStore === module.chatMemoryStore) {
     return
   }
 
@@ -46,18 +46,17 @@ function loadChatMemoryHooksModule(): Promise<ChatMemoryHooksModule> {
   }
 
   if (!pendingHooksLoad) {
-    pendingHooksLoad = import('./chat-memory-hooks').then(module => {
-      const loaded: ChatMemoryHooksModule = {
-        chatMemoryStore: module.chatMemoryStore,
-        composerHoldOf: module.composerHoldOf
-      }
-      registerChatMemoryHooksModule(loaded)
-
-      return loaded
+    pendingHooksLoad = import('./chat-memory-hooks').catch(error => {
+      pendingHooksLoad = null
+      throw error
     })
   }
 
   return pendingHooksLoad
+}
+
+export function prepareChatMemoryGuard() {
+  return chatMemoryBridgeAvailable() && !$chatMemoryHooksModule.get() ? loadChatMemoryHooksModule() : undefined
 }
 
 export function useLazyChatMemoryAccount(identity: Pick<ChatMemoryBridgeIdentity, 'deviceId' | 'userId'> | null | undefined): void {
@@ -67,12 +66,15 @@ export function useLazyChatMemoryAccount(identity: Pick<ChatMemoryBridgeIdentity
   useLayoutEffect(() => {
     latestBoundIdentity = userId && deviceId ? { userId, deviceId } : null
     $chatMemoryHooksModule.get()?.chatMemoryStore.bindAccount(latestBoundIdentity)
+
+    return () => {
+      latestBoundIdentity = null
+      $chatMemoryHooksModule.get()?.chatMemoryStore.bindAccount(null)
+    }
   }, [deviceId, userId])
 
   useEffect(() => {
-    if (chatMemoryBridgeAvailable() && !$chatMemoryHooksModule.get()) {
-      void loadChatMemoryHooksModule().catch(() => {})
-    }
+    void prepareChatMemoryGuard()?.catch(() => {})
   }, [deviceId, userId])
 }
 
@@ -80,7 +82,7 @@ const EMPTY_ROOM_VIEW: ChatMemoryRoomView = {
   accountKey: '',
   roomId: '',
   room: null,
-  displayState: 'off',
+  displayState: 'unknown',
   showProtectedBadge: false,
   composerHeld: false,
   statusUnknown: false,
@@ -103,65 +105,29 @@ export function useLazyChatMemorySendGuard(roomId: string) {
     [store]
   )
 
-  const cachedViewRef = useRef<{ state: unknown; roomId: string; view: ChatMemoryRoomView }>({
-    state: null,
-    roomId: '',
-    view: EMPTY_ROOM_VIEW
-  })
-
-  const getRoomViewSnapshot = useCallback((): ChatMemoryRoomView => {
-    if (!store) {
-      return roomId === '' ? EMPTY_ROOM_VIEW : { ...EMPTY_ROOM_VIEW, roomId }
-    }
-
-    const state = store.$state.get()
-    const cached = cachedViewRef.current
-
-    if (cached.state === state && cached.roomId === roomId) {
-      return cached.view
-    }
-
-    const view = store.getRoomView(roomId)
-    cachedViewRef.current = { state, roomId, view }
-
-    return view
-  }, [roomId, store])
-
-  const roomView = useSyncExternalStore(subscribe, getRoomViewSnapshot, getRoomViewSnapshot)
+  // React requires referentially stable snapshots, including while the store is loading.
+  const getSnapshot = useCallback(() => store?.getState(), [store])
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const roomView = useMemo(
+    () => state && store ? store.getRoomView(roomId) : { ...EMPTY_ROOM_VIEW, roomId },
+    [roomId, state, store]
+  )
   const accountKey = roomView.accountKey
-  const scopeGeneration = store ? store.getState().scopeGeneration : 0
-
-  const currentRef = useRef({ roomId, accountKey, scopeGeneration, mounted: true })
-  currentRef.current.roomId = roomId
-  currentRef.current.accountKey = accountKey
-  currentRef.current.scopeGeneration = scopeGeneration
+  const scopeGeneration = state?.scopeGeneration
+  const binding = useMemo(() => ({ roomId, store, scopeGeneration }), [roomId, scopeGeneration, store])
+  const currentRef = useRef<typeof binding | null>(null)
 
   useLayoutEffect(() => {
-    currentRef.current.mounted = true
+    currentRef.current = binding
 
     return () => {
-      currentRef.current.mounted = false
+      currentRef.current = null
     }
-  }, [])
+  }, [binding])
 
-  const isCurrent = useCallback(() => {
-    if (!currentRef.current.mounted) {
-      return false
-    }
-
-    if (!store) {
-      return currentRef.current.roomId === roomId
-    }
-
-    const state = store.getState()
-
-    return (
-      currentRef.current.roomId === roomId &&
-      currentRef.current.accountKey === accountKey &&
-      state.accountKey === accountKey &&
-      state.scopeGeneration === scopeGeneration
-    )
-  }, [accountKey, roomId, scopeGeneration, store])
+  const isCurrent = useCallback(() => currentRef.current === binding &&
+    ($chatMemoryHooksModule.get()?.chatMemoryStore ?? null) === store &&
+    store?.getState().scopeGeneration === scopeGeneration, [binding, scopeGeneration, store])
 
   const [held, setHeld] = useState<ChatMemoryHeldSend | null>(null)
   const currentHold = useRef<ChatMemoryHeldSend | null>(null)
@@ -207,15 +173,11 @@ export function useLazyChatMemorySendGuard(roomId: string) {
       return 'release'
     }
 
-    const activeStore = store ?? (chatMemoryBridgeAvailable() ? (await loadChatMemoryHooksModule()).chatMemoryStore : null)
-
-    if (!activeStore || !isCurrent()) {
-      return activeStore ? 'stale' : 'release'
-    }
+    if (!store) { return 'stale' }
 
     const room = roomView.room
     const intendedGeneration = chosen?.intendedGeneration ?? (room?.state === 'excluded' ? room.generation : undefined)
-    const decision = await activeStore.authorizeProtectedSend({ roomId, intendedGeneration })
+    const decision = await store.authorizeProtectedSend({ roomId, intendedGeneration })
 
     if (!isCurrent()) {
       return 'stale'
@@ -233,14 +195,14 @@ export function useLazyChatMemorySendGuard(roomId: string) {
 
     const reason =
       decision.reason === 'missing_intended_generation'
-        ? activeStore.getRoomView(roomId).displayState === 'refused'
+        ? store.getRoomView(roomId).displayState === 'refused'
           ? 'capability_lost'
           : 'unknown'
         : decision.reason
 
     const next: ChatMemoryHeldSend = {
       roomId,
-      accountKey: activeStore.getState().accountKey,
+      accountKey: store.getState().accountKey,
       reason,
       intendedGeneration: decision.intendedGeneration,
       freshRoom: decision.freshRoom,

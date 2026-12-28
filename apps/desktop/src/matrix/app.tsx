@@ -102,7 +102,7 @@ import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import { type MatrixChatFailure, matrixFailureRetry, matrixFailureSubject } from './chat-error-codes'
 import { useMatrixChatFailureText } from './chat-error-text'
-import { chatMemoryBridgeAvailable, type ChatMemorySendIntent, useLazyChatMemoryAccount as useChatMemoryAccount, useLazyChatMemorySendGuard as useChatMemorySendGuard } from './chat-memory-hooks-lazy'
+import { chatMemoryBridgeAvailable, type ChatMemorySendIntent, prepareChatMemoryGuard, useLazyChatMemoryAccount as useChatMemoryAccount, useLazyChatMemorySendGuard as useChatMemorySendGuard } from './chat-memory-hooks-lazy'
 import { useChatSearchCopy } from './chat-search-copy'
 import { matrixChatTitle } from './chat-title'
 import { cloudRoomAgent, LinkedDocumentNotice, MatrixCloudAccessBand } from './cloud-status'
@@ -285,7 +285,7 @@ const LazyConversationRetryLine = lazy(() => import('./conversation-recovery').t
 const LazyWorkConsentAskHost = lazy(() => import('./work-consent-ask-host').then(m => ({ default: m.WorkConsentAskHost })))
 const LazyAgentScreenPromptBanner = lazy(() => import('./agent-screen-prompt-banner').then(m => ({ default: m.AgentScreenPromptBanner })))
 const LazyAgentHandleBackfillHost = lazy(() => import('./agent-handle-backfill-host').then(m => ({ default: m.AgentHandleBackfillHost })))
-const loadComposerActions = () => import('./composer-actions')
+const loadComposerActions = () => import('./composer-actions').catch(() => null)
 
 const WATCH_AGENT_COPY = {
   en: { watch: 'Watch', watchLabel: 'Watch agent activity' },
@@ -1458,7 +1458,9 @@ const MatrixComposer = memo(function MatrixComposer({
     ? () => void switchToAtum().then(res => { if (res.state !== 'ready') { fail() } }).catch(fail)
     : undefined
 
-  const [sending, setSending] = useState(false)
+  const [dispatching, setSending] = useState(false)
+  const [loadingActions, setLoadingActions] = useState(false)
+  const sending = loadingActions || dispatching
   const [acceptedTurn, setAcceptedTurn] = useState<MatrixComposerSend | null>(null)
   const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
   const stagedRef = useRef(staged)
@@ -1997,7 +1999,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
   const mountedRef = useRef(true)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true
 
     return () => { mountedRef.current = false }
@@ -2005,8 +2007,29 @@ const MatrixComposer = memo(function MatrixComposer({
   const timedOutSendTxnRef = useRef<{ accountUserId: string; roomId: string; threadRootId?: string; body: string; replyTo?: string; transactionId: string } | null>(null)
   const retryBoxRef = useRef(() => {})
   const retryingRef = useRef(false)
-
+  const loadingAction = useRef(false)
   const sendContextRef = useRef<ComposerSendContext | null>(null)
+
+  // Enter clears the controller synchronously. Reserve the gesture before the
+  // first await (including file-only sends), and restore the draft on load failure.
+  const prepareAction = async (body: string) => {
+    if (loadingAction.current || !mountedRef.current) { return null }
+    loadingAction.current = true
+    setLoadingActions(true)
+    const actions = await Promise.all([loadComposerActions(), prepareChatMemoryGuard()]).then(([module]) => module, () => null)
+    loadingAction.current = false
+    if (!mountedRef.current) { return null }
+    setLoadingActions(false)
+    if (!actions || !sendContextRef.current?.chatMemory.isCurrent()) {
+      if (body && !composer.current?.getText()) { composer.current?.setText(body) }
+      fail(new Error('matrix_not_ready'), 'chat.send')
+
+      return null
+    }
+
+    return actions
+  }
+
   sendContextRef.current = {
     snapshot, snapshotRef, snapshotStore, room, threadRootId, locale, assistantName, cloudAssistant, cloudAnswering,
     listening: Boolean(listening), paused, channelArchived, channelUnknown, companyChannel, companyFiles, teamSpaceBox,
@@ -2029,7 +2052,17 @@ const MatrixComposer = memo(function MatrixComposer({
     } = {}
   ): Promise<boolean> => {
     const ctx = sendContextRef.current!
-    const actions = await loadComposerActions()
+    const actions = await prepareAction(body)
+
+    if (!actions) { return false }
+    // The memory store may have registered while the action chunk loaded.
+    const current = sendContextRef.current!
+    if (!ctx.chatMemory.isCurrent()) {
+      if (!current.chatMemory.isCurrent() || ctx.snapshot.identity?.userId !== current.snapshot.identity?.userId ||
+        ctx.snapshot.identity?.deviceId !== current.snapshot.identity?.deviceId || ctx.room.id !== current.room.id) { return false }
+
+      return actions.runSendMatrixMessage({ ...ctx, chatMemory: current.chatMemory, chatMemoryRelease: current.chatMemoryRelease }, body, staging, options)
+    }
 
     return actions.runSendMatrixMessage(ctx, body, staging, options)
   }
@@ -2071,11 +2104,14 @@ const MatrixComposer = memo(function MatrixComposer({
   }
 
   const saveEdit = async (body: string, editing: Extract<MatrixComposerMode, { kind: 'edit' }>, intent?: ChatMemorySendIntent) => {
-    const actions = await loadComposerActions()
+    const actions = await prepareAction(body)
+
+    if (!actions || modeRef.current !== editing) { return }
+    const current = sendContextRef.current!
 
     await actions.runSaveComposerEdit({
-      body, editing, intent, channelUnknown, channelArchived, paused, roomId: room.id, modeRef, composer, chatMemory,
-      chatMemoryRelease, sendRef, leaveEdit, setSending, fail, onSent
+      body, editing, intent, channelUnknown, channelArchived, paused, roomId: room.id, modeRef, composer,
+      chatMemory: current.chatMemory, chatMemoryRelease: current.chatMemoryRelease, sendRef, leaveEdit, setSending, fail, onSent
     })
   }
 
@@ -2187,7 +2223,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const confirmRoomMention = async () => {
     const pending = roomMentionConfirmationRef.current
 
-    if (!pending) { return }
+    if (!pending || roomMentionConfirmed.current) { return }
     roomMentionConfirmed.current = true
 
     try { pending.resolve(await sendRef.current(pending.body, pending.attachments, { task: pending.task, reply: pending.reply })) }
@@ -2206,9 +2242,12 @@ const MatrixComposer = memo(function MatrixComposer({
   const chipsConfirmedZeroOwnMessages = Boolean(snapshot.confirmedZeroOwnMessages && !snapshot.historyFocused && !snapshot.messages.some(m => m.own))
 
   const tapChatChip = (tap: ChatChipTap) => {
-    void loadComposerActions().then(actions =>
+    void loadComposerActions().then(actions => {
+      if (!mountedRef.current || !sendContextRef.current?.chatMemory.isCurrent()) { return }
+      if (!actions) { fail(); return }
+      if (tap.kind === 'reply' && composer.current?.getText()) { return }
       actions.runTapChatChip({ tap, composerApp, sending, composer, updateDraftText, focusInput, onAppAction })
-    )
+    })
   }
 
   useEffect(() => {
@@ -3246,8 +3285,12 @@ const Conversation = memo(function Conversation({
   const appHistory = useAppBotHistory(snapshot, room)
   const selectedRoomId = room?.id
   const greetingGuard = useChatMemorySendGuard(selectedRoomId ?? '')
-  const latestGreetingGuard = useRef(greetingGuard)
-  latestGreetingGuard.current = greetingGuard
+  const latestGreetingGuard = useRef<typeof greetingGuard | null>(null)
+  useLayoutEffect(() => {
+    latestGreetingGuard.current = greetingGuard
+
+    return () => { latestGreetingGuard.current = null }
+  }, [greetingGuard])
   const historyReveal = useStore($matrixHistoryReveal)
   const forwarding = useMatrixForwarding(snapshot)
   const accountKey = snapshot.identity ? `${snapshot.identity.userId}:${snapshot.identity.deviceId}` : 'signed-out'
@@ -3645,7 +3688,7 @@ const Conversation = memo(function Conversation({
     const guard = latestGreetingGuard.current
     const targetRoomId = room?.id
 
-    if (!targetRoomId || guard.view.roomId !== targetRoomId) { return Promise.reject(new Error('matrix_not_ready')) }
+    if (!targetRoomId || guard?.view.roomId !== targetRoomId) { return Promise.reject(new Error('matrix_not_ready')) }
     const send = () => runMatrixCommand({ kind: 'send', roomId: targetRoomId, body })
 
     if (!guard.requiresCheck()) { return send() }

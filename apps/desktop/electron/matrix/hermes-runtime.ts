@@ -361,8 +361,9 @@ export async function clearMatrixAccountChatGpt(config: MatrixHermesRuntimeConfi
 
   try {
     await access(path.join(accountHome, 'auth.json'))
-  } catch {
-    return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return }
+    throw new Error('matrix_subscriptions_unavailable')
   }
 
   await runHermesPython(

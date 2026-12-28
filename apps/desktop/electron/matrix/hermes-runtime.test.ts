@@ -436,6 +436,8 @@ describe('main-owned Hermes process', () => {
     // No store yet: nothing to clear and no process started.
     mocks.access.mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
     await clearMatrixAccountChatGpt(config, home)
+    mocks.access.mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+    await expect(clearMatrixAccountChatGpt(config, home)).rejects.toThrow('matrix_subscriptions_unavailable')
     expect(mocks.execFile).not.toHaveBeenCalled()
 
     mocks.access.mockResolvedValue(undefined)

@@ -118,18 +118,22 @@ function TipNative({ native, children }: { native: boolean; children: React.Reac
 function Tip({ label, children, delayDuration = 0, side, ...props }: TipProps) {
   const contextSide = React.useContext(TipSideContext)
   const native = React.useContext(TipNativeContext)
-  const [RadixTip, setRadixTip] = React.useState<RadixTipComponent | null>(() => cachedRadixTip)
-  const pendingOpenRef = React.useRef(false)
-  const mountedRef = React.useRef(true)
+  const [target, setTarget] = React.useState<HTMLElement | null>(null)
+  const pending = React.useRef<HTMLElement | null>(null)
+  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const hovering = React.useRef(false)
+  const enabled = Boolean(label) && !(native && typeof label === 'string')
 
-  React.useEffect(() => {
-    mountedRef.current = true
-    scheduleRadixTipPrewarm()
+  React.useEffect(scheduleRadixTipPrewarm, [])
+  React.useLayoutEffect(() => {
+    if (!enabled) { setTarget(null) }
 
     return () => {
-      mountedRef.current = false
+      pending.current = null
+      hovering.current = false
+      clearTimeout(timer.current)
     }
-  }, [])
+  }, [enabled])
 
   if (!label) {
     return <>{children}</>
@@ -139,65 +143,61 @@ function Tip({ label, children, delayDuration = 0, side, ...props }: TipProps) {
     return <Slot.Root title={label}>{children}</Slot.Root>
   }
 
-  if (RadixTip) {
-    return (
-      <RadixTip
-        defaultOpen={pendingOpenRef.current}
-        delayDuration={delayDuration}
-        label={label}
-        side={side ?? contextSide}
-        {...props}
-      >
-        {children}
-      </RadixTip>
-    )
-  }
-
-  const activate = () => {
-    pendingOpenRef.current = true
-
-    if (cachedRadixTip) {
-      setRadixTip(() => cachedRadixTip)
-
-      return
+  const activate = (element: HTMLElement, delay: number) => {
+    clearTimeout(timer.current)
+    pending.current = element
+    const open = () => {
+      if (pending.current === element && element.isConnected) { setTarget(element) }
     }
 
-    void loadRadixTip().then(loaded => {
-      if (mountedRef.current) {
-        setRadixTip(() => loaded)
-      }
-    })
+    if (delay > 0) {
+      timer.current = setTimeout(() => activate(element, 0), delay)
+    } else if (cachedRadixTip) {
+      open()
+    } else {
+      void loadRadixTip().then(open, () => { pendingRadixTip = null })
+    }
   }
 
   const cancelOpen = () => {
-    pendingOpenRef.current = false
+    clearTimeout(timer.current)
+    pending.current = null
+    setTarget(null)
   }
 
-  return (
-    <Slot.Root
-      onBlur={cancelOpen}
-      onFocus={event => {
-        suppressNonKeyboardFocusOpen(event)
+  const hover = (event: React.PointerEvent<HTMLElement>) => {
+    if (!hovering.current && !event.defaultPrevented && event.pointerType !== 'touch') {
+      hovering.current = true
+      activate(event.currentTarget, delayDuration)
+    }
+  }
 
-        if (!event.defaultPrevented) {
-          activate()
-        }
-      }}
-      onPointerDown={cancelOpen}
-      onPointerEnter={event => {
-        if (event.pointerType !== 'touch') {
-          activate()
-        }
-      }}
-      onPointerLeave={cancelOpen}
-      onPointerMove={event => {
-        if (event.pointerType !== 'touch') {
-          activate()
-        }
-      }}
-    >
-      {children}
-    </Slot.Root>
+  // Never replace the trigger subtree when the chunk arrives: a remount
+  // loses keyboard focus and can swallow the click following pointerdown.
+  const RadixTip = cachedRadixTip
+
+  return (
+    <>
+      <Slot.Root
+        data-slot="tooltip-trigger"
+        onBlur={cancelOpen}
+        onClick={cancelOpen}
+        onFocus={event => {
+          suppressNonKeyboardFocusOpen(event)
+          if (!event.defaultPrevented) { activate(event.currentTarget, 0) }
+        }}
+        onKeyDown={event => { if (event.key === 'Escape') { cancelOpen() } }}
+        onPointerDown={cancelOpen}
+        onPointerEnter={hover}
+        onPointerLeave={() => { hovering.current = false; cancelOpen() }}
+        onPointerMove={hover}
+      >
+        {children}
+      </Slot.Root>
+      {target && RadixTip && (
+        <RadixTip anchor={target} dismiss={cancelOpen} label={label} side={side ?? contextSide} {...props} />
+      )}
+    </>
   )
 }
 

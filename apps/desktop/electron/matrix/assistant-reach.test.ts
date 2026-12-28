@@ -199,6 +199,11 @@ describe('assistant reach wire (shared)', () => {
     ).toBeNull()
     expect(parseAssistantReachUnblockInput({ assistantId: AGENT, visitorMxid: '@app-x:test' })).toBeNull()
     expect(parseAssistantReachUnblockInput({ assistantId: 'bad-id', visitorMxid: BINH })).toBeNull()
+    const input = { assistantId: AGENT, visitorMxid: BINH }
+    expect(parseAssistantReachUnblockInput(Object.assign(Object.create({ unblockAllAssistants: true }), input))).toBeNull()
+    expect(parseAssistantReachUnblockInput({ ...input, [Symbol('other')]: 1 })).toBeNull()
+    expect(parseContactAssistantStartInput(Object.create({ ownerMxid: BINH }))).toBeNull()
+    expect(parseContactAssistantStartInput({ get ownerMxid() { throw new Error('unexpected read') } })).toBeNull()
   })
 
   it('decodes #1229 blocks response and rejects malformed entries fail-closed', () => {

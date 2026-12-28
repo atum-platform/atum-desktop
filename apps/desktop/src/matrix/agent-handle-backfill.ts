@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge, MatrixAliasErrorCode } from '../../shared/matrix-aliases'
@@ -106,6 +106,12 @@ export async function backfillMatrixAgentHandles({
 }: MatrixHandleBackfillInput): Promise<{ retry: boolean }> {
   const visited = new Set<string>()
   let first = true
+  // A directory lookup can resolve after the owning account has gone away.
+  // Fence every follow-up call, including the claim helper's journal replay.
+  const directory: MatrixAliasBridge = {
+    pending: async () => active() ? bridge.pending() : { ok: false, error: 'unavailable' },
+    request: async input => active() ? bridge.request(input) : { ok: false, error: 'unavailable' }
+  }
 
   const next = () =>
     agents().find(
@@ -152,6 +158,7 @@ export async function backfillMatrixAgentHandles({
       .pending()
       .catch(() => ({ ok: false as const, error: 'unavailable' as MatrixAliasErrorCode }))
 
+    if (!active()) { break }
     if (!journal.ok) {
       // The directory itself did not answer: no handle was tried, so this assistant keeps its
       // attempts, and the walk stops here for the launch's retry instead of spending every
@@ -179,10 +186,11 @@ export async function backfillMatrixAgentHandles({
       break
     }
 
-    const outcome = await claimMatrixAgentHandle(bridge, id, matrixAgentHandleCandidates(agent.name, random)).catch(
+    const outcome = await claimMatrixAgentHandle(directory, id, matrixAgentHandleCandidates(agent.name, random)).catch(
       () => ({ ok: false as const, reason: 'unavailable' as const })
     )
 
+    if (!active()) { break }
     if (!outcome.ok) {
       failed(outcome.reason)
 
@@ -261,7 +269,7 @@ export function useMatrixAgentHandleBackfill(snapshot: MatrixSnapshot) {
     .sort()
     .join(',')
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const bridge = window.atumMatrix?.aliases
 
     if (!ready || !owner || !bridge || !roster) {
@@ -322,5 +330,5 @@ export function useMatrixAgentHandleBackfill(snapshot: MatrixSnapshot) {
       live = false
       clearTimeout(timer)
     }
-  }, [owner, ready, roster])
+  }, [owner, ready, roster, snapshot.identity?.deviceId])
 }

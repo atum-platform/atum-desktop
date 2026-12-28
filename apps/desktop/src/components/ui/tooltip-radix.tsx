@@ -95,16 +95,35 @@ export function TooltipContent({
 
 export interface RadixTipProps extends Omit<React.ComponentProps<typeof TooltipPrimitive.Content>, 'content'> {
   label: React.ReactNode
-  children: React.ReactNode
-  delayDuration?: number
-  defaultOpen?: boolean
+  anchor: HTMLElement
+  dismiss(): void
 }
 
-export function RadixTip({ label, children, delayDuration = 0, defaultOpen = false, side, ...props }: RadixTipProps) {
+// Radix supplies its trigger ref and generated description ID through asChild.
+// Connect them to the existing button without rendering a second trigger.
+function TipAnchor({ anchor, ref, 'aria-describedby': id }: {
+  anchor: HTMLElement; ref?: React.Ref<HTMLElement>; 'aria-describedby'?: string
+}) {
+  React.useImperativeHandle(ref, () => anchor, [anchor])
+  React.useLayoutEffect(() => {
+    if (!id) { return }
+    const previous = anchor.getAttribute('aria-describedby')
+    anchor.setAttribute('aria-describedby', previous ? `${previous} ${id}` : id)
+
+    return () => {
+      if (previous) { anchor.setAttribute('aria-describedby', previous) }
+      else { anchor.removeAttribute('aria-describedby') }
+    }
+  }, [anchor, id])
+
+  return null
+}
+
+export function RadixTip({ label, anchor, dismiss, side, ...props }: RadixTipProps) {
   return (
-    <TooltipProvider delayDuration={delayDuration} disableHoverableContent>
-      <Tooltip defaultOpen={defaultOpen} disableHoverableContent>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
+    <TooltipProvider disableHoverableContent>
+      <Tooltip disableHoverableContent onOpenChange={open => { if (!open) { dismiss() } }} open>
+        <TooltipTrigger asChild><TipAnchor anchor={anchor} /></TooltipTrigger>
         <TooltipContent side={side} {...props}>
           {label}
         </TooltipContent>
