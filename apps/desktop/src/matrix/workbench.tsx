@@ -45,6 +45,7 @@ import { $matrixDrivePdfLease } from './drive-finder'
 import type { MatrixPanelContext } from './panel-context'
 import { roomAgentActivity, snapshotForRoom } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
+import { useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
 import { MatrixTerminalPane, useMatrixTerminalRead } from './terminal'
 import { registerMatrixDocumentDetach, runMatrixDocumentAction } from './text-document-actions'
 import { matrixTextDocumentLease } from './text-document-lease'
@@ -308,8 +309,22 @@ export function MatrixWorkbench({
       ? candidateScreenBinding
       : undefined
 
+  const snapshotStore = useOptionalMatrixSnapshotStore(snapshot.identity)
+  const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
+  const liveAgentSnapshot = useMemo(() => {
+    if (!ephemeral || ephemeral.roomId !== room?.id) {
+      return liveSnapshot
+    }
+
+    return {
+      ...liveSnapshot,
+      hermesActivity: ephemeral.rawHermesActivity,
+      typing: [...ephemeral.typing]
+    }
+  }, [ephemeral, liveSnapshot, room?.id])
+
   // The agent's panel reads the snapshot as this room's agent sees it, so another agent's state shows.
-  const agentView = useMemo(() => snapshotForRoom(liveSnapshot), [liveSnapshot])
+  const agentView = useMemo(() => snapshotForRoom(liveAgentSnapshot), [liveAgentSnapshot])
 
   // The panel's Stop is the composer's: one hook over the same chat signals. The room's own agent
   // activity (room-agent.ts), so another Mac-run agent's work shows here too.
@@ -320,8 +335,8 @@ export function MatrixWorkbench({
     working: Boolean(
       deskAgent &&
         room &&
-        (roomAgentActivity(snapshot, room.id)?.state === 'running' ||
-          Boolean(deskAgent.userId && snapshot.typing?.includes(deskAgent.userId)))
+        (roomAgentActivity(liveAgentSnapshot, room.id)?.state === 'running' ||
+          Boolean(deskAgent.userId && liveAgentSnapshot.typing?.includes(deskAgent.userId)))
     )
   })
 

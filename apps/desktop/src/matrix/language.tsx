@@ -4,7 +4,7 @@ import { NoticeBand } from '@/components/ui/error-state'
 import { I18nProvider, useI18n } from '@/i18n'
 import { getConfigDisplayLanguage, type I18nConfigClient } from '@/i18n/context'
 import { DEFAULT_LOCALE, isSupportedLocaleValue, normalizeLocale } from '@/i18n/languages'
-import { rememberSpokenLocale } from '@/i18n/loader'
+import { detectInitialLocale, rememberSpokenLocale } from '@/i18n/loader'
 
 import { desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixSnapshot } from '../../shared/matrix'
@@ -98,7 +98,7 @@ export function MatrixLanguageProvider({ snapshot, children }: { snapshot: Matri
   return (
     <I18nProvider
       configClient={snapshot.identity ? null : signedOutConfig}
-      initialLocale={snapshot.identity ? first ?? snapshot.displayPreferences?.language?.value : undefined}
+      initialLocale={snapshot.identity ? first ?? snapshot.displayPreferences?.language?.value : detectInitialLocale()}
       key={identityKey}
     >
       {snapshot.identity && <MatrixLanguageProjection initialFirst={first} snapshot={snapshot} />}

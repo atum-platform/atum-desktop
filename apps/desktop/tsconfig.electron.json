@@ -184,6 +184,7 @@
     "shared/matrix-invitation.ts",
     "shared/matrix-roster-cache.ts",
     "shared/matrix-link-preview.ts",
+    "shared/base64-url.ts",
     "shared/matrix-message-link.ts",
     "shared/hermes-skills.ts",
     "shared/matrix-display-preferences.ts",

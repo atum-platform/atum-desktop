@@ -1,4 +1,4 @@
-import { createContext, type ReactElement, type ReactNode, useContext, useRef, useState } from 'react'
+import { createContext, lazy, type ReactElement, type ReactNode, Suspense, useContext, useRef, useState } from 'react'
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { useI18n } from '@/i18n'
@@ -7,13 +7,14 @@ import { Info, Pencil, Trash2, UserCircle } from '@/lib/icons'
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { isAssistantNameLocked } from '../../shared/matrix-assistant-name'
 
-import { RetireAgent } from './agent-roster'
-import { useAssistantCardCopy } from './assistant-card/copy'
+import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
 import { useChatCopy } from './chat-copy'
 import { MatrixRenameChat, MatrixRoomCommonMenuItems, MatrixRoomEndConfirmDialog, useRoomMenuFlags } from './conversation-menu'
 import { MatrixReportDialog } from './report-dialog'
 import { matrixRoomHasUnread } from './roster-preview'
 import { runMatrixCommand } from './text-document-actions'
+
+const LazyRetireAgent = lazy(() => import('./agent-roster').then(module => ({ default: module.RetireAgent })))
 
 interface RosterMenuHostActions {
   rename(room: MatrixRoom, title: string, shared?: boolean): void
@@ -54,8 +55,10 @@ export function RosterMenuHost({ children }: { children: ReactNode }) {
           open={reporting.open} title={chat.reportPersonTitle} />
       )}
       {retiring && (
-        <RetireAgent agent={retiring.agent} name={retiring.name} onClose={() => setRetiring(p => p && { ...p, open: false })}
-          onCloseAutoFocus={refocus(retiring.returnTo)} open={retiring.open} />
+        <Suspense fallback={null}>
+          <LazyRetireAgent agent={retiring.agent} name={retiring.name} onClose={() => setRetiring(p => p && { ...p, open: false })}
+            onCloseAutoFocus={refocus(retiring.returnTo)} open={retiring.open} />
+        </Suspense>
       )}
     </RosterMenuContext>
   )
@@ -153,7 +156,7 @@ export function RosterAgentMenu({ agent, children, name, onEditAgent, ready }: {
   agent: MatrixAgentView; children: ReactElement; name: string; onEditAgent?(agent: MatrixAgentView, focus?: 'name'): void; ready: boolean
 }) {
   const { t } = useI18n()
-  const card = useAssistantCardCopy()
+  const card = useAssistantCardLabelCopy()
   const host = useRosterMenuHost()
   return (
     <RosterContextMenu items={action => (
@@ -184,7 +187,7 @@ export function RosterAgentMenu({ agent, children, name, onEditAgent, ready }: {
 }
 
 export function RosterAppMenu({ children, onInfo }: { children: ReactElement; onInfo?(): void }) {
-  const card = useAssistantCardCopy()
+  const card = useAssistantCardLabelCopy()
   if (!onInfo) { return children }
   return (
     <RosterContextMenu items={action => (

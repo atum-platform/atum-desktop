@@ -24,14 +24,19 @@ import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-
 import { useOwnMatrixHandle } from './person-handles'
 import { matrixPersonLabel, matrixPersonName } from './person-name'
 import { MatrixProfileAvatar } from './profile-avatar'
-import { $matrixSignOutOpen, MatrixSignOutDialog } from './sign-out'
-import { MatrixStatusEditor } from './status-editor'
+import { $matrixSignOutOpen } from './sign-out-atoms'
 import type { ProtonsWalletData } from './store/protons-pane'
 import { $matrixFeedbackOpen } from './update-footer'
 import { matrixWalletCopy } from './wallet-copy'
 
 const LazyMatrixFeedbackDialog = lazy(() =>
   import('./desktop-settings').then(module => ({ default: module.MatrixFeedbackDialog }))
+)
+const LazyMatrixStatusEditor = lazy(() =>
+  import('./status-editor').then(module => ({ default: module.MatrixStatusEditor }))
+)
+const LazyMatrixSignOutDialog = lazy(() =>
+  import('./sign-out').then(module => ({ default: module.MatrixSignOutDialog }))
 )
 
 /**
@@ -151,10 +156,34 @@ export function MatrixRailAccount({
   const tone = accountTone(snapshot.state)
   const services = useStore($matrixDesktopServices)
   const feedbackOpen = useStore($matrixFeedbackOpen)
+  const signOutOpen = useStore($matrixSignOutOpen)
   const feedbackCopy = useMatrixDesktopServicesCopy()
   // Feedback is offered only where it can be delivered.
   const feedback = Boolean(services?.reporting.configured && window.atumDesktopServices)
   const [statusOpen, setStatusOpen] = useState(false)
+  // Latch each dialog mounted on first open so chunks stay evicted at boot while Radix
+  // Dialog exit animations still play cleanly on close.
+  const [feedbackMounted, setFeedbackMounted] = useState(false)
+  const [statusMounted, setStatusMounted] = useState(false)
+  const [signOutMounted, setSignOutMounted] = useState(false)
+
+  useEffect(() => {
+    if (feedbackOpen) {
+      setFeedbackMounted(true)
+    }
+  }, [feedbackOpen])
+
+  useEffect(() => {
+    if (statusOpen) {
+      setStatusMounted(true)
+    }
+  }, [statusOpen])
+
+  useEffect(() => {
+    if (signOutOpen) {
+      setSignOutMounted(true)
+    }
+  }, [signOutOpen])
 
   const statusId = useId()
 
@@ -284,13 +313,21 @@ export function MatrixRailAccount({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      {feedbackOpen && (
+      {feedbackMounted && (
         <Suspense fallback={null}>
           <LazyMatrixFeedbackDialog />
         </Suspense>
       )}
-      <MatrixStatusEditor onOpenChange={setStatusOpen} open={statusOpen} snapshot={snapshot} />
-      <MatrixSignOutDialog onSetUpRecovery={onOpenRecovery} snapshot={snapshot} />
+      {statusMounted && (
+        <Suspense fallback={null}>
+          <LazyMatrixStatusEditor onOpenChange={setStatusOpen} open={statusOpen} snapshot={snapshot} />
+        </Suspense>
+      )}
+      {signOutMounted && (
+        <Suspense fallback={null}>
+          <LazyMatrixSignOutDialog onSetUpRecovery={onOpenRecovery} snapshot={snapshot} />
+        </Suspense>
+      )}
     </>
   )
 }

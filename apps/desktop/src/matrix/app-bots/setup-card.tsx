@@ -29,6 +29,7 @@ import { requiresPlatformConnection } from '../../../shared/app-view/protocol'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 import { appOnboardingCopy, appOnboardingTerms } from '../../../shared/matrix-app-onboarding-copy'
 import { matrixDisplayMode } from '../../../shared/matrix-display-preferences'
+import { startVisibleInterval } from '../visible-interval'
 
 import { appBotIntakeTarget, appBotSetupGuest, appBotSetupUpdateOnly } from './setup-reach'
 import { appBotSetupScope, useAppBotSetupRefresh } from './setup-refresh'
@@ -298,10 +299,12 @@ interface AppBotSetupCardProps {
 
 export function AppBotSetupCard(props: AppBotSetupCardProps) {
   const { app, snapshot } = props
+
   const key = JSON.stringify([
     snapshot.identity?.userId, snapshot.identity?.deviceId, snapshot.roomId,
     app.app_id, app.app_version_id, app.intake_profile
   ])
+
   return <AppBotSetup key={key} {...props} />
 }
 
@@ -354,6 +357,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const ownerUserId = snapshot.identity?.userId
   const ownerDeviceId = snapshot.identity?.deviceId
   const roomId = snapshot.roomId
+
   const intakeTarget = useMemo(() => appBotIntakeTarget(
     { app_version_id: app.app_version_id, intake_profile: app.intake_profile }, locale,
     { identity: ownerUserId && ownerDeviceId ? { userId: ownerUserId, deviceId: ownerDeviceId } : null, roomId }
@@ -367,7 +371,9 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
     if (!bridge) {
       throw new Error('app_bot_status_invalid')
     }
+
     const ticket = ++statusRead.current
+
     const result = Promise.all([
       bridge.botStatus(app.app_id),
       directIntake ? bridge.botIntakeSetup(app.app_id, intakeTarget) : undefined
@@ -375,9 +381,12 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       if (latestStatusRead.current?.ticket === ticket) {
         latestStatusRead.current = undefined
       }
+
       throw error
     })
+
     latestStatusRead.current = { ticket, result }
+
     return result
   }, [app.app_id, bridge, directIntake, intakeTarget])
 
@@ -385,8 +394,10 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
     if (value.ticket !== statusRead.current) {
       return false
     }
+
     appliedStatusRead.current = value.ticket
     const nextKey = value.setup?.state === 'ready' ? value.setup.linkKey : undefined
+
     if (lastReadyLink.current && lastReadyLink.current !== nextKey) {
       setupGeneration.current += 1
       refreshedAfterIntake.current = false
@@ -394,9 +405,11 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       setIntakeOpen(false)
       onReadyChange?.(false)
     }
+
     lastReadyLink.current = nextKey
     setStatus(value.status)
     setDirectSetup(value.setup)
+
     return true
   }, [onReadyChange])
 
@@ -415,6 +428,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
         const result = await (lifetime
           ? bridge.botIntakeStatus(app.app_id, formTarget, lifetime)
           : bridge.botIntakeStatus(app.app_id, formTarget)) as AppSurfaceResult<IntakeStatus>
+
         if (isAppSurfaceFailure(result) && result.error === 'app_intake_link_changed') {
           void readStatus().then(applyStatus, () => {})
         }
@@ -431,9 +445,11 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
         }
 
         const result = await bridge.botIntakeSubmit(app.app_id, values, formTarget, draft, lifetime) as AppSurfaceResult<IntakeStatus>
+
         if (isAppSurfaceFailure(result) && result.error === 'app_intake_link_changed') {
           void readStatus().then(applyStatus, () => {})
         }
+
         return result
       }
     }),
@@ -454,6 +470,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
 
   const finishIntake = useCallback(() => {
     const completedLink = readyLinkKey
+
     if (directIntake && (!completedLink || completedLink !== lastReadyLink.current)) {
       return
     }
@@ -463,9 +480,11 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
 
     // Only legacy intake can settle from the catalog or an earlier refresh.
     const needsRefresh = !catalogReadyRef.current && !refreshedAfterIntake.current
+
     if (!directIntake && !needsRefresh) {
       setIntake('complete')
       onReadyChange?.(true)
+
       return
     }
 
@@ -473,17 +492,20 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       setIntake('idle')
       setFailed(true)
       onReadyChange?.(false)
+
       return
     }
 
     setIntake('checking')
     onReadyChange?.(false)
     const generation = setupGeneration.current
+
     const finish = async () => {
       if (needsRefresh) {
         refreshedAfterIntake.current = true
         await bridge.refresh()
       }
+
       if (generation !== setupGeneration.current) {
         return
       }
@@ -493,27 +515,34 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
         // settle rather than outranking it with a new request for completion.
         const observed = latestStatusRead.current
         let verification = observed && observed.ticket !== appliedStatusRead.current ? observed.result : readStatus()
+
         while (true) {
           const latest = await verification
+
           if (generation !== setupGeneration.current) {
             return
           }
+
           if (applyStatus(latest)) {
             if (generation !== setupGeneration.current) {
               return
             }
+
             if (latest.setup?.state !== 'ready' || latest.setup.linkKey !== completedLink ||
                 latest.status.consent.state !== 'accepted' ||
                 latest.status.consent.disclosure_version !== shownDisclosureVersion) {
               throw new Error('app_intake_link_changed')
             }
+
             break
           }
 
           const newer = latestStatusRead.current
+
           if (!newer || newer.ticket === latest.ticket) {
             throw new Error('app_bot_status_invalid')
           }
+
           verification = newer.result
         }
       }
@@ -521,6 +550,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       setIntake('complete')
       onReadyChange?.(true)
     }
+
     void finish().catch(() => {
       if (generation !== setupGeneration.current) {
         return
@@ -559,6 +589,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       }
 
       setIntake('required')
+
       if (!directIntake) {
         setIntakeOpen(true)
       }
@@ -628,6 +659,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const linked = directIntake
     ? directSetup?.state === 'ready'
     : app.link.mode === 'none' || (status?.link.state === 'linked' && status.link.ready && status.link.available)
+
   const guestState = appBotGuestState(bot, status)
   const guestReady = guestEnabled && appBotGuestReady(status, shownDisclosureVersion)
   const guestMode = guestEnabled && !linked
@@ -648,10 +680,12 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const linkedNow = linkPhase === 'idle' && snapshotLinked
   // What the platform says about that link getting ready; unknown until main reads the link.
   const readiness = snapshotLinked ? link?.connection?.readiness : undefined
+
   // Linked, but the app is still being set up for this account (provider delivery).
   const readying = consentAccepted && !linked && (directIntake
     ? directSetup?.state === 'waiting'
     : status?.link.state === 'linked' || snapshotLinked)
+
   // A link that will not settle by itself: the app is not available, or its delivery is missing
   // or dead-lettered. A fresh link is how it recovers, so Connect is offered again at once.
   const recover = !directIntake && readying && (status?.link.available === false || readiness === 'unavailable')
@@ -776,12 +810,15 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
     if (!directIntake || !readyLinkKey) {
       return
     }
+
     let live = true
     let pending = false
+
     const recheck = () => {
-      if (pending || document.visibilityState === 'hidden') {
+      if (pending || document.hidden || document.visibilityState === 'hidden') {
         return
       }
+
       pending = true
       void readStatus().then(value => {
         if (live) {
@@ -789,11 +826,13 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
         }
       }, () => {}).finally(() => { pending = false })
     }
-    const timer = setInterval(recheck, 20_000)
+
+    const stopTimer = startVisibleInterval(recheck, 20_000)
     window.addEventListener('focus', recheck)
+
     return () => {
       live = false
-      clearInterval(timer)
+      stopTimer()
       window.removeEventListener('focus', recheck)
     }
   }, [applyStatus, directIntake, readStatus, readyLinkKey])
@@ -856,11 +895,14 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
         if (generation !== setupGeneration.current) {
           return
         }
+
         setDetailsOpen(false)
         const current = await readStatus()
+
         if (generation !== setupGeneration.current) {
           return
         }
+
         if (applyStatus(current) && current.setup?.state === 'connect') {
           await bridge.connection(app.app_id, 'begin', { autoConfirm: true })
         }

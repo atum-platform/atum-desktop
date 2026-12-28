@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -11,10 +10,10 @@ import { type Locale, useI18n } from '@/i18n'
 import type { MatrixSnapshot } from '../../shared/matrix'
 
 import { $matrixRecoveryWriteDown } from './security-panel-atoms'
+import { $matrixSignOutOpen } from './sign-out-atoms'
 import { clearMatrixWorkbenchRecents, matrixWorkbenchRecentStorage } from './workbench-recents'
 
-/** The confirmation, opened from the account menu or Settings; mounted once by the rail. */
-export const $matrixSignOutOpen = atom(false)
+export { $matrixSignOutOpen }
 
 interface SignOutCopy {
   title: string

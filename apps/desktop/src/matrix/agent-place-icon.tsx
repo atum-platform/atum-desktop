@@ -1,9 +1,9 @@
 import { useStore } from '@nanostores/react'
-import { CloudIcon } from 'lucide-react'
 import { useEffect } from 'react'
 
 import { $work } from '@/app/work/store'
 import { Tip } from '@/components/ui/tooltip'
+import { Cloud } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixAgentView } from '../../shared/matrix'
@@ -79,7 +79,7 @@ export function AgentPlaceGlyph({ className, place }: { className?: string; plac
   const shared = cn('size-3.5 shrink-0 text-(--atum-ink-muted)', place.kind !== 'cloud' && !place.online && 'opacity-40', className)
 
   return place.kind === 'cloud' ? (
-    <CloudIcon aria-hidden className={shared} strokeWidth={1.75} />
+    <Cloud aria-hidden className={shared} strokeWidth={1.75} />
   ) : (
     <MachineIcon aria-hidden className={shared} kind={place.kind === 'mac' ? place.machine : 'desktop'} strokeWidth={1.75} />
   )

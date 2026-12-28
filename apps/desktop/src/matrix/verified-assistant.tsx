@@ -7,7 +7,7 @@ import { isQueryEligibleAgentMxid, matrixAgentServerName, type MatrixVerifiedAge
 import { matrixAssistantInviter } from '../../shared/matrix-invitation'
 
 import { type MatrixAgentAttributionEntry, useMatrixAgentAttribution } from './agent-attribution-store'
-import { type BotCommsCopy, useBotCommsCopy } from './bot-comms-copy'
+import { type BotCommsBadgeCopy, useBotCommsBadgeCopy } from './bot-comms-badge-copy'
 import { directPartner } from './people'
 
 /**
@@ -18,7 +18,7 @@ import { directPartner } from './people'
 
 /** "Alice's assistant", "Assistant from Acme", or "Your assistant" for one of the owner's own. */
 export function verifiedAssistantLabel(
-  copy: BotCommsCopy,
+  copy: BotCommsBadgeCopy,
   data: MatrixVerifiedAgentAttribution,
   ownUserId?: string
 ): string {
@@ -56,7 +56,7 @@ export function requestAttributionFor(
   snapshot: Parameters<typeof matrixAssistantInviter>[0],
   inviterId: string | undefined,
   entry: MatrixAgentAttributionEntry | undefined,
-  copy: BotCommsCopy,
+  copy: BotCommsBadgeCopy,
   assistantRequest: string
 ): RequestAttribution | undefined {
   if (!inviterId) {
@@ -128,7 +128,7 @@ export function InviteAttributionCard({
   room: Pick<MatrixRoom, 'inviterId' | 'inviterName'>
   snapshot: MatrixSnapshot
 }) {
-  const copy = useBotCommsCopy()
+  const copy = useBotCommsBadgeCopy()
   const inviterId = room.inviterId
   const eligible = attributionEligible(snapshot, inviterId)
   const attribution = useMatrixAgentAttribution(snapshot, eligible ? [inviterId] : [])
@@ -200,7 +200,7 @@ export function InviteAttributionCard({
  * vouches for it. Nothing while unverified, checking or failed: the name alone stays.
  */
 export function MatrixDirectAssistantAttribution({ room, snapshot }: { room: MatrixRoom; snapshot: MatrixSnapshot }) {
-  const copy = useBotCommsCopy()
+  const copy = useBotCommsBadgeCopy()
   const own = snapshot.identity?.userId
   const partner = own && room.membership === 'join' && !room.assistant ? directPartner(room, own) : undefined
   const eligible = attributionEligible(snapshot, partner)

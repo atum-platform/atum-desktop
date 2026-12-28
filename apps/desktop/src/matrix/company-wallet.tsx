@@ -17,6 +17,7 @@ import {
 } from './company-desktop-adapter'
 import { CompanyWalletFund } from './company-wallet-fund'
 import { TEAM_SPACE_DETAIL_PANE_CLASS } from './team-space/detail-pane'
+import { startVisibleInterval } from './visible-interval'
 
 const MICRO_PROTONS = 1_000_000
 
@@ -174,11 +175,11 @@ export function CompanyWalletPanel({ companyId, initialWallet, onClose, onWallet
         })
         .catch(() => {})
 
-    const timer = window.setInterval(check, 3_000)
+    const stopTimer = startVisibleInterval(check, 3_000)
 
     return () => {
       live = false
-      window.clearInterval(timer)
+      stopTimer()
     }
   }, [companyId, onWalletChange, order])
 

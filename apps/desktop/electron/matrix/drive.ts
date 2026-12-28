@@ -3,17 +3,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   lstatSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readSync,
-  realpathSync,
-  rmdirSync
+  realpathSync
 } from 'node:fs'
-import { cp, lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises'
+import { cp, type FileHandle, lstat, mkdir, open, readdir, realpath, rmdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -180,11 +177,21 @@ class BoundedTimers<K extends string> {
   }
 }
 
-function isPlainRealDir(dir: string): boolean {
+async function pathExistsAsync(target: string): Promise<boolean> {
   try {
-    const stat = lstatSync(dir)
+    await lstat(target)
 
-    return stat.isDirectory() && !stat.isSymbolicLink() && realpathSync(dir) === dir
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function isPlainRealDirAsync(dir: string): Promise<boolean> {
+  try {
+    const [stat, real] = await Promise.all([lstat(dir), realpath(dir)])
+
+    return stat.isDirectory() && !stat.isSymbolicLink() && real === dir
   } catch {
     return false
   }
@@ -199,6 +206,18 @@ function matchesBindingDirectory(binding: Binding): boolean {
     stat.dev === binding.dev &&
     stat.ino === binding.ino &&
     realpathSync(binding.root) === binding.root
+  )
+}
+
+async function matchesBindingDirectoryAsync(binding: Binding): Promise<boolean> {
+  const [stat, real] = await Promise.all([lstat(binding.root), realpath(binding.root)])
+
+  return (
+    !stat.isSymbolicLink() &&
+    stat.isDirectory() &&
+    stat.dev === binding.dev &&
+    stat.ino === binding.ino &&
+    real === binding.root
   )
 }
 
@@ -258,6 +277,7 @@ interface MetadataResult {
   size?: number
 }
 interface PendingMetadata {
+  validating?: boolean
   resolve: (result: MetadataResult) => void
   reject: () => void
   timer: ReturnType<typeof setTimeout>
@@ -338,6 +358,7 @@ export class MatrixDrive {
   private process?: ChildProcessWithoutNullStreams
   private taskFiles = false
   private metadataPending = new Map<string, PendingMetadata>()
+  private metadataPreparing = new Map<() => void, ChildProcessWithoutNullStreams>()
   private view: MatrixDriveView = { state: 'disconnected', revision: 0, rows: [], canGoBack: false, truncated: false }
   private busy = false
   private listing = 0
@@ -437,6 +458,38 @@ export class MatrixDrive {
     return next
   }
 
+  /** Async marker open for IPC and lifecycle hot paths. */
+  private async openBindingMarkerAsync(root: string): Promise<FileHandle | null> {
+    const file = path.join(root, '.atum-drive-binding.json')
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+
+    try {
+      if ((await handle.stat()).isFile()) {
+        return handle
+      }
+    } catch {
+      // Treated as not a regular file below.
+    }
+
+    await handle.close().catch(() => {})
+
+    return null
+  }
+
+  private async hasSavedBindingMarkerAsync(): Promise<boolean> {
+    if (!this.binding || !this.owner || !this.engine) {
+      return false
+    }
+
+    try {
+      await this.bindingSpaceAsync(this.binding, this.owner)
+
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** Synchronous marker open used only by synchronous `bindingSpace` / `importTarget` guards. */
   private openBindingMarkerSync(root: string): number | null {
     const file = path.join(root, '.atum-drive-binding.json')
@@ -477,7 +530,9 @@ export class MatrixDrive {
   /** Why the saved folder can't become a new Drive folder; undefined when it still can. */
   private async savedFolderProblem(): Promise<MatrixDriveProblem | undefined> {
     try {
-      return await matrixDriveFolderProblem(this.root(false), this.identity())
+      const root = await this.rootAsync(false)
+
+      return await matrixDriveFolderProblem(root, this.identity())
     } catch {
       return 'folder_unavailable'
     }
@@ -495,7 +550,7 @@ export class MatrixDrive {
     }
 
     try {
-      this.root(false)
+      await this.rootAsync(false)
 
       return false
     } catch {
@@ -678,11 +733,13 @@ export class MatrixDrive {
     const configDir = path.join(this.options.userData, 'drive-engine', this.key)
 
     try {
-      if (existsSync(configDir) && readdirSync(configDir).length > 0) {
+      if (readdirSync(configDir).length > 0) {
         this.options.store.setItem('drive-cleanup:' + this.key, 'pending')
       }
-    } catch {
-      this.options.store.setItem('drive-cleanup:' + this.key, 'pending')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.options.store.setItem('drive-cleanup:' + this.key, 'pending')
+      }
     }
   }
 
@@ -1123,14 +1180,16 @@ export class MatrixDrive {
     try {
       if (await this.savedFolderEnrolled()) { return }
       if ((!allowDisposed && !this.current(revision)) || this.binding !== binding) { return }
-      const stat = lstatSync(folder)
+      const stat = await lstat(folder)
+      if ((!allowDisposed && !this.current(revision)) || this.binding !== binding) { return }
 
-      if (stat.isSymbolicLink() || !stat.isDirectory() || realpathSync(folder) !== binding.root ||
+      if (stat.isSymbolicLink() || !stat.isDirectory() || (await realpath(folder)) !== binding.root ||
         stat.dev !== binding.dev || stat.ino !== binding.ino) {
         return
       }
 
-      rmdirSync(folder)
+      if ((!allowDisposed && !this.current(revision)) || this.binding !== binding) { return }
+      await rmdir(folder)
     } catch {
       return
     }
@@ -1366,6 +1425,60 @@ export class MatrixDrive {
     return this.view
   }
 
+  private validateBindingMarker(marker: Record<string, unknown>, binding: Binding, owner: Owner): string {
+    if (
+      marker.version !== 1 ||
+      marker.canonicalRoot !== binding.root ||
+      marker.issuer !== owner.issuer ||
+      marker.subject !== owner.subject ||
+      marker.origin !== this.engine?.origin ||
+      marker.journal !== '.atum-drive-journal.db' ||
+      typeof marker.space !== 'string' ||
+      !marker.space.includes('$')
+    ) {
+      throw new Error('matrix_drive_root_changed')
+    }
+
+    return marker.space
+  }
+
+  private async bindingSpaceAsync(binding: Binding, owner: Owner): Promise<string> {
+    let handle: FileHandle | null
+
+    try {
+      handle = await this.openBindingMarkerAsync(binding.root)
+    } catch {
+      throw new Error('matrix_drive_root_changed')
+    }
+
+    if (handle === null) {
+      throw new Error('matrix_drive_root_changed')
+    }
+
+    let marker: Record<string, unknown>
+
+    try {
+      const stat = await handle.stat()
+
+      if (!stat.isFile() || stat.size > 16_384) {
+        throw new Error('matrix_drive_root_changed')
+      }
+
+      const bytes = Buffer.alloc(16_385)
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+
+      if (bytesRead > 16_384) {
+        throw new Error('matrix_drive_root_changed')
+      }
+
+      marker = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')) as Record<string, unknown>
+    } finally {
+      await handle.close().catch(() => {})
+    }
+
+    return this.validateBindingMarker(marker, binding, owner)
+  }
+
   private bindingSpace(binding: Binding, owner: Owner): string {
     // A marker that is not a regular file (a FIFO, a link, a directory), or that cannot be
     // opened at all (a missing marker), is a boundary that no longer holds; it is never opened
@@ -1403,20 +1516,28 @@ export class MatrixDrive {
       closeSync(handle)
     }
 
-    if (
-      marker.version !== 1 ||
-      marker.canonicalRoot !== binding.root ||
-      marker.issuer !== owner.issuer ||
-      marker.subject !== owner.subject ||
-      marker.origin !== this.engine?.origin ||
-      marker.journal !== '.atum-drive-journal.db' ||
-      typeof marker.space !== 'string' ||
-      !marker.space.includes('$')
-    ) {
-      throw new Error('matrix_drive_root_changed')
+    return this.validateBindingMarker(marker, binding, owner)
+  }
+
+  private async rootAsync(enrolled = true): Promise<string> {
+    const { binding, owner, revision } = this
+
+    if (!binding || !owner || !this.current(revision)) { throw new Error('matrix_drive_unavailable') }
+
+    if (enrolled) {
+      const [matches] = await Promise.all([
+        matchesBindingDirectoryAsync(binding),
+        this.bindingSpaceAsync(binding, owner)
+      ])
+
+      if (!matches) { throw new Error('matrix_drive_root_changed') }
+      if (!this.current(revision) || this.binding !== binding || this.owner !== owner) { throw new Error('matrix_drive_unavailable') }
+    } else {
+      if (!(await matchesBindingDirectoryAsync(binding))) { throw new Error('matrix_drive_root_changed') }
+      if (!this.current(revision) || this.binding !== binding || this.owner !== owner) { throw new Error('matrix_drive_unavailable') }
     }
 
-    return marker.space
+    return binding.root
   }
 
   private root(enrolled = true): string {
@@ -1427,6 +1548,35 @@ export class MatrixDrive {
     if (enrolled) { this.bindingSpace(binding, owner) }
 
     return binding.root
+  }
+
+  private async localBrowseRootAsync(): Promise<string | undefined> {
+    if (
+      !this.binding ||
+      !this.owner ||
+      !['authorizing', 'connecting', 'syncing', 'ready', 'offline', 'paused', 'reauthenticate', 'error'].includes(this.state)
+    ) {
+      return undefined
+    }
+
+    const revision = this.revision
+
+    try {
+      return await this.rootAsync()
+    } catch {
+      if (!this.current(revision)) {
+        return undefined
+      }
+
+      if (this.view.canBrowseLocally || this.rows.size) {
+        this.invalidateLocalRoot()
+      } else {
+        this.openFolder = ''
+        this.folderToken = randomUUID()
+      }
+
+      return undefined
+    }
   }
 
   private localBrowseRoot(): string | undefined {
@@ -1498,15 +1648,40 @@ export class MatrixDrive {
   }
 
   /** The person picked the saved folder itself while only its owner marker is missing. */
-  private pickedSavedRootWithoutMarker(selected: string): boolean {
-    if (!this.binding || !this.onlyMarkerMissing()) {
+  private async pickedSavedRootWithoutMarkerAsync(selected: string): Promise<boolean> {
+    const binding = this.binding
+
+    if (!binding || !(await this.onlyMarkerMissingAsync())) {
       return false
     }
 
     try {
-      return realpathSync(selected) === this.binding.root
+      return (await realpath(selected)) === binding.root
     } catch {
       return false
+    }
+  }
+
+  /** Async check that the saved root still has its approved identity and only its owner marker is missing. */
+  private async onlyMarkerMissingAsync(): Promise<boolean> {
+    const binding = this.binding
+
+    if (!binding) {
+      return false
+    }
+
+    try {
+      await this.rootAsync(false)
+    } catch {
+      return false
+    }
+
+    try {
+      await lstat(path.join(binding.root, '.atum-drive-binding.json'))
+
+      return false
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
     }
   }
 
@@ -1531,6 +1706,21 @@ export class MatrixDrive {
     }
   }
 
+  private async requiredLocalBrowseRootAsync(): Promise<string> {
+    const wasBrowsable = Boolean(this.view.canBrowseLocally || this.rows.size)
+    const root = await this.localBrowseRootAsync()
+
+    if (!root) {
+      if (wasBrowsable) {
+        this.publish()
+      }
+
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    return root
+  }
+
   /** Recheck the local capability at every native action. A normal withdrawn/off state simply
    * refuses; a previously valid root whose boundary changed is withdrawn by `localBrowseRoot`. */
   private requiredLocalBrowseRoot(): string {
@@ -1549,6 +1739,10 @@ export class MatrixDrive {
   }
 
   private cancelMetadata(process?: ChildProcessWithoutNullStreams): void {
+    for (const [cancel, child] of this.metadataPreparing) {
+      if (!process || child === process) { cancel() }
+    }
+
     for (const [requestId, pending] of this.metadataPending) {
       if (process && pending.process !== process) {
         continue
@@ -1569,7 +1763,7 @@ export class MatrixDrive {
 
     const pending = this.metadataPending.get(requestId)
 
-    if (!pending || pending.process !== process) {
+    if (!pending || pending.process !== process || pending.validating) {
       return false
     }
 
@@ -1594,40 +1788,60 @@ export class MatrixDrive {
       return false
     }
 
-    this.metadataPending.delete(requestId)
-    clearTimeout(pending.timer)
-
     if (unavailable) {
+      this.metadataPending.delete(requestId)
+      clearTimeout(pending.timer)
       pending.reject()
 
       return true
     }
 
+    // A reply still owns its slot and deadline while the filesystem is being checked.
+    pending.validating = true
+    void this.settleMetadata(requestId, pending, message)
+
+    return true
+  }
+
+  private async settleMetadata(
+    requestId: string,
+    pending: PendingMetadata,
+    message: Record<string, unknown>
+  ): Promise<void> {
+    const process = pending.process
+    const stillPending = () =>
+      this.metadataPending.get(requestId) === pending && this.current(pending.revision) &&
+      this.process === process && this.state === 'ready' && this.taskFiles && !this.disconnecting &&
+      this.options.owner()?.generation === this.owner?.generation
+
     try {
       if (
-        !this.current(pending.revision) ||
-        this.process !== process ||
-        this.state !== 'ready' ||
+        !stillPending() ||
         !this.binding ||
         !this.owner
       ) {
         throw new Error()
       }
 
-      const root = this.requiredLocalBrowseRoot()
+      const root = await this.requiredLocalBrowseRootAsync()
 
       if (
+        !stillPending() ||
+        !this.binding ||
+        !this.owner ||
         this.binding.root !== pending.root.root ||
         this.binding.dev !== pending.root.dev ||
         this.binding.ino !== pending.root.ino ||
-        this.bindingSpace(this.binding, this.owner) !== pending.personalSpace
+        (await this.bindingSpaceAsync(this.binding, this.owner)) !== pending.personalSpace
       ) {
         throw new Error()
       }
 
-      const row = pending.id === null ? this.recheck(pending.row) : this.resolve(pending.id)
+      if (!stillPending()) { throw new Error() }
+      const row = pending.id === null ? await this.recheckAsync(pending.row, root) : await this.resolveAsync(pending.id)
 
       if (
+        !stillPending() ||
         row.path !== pending.row.path ||
         row.kind !== pending.row.kind ||
         row.dev !== pending.row.dev ||
@@ -1679,9 +1893,10 @@ export class MatrixDrive {
           throw new Error()
         }
 
-        const stat = lstatSync(row.path)
+        const stat = await lstat(row.path)
 
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== size) {
+        if (!stillPending() || !stat.isFile() || stat.isSymbolicLink() || stat.size !== size ||
+            stat.dev !== row.dev || stat.ino !== row.ino) {
           throw new Error()
         }
 
@@ -1693,9 +1908,10 @@ export class MatrixDrive {
       }
     } catch {
       pending.reject()
+    } finally {
+      clearTimeout(pending.timer)
+      this.metadataPending.delete(requestId)
     }
-
-    return true
   }
 
   /** Main-only verified import destination; no native path enters the renderer bridge. */
@@ -2218,7 +2434,7 @@ export class MatrixDrive {
 
         // Checked before anything is saved or started: a folder the engine would refuse is never
         // bound, and the page says what to choose instead.
-        if (this.pickedSavedRootWithoutMarker(selected) && (await this.savedFolderProblem()) === 'folder_not_empty') {
+        if (await this.pickedSavedRootWithoutMarkerAsync(selected) && (await this.savedFolderProblem()) === 'folder_not_empty') {
           if (!this.current(revision)) {
             throw new Error('matrix_drive_cancelled')
           }
@@ -2263,19 +2479,27 @@ export class MatrixDrive {
               : 'saved folder replaced by a chosen folder'
           )
         }
-      } else if (this.binding && !this.hasSavedBindingMarkerSync()) {
-        cachedSavedProblem = await this.savedFolderProblem()
-        checkedSavedProblem = true
+      } else if (this.binding) {
+        const markerPresent = await this.hasSavedBindingMarkerAsync()
 
         if (!this.current(revision)) {
           throw new Error('matrix_drive_cancelled')
         }
 
-        if (cachedSavedProblem === 'folder_unavailable') {
-          // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
-          // its own `~/Atum/Drive` instead of asking for a folder.
-          this.forgetSavedFolder()
-          this.log('saved folder unavailable; using the default folder')
+        if (!markerPresent) {
+          cachedSavedProblem = await this.savedFolderProblem()
+          checkedSavedProblem = true
+
+          if (!this.current(revision)) {
+            throw new Error('matrix_drive_cancelled')
+          }
+
+          if (cachedSavedProblem === 'folder_unavailable') {
+            // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
+            // its own `~/Atum/Drive` instead of asking for a folder.
+            this.forgetSavedFolder()
+            this.log('saved folder unavailable; using the default folder')
+          }
         }
       }
 
@@ -2340,7 +2564,11 @@ export class MatrixDrive {
         this.clearLocalBrowseState()
         this.binding = { root, dev: directory.dev, ino: directory.ino }
         this.options.store.setItem('drive-root:' + this.key, JSON.stringify(this.binding))
-      } else if (!this.hasSavedBindingMarkerSync()) {
+      } else if (checkedSavedProblem || (mode === 'choose' && !(await this.hasSavedBindingMarkerAsync()))) {
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
+
         // A folder saved by an earlier build, or one that changed since: never enrolled, so a
         // refusal frees it rather than retrying the same folder forever.
         const problem = checkedSavedProblem ? cachedSavedProblem : await this.savedFolderProblem()
@@ -2354,19 +2582,33 @@ export class MatrixDrive {
         }
       }
 
-      this.root(false)
-      await this.stop(false)
+      const configDir = path.join(this.options.userData, 'drive-engine', this.key)
+      await Promise.all([
+        this.rootAsync(false),
+        mkdir(configDir, { recursive: true, mode: 0o700 })
+      ])
 
       if (!this.current(revision)) {
         throw new Error('matrix_drive_cancelled')
       }
 
+      if (this.process) {
+        await this.stop(false)
+
+        if (!this.current(revision)) {
+          throw new Error('matrix_drive_cancelled')
+        }
+      }
+
       // The person's own Atum account token: the engine presents it to Drive and never runs its
       // browser sign-in. If the app owns the handoff but cannot produce a token (no account grant,
       // the platform unreachable), fail closed: Drive never falls back to a browser.
-      const credential = this.options.credential
-        ? await this.options.credential(undefined).catch(() => undefined)
-        : undefined
+      const [credential, validConfigDir] = await Promise.all([
+        this.options.credential
+          ? this.options.credential(undefined).catch(() => undefined)
+          : Promise.resolve(undefined),
+        isPlainRealDirAsync(configDir)
+      ])
 
       if (!this.current(revision)) {
         throw new Error('matrix_drive_cancelled')
@@ -2383,10 +2625,7 @@ export class MatrixDrive {
         return { cancelled: true }
       }
 
-      const configDir = path.join(this.options.userData, 'drive-engine', this.key)
-      mkdirSync(configDir, { recursive: true, mode: 0o700 })
-
-      if (!isPlainRealDir(configDir)) { throw new Error('matrix_drive_custody_invalid') }
+      if (!validConfigDir) { throw new Error('matrix_drive_custody_invalid') }
 
       const child = (this.options.spawn ?? spawnMatrixDriveEngine)(this.engine)
       this.clearFacts()
@@ -2916,8 +3155,8 @@ export class MatrixDrive {
     if (!engine) { return false }
 
     const configDir = path.join(this.options.userData, 'drive-engine', key)
-    if (!existsSync(configDir)) { return true }
-    if (!isPlainRealDir(configDir)) { return false }
+    if (!(await pathExistsAsync(configDir))) { return true }
+    if (!(await isPlainRealDirAsync(configDir))) { return false }
 
     const child = (this.options.spawn ?? spawnMatrixDriveEngine)(engine)
 
@@ -3072,8 +3311,45 @@ export class MatrixDrive {
     await this.endFirstConnectAsync(true)
   }
 
-  private resolve(id: string): Row {
-    return this.recheck(this.rows.get(id) ?? this.searchRows.get(id), this.requiredLocalBrowseRoot())
+  private async resolveAsync(id: string): Promise<Row> {
+    const revision = this.revision
+    const root = await this.requiredLocalBrowseRootAsync()
+    const row = await this.recheckAsync(this.rows.get(id) ?? this.searchRows.get(id), root)
+
+    // A refresh may rebuild the same handle. The opaque id survives only for the same path and inode.
+    if (!this.current(revision) || (!this.rows.has(id) && !this.searchRows.has(id))) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    return row
+  }
+
+  /** Async containment and inode verification for IPC hot paths. */
+  private async recheckAsync(row: Row | undefined, verifiedRoot?: string): Promise<Row> {
+    const { revision, binding } = this
+    if (!row) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    try {
+      const stat = await lstat(row.path)
+      const root = verifiedRoot ?? (await this.requiredLocalBrowseRootAsync())
+
+      if (
+        stat.isSymbolicLink() ||
+        stat.dev !== row.dev ||
+        stat.ino !== row.ino ||
+        (await realpath(row.path)) !== row.path ||
+        !this.current(revision) || this.binding !== binding || this.options.owner()?.generation !== this.owner?.generation ||
+        !row.path.startsWith(root + path.sep)
+      ) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+    } catch {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    return row
   }
 
   /** The row is still the same local file or folder, inside the root, reached without a symlink. */
@@ -3134,7 +3410,7 @@ export class MatrixDrive {
       this.state !== 'ready' ||
       !this.process ||
       !this.taskFiles ||
-      this.metadataPending.size >= 4 ||
+      this.metadataPending.size + this.metadataPreparing.size >= 4 ||
       this.disconnecting ||
       !this.binding ||
       !this.owner
@@ -3142,35 +3418,86 @@ export class MatrixDrive {
       return Promise.reject(new Error('matrix_drive_file_unavailable'))
     }
 
-    let row: Row
-    let root: string
-    let relativePath: string
-    let personalSpace: string
+    const process = this.process
+    const deadline = Date.now() + 10_000
 
-    try {
-      row = this.resolve(id)
-
-      if ((mode === 'create' && row.kind !== 'folder') || (mode !== 'create' && row.kind !== 'file')) {
-        throw new Error()
+    return new Promise<MetadataResult>((resolve, reject) => {
+      let settled = false
+      const finishReject = () => {
+        if (settled) { return }
+        settled = true
+        clearTimeout(preTimer)
+        this.metadataPreparing.delete(finishReject)
+        reject(new Error('matrix_drive_file_unavailable'))
       }
+      const preTimer = setTimeout(finishReject, 10_000).unref()
+      this.metadataPreparing.set(finishReject, process)
 
-      root = this.root()
-      relativePath = path.relative(root, row.path).split(path.sep).join('/')
+      void (async () => {
+        let row: Row
+        let root: string
+        let relativePath: string
+        let personalSpace: string
 
-      if (
-        !relativePath ||
-        path.isAbsolute(relativePath) ||
-        relativePath.split('/').some(part => !part || part === '.' || part === '..')
-      ) {
-        throw new Error()
-      }
+        try {
+          row = await this.resolveAsync(id)
 
-      personalSpace = this.bindingSpace(this.binding, this.owner)
-    } catch {
-      return Promise.reject(new Error('matrix_drive_file_unavailable'))
-    }
+          if (settled || (mode === 'create' && row.kind !== 'folder') || (mode !== 'create' && row.kind !== 'file')) {
+            throw new Error()
+          }
 
-    return this.request(id, row, mode, relativePath, personalSpace)
+          if (
+            expectedRevision !== this.revision ||
+            this.state !== 'ready' ||
+            !this.process ||
+            !this.taskFiles ||
+            this.disconnecting ||
+            !this.binding ||
+            !this.owner
+          ) {
+            throw new Error()
+          }
+
+          ;[root, personalSpace] = await Promise.all([
+            this.rootAsync(false),
+            this.bindingSpaceAsync(this.binding, this.owner)
+          ])
+          relativePath = path.relative(root, row.path).split(path.sep).join('/')
+
+          if (
+            settled ||
+            !relativePath ||
+            path.isAbsolute(relativePath) ||
+            relativePath.split('/').some(part => !part || part === '.' || part === '..') ||
+            expectedRevision !== this.revision ||
+            this.state !== 'ready' ||
+            !this.process ||
+            !this.taskFiles ||
+            this.process !== process || !this.current(expectedRevision) || Date.now() >= deadline ||
+            this.metadataPending.size >= 4 ||
+            this.disconnecting
+          ) {
+            throw new Error()
+          }
+        } catch {
+          finishReject()
+
+          return
+        }
+
+        clearTimeout(preTimer)
+        this.metadataPreparing.delete(finishReject)
+        this.request(id, row, mode, relativePath, personalSpace, deadline - Date.now()).then(
+          value => {
+            if (!settled) {
+              settled = true
+              resolve(value)
+            }
+          },
+          () => finishReject()
+        )
+      })()
+    })
   }
 
   /**
@@ -3184,11 +3511,16 @@ export class MatrixDrive {
    */
   async manifestFor(relativePaths: readonly string[]): Promise<{ root: string; files: Map<string, MetadataResult | null> } | null> {
     this.activate()
+    const revision = this.revision
     let root: string
 
     try {
-      root = this.root()
+      root = await this.rootAsync()
     } catch {
+      return null
+    }
+
+    if (!this.current(revision)) {
       return null
     }
 
@@ -3201,7 +3533,6 @@ export class MatrixDrive {
     // timeout, and 2,000 of them would hold a device turn for hours. A file asked after the budget
     // is null (no server version), which only makes an output over it a sibling.
     const deadline = Date.now() + MANIFEST_BUDGET_MS
-    const revision = this.revision
 
     for (const relativePath of relativePaths) {
       if (!files.has(relativePath)) {
@@ -3248,16 +3579,22 @@ export class MatrixDrive {
     }
 
     // The queue wait and the request both spend the caller's budget, so the list ends at it.
-    for (let waited = 0; this.metadataPending.size >= 4 && waited < 10_000 && Date.now() < deadline; waited += 50) {
+    for (let waited = 0; this.metadataPending.size + this.metadataPreparing.size >= 4 && waited < 10_000 && Date.now() < deadline; waited += 50) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
 
-    if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size >= 4 || this.disconnecting || !this.binding || !this.owner) {
+    if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size + this.metadataPreparing.size >= 4 || this.disconnecting || !this.binding || !this.owner) {
       return null
     }
 
     try {
-      const answer = this.request(null, row, 'read', relativePath, this.bindingSpace(this.binding, this.owner))
+      const personalSpace = await this.bindingSpaceAsync(this.binding, this.owner)
+
+      if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size + this.metadataPreparing.size >= 4 || this.disconnecting) {
+        return null
+      }
+
+      const answer = this.request(null, row, 'read', relativePath, personalSpace)
       answer.catch(() => undefined)
 
       return await raceWithTimeout<MetadataResult | null>(answer, deadline - Date.now(), null)
@@ -3266,7 +3603,7 @@ export class MatrixDrive {
     }
   }
 
-  private request(id: string | null, row: Row, mode: MetadataMode, relativePath: string, personalSpace: string): Promise<MetadataResult> {
+  private request(id: string | null, row: Row, mode: MetadataMode, relativePath: string, personalSpace: string, timeoutMs = 10_000): Promise<MetadataResult> {
     const process = this.process
     const requestId = randomUUID()
     const revision = this.revision
@@ -3285,7 +3622,7 @@ export class MatrixDrive {
         }
       }
 
-      const timer = setTimeout(abortPending, 10_000).unref()
+      const timer = setTimeout(abortPending, timeoutMs).unref()
       this.metadataPending.set(requestId, {
         resolve, reject: rejectUnavailable, timer, revision, process, id, mode, row: rowBinding, root: binding, personalSpace
       })
@@ -3302,15 +3639,17 @@ export class MatrixDrive {
 
   async enter(id: string): Promise<MatrixDriveView> {
     this.activate()
-    const row = this.resolve(id)
+    const revision = this.revision
+    const folderToken = this.folderToken
+    const row = await this.resolveAsync(id)
 
     if (row.kind !== 'folder') {
       throw new Error('matrix_drive_file_unavailable')
     }
 
-    const folder = path.relative(this.requiredLocalBrowseRoot(), row.path)
+    const folder = path.relative(await this.requiredLocalBrowseRootAsync(), row.path)
 
-    if (!isDrivePathVisible(folder, true)) {
+    if (!this.current(revision) || folderToken !== this.folderToken || !isDrivePathVisible(folder, true)) {
       throw new Error('matrix_drive_file_unavailable')
     }
 
@@ -3334,7 +3673,7 @@ export class MatrixDrive {
 
   async open(id: string): Promise<void> {
     this.activate()
-    await this.openFile(this.resolve(id))
+    await this.openFile(await this.resolveAsync(id))
   }
 
   private async openFile(row: Row): Promise<void> {
@@ -3350,18 +3689,18 @@ export class MatrixDrive {
   /** Main-only. Work's verified receipt is independent of the currently displayed directory. */
   async openWorkDeliverable(relativePath: string, identity: { dev: number; ino: number }): Promise<void> {
     this.activate()
-    const root = this.requiredLocalBrowseRoot()
+    const root = await this.requiredLocalBrowseRootAsync()
     const row: Row = { path: path.join(root, relativePath), kind: 'file', dev: identity.dev, ino: identity.ino }
-    await this.openFile(this.recheck(row, root))
+    await this.openFile(await this.recheckAsync(row, root))
   }
 
   /** Open one bounded read-only snapshot for an opaque native row. The renderer receives no path. */
   async preview(id: string): Promise<MatrixDrivePreview> {
     this.activate()
     const binding = this.binding
-    const row = this.resolve(id)
+    const row = this.rows.get(id) ?? this.searchRows.get(id)
 
-    if (row.kind !== 'file') {
+    if (row?.kind !== 'file') {
       throw new Error('matrix_drive_file_unavailable')
     }
 
@@ -3373,6 +3712,11 @@ export class MatrixDrive {
     this.previews.set(token, { row: { ...row }, kind: 'unsupported' })
 
     try {
+      await this.resolveAsync(id)
+      if (this.binding !== binding || !this.previews.has(token)) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+
       const result = await this.readPreview(row, token, binding)
 
       // Includes the final await of close(), for PDF and unsupported files as well as bytes.
@@ -3381,7 +3725,13 @@ export class MatrixDrive {
         throw new Error('matrix_drive_file_unavailable')
       }
 
-      this.recheck(row)
+      await this.recheckAsync(row)
+
+      if (!this.current(revision) || this.options.owner()?.generation !== generation ||
+          this.binding !== binding || !this.previews.has(token)) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+
       this.previews.set(token, { row: { ...row }, kind: result.kind })
 
       return result
@@ -3498,7 +3848,7 @@ export class MatrixDrive {
 
   /** The open folder, checked to be inside Drive's root (never a link out of it). */
   private async openFolderPath(): Promise<string> {
-    const root = this.requiredLocalBrowseRoot()
+    const root = await this.requiredLocalBrowseRootAsync()
     const folder = path.resolve(root, this.folder)
     const [realRoot, realFolder] = await Promise.all([realpath(root), realpath(folder)])
 
@@ -3590,7 +3940,7 @@ export class MatrixDrive {
     const folder =
       'openFolderId' in destination
         ? await this.openFolderPin(destination.openFolderId, target.root)
-        : this.folderRowPin(destination.targetFolderId, target.root)
+        : await this.folderRowPin(destination.targetFolderId, target.root)
 
     const reply = await executeNativeDriveImport(
       python,
@@ -3653,8 +4003,8 @@ export class MatrixDrive {
   }
 
   /** A listed folder row, by its opaque id, as `enter` resolves it: real, visible and inside Drive's root. */
-  private folderRowPin(id: string, root: string): { parts: string[]; identity: [number, number] } {
-    const row = this.resolve(id)
+  private async folderRowPin(id: string, root: string): Promise<{ parts: string[]; identity: [number, number] }> {
+    const row = await this.resolveAsync(id)
     const relative = path.relative(root, row.path)
 
     if (row.kind !== 'folder' || !relative || !isDrivePathVisible(relative, true)) {

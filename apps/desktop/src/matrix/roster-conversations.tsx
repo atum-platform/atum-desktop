@@ -25,10 +25,10 @@ import { accountVerificationTier, appVerificationTier } from '../../shared/verif
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
 import { useMatrixAgentAttribution } from './agent-attribution-store'
 import { AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
-import { agentStatus } from './agent-roster'
+import { agentStatus } from './agent-status'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
-import { useBotCommsCopy } from './bot-comms-copy'
+import { useBotCommsBadgeCopy } from './bot-comms-badge-copy'
 import { matrixCachedRosterProjection, matrixCachedRosterRows, type MatrixRosterChatEntry } from './cached-roster'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
@@ -555,7 +555,7 @@ export function MatrixRosterConversations({
   const workingCopy = useWorkingCopy()
   const workingRooms = matrixWorkingRooms(snapshot)
   const [requestsOpen, setRequestsOpen] = useState(true)
-  const botComms = useBotCommsCopy()
+  const botComms = useBotCommsBadgeCopy()
   const requestAttributions = useMatrixAgentAttribution(snapshot, projectionAll.requests.map(r => r.inviterId))
   const requestsExpanded = requestsOpen || searching || projection.requests.some(r => r.id === snapshot.roomId)
 

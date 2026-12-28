@@ -122,7 +122,7 @@ describe('MatrixRichTextView', () => {
 })
 
 describe('MatrixPersonRichText', () => {
-  it('draws a person’s Matrix HTML, with Atum’s own links and the web only', () => {
+  it('draws a person’s Matrix HTML, with Atum’s own links and the web only', async () => {
     const open = vi.fn()
 
     render(
@@ -133,7 +133,7 @@ describe('MatrixPersonRichText', () => {
       />
     )
 
-    fireEvent.click(screen.getByRole('link', { name: 'this' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'this' }))
     expect(open).toHaveBeenCalledWith('https://example.com/a')
     expect(screen.queryByRole('link', { name: 'mail' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'bad' })).toBeNull()
@@ -149,12 +149,12 @@ describe('MatrixPersonRichText', () => {
     expect(screen.getByText('plain body')).toBeTruthy()
   })
 
-  it('hides its spoilers again after an edit', () => {
+  it('hides its spoilers again after an edit', async () => {
     const { container, rerender } = render(
       <MatrixPersonRichText fallback={null} formattedBody="<span data-mx-spoiler>first</span>" />
     )
 
-    fireEvent.click(screen.getByText('first'))
+    fireEvent.click(await screen.findByText('first'))
     expect(container.querySelector('[data-matrix-rich-spoiler="revealed"]')).not.toBeNull()
 
     rerender(<MatrixPersonRichText fallback={null} formattedBody="<span data-mx-spoiler>first, edited</span>" />)

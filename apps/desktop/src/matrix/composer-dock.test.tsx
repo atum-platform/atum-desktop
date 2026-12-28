@@ -2,7 +2,7 @@ import { AssistantRuntimeProvider, type ThreadMessageLike, useExternalStoreRunti
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AtumChatTranscript } from '@/app/atum/chat-transcript'
+import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
 import { ThreadScrollToBottomButton } from '@/components/assistant-ui/thread/scroll-to-bottom'
 import { setThreadAtBottom } from '@/store/thread-scroll'
 
@@ -133,13 +133,15 @@ describe('transcript under the floating composer', () => {
 
     return (
       <AssistantRuntimeProvider runtime={runtime}>
-        <AtumChatTranscript
+        <ThreadMessageList
           clampToComposer={false}
           components={{
             AssistantMessage: () => <p>assistant</p>,
             UserMessage: () => <p>user</p>
           }}
+          dockClearance
         />
+        <ThreadScrollToBottomButton inViewport />
       </AssistantRuntimeProvider>
     )
   }

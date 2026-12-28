@@ -5,8 +5,7 @@ import { MATRIX_INVITE_LINK_TOKEN_PATTERN } from '../../shared/matrix-invite-lin
 import { strictWireObject } from '../../shared/strict-wire-object'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { isJsonContentType, parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
+import { fetchDomainJson, isJsonContentType, parseRetryAfter } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 const HANDLE = /^[a-z][a-z0-9_]{2,31}$/
@@ -268,53 +267,59 @@ export async function requestMatrixAlias(resource: string, grant: NativeGrant, v
     input.action !== 'invite' && input.action !== 'accept'
 
   const body = input.action === 'search'
-    ? JSON.stringify({ email: input.email })
+    ? { email: input.email }
     : input.action === 'invite'
-    ? JSON.stringify({ email: input.email, locale: input.locale, requestId: input.requestId })
+    ? { email: input.email, locale: input.locale, requestId: input.requestId }
     : input.action === 'accept'
-    ? JSON.stringify({ token: input.token })
+    ? { token: input.token }
     : input.action === 'contacts'
-    ? JSON.stringify({ matrixUsers: input.matrixUsers, ...(input.schemaVersion===2 ? {schemaVersion:2} : {}) })
+    ? { matrixUsers: input.matrixUsers, ...(input.schemaVersion === 2 ? { schemaVersion: 2 } : {}) }
     : input.action === 'claim' || input.action === 'rename'
-    ? JSON.stringify({
+    ? {
       handle: input.handle,
       ...(input.action === 'rename' ? { from: input.from } : {}),
       requestId: input.requestId,
       ...(input.assistantId ? { assistantId: input.assistantId } : {})
-    })
+    }
     : undefined
 
-  const response = await fetch(`${resource}/aliases/${input.action}${read && query.size ? `?${query}` : ''}`, {
+  const fetched = await fetchDomainJson({
+    url: `${resource}/aliases/${input.action}${read && query.size ? `?${query}` : ''}`,
     method: read ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${grant.accessToken}`, Accept: 'application/json', ...(!read ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body } : {}),
-    redirect: 'error', credentials: 'omit', cache: 'no-store', signal
+    token: grant.accessToken,
+    ...(body !== undefined ? { body } : {}),
+    credentials: 'omit',
+    cache: 'no-store',
+    signal,
+    readStatuses: read ? [200] : [200, 403],
+    maxBytes: status => (status === 200 ? 16_384 : 1024),
+    swallowJsonError: true
   })
 
-  if (response.status !== 200) {
-    let code: MatrixAliasErrorCode = ({ 400: 'invalid', 401: 'authentication', 403: 'denied', 404: 'missing', 409: 'conflict', 429: 'limit' } as const)[response.status] ?? 'unavailable'
+  if (fetched.status !== 200) {
+    let code: MatrixAliasErrorCode = ({ 400: 'invalid', 401: 'authentication', 403: 'denied', 404: 'missing', 409: 'conflict', 429: 'limit' } as const)[fetched.status] ?? 'unavailable'
 
     // The domain authority answers JSON, so its 404 means the target is gone. Any other 404 is a
     // Shell without this route (rename, before 0208's Shell): unavailable, and the change can be
     // retried once it is deployed. Never "this assistant is no longer available".
-    if (code === 'missing' && !isJsonContentType(response)) { code = 'unavailable' }
+    if (code === 'missing' && !isJsonContentType(fetched.response)) { code = 'unavailable' }
     // A check budget waits at most a day; a rename can wait the rest of its 30 days.
-    const seconds = parseRetryAfter(response.headers, input.action === 'rename' ? RENAME_WAIT_MAX_SECONDS : 86400)
+    const seconds = parseRetryAfter(fetched.response.headers, input.action === 'rename' ? RENAME_WAIT_MAX_SECONDS : 86400)
 
-    // Only a change reads its refusal: the reader consumes (and closes) the body itself.
-    if (code === 'denied' && !read) {
-      if ((await readDomainErrorEnvelope(response, 1024)).reason === 'alias_claims_closed') { code = 'closed' }
-    } else { await response.body?.cancel() }
+    if (code === 'denied' && !read && fetched.okJson && fetched.value && typeof fetched.value === 'object') {
+      const details = (fetched.value as { details?: unknown }).details
+
+      if (details && typeof details === 'object' && (details as { reason?: unknown }).reason === 'alias_claims_closed') {
+        code = 'closed'
+      }
+    }
 
     throw new MatrixAliasError(code, code === 'limit' ? seconds : undefined)
   }
 
-  if (!isJsonContentType(response)) { await response.body?.cancel(); throw new MatrixAliasError('unavailable') }
+  if (!fetched.okJson) { throw new MatrixAliasError('unavailable') }
 
   try {
-    const result = parseMatrixAliasResponse(await readDomainJson(response), input)
-    signal.throwIfAborted()
-
-    return result
+    return parseMatrixAliasResponse(fetched.value, input)
   } catch { throw new MatrixAliasError('unavailable') }
 }

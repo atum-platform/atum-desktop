@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { MatrixBotApiKeyboard, MatrixBotApiText, safeBotApiLink } from './bot-api-text'
 
 afterEach(cleanup)
 
-it('renders the platform’s bounded formatting as real elements', () => {
+it('renders the platform’s bounded formatting as real elements', async () => {
   const { container } = render(
     <MatrixBotApiText
       body="Choose one"
@@ -16,26 +16,28 @@ it('renders the platform’s bounded formatting as real elements', () => {
     />
   )
 
-  expect(container.querySelector('strong')?.textContent).toBe('one')
+  await waitFor(() => {
+    expect(container.querySelector('strong')?.textContent).toBe('one')
+  })
   expect(container.querySelector('code')?.textContent).toBe('two')
   expect(container.querySelector('u')?.textContent).toBe('Choose')
   expect(container.querySelector('blockquote')?.textContent).toContain('Choose one')
   expect(container.querySelector('[data-matrix-rich-spoiler="hidden"]')?.textContent).toBe('secret')
 })
 
-it('keeps an unsafe link inert and opens a safe one through the host', () => {
+it('keeps an unsafe link inert and opens a safe one through the host', async () => {
   const open = vi.fn()
   const { container, rerender } = render(
     <MatrixBotApiText body="x" formattedBody={'<a href="javascript:alert(1)">bad</a>'} onOpenLink={open} />
   )
 
+  expect(await screen.findByText('bad')).toBeTruthy()
   expect(container.querySelector('a')).toBeNull()
-  expect(screen.getByText('bad')).toBeTruthy()
 
   rerender(
     <MatrixBotApiText body="x" formattedBody={'<a href="https://moon.example/sign-in">Sign in</a>'} onOpenLink={open} />
   )
-  fireEvent.click(screen.getByText('Sign in'))
+  fireEvent.click(await screen.findByText('Sign in'))
   expect(open).toHaveBeenCalledWith('https://moon.example/sign-in')
 })
 
@@ -92,7 +94,7 @@ it('makes the bare web links of an ordinary bot body links, opened in Atum’s b
   expect(container.textContent).toBe('Your reading: https://moon.example/r/42.\nPrivacy: https://u:p@localhost')
 })
 
-it('renders the html_full subset and degrades one unsupported element alone, never the whole message', () => {
+it('renders the html_full subset and degrades one unsupported element alone, never the whole message', async () => {
   const { container } = render(
     <MatrixBotApiText
       body="fallback body"
@@ -104,7 +106,9 @@ it('renders the html_full subset and degrades one unsupported element alone, nev
     />
   )
 
-  expect(container.querySelector('h3')?.textContent).toBe('Your month')
+  await waitFor(() => {
+    expect(container.querySelector('h3')?.textContent).toBe('Your month')
+  })
   expect(container.querySelectorAll('li')).toHaveLength(2)
   expect(container.querySelector('thead th')?.textContent).toBe('Week')
   expect(container.querySelector('details summary')?.textContent).toBe('Why')

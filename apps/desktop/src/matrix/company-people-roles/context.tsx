@@ -49,6 +49,28 @@ export function adoptCompanyPeopleRolesBridge(value: unknown): MatrixCompanyPeop
     : undefined
 }
 
+export function EnsureCompanyPeopleRolesProvider({
+  bridge,
+  children,
+  owner
+}: {
+  bridge: MatrixCompanyPeopleRolesBridge | undefined
+  children: ReactNode
+  owner: CompanyPeopleRolesStoreOwner | null
+}) {
+  const existing = useContext(CompanyPeopleRolesContext)
+
+  if (existing) {
+    return <>{children}</>
+  }
+
+  return (
+    <CompanyPeopleRolesProvider bridge={bridge} owner={owner}>
+      {children}
+    </CompanyPeopleRolesProvider>
+  )
+}
+
 export function CompanyPeopleRolesProvider({
   bridge,
   children,

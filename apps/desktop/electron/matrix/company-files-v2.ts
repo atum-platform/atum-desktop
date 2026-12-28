@@ -11,8 +11,7 @@ import { strictWireObject } from '../../shared/strict-wire-object'
 
 import type { NativeGrant } from './authorization'
 import { MatrixCompanyFileError } from './company-files'
-import { readDomainJson } from './domain'
-import { isJsonContentType } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult } from './domain-http'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const CONTENT_TYPE = /^[A-Za-z0-9!#$&^_.+-]{1,64}\/[A-Za-z0-9!#$&^_.+-]{1,63}$/u
@@ -243,37 +242,34 @@ function response(value: unknown, input: MatrixCompanyFileRequestV2): MatrixComp
     viewerAdmissionEpoch: parsed.data.viewerAdmissionEpoch, replayed: parsed.data.replayed }
 }
 
-async function platformError(responseValue: Response): Promise<never> {
-  if (responseValue.status === 401) {
-    await responseValue.body?.cancel()
+function platformError(fetched: FetchDomainJsonResult): never {
+  if (fetched.status === 401) {
     throw new MatrixCompanyFileError('authentication')
   }
 
-  if (responseValue.status === 404) {
-    await responseValue.body?.cancel()
+  if (fetched.status === 404) {
     throw new MatrixCompanyFileError('unsupported')
   }
 
-  const code = ({ 400: 'invalid', 403: 'denied', 409: 'conflict', 429: 'limit', 503: 'unavailable' } as const)[responseValue.status]
+  const code = ({ 400: 'invalid', 403: 'denied', 409: 'conflict', 429: 'limit', 503: 'unavailable' } as const)[fetched.status]
 
-  if (!code || !isJsonContentType(responseValue)) {
-    await responseValue.body?.cancel()
+  if (!code || !fetched.okJson) {
     throw new MatrixCompanyFileError('unavailable')
   }
 
-  try {
-    const parsed = PlatformErrorV2Schema.safeParse(await readDomainJson(responseValue, 16_384))
+  const parsed = PlatformErrorV2Schema.safeParse(fetched.value)
 
-    if (!parsed.success || parsed.data.status !== responseValue.status) {invalid()}
-
-    const { reason } = parsed.data.body
-
-    throw new MatrixCompanyFileError(code, undefined, reason === 'audience_revoked' ? 'revoked' :
-      reason === 'provider_unavailable' ? 'provider_unavailable' : 'version_conflict')
-  } catch (error) {
-    if (error instanceof MatrixCompanyFileError) {throw error}
+  if (!parsed.success || parsed.data.status !== fetched.status) {
     throw new MatrixCompanyFileError('unavailable')
   }
+
+  const { reason } = parsed.data.body
+
+  throw new MatrixCompanyFileError(
+    code,
+    undefined,
+    reason === 'audience_revoked' ? 'revoked' : reason === 'provider_unavailable' ? 'provider_unavailable' : 'version_conflict'
+  )
 }
 
 export async function requestMatrixCompanyFileV2(
@@ -301,27 +297,35 @@ export async function requestMatrixCompanyFileV2(
           audienceGeneration: input.audienceGeneration }
 
   signal.throwIfAborted()
-  let responseValue: Response
+  let fetched: FetchDomainJsonResult
 
   try {
-    responseValue = await fetch(`${resource}${path}`, {
+    fetched = await fetchDomainJson({
+      url: `${resource}${path}`,
       method: 'POST',
-      headers: { Authorization: `Bearer ${grant.accessToken}`, Accept: 'application/json',
-        'Content-Type': 'application/json', 'Atum-Company-Wire': '1.5' },
-      body: JSON.stringify(body), redirect: 'error', credentials: 'omit', cache: 'no-store', signal
+      token: grant.accessToken,
+      headers: { 'Atum-Company-Wire': '1.5' },
+      body,
+      credentials: 'omit',
+      cache: 'no-store',
+      signal,
+      readStatuses: [200, 400, 403, 409, 429, 503],
+      maxBytes: status => (status === 200 ? 64 * 1024 : 16_384),
+      swallowJsonError: true
     })
   } catch {
     throw new MatrixCompanyFileError(signal.aborted ? 'cancelled' : 'unavailable')
   }
 
-  if (responseValue.status !== 200) {return platformError(responseValue)}
+  if (fetched.status !== 200) {
+    platformError(fetched)
+  }
 
-  if (!responseValue.headers.get('content-type')?.startsWith('application/json')) {
-    await responseValue.body?.cancel()
+  if (!fetched.okJson) {
     throw new MatrixCompanyFileError('unavailable')
   }
 
-  return response(await readDomainJson(responseValue, 64 * 1024), input)
+  return response(fetched.value, input)
 }
 
 export const newCompanyFileRequestId = () => randomUUID()

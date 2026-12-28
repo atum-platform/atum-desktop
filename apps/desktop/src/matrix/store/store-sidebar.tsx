@@ -1,5 +1,4 @@
-import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { ProtonMark } from '@/components/brand/proton-mark'
 import { useI18n } from '@/i18n'
@@ -12,7 +11,10 @@ import { plusMenuCopy } from '../plus-menu'
 
 import { discoverCopy } from './discover-copy'
 import { matrixStoreCopy } from './store-copy'
-import { $matrixStoreShelfRequest, type DiscoverShelf } from './top-up'
+import { type MatrixStoreNavigation, useMatrixStoreNavigation } from './store-nav-atoms'
+import type { DiscoverShelf } from './top-up'
+
+export { type MatrixStoreNavigation, useMatrixStoreNavigation }
 
 const ShoppingBag = phosphorIcon('shopping-bag')
 
@@ -27,61 +29,6 @@ const STORE_SIDEBAR_SHELVES = [
 ] as const satisfies ReadonlyArray<{ id: Exclude<DiscoverShelf, 'topups'>; Icon: typeof Compass }>
 
 const STORE_SIDEBAR_YOURS = { id: 'purchased', Icon: Check } as const
-
-export interface MatrixStoreNavigation {
-  query: string
-  shelf: DiscoverShelf
-  onQueryChange(query: string): void
-  onShelfChange(shelf: DiscoverShelf): void
-}
-
-/**
- * The shell owns Store presentation state because both its roster and content consume it.
- * An external request is spent only once the Store is really visible, so a failed destination
- * change cannot lose a requested shelf or top-up.
- */
-export function useMatrixStoreNavigation({
-  active,
-  appsAvailable,
-  checkoutAvailable,
-  storeUnavailable
-}: {
-  active: boolean
-  appsAvailable: boolean
-  checkoutAvailable: boolean
-  storeUnavailable: boolean
-}): MatrixStoreNavigation {
-  const request = useStore($matrixStoreShelfRequest)
-  const [shelf, setShelf] = useState<DiscoverShelf>('featured')
-  const [query, setQuery] = useState('')
-  const wasOpen = useRef(false)
-
-  useEffect(() => {
-    const entering = active && !wasOpen.current
-    wasOpen.current = active
-
-    if (!active) {
-      return
-    }
-
-    if (request) {
-      if (request !== 'topups' || checkoutAvailable) {
-        setShelf(request)
-      }
-
-      $matrixStoreShelfRequest.set(null)
-
-      return
-    }
-
-    if (entering) {
-      setQuery('')
-      setShelf(storeUnavailable && appsAvailable ? 'apps' : 'featured')
-    }
-  }, [active, appsAvailable, checkoutAvailable, request, storeUnavailable])
-
-  return { onQueryChange: setQuery, onShelfChange: setShelf, query, shelf }
-}
 
 interface MatrixStoreSidebarProps extends MatrixStoreNavigation {
   compact?: boolean

@@ -15,9 +15,10 @@ import type {
 } from '../../../shared/matrix-contacts'
 import { $matrixHandleDirectoryEnabled, $matrixHandles, resetMatrixHandlesForTest } from '../person-handles'
 
+import { PersonalContactChatInfoSection } from './chat-info-section'
 import { PersonalContactsDialog, type PersonalContactsDialogStart } from './contacts-dialog'
 import { personalContactsCopy } from './copy'
-import { PersonalContactChatInfoSection, PersonalContactsButton } from './entry-points'
+import { PersonalContactsButton } from './entry-points'
 import { createPersonalContactsStore, type PersonalContactsStore } from './store'
 import { PersonalContactsProvider, usePersonalContacts } from './use-personal-contacts'
 
@@ -302,6 +303,7 @@ describe('the saved contacts list', () => {
       const people = Array.from({ length: count }, (_, index) =>
         contact(`@person${index}:test`, { alias: `Person ${String(index).padStart(2, '0')}` })
       )
+
       const { store } = await readyStore(people)
       renderDialog(store, { view: 'list' })
       const list = document.querySelector<HTMLElement>('[data-personal-contacts-list]')!
@@ -453,6 +455,7 @@ describe('saving someone', () => {
     const { store } = await readyStore([])
     const principal = 'b49abe59-81ab-4f2d-9aa1-d8067ec9ef15'
     const read = vi.fn(async () => ({ ok: true, policy: { supported: true, contactsReach: true } }))
+
     const listBlocks = vi.fn(async () => ({
       ok: true,
       blocks: [
@@ -464,6 +467,7 @@ describe('saving someone', () => {
         }
       ]
     }))
+
     window.atumMatrix = { ...window.atumMatrix, assistantReach: { read, listBlocks } } as unknown as MatrixUiBridge
 
     const view = snapshot({
@@ -842,6 +846,7 @@ describe('Sol R1 regression guards', () => {
     const bridge = fakeBridge([contact(linhId, { alias: 'Linh' })])
     const store = createPersonalContactsStore({ getBridge: () => bridge })
     const view = snapshot()
+
     const ui = (active: boolean) =>
       wrap(
         <PersonalContactsProvider identity={{ userId: owner, deviceId: 'D1' }} store={store}>

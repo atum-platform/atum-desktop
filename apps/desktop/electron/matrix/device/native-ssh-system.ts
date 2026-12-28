@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+
+import { writeFileDurablyAsync } from '../../work/session/files'
 
 import { managedKeys, type NativeSshSystem } from './native-ssh'
 import { nativeSshSession } from './native-ssh-session'
@@ -37,15 +39,7 @@ async function noSymlink(file: string): Promise<void> {
 
 async function atomic(file: string, content: string, mode: number): Promise<void> {
   await noSymlink(file)
-  const temp = `${file}.${randomUUID()}.tmp`
-
-  try {
-    await writeFile(temp, content, { mode, flag: 'wx' })
-    await rename(temp, file)
-    await chmod(file, mode)
-  } finally {
-    await rm(temp, { force: true })
-  }
+  await writeFileDurablyAsync(file, content, { mode, ensureParentDir: false })
 }
 
 export interface NativeSshSystemOptions {
@@ -283,15 +277,7 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
         }
 
         if (!stagedMatches) {
-          const temp = `${stagedBinary}.${randomUUID()}.tmp`
-
-          try {
-            await copyFile(sourceBinary, temp)
-            await chmod(temp, 0o755)
-            await rename(temp, stagedBinary)
-          } finally {
-            await rm(temp, { force: true })
-          }
+          await writeFileDurablyAsync(stagedBinary, sourceBytes, { mode: 0o755, ensureParentDir: false })
         }
 
         binary = stagedBinary

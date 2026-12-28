@@ -9,6 +9,7 @@ import type { MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 
 import { $companySpacePreferences } from './company-space-store'
 import { $matrixHistoryReveal, clearMatrixHistoryReveal, revealMatrixHistoryMessage } from './history-search'
+import { createMatrixSnapshotStore } from './snapshot-atoms'
 import { clearCompanyChannels } from './team-space/channels-store'
 import { clearCompanyConversations } from './team-space/conversations-store'
 import { clearTeamSpaceDiscovery } from './team-space/discovery-store'
@@ -17,9 +18,23 @@ import {
   $matrixMessageLinkRequest,
   requestMatrixMessageLink
 } from './team-space/message-links'
-import { MatrixWorkspace } from './workspace'
+import { MatrixWorkspace, projectWorkspaceTyping } from './workspace'
 
 const COMPANY_ID = '00000000-0000-4000-8000-2b472dd5bd8b'
+
+it('replaces stale Team Space typists from the live active room and honors explicit clears', () => {
+  const room = { id: '!one:test', membership: 'join' as const, name: 'One', encrypted: false, unread: false, lastActiveAt: 0 }
+  const base = { ...snapshot, roomId: room.id, rooms: [{ ...room, typing: ['@old:test'] }] }
+  const store = createMatrixSnapshotStore(base)
+  const visible = () => projectWorkspaceTyping(store.$account.get(), store.$ephemeral.get())[0]!.typing
+
+  store.publish({ ...base, rooms: [room], typing: ['@alice:test', '@new:test'] })
+  expect(store.$account.get()).toBe(base)
+  expect(visible()).toEqual(['@new:test'])
+  store.publish({ ...base, rooms: [{ ...room, typing: [] }], typing: ['@new:test'] })
+  expect(store.$account.get()).toBe(base)
+  expect(visible()).toEqual([])
+})
 
 vi.mock('./workplace', () => ({
   MatrixWorkplace: ({ header }: { header?: ReactNode }) => (

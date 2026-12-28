@@ -1,11 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useLayoutEffect, useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConfigRecord } from '@/types/hermes'
 
+import { TRANSLATIONS } from './catalog'
 import { type I18nConfigClient, I18nProvider, useI18n } from './context'
-import type { Locale } from './types'
+import * as loader from './loader'
+import type { Locale, Translations } from './types'
 
 function LanguageProbe({ target = 'zh' }: { target?: Locale }) {
   const { isLoadingConfig, isSavingLocale, locale, saveError, setLocale, t } = useI18n()
@@ -43,6 +45,7 @@ describe('I18nProvider', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    loader.registerTranslationsForTest(TRANSLATIONS)
   })
 
   it('defaults a fresh profile to Vietnamese without a config client', () => {
@@ -258,5 +261,112 @@ describe('I18nProvider', () => {
     await waitFor(() => expect(screen.getByTestId('save-error').textContent).toBe('save failed'))
     expect(screen.getByTestId('locale').textContent).toBe('en')
     expect(screen.getByTestId('label').textContent).toBe('Language')
+  })
+
+  it('ignores a slow lazy locale load when a newer setLocale finishes first', async () => {
+    loader.resetLoadedTranslationsForTest(['ja', 'zh'])
+    let resolveJa!: (catalog: Translations) => void
+    const jaDeferred = new Promise<Translations>(resolve => {
+      resolveJa = resolve
+    })
+    const realLoad = loader.loadLocaleTranslations
+    vi.spyOn(loader, 'loadLocaleTranslations').mockImplementation(next =>
+      next === 'ja' ? jaDeferred : realLoad(next)
+    )
+
+    let controls!: { setLocale: (next: Locale) => Promise<void>; applyLocale: (next: Locale) => void }
+    function Controls() {
+      const i18n = useI18n()
+      controls = { setLocale: i18n.setLocale, applyLocale: i18n.applyLocale }
+
+      return <LanguageProbe />
+    }
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <Controls />
+      </I18nProvider>
+    )
+
+    let slowJa!: Promise<void>
+    act(() => {
+      slowJa = controls.setLocale('ja')
+    })
+
+    await act(async () => {
+      await controls.setLocale('zh')
+    })
+    expect(screen.getByTestId('locale').textContent).toBe('zh')
+    expect(screen.getByTestId('label').textContent).toBe('语言')
+
+    await act(async () => {
+      loader.registerTranslationsForTest({ ja: TRANSLATIONS.ja })
+      resolveJa(TRANSLATIONS.ja)
+      await slowJa
+    })
+
+    expect(screen.getByTestId('locale').textContent).toBe('zh')
+    expect(screen.getByTestId('label').textContent).toBe('语言')
+  })
+
+  it('invalidates an in-flight setLocale when applyLocale commits a newer authoritative locale', async () => {
+    loader.resetLoadedTranslationsForTest(['ja'])
+    let resolveJa!: (catalog: Translations) => void
+    const jaDeferred = new Promise<Translations>(resolve => {
+      resolveJa = resolve
+    })
+    vi.spyOn(loader, 'loadLocaleTranslations').mockImplementation(() => jaDeferred)
+
+    let controls!: { setLocale: (next: Locale) => Promise<void>; applyLocale: (next: Locale) => void }
+    function Controls() {
+      const i18n = useI18n()
+      controls = { setLocale: i18n.setLocale, applyLocale: i18n.applyLocale }
+
+      return <LanguageProbe />
+    }
+
+    render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <Controls />
+      </I18nProvider>
+    )
+
+    let slowJa!: Promise<void>
+    act(() => {
+      slowJa = controls.setLocale('ja')
+    })
+
+    act(() => {
+      controls.applyLocale('en')
+    })
+    expect(screen.getByTestId('locale').textContent).toBe('en')
+
+    await act(async () => {
+      loader.registerTranslationsForTest({ ja: TRANSLATIONS.ja })
+      resolveJa(TRANSLATIONS.ja)
+      await slowJa
+    })
+
+    expect(screen.getByTestId('locale').textContent).toBe('en')
+    expect(screen.getByTestId('label').textContent).toBe('Language')
+  })
+
+  it('retains fallback catalog during a cold lazy load of ja and vi, then applies the loaded catalog', async () => {
+    loader.resetLoadedTranslationsForTest(['ja', 'vi'])
+    expect(loader.getLoadedTranslations('vi')).toBeUndefined()
+    expect(loader.getLoadedTranslations('ja')).toBeUndefined()
+
+    render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <LanguageProbe target="ja" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(screen.getByTestId('label').textContent).toBe('Ngôn ngữ'))
+    expect(loader.getLoadedTranslations('vi')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'switch' }))
+    await waitFor(() => expect(screen.getByTestId('save').textContent).toBe('保存'))
+    expect(loader.getLoadedTranslations('ja')).toBeDefined()
   })
 })

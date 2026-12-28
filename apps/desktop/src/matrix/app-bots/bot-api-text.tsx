@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { MatrixBotApiMessage } from '../../../shared/matrix'
 import { openClickedLink } from '../in-app-links'
+import { matrixPlainDocument } from '../rich-text/limits'
 import { resolveBotApiLink, safeBotApiLink } from '../rich-text/links'
-import { matrixPlainDocument, parseMatrixHtml } from '../rich-text/matrix-html'
+import { getLoadedParseMatrixHtml, loadParseMatrixHtml, type ParseMatrixHtmlFn } from '../rich-text/load-matrix-html'
 import { MatrixRichTextView } from '../rich-text/matrix-rich-text'
 
 import { safeBotApiButtonUrl } from './bot-api'
@@ -91,11 +92,33 @@ export function MatrixBotApiText({
   formattedBody?: string
   onOpenLink?: (url: string) => void
 }) {
+  const [parseHtml, setParseHtml] = useState<ParseMatrixHtmlFn | null>(() => getLoadedParseMatrixHtml())
+
+  useEffect(() => {
+    if (!formattedBody || parseHtml) {
+      return
+    }
+
+    let active = true
+
+    void loadParseMatrixHtml()
+      .then(fn => {
+        if (active) {
+          setParseHtml(() => fn)
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [formattedBody, parseHtml])
+
   const document = useMemo(
     () =>
-      (formattedBody ? parseMatrixHtml(formattedBody, { mode: 'bot', resolveLink: resolveBotApiLink }) : null) ??
+      (formattedBody && parseHtml ? parseHtml(formattedBody, { mode: 'bot', resolveLink: resolveBotApiLink }) : null) ??
       matrixPlainDocument(body, resolveBotApiLink),
-    [body, formattedBody]
+    [body, formattedBody, parseHtml]
   )
 
   return (

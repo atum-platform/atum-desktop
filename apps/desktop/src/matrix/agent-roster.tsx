@@ -17,12 +17,11 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { ATUM_AVATAR_ACCEPT } from '@/lib/atum-avatar'
-import { ChevronRight, Plus } from '@/lib/icons'
+import { ChevronRight } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $betaFeatures } from '@/store/beta-features'
 
 import type { MatrixAgentView } from '../../shared/matrix'
-import { matrixAgentAnswersInCloud } from '../../shared/matrix-agent-actions'
 import { matrixAliasCopy } from '../../shared/matrix-alias-copy'
 import type { MatrixAliasBridge, MatrixAliasResult } from '../../shared/matrix-aliases'
 import { checkAssistantName } from '../../shared/matrix-assistant-name'
@@ -30,7 +29,8 @@ import type { MatrixHandleSheetDiagnostic } from '../../shared/matrix-handle-dia
 
 import { noteMatrixAgentHandleSheetClaim } from './agent-handle-backfill'
 import { claimMatrixAgentHandle, matrixAgentHandleRetryable } from './agent-handle-claim'
-import { useAssistantCardCopy } from './assistant-card/copy'
+import { agentStatus } from './agent-status'
+import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
 import { photoPreviewUrl, type PreparedPhoto } from './assistant-card/photo'
 import { PhotoCropDialog } from './assistant-card/photo-crop'
 import { MATRIX_HANDLE_CHECK_PAUSE_MS } from './handle-editor'
@@ -54,30 +54,12 @@ import {
   useListingHire,
   useOpenListings
 } from './listing-hire'
+import { NewAssistantButton } from './new-assistant-button'
 import { assistantPersona } from './people'
 import { useRosterCreateCopy } from './roster-create-copy'
-import { RosterFootButton } from './roster-foot-button'
 import { runMatrixCommand } from './text-document-actions'
 
-/** What an agent's row says about it, when not simply ready. One agent's trouble shows on its
- * own row and never blocks another's composer (per-agent runtime plan §2.8, review B12). */
-export function agentStatus(agent: MatrixAgentView): 'agentSettingUp' | 'agentUnavailable' | undefined {
-  // A cloud-only assistant has no local setup to finish or fail: the cloud answers it.
-  if (matrixAgentAnswersInCloud(agent)) {
-    return undefined
-  }
-
-  if (
-    agent.setup === 'failed' ||
-    agent.setup === 'action_required' ||
-    agent.readiness?.phase === 'blocked' ||
-    agent.readiness?.phase === 'degraded'
-  ) {
-    return 'agentUnavailable'
-  }
-
-  return agent.setup === 'working' || agent.readiness?.phase !== 'ready' ? 'agentSettingUp' : undefined
-}
+export { agentStatus, NewAssistantButton }
 
 /** Retiring is final, and the confirmation says so. */
 export function RetireAgent({
@@ -114,24 +96,6 @@ export function RetireAgent({
       }}
       open={open}
       title={shell.agentRetireTitle(name)}
-    />
-  )
-}
-
-/** The way to grow the assistants list: the last row of the roster's Assistants section (owner,
- * 2026-11-27), quiet, in the rows' own language. A circle "+" sits where an avatar would, so it
- * reads as an action, never as an assistant with nobody in it. */
-export function NewAssistantButton({ disabled, onClick }: { disabled?: boolean; onClick(): void }) {
-  const copy = useRosterCreateCopy()
-
-  return (
-    <RosterFootButton
-      data-atum-create-agent
-      disabled={disabled}
-      foot="data-atum-agents-foot"
-      icon={<Plus className="size-3.5" strokeWidth={1.8} />}
-      label={copy.newAssistant}
-      onClick={onClick}
     />
   )
 }
@@ -230,7 +194,7 @@ export function NewAssistantDialog({
   const shell = t.matrixShell
   const sheet = t.atum.agents
   const copy = useRosterCreateCopy()
-  const cardCopy = useAssistantCardCopy()
+  const cardCopy = useAssistantCardLabelCopy()
   const handleCopy = matrixAliasCopy(locale)
   // Photos are owner-authenticated canonical agent state; no agent host is required.
   const assistants = window.atumMatrix?.assistants

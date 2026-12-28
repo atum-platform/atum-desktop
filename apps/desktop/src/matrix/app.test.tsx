@@ -80,6 +80,7 @@ import { $matrixLastTeamSpaceRoom } from './screen-selection'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
 import { endWorkSettingsTrip, requestMatrixSettings } from './settings-requests'
 import { normalizeMatrixSettingsPane } from './settings-revamp'
+import { matrixSignInCopy } from './sign-in-copy'
 import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
@@ -920,7 +921,11 @@ describe('Team Space shared pins', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
     fireEvent.click(screen.getByRole('button', { name: '1 pinned message' }))
-    const panel = view.container.querySelector<HTMLElement>('[data-matrix-pinned-panel]')!
+    const panel = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-matrix-pinned-panel]')
+      expect(found).not.toBeNull()
+      return found!
+    })
     expect(within(panel).getByText('Ship the smaller release first.')).toBeTruthy()
     fireEvent.click(within(panel).getByText('Jump to message'))
     await waitFor(() => expect(view.container.querySelector('[data-matrix-pinned-panel]')).toBeNull())
@@ -7712,7 +7717,7 @@ describe('isolated Matrix composition', () => {
       await screen.findByRole('button', { name: pillName }, LAUNCH_OPENS)
       fireEvent.click(window.document.querySelector<HTMLElement>('[data-matrix-thread-summary]')!)
       const panel = await screen.findByRole('complementary', { name: 'Threads' })
-      expect(within(panel).getByText('Memory paused')).toBeTruthy()
+      expect(await within(panel).findByText('Memory paused')).toBeTruthy()
       readRoom.mockClear()
       readRoom.mockResolvedValue({ outcome: 'ok', room: resumed })
       fireEvent.change(within(panel).getByRole('textbox', { name: THREAD_COMPOSER }), { target: { value: 'Thread words' } })
@@ -9129,7 +9134,7 @@ describe('isolated Matrix composition', () => {
 
       await screen.findByRole('textbox', { name: COMPOSER })
       await waitFor(() => expect($work.get()).toBeTruthy())
-      expect(layer('full')).not.toBeNull()
+      await waitFor(() => expect(layer('full')).not.toBeNull())
 
       // Work keeps the chat's room selected behind it; the call still leaves the screen to Work.
       act(() => setWorkActive(true))
@@ -11344,7 +11349,7 @@ describe('isolated Matrix composition', () => {
       emit({ ...signedOut, error: 'matrix_login_timed_out' })
       const notice = screen.getByRole('status')
       expect(notice.textContent).not.toMatch(/matrix_login_timed_out/)
-      expect(notice.textContent!.length).toBeGreaterThan(20)
+      expect(notice.textContent).toBe(matrixSignInCopy(locale).timedOut)
 
       const label = {
         en: 'Continue with Google',

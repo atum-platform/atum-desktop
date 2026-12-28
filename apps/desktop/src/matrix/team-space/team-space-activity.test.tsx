@@ -2,7 +2,6 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixCompanyActivityItem } from '../../../shared/matrix-company-activity'
-import { companyAIStatusText } from '../../../shared/matrix-company-ai-status'
 import type { CompanyAIView } from '../company-desktop-adapter'
 import { $companyAIStatuses, companySpaceScope } from '../company-space-store'
 
@@ -83,7 +82,7 @@ describe('Team Space Activity inbox', () => {
 
   it('leaves out the Chief of Staff’s status-only line, but never a reply that carries an answer', async () => {
     const COS = '@chief-of-staff:atum.example'
-    const uncertain = companyAIStatusText('couldnt_confirm')
+    const uncertain = "Company AI couldn't confirm this answer."
     $companyAIStatuses.set({
       [companySpaceScope('account-a', COMPANY_ID)]: {
         schemaVersion: 1,

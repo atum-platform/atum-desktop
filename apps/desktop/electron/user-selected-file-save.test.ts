@@ -1,4 +1,4 @@
-import { link, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -25,6 +25,15 @@ describe('saveUserSelectedFile', () => {
 
     await expect(readFile(target, 'utf8')).resolves.toBe('new content')
     await expect(readdir(directory)).resolves.toEqual(['report.bin'])
+  })
+
+  it('saves a full-length filename without exposing a partial or public file', async () => {
+    const name = 'a'.repeat(251) + '.bin'
+    const target = path.join(directory, name)
+    await saveUserSelectedFile(target, Buffer.from('complete'))
+    await expect(readFile(target, 'utf8')).resolves.toBe('complete')
+    await expect(readdir(directory)).resolves.toEqual([name])
+    if (process.platform !== 'win32') { expect((await stat(target)).mode & 0o777).toBe(0o600) }
   })
 
   it('completes short writes before publishing the destination', async () => {

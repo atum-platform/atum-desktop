@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import { parsePetBundle } from '../../shared/atum-account-pets'
 import type { AtumSkillBundle } from '../../shared/atum-agent-content'
 import { MATRIX_BUNDLED_PETS } from '../../shared/matrix-pet'
 import { hasValidPetPresentationMetadata, type PetInfo } from '../../shared/pet'
+import { writeFileDurablyAsync } from '../work/session/files'
 import { Serial } from '../work/session/serial'
 
 import type { MatrixHermesRuntimeConfig } from './hermes-runtime'
@@ -77,17 +78,6 @@ export function cachedBundledPetReader(
     }
 
     return sprite
-  }
-}
-
-async function writeExclusiveFsyncAsync(target: string, data: Uint8Array | string): Promise<void> {
-  const handle = await open(target, 'wx', 0o600)
-
-  try {
-    await handle.writeFile(data)
-    await handle.sync()
-  } finally {
-    await handle.close()
   }
 }
 
@@ -337,10 +327,10 @@ export class MatrixPersonalPetCache {
 
     try {
       for (const file of files) {
-        await writeExclusiveFsyncAsync(path.join(stage, file.path), file.bytes)
+        await writeFileDurablyAsync(path.join(stage, file.path), file.bytes, { mode: 0o600, ensureParentDir: false })
       }
 
-      await writeExclusiveFsyncAsync(path.join(stage, RECEIPT_FILE), receipt)
+      await writeFileDurablyAsync(path.join(stage, RECEIPT_FILE), receipt, { mode: 0o600, ensureParentDir: false })
       await mkdir(root, { recursive: true, mode: 0o700 })
 
       try {

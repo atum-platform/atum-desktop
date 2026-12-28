@@ -1,4 +1,4 @@
-import { decodeBase64, encodeUnpaddedBase64Url } from 'matrix-js-sdk/lib/base64'
+import { decodeBase64, encodeUnpaddedBase64Url } from './base64-url'
 
 /** Stable desktop Team space message link. The payload carries identifiers only: platform
  * remains company/access truth and Matrix remains event truth when the link is opened. */

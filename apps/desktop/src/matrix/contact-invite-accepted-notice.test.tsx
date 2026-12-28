@@ -21,7 +21,7 @@ import {
 } from './contact-invite-accepted-notice'
 import { useContactInviteAccept } from './contact-invites'
 import { contactsDiscoveryReachCopy, formatReachCopy } from './contacts-discovery-reach-copy'
-import { PersonalContactChatInfoSection } from './contacts/entry-points'
+import { PersonalContactChatInfoSection } from './contacts/chat-info-section'
 import { createPersonalContactsStore } from './contacts/store'
 import { PersonalContactsProvider } from './contacts/use-personal-contacts'
 

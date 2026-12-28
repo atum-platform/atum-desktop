@@ -5,7 +5,7 @@ import { PageLoader } from '@/components/page-loader'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
 
-import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread } from '../../shared/matrix'
+import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread, type MatrixSnapshot } from '../../shared/matrix'
 import { type MatrixCompanyActivityItem, type MatrixCompanyMentionsPage, parseMatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import type { MatrixCompanyMessageSearchResult } from '../../shared/matrix-company-search'
@@ -26,6 +26,7 @@ import {
 import { OwnAvatar } from './rail-account'
 import { roomTypingUsers } from './roster-working'
 import { matrixTeamSpaceRoomToOpen } from './screen-selection'
+import { type MatrixEphemeralSlice, useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
 import { teamSpaceAccountKey } from './team-space/keys'
 import {
   $matrixMessageLinkRequest,
@@ -38,6 +39,27 @@ import { MatrixWorkplace } from './workplace'
 const MatrixCompanyWorkspace = lazy(() =>
   import('./company-workspace').then(module => ({ default: module.MatrixCompanyWorkspace }))
 )
+
+// Account props can still contain the previous typists. Only the live projection
+// can tell an explicit empty list from a missing list with an active-room fallback.
+export function projectWorkspaceTyping(snapshot: MatrixSnapshot, ephemeral: MatrixEphemeralSlice) {
+  let changed = false
+  const active = { identity: snapshot.identity, roomId: ephemeral.roomId, typing: [...ephemeral.typing] }
+  const rooms = snapshot.rooms.map(room => {
+    const live = ephemeral.roomTyping[room.id]
+    if (!live && !room.typing && room.id !== active.roomId) { return room }
+    const typing = roomTypingUsers({ ...room, typing: live ? [...live] : undefined }, active)
+
+    if ((room.typing?.length ?? 0) === typing.length && !room.typing?.some((user, index) => user !== typing[index])) {
+      return room
+    }
+
+    changed = true
+    return { ...room, typing: [...typing] }
+  })
+
+  return changed ? rooms : snapshot.rooms
+}
 
 export interface MatrixWorkspaceConversationTarget {
   roomId: string
@@ -250,6 +272,10 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     onOpenConversation?.({ roomId: thread.roomId, threadRootId: thread.root.id })
   }, [currentCompanyThreadRoom, onOpenConversation, selectCompanyRoom])
 
+  const snapshotStore = useOptionalMatrixSnapshotStore(identity)
+  const liveDrafts = useOptionalStore(snapshotStore?.$drafts, props.snapshot.drafts)
+  const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
+
   const openCompanyDraft = useCallback(async (draft: MatrixDraftRecord, isCurrent?: () => boolean) => {
     if (isCurrent?.() === false || accountKeyRef.current !== accountKey) {
       throw new Error('MATRIX_COMPANY_DRAFT_UNAVAILABLE')
@@ -258,7 +284,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     const room = props.snapshot.rooms.find(value => value.id === draft.room_id)
     const binding = room?.companyChannel ?? room?.companyConversation
     const key = matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id })
-    const current = props.snapshot.drafts?.records.some(record =>
+    const current = liveDrafts?.records.some(record =>
       matrixDraftKey({ roomId: record.room_id, threadRootId: record.thread_root_id }) === key
     )
 
@@ -276,7 +302,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       roomId: draft.room_id,
       ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {})
     })
-  }, [accountKey, onOpenConversation, props.snapshot.drafts?.records, props.snapshot.rooms, selectCompanyRoom])
+  }, [accountKey, liveDrafts?.records, onOpenConversation, props.snapshot.rooms, selectCompanyRoom])
 
   // 'pending': main queued the deletion on this device (offline), so the draft is still there for now (review round 6).
   const purgeCompanyDraft = useCallback(async (draft: MatrixDraftRecord): Promise<'saved' | 'pending'> => {
@@ -418,27 +444,29 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   }, [accountKey, onOpenConversation])
 
   const roomsWithTyping = useMemo(() => {
-    const activeRoomId = props.snapshot.roomId
-    const activeTyping = props.snapshot.typing
+    if (!ephemeral) {
+      const { roomId: activeRoomId, typing: activeTyping } = props.snapshot
+      if (!activeRoomId || !activeTyping?.length) {
+        return props.snapshot.rooms
+      }
 
-    if (!activeRoomId || !activeTyping?.length) {
-      return props.snapshot.rooms
+      const activeRoom = props.snapshot.rooms.find(room => room.id === activeRoomId)
+
+      if (!activeRoom || activeRoom.membership !== 'join' || activeRoom.typing !== undefined) {
+        return props.snapshot.rooms
+      }
+
+      const typing = roomTypingUsers(activeRoom, props.snapshot)
+
+      if (typing.length === 0) {
+        return props.snapshot.rooms
+      }
+
+      return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
     }
 
-    const activeRoom = props.snapshot.rooms.find(room => room.id === activeRoomId)
-
-    if (!activeRoom || activeRoom.membership !== 'join' || activeRoom.typing !== undefined) {
-      return props.snapshot.rooms
-    }
-
-    const typing = roomTypingUsers(activeRoom, props.snapshot)
-
-    if (typing.length === 0) {
-      return props.snapshot.rooms
-    }
-
-    return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
-  }, [props.snapshot])
+    return projectWorkspaceTyping(props.snapshot, ephemeral)
+  }, [ephemeral, props.snapshot])
 
   // Settings may still open a specific assistant-management page. The Team Space
   // rail itself never routes through that personal workspace landing page.
@@ -477,7 +505,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
           selfId: props.snapshot.identity?.userId
         } : undefined}
         citationSenderName={citationSenderName}
-        drafts={props.snapshot.drafts}
+        drafts={liveDrafts}
         fundingEnabled={Boolean(props.snapshot.companyFundingEnabled)}
         identity={identity ?? undefined}
         notesSelf={props.snapshot.notesSelf}
