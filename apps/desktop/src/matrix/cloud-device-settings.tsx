@@ -8,6 +8,7 @@ import type { MatrixDeviceBridge, MatrixDeviceStatus } from '../../shared/matrix
 import { capabilityLabel, deviceSettingsCopy } from '../app/settings/device-settings-copy'
 
 import { SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
+import { startVisibleInterval } from './visible-interval'
 
 const EMPTY: MatrixDeviceStatus = {
   available: false,
@@ -96,34 +97,14 @@ export function MatrixCloudDeviceSettings() {
       }
     }
 
-    const poll = () => {
-      if (typeof document !== 'undefined' && document.hidden) {
-        return
-      }
-
-      void read().catch(() => {})
-    }
-
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        void read().catch(() => {})
-      }
-    }
-
     void read().catch(() => {})
-    const timer = setInterval(poll, 5_000)
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibilityChange)
-    }
+    const stopTimer = startVisibleInterval(() => {
+      void read().catch(() => {})
+    }, 5_000)
 
     return () => {
       live = false
-      clearInterval(timer)
-
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibilityChange)
-      }
+      stopTimer()
     }
   }, [])
 

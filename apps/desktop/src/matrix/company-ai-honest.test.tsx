@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 
 import type { MatrixRoom } from '../../shared/matrix'
-import { companyAIStatusText } from '../../shared/matrix-company-ai-status'
 import { matrixMessageLink, parseMatrixMessageLink } from '../../shared/matrix-message-link'
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 
@@ -320,18 +319,24 @@ describe('S5 looking again while someone waits on a Chief of Staff that is not r
 })
 
 describe('S5 the Chief of Staff’s no-answer line in a thread', () => {
+  const WIRE_STATUS_TEXT = {
+    unfunded: 'Company AI needs Protons.',
+    stopped: 'Stopped.',
+    couldnt_confirm: "Company AI couldn't confirm this answer.",
+    failed: 'Company AI is unavailable.'
+  } as const
   const statusMessage = (body: string, over: { sender?: string; thread?: boolean } = {}) => ({
     body, sender: over.sender ?? COS, thread: over.thread ?? true, redacted: false
   })
 
   it('reads every controller status sentence back as its code (the controller and the app agree)', () => {
     for (const code of ['unfunded', 'stopped', 'couldnt_confirm', 'failed'] as const) {
-      expect(companyAIThreadStatus(statusMessage(companyAIStatusText(code)), aiView())).toBe(code)
+      expect(companyAIThreadStatus(statusMessage(WIRE_STATUS_TEXT[code]), aiView())).toBe(code)
     }
   })
 
   it('reads it only from this company’s own Chief of Staff, in a thread', () => {
-    const text = companyAIStatusText('unfunded')
+    const text = WIRE_STATUS_TEXT.unfunded
 
     expect(companyAIThreadStatus(statusMessage(text, { sender: '@linh:atum.example' }), aiView())).toBeUndefined()
     expect(companyAIThreadStatus(statusMessage(text, { thread: false }), aiView())).toBeUndefined()
@@ -340,7 +345,7 @@ describe('S5 the Chief of Staff’s no-answer line in a thread', () => {
   })
 
   it('reads the private-room line only from the exact bound private agent', () => {
-    const message = { body: companyAIStatusText('unfunded'), sender: COS, redacted: false }
+    const message = { body: WIRE_STATUS_TEXT.unfunded, sender: COS, redacted: false }
 
     expect(companyAIPrivateCosStatus(message, COS)).toBe('unfunded')
     expect(companyAIPrivateCosStatus(message, '@look-alike:atum.example')).toBeUndefined()
@@ -382,7 +387,7 @@ describe('S5 the Chief of Staff’s no-answer line in a thread', () => {
   })
 
   it('never reads a status out of a reply that carries an answer, even with the frozen words', () => {
-    const text = companyAIStatusText('couldnt_confirm')
+    const text = WIRE_STATUS_TEXT.couldnt_confirm
     const answered = { ...statusMessage(text), companyAIAnswer: COMPANY_AI_ANSWER_FIXTURE }
 
     expect(companyAIThreadStatus(statusMessage(text), aiView())).toBe('couldnt_confirm')
@@ -393,7 +398,7 @@ describe('S5 the Chief of Staff’s no-answer line in a thread', () => {
   })
 
   it('hides that line from Activity only under the thread’s own scope, and never an answer', () => {
-    const text = companyAIStatusText('couldnt_confirm')
+    const text = WIRE_STATUS_TEXT.couldnt_confirm
     const PRIVATE_ROOM = '!private-cos:atum.example'
     const PRIVATE_COS = '@private-cos:atum.example'
     const reply = { body: text, senderId: COS, roomId: '!channel:atum.example', threadRootId: '$root' }
@@ -412,7 +417,7 @@ describe('S5 the Chief of Staff’s no-answer line in a thread', () => {
     expect(companyAIActivityStatusHidden(reply, {})).toBe(false)
     expect(companyAIActivityStatusHidden({ ...privateLine, roomId: '!elsewhere:atum.example' }, { privateCos })).toBe(false)
     expect(companyAIActivityStatusHidden({ ...reply, senderId: '@linh:atum.example' }, { channelAgentUserId: COS })).toBe(false)
-    expect(companyAIActivityStatusHidden({ ...reply, body: companyAIStatusText('unfunded') }, { channelAgentUserId: COS })).toBe(false)
+    expect(companyAIActivityStatusHidden({ ...reply, body: WIRE_STATUS_TEXT.unfunded }, { channelAgentUserId: COS })).toBe(false)
   })
 
   it('says the line in the reader’s language', () => {

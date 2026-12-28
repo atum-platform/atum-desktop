@@ -8,7 +8,7 @@ import { NoticeBand } from '@/components/ui/error-state'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { PERSONAL_CONTACTS_MAX_COUNT, type PersonalContact } from '../../shared/matrix-contacts'
 
-import { formatReachCopy, useContactsDiscoveryReachCopy } from './contacts-discovery-reach-copy'
+import { formatInviteNoticeCopy, useContactsInviteNoticeCopy } from './contacts-invite-notice-copy'
 import { usePersonalContacts } from './contacts/use-personal-contacts'
 import { directPartner } from './people'
 
@@ -94,7 +94,7 @@ export function ContactInviteAcceptedNotice({
 }) {
   const notices = useStore($matrixContactInviteAccepted)
   const contacts = usePersonalContacts()
-  const copy = useContactsDiscoveryReachCopy()
+  const copy = useContactsInviteNoticeCopy()
   const [viewing, setViewing] = useState<number | null>(null)
   const identity = snapshot.state === 'signed_out' ? undefined : snapshot.identity
   const partner = identity?.userId ? directPartner(room, identity.userId) : undefined
@@ -170,12 +170,12 @@ export function ContactInviteAcceptedNotice({
 
   const text =
     outcome === 'added'
-      ? formatReachCopy(copy.inviteAcceptPostBanner, name)
+      ? formatInviteNoticeCopy(copy.inviteAcceptPostBanner, name)
       : outcome === 'already'
         ? copy.keepAlreadyKeptNotice
         : outcome === 'full'
           ? copy.inviteAcceptBookFullNotice
-          : formatReachCopy(copy.inviteAcceptAutoConnectSkippedNotice, name)
+          : formatInviteNoticeCopy(copy.inviteAcceptAutoConnectSkippedNotice, name)
 
   return (
     <>
@@ -192,7 +192,7 @@ export function ContactInviteAcceptedNotice({
           {outcome === 'added' && (
             <>
               <span className="mt-1 block text-(--atum-ink-muted)" data-contact-invite-accepted-disclosure>
-                {formatReachCopy(copy.inviteAcceptDisclosureBody, name)}
+                {formatInviteNoticeCopy(copy.inviteAcceptDisclosureBody, name)}
               </span>
               <span className="mt-1 block text-(--atum-ink-muted)" data-contact-invite-accepted-reach-note>
                 {copy.inviteAcceptDisclosureReachNote}

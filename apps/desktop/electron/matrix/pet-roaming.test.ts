@@ -12,7 +12,7 @@ it.each([true, false])('reads the exact current owner preference %s without any 
   const signal = new AbortController().signal
   expect(await readMatrixPetRoaming('https://atum.test/api/matrix/v1', grant, owner, signal)).toBe(petRoaming)
   expect(transport).toHaveBeenCalledWith('https://atum.test/api/matrix/v1/preferences/pet-roaming', {
-    headers: { Authorization: 'Bearer synthetic' }, redirect: 'error', signal
+    headers: { Accept: 'application/json', Authorization: 'Bearer synthetic' }, redirect: 'error', signal
   })
 })
 

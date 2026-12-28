@@ -26,6 +26,7 @@ import {
 import { OwnAvatar } from './rail-account'
 import { roomTypingUsers } from './roster-working'
 import { matrixTeamSpaceRoomToOpen } from './screen-selection'
+import { useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
 import { teamSpaceAccountKey } from './team-space/keys'
 import {
   $matrixMessageLinkRequest,
@@ -250,6 +251,10 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     onOpenConversation?.({ roomId: thread.roomId, threadRootId: thread.root.id })
   }, [currentCompanyThreadRoom, onOpenConversation, selectCompanyRoom])
 
+  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const liveDrafts = useOptionalStore(snapshotStore?.$drafts, props.snapshot.drafts)
+  const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
+
   const openCompanyDraft = useCallback(async (draft: MatrixDraftRecord, isCurrent?: () => boolean) => {
     if (isCurrent?.() === false || accountKeyRef.current !== accountKey) {
       throw new Error('MATRIX_COMPANY_DRAFT_UNAVAILABLE')
@@ -258,7 +263,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     const room = props.snapshot.rooms.find(value => value.id === draft.room_id)
     const binding = room?.companyChannel ?? room?.companyConversation
     const key = matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id })
-    const current = props.snapshot.drafts?.records.some(record =>
+    const current = liveDrafts?.records.some(record =>
       matrixDraftKey({ roomId: record.room_id, threadRootId: record.thread_root_id }) === key
     )
 
@@ -276,7 +281,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       roomId: draft.room_id,
       ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {})
     })
-  }, [accountKey, onOpenConversation, props.snapshot.drafts?.records, props.snapshot.rooms, selectCompanyRoom])
+  }, [accountKey, liveDrafts?.records, onOpenConversation, props.snapshot.rooms, selectCompanyRoom])
 
   // 'pending': main queued the deletion on this device (offline), so the draft is still there for now (review round 6).
   const purgeCompanyDraft = useCallback(async (draft: MatrixDraftRecord): Promise<'saved' | 'pending'> => {
@@ -418,27 +423,70 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   }, [accountKey, onOpenConversation])
 
   const roomsWithTyping = useMemo(() => {
-    const activeRoomId = props.snapshot.roomId
-    const activeTyping = props.snapshot.typing
+    const activeRoomId = ephemeral ? ephemeral.roomId : props.snapshot.roomId
+    const activeTyping = ephemeral ? ephemeral.typing : props.snapshot.typing
+    const roomTypingMap = ephemeral?.roomTyping
 
-    if (!activeRoomId || !activeTyping?.length) {
-      return props.snapshot.rooms
+    if (!roomTypingMap) {
+      if (!activeRoomId || !activeTyping?.length) {
+        return props.snapshot.rooms
+      }
+
+      const activeRoom = props.snapshot.rooms.find(room => room.id === activeRoomId)
+
+      if (!activeRoom || activeRoom.membership !== 'join' || activeRoom.typing !== undefined) {
+        return props.snapshot.rooms
+      }
+
+      const typing = roomTypingUsers(activeRoom, props.snapshot)
+
+      if (typing.length === 0) {
+        return props.snapshot.rooms
+      }
+
+      return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
     }
 
-    const activeRoom = props.snapshot.rooms.find(room => room.id === activeRoomId)
+    let changed = false
+    const nextRooms = props.snapshot.rooms.map(room => {
+      if (Object.prototype.hasOwnProperty.call(roomTypingMap, room.id)) {
+        const live = roomTypingMap[room.id]!
 
-    if (!activeRoom || activeRoom.membership !== 'join' || activeRoom.typing !== undefined) {
-      return props.snapshot.rooms
-    }
+        if (!room.typing || room.typing.length !== live.length || room.typing.some((user, index) => user !== live[index])) {
+          changed = true
 
-    const typing = roomTypingUsers(activeRoom, props.snapshot)
+          return { ...room, typing: [...live] }
+        }
 
-    if (typing.length === 0) {
-      return props.snapshot.rooms
-    }
+        return room
+      }
 
-    return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
-  }, [props.snapshot])
+      if (room.id === activeRoomId && activeTyping?.length && room.membership === 'join') {
+        const typing = roomTypingUsers(room, { ...props.snapshot, roomId: activeRoomId, typing: [...activeTyping] })
+
+        if (
+          typing.length > 0 &&
+          (!room.typing || room.typing.length !== typing.length || room.typing.some((user, index) => user !== typing[index]))
+        ) {
+          changed = true
+
+          return { ...room, typing: [...typing] }
+        }
+
+        return room
+      }
+
+      if (room.typing?.length) {
+        changed = true
+
+        return { ...room, typing: [] }
+      }
+
+      return room
+    })
+
+    return changed ? nextRooms : props.snapshot.rooms
+  }, [ephemeral, props.snapshot])
 
   // Settings may still open a specific assistant-management page. The Team Space
   // rail itself never routes through that personal workspace landing page.
@@ -477,7 +525,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
           selfId: props.snapshot.identity?.userId
         } : undefined}
         citationSenderName={citationSenderName}
-        drafts={props.snapshot.drafts}
+        drafts={liveDrafts}
         fundingEnabled={Boolean(props.snapshot.companyFundingEnabled)}
         identity={identity ?? undefined}
         notesSelf={props.snapshot.notesSelf}

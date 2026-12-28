@@ -21,7 +21,7 @@ import { matrixSubscriptionProviderLabel } from '../../shared/matrix-subscriptio
 import { presentationPlanToWorkRelayPlan, workConsentReceiptSatisfies } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 
-import { useModelPickerCopy } from './model-picker-copy'
+import { useModelPickerStatusCopy } from './model-picker-status-copy'
 import { useOwnerMacName } from './owner-macs-store'
 import { servedCopy } from './served-copy'
 
@@ -58,7 +58,7 @@ export function SubscriptionFallbackLine({
   /** Only an owner-private assistant chat may offer the one-click allow. */
   allowConsent?: boolean
 }) {
-  const words = useModelPickerCopy()
+  const words = useModelPickerStatusCopy()
   const consentWords = useWorkConsentCopy().fallback
   const relayPlan = workRelayNoticePlan(fallback.plan)
   const plan = relayPlan ? WORK_RELAY_PLAN_NAMES[relayPlan] : matrixSubscriptionProviderLabel('opencode-go')
@@ -181,7 +181,7 @@ export function ServedOnMacLine({ account, className, deviceServiceId }: {
  * cost; the transcript shows only the first one (`matrixFoldSubscriptionFallbacks`).
  */
 export function GoogleSwitchLine({ switched, timestamp }: { switched: MatrixGoogleRouteSwitch; timestamp?: number }) {
-  const words = useModelPickerCopy()
+  const words = useModelPickerStatusCopy()
   const { locale } = useI18n()
   const model = matrixCloudModelAlias(switched.servedBy)
   // The plain name of what answers now, once an offer named it; else the copy's neutral "Atum's model".

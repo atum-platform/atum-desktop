@@ -79,18 +79,17 @@ import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failu
 import { isOwnerPrivateAssistantRoom } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
-import { CallHeaderControls, CallJoinBanner } from '../calls'
+import { useCallExperience } from '../calls/context'
 
 import { MATRIX_SNAPSHOT_UNAVAILABLE, MatrixAccountUnavailable, matrixAccountUnavailable } from './account-unavailable'
 import { matrixAgentAttention, type MatrixAttentionItem, matrixAttentionItems, useMatrixAttentionNow } from './agent-attention'
 import { matrixAgentDeskAgent, matrixAgentDeskSteers } from './agent-desk-model'
 import { useMatrixAgentHandleBackfill } from './agent-handle-backfill'
-import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-home-control'
 import { bindAgentPlansAccount } from './agent-plans-store'
-import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
 import { agentScreenWorkingLine, useAgentScreenStatus } from './agent-screen/use-status'
+import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-title-place'
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
@@ -111,7 +110,7 @@ import { useOpenApp } from './app-bots/use-open-app'
 import { useAppCopy } from './app-copy'
 import { MatrixAppearance } from './appearance'
 import { $assistantCard, $assistantNameOverrides, AssistantCardHost, closeAssistantCard, openAssistantCard, settleAssistantNames, withAssistantNames } from './assistant-card'
-import { useAssistantCardCopy } from './assistant-card/copy'
+import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
 import { matrixAssistantPanelRoom } from './assistant-info-model'
 import { matrixComposerHint, useAttentionCopy } from './attention-copy'
 import { MatrixAttentionAnnouncer, MatrixAttentionSection, useMatrixApprovalSheet, useMatrixAttentionSummary } from './attention-indicator'
@@ -119,10 +118,9 @@ import { $matrixAppFaceUsers, bindMatrixAppFacesFromSnapshot, matrixAvatarFace, 
 import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import { aboutAppBot, isMatrixFounderRefusal, MATRIX_ASSISTANT_NOT_READY, MATRIX_CHANNEL_ARCHIVED, MATRIX_TOO_MANY_MENTIONS, type MatrixChatFailure, matrixChatFailure, matrixChatFailureCopy, matrixFailureRetry, matrixFailureSubject, MatrixSendFailure, matrixSendFailure, matrixSendFailureRetryable, matrixSendHasPendingEvent, matrixSendTimedOut } from './chat-error'
-import { ChatMemoryComposerHoldNotice, ChatMemoryHeaderControl, ChatMemorySendGuardBanner, type ChatMemorySendIntent, ChatMemoryThreadStatus, useChatMemoryAccount, useChatMemorySendGuard } from './chat-memory-ui'
+import { chatMemoryBridgeAvailable, type ChatMemorySendIntent, useChatMemoryAccount, useChatMemorySendGuard } from './chat-memory-hooks'
 import { useChatSearchCopy } from './chat-search-copy'
 import { matrixChatTitle } from './chat-title'
-import { MatrixCheckInCard, MatrixCheckInsNotice } from './check-in-card'
 import { cloudRoomAgent, LinkedDocumentNotice, MatrixCloudAccessBand } from './cloud-status'
 import type { MatrixPaletteAction } from './command-palette'
 import { CompanyAIAnswer, companyAIAnswerProjection } from './company-ai-answer'
@@ -132,7 +130,6 @@ import { companyAIPrivateCosStatus, companyAIThreadStatus, CompanyAIThreadStatus
 import { type CompanyBoardCapture, useCompanyBoardCapture } from './company-board-capture'
 import { MatrixCompanyChannelMenu, MatrixCompanyMembersButton } from './company-channel-menu'
 import { $companyChannelCompanyId, $companyChannelOrder, companyPaletteChannels, companyRoomsBadge, isCompanyRoom, neighbouringCompanyChannel } from './company-chrome'
-import { adoptCompanyPeopleRolesBridge, CompanyPeopleRolesProvider } from './company-people-roles/context'
 import { companyChannelPresentationBinding, privateCosPresentationBinding } from './company-presentation-binding'
 import { COMPANY_CHANNEL_BINDING_MAX_AGE_MS, useCompanyLineClock, useCompanyStrangerSignal } from './company-presentation-hooks'
 import { $companyAIStatuses, companySpaceScope } from './company-space-store'
@@ -155,33 +152,26 @@ import { MatrixChatMenu } from './conversation-menu'
 import { ConversationRetryLine } from './conversation-recovery'
 import { useMatrixCopy } from './copy'
 import { $matrixComposerAsk, $matrixDestinationRequests } from './destination-requests'
-import { MatrixApprovalSheet } from './device-approval'
 import { matrixDeviceHealthCopy, MatrixDeviceHealthNotice } from './device-health-notice'
 import { DocumentLink } from './document-link'
 import type { MatrixDriveDestination } from './drive'
 import { matrixDriveComposerCopy } from './drive-composer-copy'
 import { $matrixDriveLocation, currentDrivePlace, requestMatrixDriveIntent } from './drive-finder'
 import { $matrixDriveTaskSelection, clearMatrixDriveTaskSelections, clearMatrixDriveTaskSelectionsIfCurrent, matrixDriveTaskInputSelections, type MatrixDriveTaskScope, removeMatrixDriveTaskSelection, selectMatrixDriveFile, setMatrixDriveTaskScope } from './drive-selection'
-import { MatrixExecutionPolicyControl } from './execution-policy-control'
-import { executionPolicyOffersChoice } from './execution-policy-trigger'
 import { firstSignInLanguage } from './first-language'
-import { MatrixFirstLearningTiles } from './first-learning-tiles'
 import { $firstRunGreetingFailed, $firstRunGreetingSent, firstRunGreetingSeed, firstRunGreetingSent, isFirstRunDialogueMessage, sendFirstRunGreeting, withoutFirstRunGreetingSeed } from './first-run-greeting'
 import { FirstRunGreetingSender } from './first-run-greeting-sender'
-import { MatrixForwardDialog } from './forward-dialog'
 import { type MatrixForwardTarget, matrixForwardTargets } from './forward-targets'
 import { useFounderCopy } from './founder/founder-copy'
-import { FounderDraftChat } from './founder/founder-draft-chat'
 import { $founderDraftOpen, closeFounderDraft, useFounderChatRequests } from './founder/founder-store'
 import { FounderHeaderIdentity } from './founder/header-identity'
-import { FounderIntroCard } from './founder/intro-card'
 import { isFounderRoom } from './founder/roster-founder'
 import { accountUsesAtumFree } from './google-account-free'
 import { AssistantGreeting } from './greeting'
 import { groupAssistantMode, groupAssistantRecipients, groupReplyMentions, groupTypedMentions } from './group-assistants'
 import { MatrixGroupHeaderTopic } from './group-details'
+import { groupRoomCopy } from './group-room-copy'
 import { groupRecipientChoice, useGroupRoomPolicy } from './group-room-policy'
-import { groupRoomCopy, GroupRoomSettings } from './group-room-settings'
 import { GroupThreadPreview } from './group-thread-preview'
 import { $matrixHistoryReveal, clearExactMatrixHistoryReveal, clearMatrixHistoryReveal, companyHistoryRevealProjected, revealMatrixHistoryMessage } from './history-search'
 import { registerInAppBrowser } from './in-app-links'
@@ -193,9 +183,7 @@ import { useLaunchCopy } from './launch-copy'
 import { MatrixLaunchNotice, matrixLaunchNoticeKind } from './launch-notice'
 import { MatrixLinkPreviewCard } from './link-preview-card'
 import { matrixMessagePreviewLink } from './link-previews'
-import { ChatLookPicker } from './look/look-picker'
 import { resolveConversationLook } from './look/resolve-look'
-import { MatrixMacSourcesNotice } from './mac-sources-notice'
 import { MainAgentBadge } from './main-agent-badge'
 import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import { filterMatrixHumanMentions, insertMatrixMention, matrixBroadcastAudience, matrixBroadcastConfirmationKind, matrixBroadcastMentions, matrixBroadcastNeedsConfirmation, matrixHereMentionUserIds, matrixHumanMentions, matrixHumanMentionUserIds, matrixMentionMatch, matrixSendMentionsFit } from './matrix-mentions'
@@ -209,11 +197,11 @@ import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
 import { matrixNativeApproval, MatrixNativeApprovalCard } from './native-command-approval'
 import { MatrixNavArrows } from './nav-arrows'
 import { type MatrixNavEntry, type MatrixNavScreen, recordMatrixNav, resetMatrixNav, setMatrixNavHandler } from './navigation-history'
+import { NewAssistantButton } from './new-assistant-button'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
 import { MatrixNotificationLevelMenu } from './notification-level-menu'
 import { $panelContext, $panelContextDismissed, dismissPanelContext, forgetPanelContextDismissal, type MatrixPanelContext, panelContextDraft, panelContextIntent, setPanelContext, shownPanelContext } from './panel-context'
 import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
-import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 import { directRoomWith } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { PersonHandleLine } from './person-handle-line'
@@ -233,7 +221,6 @@ import { useMatrixReadAttention } from './read-attention'
 import { matrixFirstUnreadMessageId } from './read-marker'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
 import { richContentCopy } from './rich-content-copy'
-import { MatrixRichContentDialog } from './rich-content-dialog'
 import { MatrixRichRow } from './rich-row'
 import { MatrixPersonRichText } from './rich-text/person-rich-text'
 import { $matrixRightPanel, MATRIX_RIGHT_PANEL_MIN_WINDOW, type MatrixRightPanelScreen, rightPanelToggleCopy, setMatrixRightPanel } from './right-panel'
@@ -241,8 +228,8 @@ import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentHermes, roomAg
 import { RoomUpgradeBand } from './room-upgrade-band'
 import { MatrixRosterConversations } from './roster-conversations'
 import { useRosterCopy } from './roster-copy'
-import { matrixCanCreateAssistant, MatrixRosterCreate, type MatrixRosterCreation } from './roster-create'
 import { useRosterCreateCopy } from './roster-create-copy'
+import { matrixCanCreateAssistant, type MatrixRosterCreation } from './roster-create-model'
 import { $matrixRosterFilterByAccount, availableMatrixRosterFilters, effectiveMatrixRosterFilter, matrixRememberedRosterFilter, rememberMatrixRosterFilter } from './roster-filter'
 import { MatrixRosterFilterButton } from './roster-filter-button'
 import { DiscoverRosterButton } from './roster-foot-button'
@@ -258,12 +245,11 @@ import { settingsIndexCopy } from './settings-index-copy'
 import { $matrixSettingsRequest } from './settings-requests'
 import type { MatrixSettingsPane } from './settings-sheet'
 import { MatrixSignIn } from './sign-in'
-import { createMatrixSnapshotStore, type MatrixSnapshotStore, MatrixSnapshotStoreContext, useMatrixSnapshotStore } from './snapshot-atoms'
+import { createMatrixSnapshotStore, type MatrixSnapshotStore, MatrixSnapshotStoreProvider, useMatrixSnapshotStore } from './snapshot-atoms'
 import { subscribeMatrixSnapshots } from './snapshot-subscription'
-import { MatrixStartChatButton } from './start-chat'
+import { MatrixStartChatButton } from './start-chat-button'
 import { matrixStartupBlocking, MatrixStartupScreen } from './startup-screen'
-import { MatrixStoreSidebar, useMatrixStoreNavigation } from './store/store-sidebar'
-import { $matrixStoreDraft, MatrixStoreDraftSeed } from './store/store-try'
+import { $matrixStoreDraft, useMatrixStoreNavigation } from './store/store-nav-atoms'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest, matrixInAppTopUp, openMatrixTopUp } from './store/top-up'
 import { GoogleSwitchLine, ServedOnMacLine, SubscriptionFallbackLine } from './subscription-fallback-line'
 import { useMatrixSurfaces } from './surface-sources'
@@ -289,14 +275,13 @@ import { TeamSpaceMentionContent } from './team-space/mention-content'
 import { TeamSpaceMentionMenu, type TeamSpaceMentionOption } from './team-space/mention-menu'
 import { $matrixMessageLinkRequest, useMatrixMessageLinkBridge } from './team-space/message-links'
 import { TeamSpaceDayDivider, teamSpaceFirstUnreadMessageId, teamSpaceNewDay, TeamSpaceNewMessagesDivider, TeamSpaceRepliesDivider, TeamSpaceThreadSummary, THREAD_SUMMARY_FACES_MAX } from './team-space/message-parts'
-import { PinnedMessageMarker, PinnedMessagesButton, PinnedMessagesPanel } from './team-space/pinned-panel'
+import { PinnedMessageMarker, PinnedMessagesButton } from './team-space/pinned-chrome'
 import { CompanyBotNameFor, PrivateCosFaceFor, PrivateCosMenu, usePrivateCosName } from './team-space/private-cos-chrome'
 import { $companyPrivateCos, companyPrivateCosBoundRoomId, companyPrivateCosRoom } from './team-space/private-cos-store'
 import { teamSpaceReplyActions } from './team-space/reply-target'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
 import { scheduleAttempts } from './team-space/scheduled-attempt'
 import { useScheduledPostsBridge } from './team-space/scheduled-availability'
-import { ScheduleSendMenu } from './team-space/scheduled-posts'
 import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
 import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
@@ -312,17 +297,14 @@ import { useRosterSearch } from './use-roster-search'
 import { useShellShortcuts } from './use-shell-shortcuts'
 import { MatrixDirectAssistantAttribution } from './verified-assistant'
 import { useVideoConsentAsk } from './video-consent-ask'
-import { VideoConsentCard } from './video-consent-card'
 import { ensureVirtualMessageMounted, MatrixVirtualTimeline } from './virtualized-transcript'
 import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
 import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
 import { useMatrixWalletHistory } from './wallet-ui'
-import { MatrixWebPreviewOfferCard } from './web-preview-offer'
 import { reportMatrixWindowFailure } from './window-failure'
 import { useMatrixWindowMode } from './window-mode'
 import { useWorkConsentAsk } from './work-consent-ask'
-import { WorkConsentCard } from './work-consent-card'
 import type { MatrixDrivePreviewRequest } from './workbench'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
 import { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope } from './workbench-scope'
@@ -330,27 +312,54 @@ import { matrixWorkbenchCrowdsRoster, matrixWorkbenchScope } from './workbench-s
 const LazyWorkScreen = lazy(() => import('@/app/work/work-screen').then(m => ({ default: m.WorkScreen })))
 const LazyAccountConnectSheet = lazy(() => import('@/app/connections/connect-sheet').then(m => ({ default: m.AccountConnectSheet })))
 const LazyCallExperienceHost = lazy(() => import('../calls/host').then(m => ({ default: m.CallExperienceHost })))
+const LazyCallHeaderControls = lazy(() => import('../calls/header-controls').then(m => ({ default: m.CallHeaderControls })))
+const LazyCallJoinBanner = lazy(() => import('../calls/join-banner').then(m => ({ default: m.CallJoinBanner })))
 const LazyAppBotSetupCard = lazy(() => import('./app-bots/setup-card').then(m => ({ default: m.AppBotSetupCard })))
 const LazyMatrixApps = lazy(() => import('./apps').then(m => ({ default: m.MatrixApps })))
+const LazyChatMemoryComposerHoldNotice = lazy(() => import('./chat-memory-ui').then(m => ({ default: m.ChatMemoryComposerHoldNotice })))
+const LazyChatMemoryHeaderControl = lazy(() => import('./chat-memory-ui').then(m => ({ default: m.ChatMemoryHeaderControl })))
+const LazyChatMemorySendGuardBanner = lazy(() => import('./chat-memory-ui').then(m => ({ default: m.ChatMemorySendGuardBanner })))
+const LazyChatMemoryThreadStatus = lazy(() => import('./chat-memory-ui').then(m => ({ default: m.ChatMemoryThreadStatus })))
 const LazyMatrixChatSearch = lazy(() => import('./chat-search').then(m => ({ default: m.MatrixChatSearch })))
+const LazyMatrixCheckInCard = lazy(() => import('./check-in-card').then(m => ({ default: m.MatrixCheckInCard })))
+const LazyMatrixCheckInsNotice = lazy(() => import('./check-in-card').then(m => ({ default: m.MatrixCheckInsNotice })))
 const LazyMatrixCommandPalette = lazy(() => import('./command-palette').then(m => ({ default: m.MatrixCommandPalette })))
+const LazyMatrixApprovalSheet = lazy(() => import('./device-approval').then(m => ({ default: m.MatrixApprovalSheet })))
 const LazyMatrixDrive = lazy(() => import('./drive').then(m => ({ default: m.MatrixDrive })))
 const LazyMatrixDriveSidebar = lazy(() => import('./drive').then(m => ({ default: m.MatrixDriveSidebar })))
 const LazyMatrixDriveTitle = lazy(() => import('./drive').then(m => ({ default: m.MatrixDriveTitle })))
+const LazyMatrixExecutionPolicyControl = lazy(() => import('./execution-policy-control').then(m => ({ default: m.MatrixExecutionPolicyControl })))
+const LazyMatrixFirstLearningTiles = lazy(() => import('./first-learning-tiles').then(m => ({ default: m.MatrixFirstLearningTiles })))
 // The welcome and its Google action must appear together on the card's first frame.
 const LazyMatrixFirstRun = lazy(() => import('./first-run-card').then(m => ({ default: m.MatrixFirstRun })))
+const LazyMatrixForwardDialog = lazy(() => import('./forward-dialog').then(m => ({ default: m.MatrixForwardDialog })))
+const LazyFounderDraftChat = lazy(() => import('./founder/founder-draft-chat').then(m => ({ default: m.FounderDraftChat })))
+const LazyFounderIntroCard = lazy(() => import('./founder/intro-card').then(m => ({ default: m.FounderIntroCard })))
 const LazyMatrixGoogleWriteProposals = lazy(() => import('./google-write-card').then(m => ({ default: m.MatrixGoogleWriteProposals })))
+const LazyGroupRoomSettings = lazy(() => import('./group-room-settings').then(m => ({ default: m.GroupRoomSettings })))
+const LazyChatLookPicker = lazy(() => import('./look/look-picker').then(m => ({ default: m.ChatLookPicker })))
+const LazyMatrixMacSourcesNotice = lazy(() => import('./mac-sources-notice').then(m => ({ default: m.MatrixMacSourcesNotice })))
 const LazyMatrixMobileSetup = lazy(() => import('./mobile-setup').then(m => ({ default: m.MatrixMobileSetup })))
 const LazyMatrixModelPicker = lazy(() => import('./model-picker').then(m => ({ default: m.MatrixModelPicker })))
+const LazyMatrixPeerIdentityPanel = lazy(() => import('./peer-identity-panel').then(m => ({ default: m.MatrixPeerIdentityPanel })))
 const LazyMatrixPersonInfoPanel = lazy(() => import('./person-info-panel').then(m => ({ default: m.MatrixPersonInfoPanel })))
 const LazyMatrixProfileEditor = lazy(() => import('./profile-editor').then(m => ({ default: m.MatrixProfileEditor })))
+const LazyMatrixRichContentDialog = lazy(() => import('./rich-content-dialog').then(m => ({ default: m.MatrixRichContentDialog })))
+const LazyMatrixRosterCreate = lazy(() => import('./roster-create').then(m => ({ default: m.MatrixRosterCreate })))
 const LazyVerificationPrompt = lazy(() => import('./security-panel').then(m => ({ default: m.VerificationPrompt })))
 const LazyMatrixSettingsSheet = lazy(() => import('./settings-sheet').then(m => ({ default: m.MatrixSettingsSheet })))
+const LazyMatrixStoreSidebar = lazy(() => import('./store/store-sidebar').then(m => ({ default: m.MatrixStoreSidebar })))
+const LazyMatrixStoreDraftSeed = lazy(() => import('./store/store-try').then(m => ({ default: m.MatrixStoreDraftSeed })))
+const LazyPinnedMessagesPanel = lazy(() => import('./team-space/pinned-panel').then(m => ({ default: m.PinnedMessagesPanel })))
+const LazyScheduleSendMenu = lazy(() => import('./team-space/scheduled-posts').then(m => ({ default: m.ScheduleSendMenu })))
 const LazyMatrixTerminalOffers = lazy(() => import('./terminal').then(m => ({ default: m.MatrixTerminalOffers })))
+const LazyVideoConsentCard = lazy(() => import('./video-consent-card').then(m => ({ default: m.VideoConsentCard })))
+const LazyMatrixWebPreviewOfferCard = lazy(() => import('./web-preview-offer').then(m => ({ default: m.MatrixWebPreviewOfferCard })))
+const LazyWorkConsentCard = lazy(() => import('./work-consent-card').then(m => ({ default: m.WorkConsentCard })))
 const LazyMatrixWorkbench = lazy(() => import('./workbench').then(m => ({ default: m.MatrixWorkbench })))
+const LazyMatrixWorkspace = lazy(() => import('./workspace').then(m => ({ default: m.MatrixWorkspace })))
 
 const EMPTY_PALETTE_ACTIONS: MatrixPaletteAction[] = []
-import { MatrixWorkspace } from './workspace'
 
 declare global {
   interface Window {
@@ -367,6 +376,7 @@ const sidePanelPercentFor = (splitWidth: number): number =>
 
 function useTranscriptFormats(locale: string) {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
   return useMemo(() => matrixTranscriptFormats(locale, timeZone), [locale, timeZone])
 }
 
@@ -423,31 +433,42 @@ interface MatrixThreadView { roomId: string; filter: MatrixThreadFilter; rootId?
 function jumpToMessage(eventId: string, root: ParentNode = window.document, retryIfVirtual = false): boolean {
   const findTarget = () =>
     [...root.querySelectorAll<HTMLElement>('[data-matrix-message-id]')].find(el => el.dataset.matrixMessageId === eventId)
+
   const highlight = (target: HTMLElement) => {
     const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     target.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' })
     target.setAttribute('data-matrix-highlight', '')
     window.setTimeout(() => target.removeAttribute('data-matrix-highlight'), 1600)
   }
+
   const target = findTarget()
+
   if (target) {
     highlight(target)
+
     return true
   }
+
   if (ensureVirtualMessageMounted(eventId, root) && retryIfVirtual) {
     let attempts = 0
+
     const retry = () => {
       const mounted = findTarget()
+
       if (mounted) {
         highlight(mounted)
+
         return
       }
+
       if (++attempts < 10) {
         requestAnimationFrame(retry)
       }
     }
+
     requestAnimationFrame(retry)
   }
+
   return false
 }
 
@@ -455,6 +476,7 @@ const AppHistoryMessageBubble = memo(function AppHistoryMessageBubble({ entry }:
   const { locale } = useI18n()
   const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(entry.occurredAt), [entry.occurredAt, locale])
   const own = entry.role === 'owner'
+
   return (
     <div className={`relative flex flex-col gap-1 py-2 ${own ? 'items-end' : 'items-start'}`} data-app-history-id={entry.id} data-app-history-role={own ? 'owner' : 'app'} data-slot={own ? 'aui_user-message-root' : 'aui_assistant-message-root'}>
       <span className="text-xs text-(--atum-ink-faint)" data-app-history-source>{appLocalizedCopy(entry.source.label, locale, entry.source.id)} · {time}</span>
@@ -483,18 +505,23 @@ function AppBotOutcomeAction({
   if (!action) { return null }
   const copy = appChatCopy(locale)
   const appName = fallbackAppName ?? ('app' in action ? action.app : '')
+
   if (action.kind === 'open_setup') {
     return <Button className="ms-2" onClick={() => onOpenBot(appId)} size="sm" type="button" variant="text">{copy.startBot}</Button>
   }
+
   if (action.kind === 'connect_account') {
     return <Button className="ms-2" onClick={() => connectLimitedAppBot(appId, fail)} size="sm" type="button" variant="text">{copy.connectAccount('app' in action ? action.app : '')}</Button>
   }
+
   if (action.kind === 'open_bot_dm') {
     return <Button className="ms-2" onClick={() => onOpenBot(appId)} size="sm" type="button" variant="text">{copy.openBot(appName)}</Button>
   }
+
   if (action.kind === 'open_app_route') {
     return <Button className="ms-2" onClick={() => onSelectApp(appId)} size="sm" type="button" variant="text">{copy.openBot(appName)}</Button>
   }
+
   return null
 }
 
@@ -514,6 +541,7 @@ function MatrixSenderFace({
   tabIndex?: number
 }) {
   const cls = size === 'lg' ? 'size-9 shrink-0 text-sm leading-none' : 'size-7 shrink-0 text-[0.6875rem] leading-none'
+
   const face = companyAgent ? (
     <CompanyAIAvatar className={cls} name={name} principal={companyAIPrincipal ?? senderId} />
   ) : botApp && size === 'sm' ? (
@@ -521,6 +549,7 @@ function MatrixSenderFace({
   ) : (
     <MatrixPersonAvatar agent={senderAgent} avatarMxc={senderMember?.avatarMxc} className={cls} id={senderId} name={name} presence={false} />
   )
+
   return companyBotProfile ? (
     <CompanyBotProfileButton className="block rounded-full focus-visible:outline-2 focus-visible:outline-(--atum-accent) hover:opacity-90" data-matrix-company-bot-face tabIndex={tabIndex} target={companyBotProfile}>
       {face}
@@ -532,9 +561,11 @@ const MatrixMembershipRow = memo(function MatrixMembershipRow({ line }: { line: 
   const action = useContext(ConversationActions)
   const people = useMatrixChatPeople(action?.members, action?.ownerUserId)
   const you = line.userId === action?.ownerUserId
+
   const named = line.name && !people.members?.some(member => member.userId === line.userId)
     ? { ...people, members: [...(people.members ?? []), { userId: line.userId, name: line.name }] }
     : people
+
   return (
     <div data-slot="aui_system-message-root">
       <MembershipLineView kind={line.kind} name={you ? '' : matrixPersonLine(line.userId, named)} timestamp={line.timestamp} you={you} />
@@ -581,11 +612,15 @@ type MatrixTranscriptRow =
 
 function renderMatrixTranscriptRow(item: MatrixTranscriptRow, index: number) {
   const { row } = item
+
   if ('membership' in row) { return <MatrixMembershipRow line={row.membership} /> }
+
   if ('appHistory' in row) { return <AppHistoryMessageBubble entry={row.appHistory} /> }
+
   if (row.matrix.googleSwitch && !row.matrix.redacted) {
     return <div data-slot="aui_system-message-root"><GoogleSwitchLine switched={row.matrix.googleSwitch} timestamp={row.matrix.timestamp} /></div>
   }
+
   return <MatrixEventMessageBubble position={index + 1} row={row} />
 }
 
@@ -613,9 +648,11 @@ const MatrixEventMessageBubble = memo(
     const botApp = action?.appBots ? botApiAppForMessage(action.appBots, message) : undefined
     const botApi = action && botApp ? authorizedBotApi(botApp, message, action.room.encrypted) : undefined
     const botApiRich = action && botApp ? authorizedBotApiRich(botApp, message, action.room.encrypted) : undefined
+
     const botApiRichContext: BotApiRichContext | undefined = botApiRich && botApp && action
       ? { app: botApp, messageId: message.id, room: action.room, ownUserId: action.ownerUserId, thread: Boolean(action.threadRootId || message.threadRootId || message.inThread), latestIncomingId: row.isLatestIncoming ? message.id : undefined, composer: action.composer, openAppRoute: action.openAppRoute }
       : undefined
+
     const privateCosGreeting = privateCosGreetingMarkdown(message)
 
     const [reported, setReported] = useState(false)
@@ -631,32 +668,39 @@ const MatrixEventMessageBubble = memo(
     const companyAnswer = companyAIAnswerProjection(message)
     const privateCosRoom = action?.room && companyPrivateCosRoom(privateCosState, [action.room])
     const privateCosBinding = privateCosState?.view.state === 'ready' ? privateCosState.view.binding : undefined
+
     const companyStatus = action?.room.companyChannel
       ? companyAIThreadStatus(message, companyAI)
       : privateCosRoom ? companyAIPrivateCosStatus(message, privateCosBinding?.agentUserId) : undefined
+
     const companyAgent = Boolean(
       (!message.own && companyAnswer && action?.room.companyChannel?.companyId === companyAnswer.companyId &&
         action.room.companyChannel.channelId === companyAnswer.channelId && (!companyAI || companyAI.agent.userId === message.sender)) ||
       companyStatus
     )
+
     const companyBotId = message.own || botApp || action?.agentUserIds?.includes(message.sender)
       ? undefined
       : companyAI && message.sender === companyAI.agent.userId
         ? companyAI.companyId
         : privateCosRoom && message.sender === privateCosBinding?.agentUserId ? privateCosCompanyId : undefined
+
     const companyBotName = useCompanyBotLabel(
       action?.accountKey ?? '', companyBotId,
       companyAI?.agent.displayName ?? (companyBotId ? action?.members?.find(m => m.userId === message.sender)?.name : undefined)
     )
+
     const companyBotProfile = companyBotId && action?.accountKey ? { accountKey: action.accountKey, companyId: companyBotId, roomId: action.room.id } : undefined
 
     const agent = Boolean(!message.own && (action?.agentUserIds?.includes(message.sender) || companyAgent))
     const authenticatedBotNotice = message.appBot?.authenticated === true && message.appBot.kind === 'notice'
     const status = (agent && Boolean(message.notice)) || authenticatedBotNotice || Boolean(companyStatus)
     const ownAssistant = Boolean(!message.own && action?.assistantEligible && message.sender === action.assistantUserId)
+
     const previewLink = action && !status && !privateCosGreeting && !(message.checkIn && ownAssistant)
       ? matrixMessagePreviewLink(message, action.room.encrypted, botApiRich)
       : null
+
     const person = !message.own && !agent && message.sender !== action?.assistantUserId
     const group = Boolean(action?.room && matrixRoomShowsSenders(action.room))
     const senderMember = action?.members?.find(m => m.userId === message.sender)
@@ -679,37 +723,48 @@ const MatrixEventMessageBubble = memo(
     const text = botApi?.photo || message.attachment || transcript || message.redacted ? '' : message.body
     const actionable = Boolean(action && settled && !message.redacted && message.id.startsWith('$') && action.room.membership === 'join' && (message.encrypted || !action.room.encrypted))
     const nativeApproval = agent && actionable && !flat ? matrixNativeApproval(message) : null
+
     const stableMessageLinkTarget = actionable && action?.room.companyChannel
       ? { companyId: action.room.companyChannel.companyId, roomId: action.room.id, eventId: message.id, ...(action.threadRootId && action.threadRootId !== message.id ? { threadRootId: action.threadRootId } : {}) }
       : undefined
+
     const stableMessageLink = validMatrixMessageLinkTarget(stableMessageLinkTarget) ? matrixMessageLink(stableMessageLinkTarget) : undefined
     const pinned = Boolean(row.isPinned)
 
     const onPin = actionable && action?.canPinMessages
       ? () => { setPinning(true); void window.atumMatrix.command({ kind: 'pinMessage', roomId: action.room.id, eventId: message.id, pinned: !pinned }).catch(action.fail).finally(() => setPinning(false)) }
       : undefined
+
     const onMarkUnread = actionable && action && !message.thread && !action.threadRootId && savedScope && message.id.startsWith('$')
       ? () => void window.atumMatrix.command({ kind: 'markUnreadFrom', roomId: action.room.id, eventId: message.id }).catch(action.fail)
       : undefined
+
     const captureCard = action?.captureCard
+
     const toCard = captureCard && stableMessageLink && text && !message.attachment && !message.companyFile && !botApi?.photo && !status
       ? { busy: captureCard.busy, label: matrixCompanyBoardCopy(locale).turnIntoTask, onSelect: () => { setToCardFailed(false); void captureCard.capture(text, stableMessageLink).then(cardId => cardId && setToCardAdded(cardId)).catch(() => setToCardFailed(true)) } }
       : undefined
+
     const nameOf = (userId: string) =>
       userId === action?.ownerUserId ? t.dm.you : userId === action?.assistantUserId ? (action.assistantName ?? matrixPersonLine(userId, people)) : matrixPersonLine(userId, people)
+
     const downloadFile = () => action && void window.atumMatrix.command({ kind: 'download', roomId: action.room.id, eventId: message.id, ...(message.companyFile ? { companyFile: true as const } : {}) }).catch(action.fail)
+
     const retryFailed = async () => {
       if (!action) { throw new Error('matrix_unsent_message_changed') }
       await runMatrixCommand({ kind: 'resend', roomId: action.room.id, eventId: message.id })
     }
+
     const react = (key: string, reacted: boolean) => action && void window.atumMatrix.command({ kind: 'react', roomId: action.room.id, eventId: message.id, key, reacted }).catch(action.fail)
     const reactAction: MatrixMessageReactAction | undefined = actionable ? { reactions: message.reactions ?? [], onReact: react } : undefined
     const threadSummary = row.threadSummary
+
     const { onReply, onThread } = teamSpaceReplyActions({
       teamSpace: savedScope,
       quote: actionable && action?.composer?.replies ? () => action.composer?.reply(message) : undefined,
       openThread: actionable && action?.openThread && !message.thread && !action.threadRootId ? () => action.openThread?.(message.id) : undefined
     })
+
     const savedAction: MatrixMessageSavedAction | undefined = savedScope && actionable && action?.savedWritable
       ? {
           active: saved, busy: savedPending, label: saved ? savedCopy.remove : savedCopy.save,
@@ -721,18 +776,21 @@ const MatrixEventMessageBubble = memo(
           }
         }
       : undefined
+
     const retryOwn = message.own && assistantChat && text ? () => action?.composer?.resend(message.body) : undefined
     const deleteFailed = message.failed && action ? () => window.atumMatrix.command({ kind: 'discard', roomId: action.room.id, eventId: message.id }).then(() => undefined) : undefined
     const underText = message.own || flat || !group ? '' : 'ps-9'
     const threadQuote = Boolean(action?.threadRootId && message.replyTo !== action.threadRootId)
     const quote = Boolean(message.replyTo && (threadQuote || (!action?.threadRootId && (!consecutiveReply || message.thread || (!agent && !message.resultFor)))) && !message.decryptionFailed && !message.redacted)
     const forwardableKind = message.own || person || (agent && !status && !message.interim && !(message.checkIn && ownAssistant))
+
     const onForward = action?.forward && actionable && forwardableKind && !message.notice && !message.progress && !message.companyFile &&
       (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment) && message.rich?.kind !== 'video'
       ? () => action.forward?.(message, message.own ? t.dm.you : (name ?? message.sender))
       : undefined
 
     const sharedMenu = { label: menuLabel, link: stableMessageLink, onForward, onMarkUnread, onPin, onReply, onThread, pinned, pinning, react: reactAction, saved: savedAction, text, toCard }
+
     const ownMenu = message.own && action && (settled || message.failed) && !message.redacted && (text || retryOwn || actionable || deleteFailed) ? (
       <MatrixMessageMenu
         {...sharedMenu}
@@ -746,7 +804,9 @@ const MatrixEventMessageBubble = memo(
         retryDisabled={!ready}
       />
     ) : undefined
+
     const otherSender = message.sender !== action?.ownerUserId
+
     const reportMenu = person && action && actionable && (otherSender || text) ? (
       <MatrixMessageMenu
         {...sharedMenu}
@@ -755,6 +815,7 @@ const MatrixEventMessageBubble = memo(
         reported={otherSender ? reported : undefined}
       />
     ) : undefined
+
     const answer = Boolean(agent && !status && !message.interim && action && settled && (text || message.attachment) && !(message.checkIn && ownAssistant))
     const showAvatar = group && !message.own && !status && (person || agent) && runEnd !== false
     const flatName = message.own ? (senderMember?.name ?? t.dm.you) : (name ?? message.sender)
@@ -763,12 +824,15 @@ const MatrixEventMessageBubble = memo(
     const timestamp = time ? <MatrixTimestamp className="shrink-0 text-xs text-(--atum-ink-faint)" full={fullTime} timestamp={message.timestamp} value={time} /> : undefined
     const timeEligible = settled && !status && !message.progress && !(message.checkIn && ownAssistant)
     const personEdited = Boolean(message.edited && !agent && !botApp)
+
     const editTime = personEdited && message.editedAt !== undefined
       ? chat.editedAt(matrixNewDay(message.timestamp, message.editedAt) ? `${formats.clock.format(message.editedAt)} · ${formats.fullDate.format(message.editedAt)}` : formats.clock.format(message.editedAt))
       : undefined
+
     const sending = Boolean(message.own && message.pending)
     const seenSlot = Boolean(message.own && !flat && !message.redacted && !message.failed && !message.decryptionFailed && row.isLatestOwn)
     const editedLabel = matrixChatMicroCopy[locale].edited
+
     const bubbleMeta = !flat && time && (timeEligible || (sending && !status)) ? (
       <span className="matrix-bubble-meta" data-matrix-bubble-meta>
         {personEdited && <Tip label={editTime}><span data-matrix-edited tabIndex={editTime ? 0 : undefined}>{editedLabel}</span></Tip>}
@@ -776,18 +840,23 @@ const MatrixEventMessageBubble = memo(
         {sending ? <span aria-label={copy.pending} className="inline-flex items-center" data-matrix-sending role="status"><Clock aria-hidden className="size-3" /></span> : null}
       </span>
     ) : undefined
+
     const bubbleMetaRoom = `calc(${time.length + (personEdited ? editedLabel.length + 1 : 0)}ch + ${sending ? '1.125rem' : '0rem'} + 0.75rem)`
     const bubbleMetaFlow: 'plain' | 'markdown' | 'row' = message.own && !flat ? 'plain' : botApi || (companyAgent && companyAnswer) || incomingRich ? 'row' : 'markdown'
+
     const threadSummaryFaces = [...new Set((threadSummary?.replies ?? []).map(r => r.sender))].slice(0, THREAD_SUMMARY_FACES_MAX).map(userId => {
       const member = action?.members?.find(v => v.userId === userId)
       const cos = companyAI?.agent.userId === userId ? companyAI.agent : undefined
+
       return { id: userId, name: cos?.displayName ?? member?.name ?? nameOf(userId), avatarMxc: member?.avatarMxc, agent: action?.agents?.find(v => v.userId === userId), ...(cos ? { companyAIPrincipal: cos.principal } : {}) }
     })
 
     if (companyStatus && !companyAIThreadStatusShown(companyStatus)) { return null }
 
     const onOpenBot = (id: string) => { if (action) { void action.openAppBot(id) } }
+
     const onSelectApp = (id: string) => { void window.atumMatrix.command({ kind: 'selectApp', appId: id }).catch(action?.fail) }
+
     const dividers = (
       <>
         {row.isFirstUnread && !dayStart && <TeamSpaceNewMessagesDivider flat={flat} onJump={() => jumpToMessage(message.id, window.document, true)} />}
@@ -897,7 +966,9 @@ const MatrixEventMessageBubble = memo(
                           )}
                         </p>
                       ) : message.checkIn && ownAssistant ? (
-                        <MatrixCheckInCard nudge={message.checkIn} onAct={ready ? value => action?.composer?.resend(value) : undefined} postedAt={Number.isFinite(message.timestamp) ? message.timestamp : undefined} />
+                        <Suspense fallback={null}>
+                          <LazyMatrixCheckInCard nudge={message.checkIn} onAct={ready ? value => action?.composer?.resend(value) : undefined} postedAt={Number.isFinite(message.timestamp) ? message.timestamp : undefined} />
+                        </Suspense>
                       ) : botApiRich && botApiRichContext ? (
                         <MatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} />
                       ) : botApi ? (
@@ -1016,7 +1087,10 @@ function MatrixAnswerMenu({
   const reading = useMatrixReadAloud({ fail, messageId, roomId, text: spoken })
   const canRead = readAloud && reading.available
   const failure = canRead && reading.failed ? reading.failedLabel : undefined
-  useEffect(() => { onReadAloudFailure(failure); return () => onReadAloudFailure(undefined) }, [failure, onReadAloudFailure])
+  useEffect(() => { onReadAloudFailure(failure);
+
+ return () => onReadAloudFailure(undefined) }, [failure, onReadAloudFailure])
+
   return (
     <MatrixMessageMenu
       kind="answer" label={label} link={link} onForward={onForward} onPin={onPin} onReply={onReply} onRetry={onRetry} onThread={onThread}
@@ -1029,6 +1103,7 @@ function MatrixAnswerMenu({
 
 function MatrixReplyQuote({ label, reply, silentWhenRedacted = false, thread }: { label?: string; reply?: MatrixMessage; silentWhenRedacted?: boolean; thread: boolean }) {
   const chat = useChatCopy()
+
   const body = (
     <>
       <span className="flex min-w-0 items-center gap-1.5 font-medium">
@@ -1042,7 +1117,9 @@ function MatrixReplyQuote({ label, reply, silentWhenRedacted = false, thread }: 
       )}
     </>
   )
+
   const className = 'mb-2 block max-w-full border-l-2 border-(--atum-line) px-3 py-1 text-left text-sm text-(--atum-ink-soft)'
+
   return reply ? (
     <button aria-label={`${chat.quoteJump}: ${label ?? ''}`} className={`${className} rounded-e-(--atum-r-control) hover:bg-(--atum-hover)`} data-matrix-reply-quote onClick={() => jumpToMessage(reply.id, window.document, true)} type="button">{body}</button>
   ) : (
@@ -1052,25 +1129,43 @@ function MatrixReplyQuote({ label, reply, silentWhenRedacted = false, thread }: 
 
 function GuardedFailedSend({ failed, offline, onRetry, roomId }: { failed: boolean; offline?: boolean; onRetry(): Promise<void>; roomId: string }) {
   const guard = useChatMemorySendGuard(roomId)
+
   const retry = async (intent?: ChatMemorySendIntent) => {
     if (failed && ((!intent && !guard.requiresCheck()) || await guard.check(intent) === 'release')) {
       await onRetry()
     }
   }
+
   return (
     <>
       <MatrixFailedSend failed={failed} offline={offline} onRetry={retry} />
-      {failed && <ChatMemorySendGuardBanner guard={guard} inComposer={false} onResubmit={intent => void retry(intent).catch(() => {})} />}
+      {failed && guard.held && (
+        <Suspense fallback={null}>
+          <LazyChatMemorySendGuardBanner guard={guard} inComposer={false} onResubmit={intent => void retry(intent).catch(() => {})} />
+        </Suspense>
+      )}
     </>
   )
+}
+
+function MatrixStoreDraftSeedHost({ roomId }: { roomId: string }) {
+  const draft = useStore($matrixStoreDraft)
+
+  return draft ? (
+    <Suspense fallback={null}>
+      <LazyMatrixStoreDraftSeed roomId={roomId} />
+    </Suspense>
+  ) : null
 }
 
 function MatrixComposerRuntimeRef({ target }: { target: MutableRefObject<ComposerRuntime | null> }) {
   const runtime = useAssistantRuntime()
   useLayoutEffect(() => {
     target.current = runtime.thread.composer
+
     return () => { target.current = null }
   }, [runtime, target])
+
   return null
 }
 
@@ -1098,15 +1193,22 @@ function MatrixTypingSignal({ enabled, roomId }: { enabled: boolean; roomId: str
   const signal = useCallback((value: boolean) => void window.atumMatrix.typing?.(roomId, value)?.catch(() => {}), [roomId])
   useEffect(() => {
     const stop = () => { if (typing.current !== null) { typing.current = null; signal(false) } }
-    if (!enabled || !text.trim()) { stop(); return }
+
+    if (!enabled || !text.trim()) { stop();
+
+ return }
+
     if (typing.current === null || Date.now() - typing.current > MATRIX_TYPING_RENEW_MS) {
       typing.current = Date.now()
       signal(true)
     }
+
     const pause = setTimeout(stop, MATRIX_TYPING_PAUSE_MS)
+
     return () => clearTimeout(pause)
   }, [enabled, signal, text])
   useEffect(() => () => { if (typing.current !== null) { signal(false) } }, [signal])
+
   return null
 }
 
@@ -1116,6 +1218,7 @@ function MatrixComposerContext({ assistantChat, assistantName, mode, name, onCan
   const chat = useChatCopy()
   const replying = mode.kind === 'reply'
   const title = replying ? chat.replyingTo(name) : mode.reask ? chat.editingReask(assistantName) : assistantChat ? chat.editingDisplayOnly : chat.editing
+
   return (
     <div className="flex items-center gap-2 px-1 pt-1" data-matrix-composer-context={mode.kind}>
       <span aria-hidden className="grid size-7 shrink-0 place-items-center text-(--atum-ink-muted)">
@@ -1137,6 +1240,7 @@ function MatrixSendButton({ disabled, editing = false, file, label, onSendFile }
 }) {
   const hasText = useAuiState(state => state.composer.text.trim().length > 0)
   const Icon = editing ? Check : ArrowUp
+
   return !hasText && file ? (
     <button aria-label={label} className="atum-composer-send" disabled={disabled} onClick={onSendFile} type="button"><Icon aria-hidden className="size-4" /></button>
   ) : (
@@ -1190,10 +1294,12 @@ const MatrixComposer = memo(function MatrixComposer({
   const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox), accountKey)
   const scheduleAttemptsRef = useRef<ReturnType<typeof scheduleAttempts> | undefined>(undefined)
   const scheduleAttemptsFor = useRef<unknown>(undefined)
+
   if (scheduledPosts && scheduleAttemptsFor.current !== scheduledPosts.schedule) {
     scheduleAttemptsFor.current = scheduledPosts.schedule
     scheduleAttemptsRef.current = scheduleAttempts(scheduledPosts.schedule, undefined, accountKey)
   }
+
   const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   const privateCos = isCompanyPrivateCosClaim(room)
   const companyFiles = teamSpaceBox && snapshot.companyDriveFilesEnabled === true
@@ -1219,6 +1325,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const pickerConnectionsOnly = Boolean(roomAgent?.isDefault && onModelSettings)
   const roomAgentIsDefault = !snapshot.agents?.some(agent => agent.principal === room.agentPrincipal && !agent.isDefault)
   const switchToAtum = window.atumMatrix.useAtumModel
+
   const backToAtum = !snapshot.atumModel && snapshot.ownModel && roomAgentIsDefault && switchToAtum
     ? () => void switchToAtum().then(res => { if (res.state !== 'ready') { fail() } }).catch(fail)
     : undefined
@@ -1228,10 +1335,12 @@ const MatrixComposer = memo(function MatrixComposer({
   const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
   const stagedRef = useRef(staged)
   const stagedIds = useRef(0)
+
   const updateStaged = useCallback((next: (current: readonly StagedAttachment[]) => readonly StagedAttachment[]) => {
     stagedRef.current = next(stagedRef.current)
     setStagedState(stagedRef.current)
   }, [])
+
   const [attachNotice, setAttachNotice] = useState<AttachNotice | null>(null)
   const fileTooLarge = Boolean(attachNotice?.tooLarge)
   const [mediaUnreadable, setMediaUnreadable] = useState(false)
@@ -1263,9 +1372,11 @@ const MatrixComposer = memo(function MatrixComposer({
   const fileInput = useRef<HTMLInputElement>(null)
   const photoInput = useRef<HTMLInputElement>(null)
   const roomMentionConfirmed = useRef(false)
+
   const roomMentionConfirmationRef = useRef<{
     body: string; broadcast: 'channel' | 'here'; audience: number; attachments: readonly StagedAttachment[]; reply?: MatrixMessage; resolve(sent: boolean): void; task: boolean
   } | null>(null)
+
   const [roomMentionConfirmation, setRoomMentionConfirmation] = useState(roomMentionConfirmationRef.current)
 
   useEffect(() => {
@@ -1277,10 +1388,12 @@ const MatrixComposer = memo(function MatrixComposer({
     () => isBotApiRoom(snapshot.messages, snapshot.apps?.apps, room.encrypted, { room, ownUserId: snapshot.identity?.userId }),
     [room, snapshot.apps?.apps, snapshot.identity?.userId, snapshot.messages]
   )
+
   const { app: composerApp, actions: appActions, starterChips } = useAppBotComposerActions(snapshot, room, botApiRoom)
   const chipsEligible = chatChipsRoomEligible({ app: composerApp, room, thread: Boolean(threadRootId), accountReady: snapshot.state === 'ready' })
   const chipsBotUserId = composerApp?.bot?.user_id
   const latestBotMessageId = chipsEligible && chipsBotUserId ? snapshot.messages.findLast(m => !m.own && !m.redacted && m.sender === chipsBotUserId)?.id : undefined
+
   const appChips = useAppBotChatChips({
     bridge: window.atumMatrix.apps,
     accountKey: snapshot.identity ? `${snapshot.identity.userId}\u0000${snapshot.identity.deviceId}` : '',
@@ -1293,8 +1406,10 @@ const MatrixComposer = memo(function MatrixComposer({
   const composerAgentPrincipal = room.agentPrincipal ?? (room.assistant ? primaryAgent(snapshot)?.principal : undefined)
   const [richDialog, setRichDialog] = useState<'poll' | 'location'>()
   const richAvailable = !attachClosed && !teamSpaceBox && !recipient && !botApiRoom && !threadRootId && !privateCos && !room.appBot && !room.assistant && !notesSelfRoom
+
   const photoBotApiChat = useMemo(() => {
     const app = recipient ? snapshot.apps?.apps.find(e => e.app_id === recipient) : undefined
+
     return app?.bot?.transport_mode === 'bot_api' && isDirectAppBotRoom(app, { room, ownUserId: snapshot.identity?.userId })
   }, [recipient, room, snapshot.apps?.apps, snapshot.identity?.userId])
 
@@ -1305,11 +1420,13 @@ const MatrixComposer = memo(function MatrixComposer({
   const editingMessage = mode?.kind === 'edit'
   const modeRef = useRef(mode)
   modeRef.current = mode
+
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable, location: richAvailable, photos: attachEligible && !editingMessage,
     files: filesEligible && !editingMessage, routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
     skills: Boolean(composerAgentPrincipal && snapshot.apps)
   }
+
   const runComposerPlus = (kind: ComposerPlusKind) => {
     if (kind === 'photos') { photoInput.current?.click() }
     else if (kind === 'files') { fileInput.current?.click() }
@@ -1319,27 +1436,33 @@ const MatrixComposer = memo(function MatrixComposer({
   }
 
   const prepareNext = useRef(() => {})
+
   prepareNext.current = () => {
     if (preparingId.current) { return }
     const item = stagedRef.current.find(e => e.media && !e.prepared && e.controller && !e.controller.signal.aborted)
+
     if (!item?.controller || !item.media) { return }
     const { id, file } = item
     const { signal } = item.controller
     preparingId.current = id
+
     const settle = () => { if (preparingId.current === id) { preparingId.current = null; prepareNext.current() } }
     void (item.media === 'image' ? prepareImageAttachment(file, { signal }) : prepareVideoAttachment(file, { signal })).then(
       prepared => {
         if (!signal.aborted) {
           updateStaged(cur => cur.map(e => e.id !== id ? e : prepared.fallbackFile || !prepared.media ? { id, file, transactionId: e.transactionId } : { id, file, transactionId: e.transactionId, media: e.media, prepared }))
         }
+
         settle()
       },
       (error: unknown) => {
         updateStaged(cur => cur.filter(e => e.id !== id))
+
         if (!signal.aborted && !(error instanceof Error && error.name === 'AbortError')) {
           if (error instanceof Error && error.message === 'matrix_file_invalid') { setAttachNotice(cur => ({ ...cur, tooLarge: true })) }
           else { setMediaUnreadable(true) }
         }
+
         settle()
       }
     )
@@ -1348,10 +1471,12 @@ const MatrixComposer = memo(function MatrixComposer({
   const stageFiles = useCallback((files: readonly File[], { media, directories = 0, focus = true }: { media: boolean; directories?: number; focus?: boolean }) => {
     const photos = photosOnly ? files.filter(isBotApiPhotoFile) : files
     const unsupported = files.length - photos.length
+
     const plan = planStagedFiles(photos, {
       staged: photosOnly ? botApiSendablePhotos(stagedRef.current).length : stagedRef.current.length,
       driveInputs: driveInputs.current, ...(photosOnly ? { max: BOT_API_MAX_PHOTOS } : {})
     })
+
     setMediaUnreadable(false)
     setAttachNotice(plan.tooLarge.length || plan.overflow.length || directories || unsupported ? {
       ...(plan.tooLarge.length ? { tooLarge: true } : {}),
@@ -1359,13 +1484,18 @@ const MatrixComposer = memo(function MatrixComposer({
       ...(directories ? { folders: true } : {}),
       ...(unsupported ? { photoType: true } : {})
     } : null)
+
     if (plan.accepted.length === 0) { return }
+
     const added = plan.accepted.map((file): StagedAttachment => {
       const kind = (media || photosOnly) && !teamSpaceBox ? stagedMediaKind(file) : undefined
       stagedIds.current += 1
+
       return { id: `staged-${stagedIds.current}`, file, transactionId: stagedTransactionId(), ...(kind ? { media: kind, controller: new AbortController() } : {}) }
     })
+
     updateStaged(cur => [...cur, ...added])
+
     if (focus) { input.current?.focus({ preventScroll: true }) }
     prepareNext.current()
   }, [photosOnly, teamSpaceBox, updateStaged])
@@ -1373,15 +1503,18 @@ const MatrixComposer = memo(function MatrixComposer({
   const unstage = useCallback((id: string) => {
     stagedRef.current.find(e => e.id === id)?.controller?.abort()
     updateStaged(cur => cur.filter(e => e.id !== id))
+
     if (preparingId.current === id) { preparingId.current = null; prepareNext.current() }
   }, [updateStaged])
 
   const stageFromInput = useCallback((media: boolean) => (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
+
     if (modeRef.current?.kind === 'edit' || (media && photosOnly && !canAttachRef.current)) { return }
     stageFiles(files, { media })
   }, [photosOnly, stageFiles])
+
   const stageAttachment = useMemo(() => stageFromInput(false), [stageFromInput])
   const stagePhotoOrVideo = useMemo(() => stageFromInput(true), [stageFromInput])
 
@@ -1389,6 +1522,7 @@ const MatrixComposer = memo(function MatrixComposer({
     if (!photosOnly || sending) { return }
     const keep = botApiSendablePhotos(stagedRef.current)
     const rest = stagedRef.current.filter(e => !keep.includes(e))
+
     if (rest.length === 0) { return }
     rest.forEach(e => unstage(e.id))
     stageFiles(rest.map(e => e.file), { media: true, focus: false })
@@ -1402,7 +1536,9 @@ const MatrixComposer = memo(function MatrixComposer({
 
   const updateDraftText = useCallback((text: string, persist = true, sync = persist) => {
     setDraftText(text)
+
     if (persist) { setLocalMatrixDraft(snapshot.identity, localTarget, text) }
+
     if (sync) { draftWriter?.schedule(text) }
   }, [draftWriter, localTarget, snapshot.identity])
 
@@ -1421,6 +1557,7 @@ const MatrixComposer = memo(function MatrixComposer({
   }, [draftWriter, localTarget, snapshot.identity])
 
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
+
   const excludedMentionUsers = useMemo(() => new Set([
     snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId),
     ...(snapshot.appParticipants ?? []).map(a => a.userId), ...(snapshot.apps?.apps ?? []).flatMap(a => (a.bot ? [a.bot.user_id] : [])),
@@ -1431,28 +1568,34 @@ const MatrixComposer = memo(function MatrixComposer({
     () => (teamSpaceBox ? matrixHumanMentions({ excluded: excludedMentionUsers, locale, members: snapshot.members, people }) : []),
     [excludedMentionUsers, locale, people, snapshot.members, teamSpaceBox]
   )
+
   useMatrixHandleContacts(snapshot.identity?.userId, mentionMatch ? humanMentionCandidates.map(c => c.userId) : [], Boolean(snapshot.domainEnabled))
 
   const companyAIMentionAligned = useMemo(() => {
     const companyMatch = mentionMatch && companyAI ? companyAIMentionMatch(draftText, mentionCursor) : null
+
     return Boolean(companyMatch && mentionMatch && companyMatch.start === mentionMatch.start && companyMatch.end === mentionMatch.end)
   }, [companyAI, draftText, mentionCursor, mentionMatch])
 
   const mentionOptions = useMemo<TeamSpaceMentionOption[]>(() => {
     if (!mentionMatch) { return [] }
     const options: TeamSpaceMentionOption[] = filterMatrixHumanMentions(humanMentionCandidates, mentionMatch.query).map(mention => ({ kind: 'person', mention }))
+
     if (companyChannel && composerChannel.mentionRoom) {
       for (const token of ['@all', '@channel', '@here'] as const) {
         if (token.slice(1).startsWith(mentionMatch.query)) { options.push({ kind: 'channel', token }) }
       }
     }
+
     if (companyAIReady && companyAIMentionAligned && companyAI) { options.push({ kind: 'company_ai', view: companyAI }) }
+
     return options
   }, [companyAI, companyAIMentionAligned, companyAIReady, companyChannel, composerChannel.mentionRoom, humanMentionCandidates, mentionMatch])
 
   const companyAINotice = companyAI && companyAIMentionAligned && !companyAIReady
     ? { view: companyAI, line: companyAIAvailabilityLine(companyAIAvailability(companyAI), matrixCompanyBoardCopy(locale)) ?? '' }
     : undefined
+
   useCompanyAIRecheck(Boolean(companyAINotice), reloadCompanyAI)
   useEffect(() => setMentionIndex(0), [mentionMatch?.query, mentionMatch?.start])
 
@@ -1460,6 +1603,7 @@ const MatrixComposer = memo(function MatrixComposer({
     if (!mentionMatch) { return }
     const token = option.kind === 'person' ? option.mention.token : option.kind === 'channel' ? option.token ?? '@channel' : '@Chief of Staff'
     const next = option.kind === 'company_ai' ? insertCompanyAIMention(draftText, mentionMatch) : insertMatrixMention(draftText, mentionMatch, token)
+
     if (option.kind === 'person') { setSelectedHumanMentions(cur => new Set([...cur, option.mention.userId])) }
     const caret = mentionMatch.start + token.length + 1
     composer.current?.setText(next)
@@ -1469,6 +1613,7 @@ const MatrixComposer = memo(function MatrixComposer({
   }
 
   const [formattingOpen, setFormattingOpen] = useState(false)
+
   const formatText = (next: FormattedText) => {
     composer.current?.setText(next.text)
     updateDraftText(next.text, mode?.kind !== 'edit')
@@ -1479,10 +1624,12 @@ const MatrixComposer = memo(function MatrixComposer({
   const taskScope: MatrixDriveTaskScope | null = snapshot.identity && room.assistant && isAssistantRoom(room, snapshot.identity.userId, snapshot.assistant?.userId)
     ? { userId: snapshot.identity.userId, deviceId: snapshot.identity.deviceId, roomId: room.id }
     : null
+
   const taskSelections = taskScope && driveSelection.scope && driveSelection.revision !== null &&
     driveSelection.scope.userId === taskScope.userId && driveSelection.scope.deviceId === taskScope.deviceId && driveSelection.scope.roomId === taskScope.roomId
     ? driveSelection.selections
     : []
+
   const hasTaskFiles = taskSelections.length > 0
   driveInputs.current = taskSelections.filter(s => s.mode === 'read').length
   const taskSelectionKey = taskSelections.map(v => `${v.id}:${v.mode}:${v.name}`).join('|')
@@ -1497,8 +1644,10 @@ const MatrixComposer = memo(function MatrixComposer({
     ((!room.roomType && room.participants?.length === 2) || (room.appGroup?.owner === snapshot.identity?.userId && room.appGroup?.app === app.userId)) &&
     room.participants?.some(m => m.userId === app.userId && m.membership === 'join')
   )
+
   const botRecipients = (snapshot.apps?.apps ?? []).flatMap(app => {
     const membership = app.bot && room.participants?.find(m => m.userId === app.bot!.user_id)?.membership
+
     return app.bot && room.membership === 'join' && (membership === 'join' || membership === 'invite') ? [{
       appId: app.app_id, userId: app.bot.user_id, displayName: app.bot.display_name, handle: app.bot.handle,
       joined: membership === 'join',
@@ -1506,6 +1655,7 @@ const MatrixComposer = memo(function MatrixComposer({
         (botApiRoom || (app.bot.consent === 'accepted' && app.link.state === 'linked'))
     }] : []
   })
+
   const appRecipients = [...legacyAppRecipients, ...botRecipients]
   const directBotId = room.direct ? (botRecipients[0]?.appId ?? null) : null
   const catalogBotRecipientKey = (snapshot.apps?.apps ?? []).flatMap(a => (a.bot ? [a.app_id] : [])).join('\u0000')
@@ -1517,9 +1667,11 @@ const MatrixComposer = memo(function MatrixComposer({
   const setupScope = JSON.stringify([snapshot.identity?.userId, snapshot.identity?.deviceId, room.id, recipientApp?.app_version_id, recipientApp?.intake_profile])
   const setupReady = botSetupReady?.appId === recipient && botSetupReady.scope === setupScope && botSetupReady.ready
   const recipientBotParticipant = botRecipients.find(a => a.appId === recipient)
+
   const appReady = snapshot.apps?.state === 'ready' && (recipientBot
     ? Boolean(recipientBotParticipant?.joined && (botApiRoom ? !directIntakeApp || setupReady : room.direct ? setupReady : recipientBotParticipant.ready))
     : appRecipients.some(a => a.appId === recipient && a.ready))
+
   const onBotSetupReady = useCallback((ready: boolean) => setBotSetupReady({ appId: recipient, scope: setupScope, ready }), [recipient, setupScope])
 
   const recipientRoom = useRef('')
@@ -1527,7 +1679,10 @@ const MatrixComposer = memo(function MatrixComposer({
   const recipientRoomId = room.id
   const recipientMeeting = groupAssistantMode(room, snapshot) === 'meeting'
   const recipientScope = JSON.stringify([recipientViewer, recipientRoomId])
-  const chooseRecipient = (value: string) => { setRecipient(value); if (recipientViewer && recipientMeeting) { groupRecipientChoice(recipientViewer, recipientRoomId).write(value) } }
+
+  const chooseRecipient = (value: string) => { setRecipient(value);
+
+ if (recipientViewer && recipientMeeting) { groupRecipientChoice(recipientViewer, recipientRoomId).write(value) } }
 
   useEffect(() => {
     const changedRoom = recipientRoom.current !== recipientScope
@@ -1535,6 +1690,7 @@ const MatrixComposer = memo(function MatrixComposer({
     setRecipient(current => {
       if (directBotId) { return directBotId }
       const next = changedRoom ? (recipientViewer && recipientMeeting ? groupRecipientChoice(recipientViewer, recipientRoomId).read() : '') : current
+
       return next.startsWith('agent:') ? '' : clearStoredAppBotRecipient(next, catalogBotRecipientIds)
     })
   }, [catalogBotRecipientIds, directBotId, recipientRoomId, recipientViewer, recipientScope, recipientMeeting])
@@ -1543,6 +1699,7 @@ const MatrixComposer = memo(function MatrixComposer({
     const currentResult = appResult
     const app = currentResult && snapshot.apps?.apps.find(v => v.app_id === currentResult.appId)
     const bridge = window.atumMatrix.apps
+
     if (!currentResult || !app?.bot || !bridge || botApiRoom || currentResult.result.state !== 'published') { return }
     let live = true
     setBotOutcome(null)
@@ -1554,46 +1711,62 @@ const MatrixComposer = memo(function MatrixComposer({
       undefined,
       error => { if (live) { console.warn(appBotOutcomeUnreadableLine(error)) } }
     ).catch(() => {})
+
     return () => { live = false }
   }, [appResult, botApiRoom, onBotOutcome, room.direct, snapshot.apps?.apps])
 
   const agentRecipients = groupAssistantRecipients(room, snapshot)
   const groupPolicy = useGroupRoomPolicy(room, snapshot)
   const roomGroupCopy = groupRoomCopy(locale)
+
   const everyone = groupAssistantMode(room, snapshot) === 'meeting' && Boolean(groupPolicy.value) &&
     agentRecipients.some(agent => effectiveMode({ roomMode: 'meeting', stored: groupPolicy.value!.policy.agents[agent.userId]?.mode }) === 'joins')
+
   const groupBudget = groupPolicy.value && roomBudget({ now: Date.now(), dailyTurns: groupPolicy.value.policy.dailyTurns ?? DAILY_TURNS_DEFAULT, usage: groupPolicy.value.usage })
   const agentName = (agent: (typeof agentRecipients)[number]) => matrixRosterAgentName(agent, t.matrixShell.assistantName)
+
   const groupMentionRecipients = [
     ...(snapshot.members ?? []).filter(m => ['join', 'invite'].includes(m.membership)).map(m => ({ userId: m.userId, name: m.rawName ?? m.name })),
     ...agentRecipients.map(a => ({ userId: a.userId, name: agentName(a) }))
   ]
+
   const composerReply = mode?.kind === 'reply' ? mode.message : undefined
   const composerBotTargets = room.direct || recipient ? [] : addressedAppBotRecipients(draftText, composerReply?.sender, botRecipients, groupMentionRecipients)
+
   const composerBotTarget = composerBotTargets.length === 1 && composerBotTargets[0]!.ready && Boolean(window.atumMatrix.apps) && !hasStaged &&
     !appBotGroupMessageError({ body: draftText, attachment: false, edited: false, decryptable: true }) ? composerBotTargets[0]! : null
+
   const replyComesFromComposerBot = Boolean(composerReply && composerBotTarget && composerReply.sender === composerBotTarget.userId)
   useEffect(() => { setIncludeBotQuote(false) }, [composerBotTarget?.appId, composerReply?.id])
 
   const listening = room.assistant && snapshot.hermesListening?.state === 'listening' && snapshot.hermesListening.roomId === room.id
+
   const paused = Boolean(cloudRoomAgent(snapshot, room) && snapshot.linkedDocument) ||
     Boolean(room.assistant && !cloudAssistant && !hasTaskFiles && snapshot.readiness && snapshot.readiness.phase !== 'ready')
+
   const attentionWords = useAttentionCopy()
   const pausedHint = paused ? matrixComposerHint(snapshot, assistantName, attentionWords) : undefined
   const replies = (!recipient || Boolean(recipientBot)) && !hasTaskFiles && (!room.assistant || !snapshot.linkedDocument)
 
   useEffect(() => {
-    if (!hasTaskFiles) { setTaskStatus('idle'); return }
+    if (!hasTaskFiles) { setTaskStatus('idle');
+
+ return }
+
     let live = true
     setTaskStatus('checking')
     void window.atumMatrix.drive?.taskStatus(room.id).then(v => live && setTaskStatus(v.state), () => live && setTaskStatus('unavailable'))
+
     return () => { live = false }
   }, [hasTaskFiles, room.id, taskSelectionKey])
 
   const taskBlocked = hasTaskFiles && taskStatus !== 'ready'
+
   const closedForRoomWhen = (inFlight: boolean) => {
     const base = blocked || inFlight || snapshot.state !== 'ready' || room.membership !== 'join' || snapshot.canSend === false || taskBlocked || Boolean(snapshot.appTurn)
+
     if (hasTaskFiles) { return base || !isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId) }
+
     return base || (Boolean(recipient || directBotId) && !appReady) ||
       Boolean(room.assistant && (!isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId) || (!cloudAssistant && !listening && snapshot.hermes !== 'ready' && snapshot.readiness?.phase !== 'ready')))
   }
@@ -1604,23 +1777,37 @@ const MatrixComposer = memo(function MatrixComposer({
 
   const chatMemoryRelease = async (body: string, intent?: ChatMemorySendIntent, source: 'box' | 'retry' | 'voice' = 'box'): Promise<boolean> => {
     if (!chatMemory.isCurrent()) { return false }
+
     if (!intent && !chatMemory.requiresCheck()) { return true }
     const startMode = modeRef.current
+
     const restoreHeld = () => { if (body.trim() && !composer.current?.getState().text.trim() && modeRef.current === startMode) { composer.current?.setText(body) } }
-    if (checkingDraft.current || chatMemory.heldNow() || (chatMemory.held && !intent)) { restoreHeld(); return false }
+
+    if (checkingDraft.current || chatMemory.heldNow() || (chatMemory.held && !intent)) { restoreHeld();
+
+ return false }
+
     checkingDraft.current = true
     const files = stagedRef.current
+
     try {
       const outcome = await chatMemory.check(intent)
+
       if (outcome === 'stale' || !chatMemory.isCurrent()) { return false }
+
       if (modeRef.current !== startMode || files !== stagedRef.current || (hasTaskFiles && driveSelection !== $matrixDriveTaskSelection.get())) {
-        restoreHeld(); chatMemory.dismiss(); return false
+        restoreHeld(); chatMemory.dismiss();
+
+ return false
       }
+
       if (outcome === 'hold') {
         restoreHeld()
         heldDraft.current = { body, mode: startMode, staged: files, source, drive: driveSelection }
+
         return false
       }
+
       return true
     } finally {
       checkingDraft.current = false
@@ -1637,6 +1824,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const { dismiss: dismissHeld } = chatMemory
   useLayoutEffect(() => {
     const draft = heldDraft.current
+
     if (draft && (draft.mode !== mode || draft.staged !== staged || draft.drive !== driveSelection || (draft.source === 'voice') !== (voiceNote.state.kind === 'review'))) {
       heldDraft.current = null
       dismissHeld()
@@ -1648,6 +1836,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const disabledWhen = (inFlight: boolean) => channelArchived || channelUnknown || closedForRoomWhen(inFlight) || (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
   const disabled = disabledWhen(sending)
   const recipientName = recipientBot?.display_name || appLocalizedCopy(recipientApp?.name ?? null, locale, '')
+
   const attachUnavailableReason = filesEligible ? undefined
     : photosOnly ? (recipientName ? copy.attachPhotosOnly(recipientName) : copy.attachPhotosOnlyApps)
     : attachClosed ? (companyConversation || privateCos ? notesCopy.conversationAttachments : composerChannel.channel?.visibility === 'private' ? notesCopy.privateAttachments : notesCopy.channelAttachments)
@@ -1657,6 +1846,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const plusAppActions: ComposerPlusAppAction[] = composerApp && !cloudAssistant
     ? appActions.map(route => {
         const Icon = appSurfaceIcon(route.icon)
+
         return { id: route.id, label: appLocalizedCopy(route.label, locale, route.id), icon: <Icon aria-hidden />, disabled: !onAppAction, onSelect: () => onAppAction?.(composerApp.app_id, route.id) }
       })
     : []
@@ -1665,6 +1855,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const hasSendableStaged = sendableStaged.length > 0
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
   const panelDraft = panelContextDraft(snapshot.identity?.userId, room.id)
+
   const panelPage = shownPanelContext({
     context: useStore($panelContext), dismissed: useStore($panelContextDismissed),
     draft: panelDraft, scope: matrixWorkbenchScope(snapshot), appId: composerApp?.app_id,
@@ -1679,13 +1870,16 @@ const MatrixComposer = memo(function MatrixComposer({
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
+
     return () => { mountedRef.current = false }
   }, [])
   const timedOutSendTxnRef = useRef<{ accountUserId: string; roomId: string; threadRootId?: string; body: string; replyTo?: string; transactionId: string } | null>(null)
 
   const snapshotHasOwnTransaction = (current: MatrixSnapshot, targetRoomId: string, targetThreadRootId: string | undefined, txnId: string): boolean => {
     if (current.roomId !== targetRoomId) { return false }
+
     if (targetThreadRootId && current.threads?.find(e => e.root.id === targetThreadRootId)?.replies.some(m => m.own && m.transactionId === txnId)) { return true }
+
     return current.messages.some(m => m.own && m.transactionId === txnId)
   }
 
@@ -1694,6 +1888,7 @@ const MatrixComposer = memo(function MatrixComposer({
       online: snapshot.state !== 'offline',
       assistant: room.assistant ? { readiness: snapshot.readiness, cloud: cloudAssistant || cloudAnswering } : undefined
     })
+
     const subject = matrixFailureSubject(error) ?? (room.assistant ? assistantName : undefined)
     fail(new MatrixSendFailure(error, failure, subject, matrixSendFailureRetryable(failure) ? () => retryBoxRef.current() : matrixFailureRetry(error)), 'chat.send')
   }
@@ -1707,34 +1902,45 @@ const MatrixComposer = memo(function MatrixComposer({
     } = {}
   ): Promise<boolean> => {
     const attachments = filesEligible ? staging : photosOnly ? botApiSendablePhotos(staging) : NO_STAGED
+
     const rejectSend = (err?: unknown, asSendFailure = false) => {
       if (body.trim() && !composer.current?.getState().text.trim()) { composer.current?.setText(body) }
+
       if (err !== undefined) { if (asSendFailure) { failSend(err) } else { fail(err) } }
+
       return false
     }
 
     if ((!body.trim() && attachments.length === 0) || (directIntakeApp && !appReady)) { return false }
+
     if (attachments.some(a => a.media && !a.prepared) || channelUnknown) { return rejectSend() }
+
     if (channelArchived) { return rejectSend(new Error(MATRIX_CHANNEL_ARCHIVED)) }
     const turnInputs = attachments.length + (task && hasTaskFiles ? taskSelections.filter(s => s.mode === 'read').length : 0)
+
     if (turnInputs > MATRIX_MAX_TURN_INPUTS) { return rejectSend(new Error('matrix_attachment_limit')) }
+
     if (paused) { return rejectSend(new Error(MATRIX_ASSISTANT_NOT_READY), true) }
+
     if (body.trim() && matrixMessageTooLong(body)) { return rejectSend(new Error('matrix_message_too_long')) }
 
     const broadcastAllowed = companyChannel && composerChannel.mentionRoom
     const broadcast = matrixBroadcastMentions(body, broadcastAllowed)
     const roomMention = broadcast.channel || broadcast.all
     const broadcastAudience = teamSpaceBox ? matrixBroadcastAudience(snapshot.members, snapshot.identity?.userId, excludedMentionUsers) : []
+
     const humanMentionIds = teamSpaceBox
       ? [...new Set([
           ...matrixHumanMentionUserIds(body, humanMentionCandidates, selectedHumanMentions),
           ...matrixHereMentionUserIds(body, broadcastAllowed, broadcastAudience.map(userId => ({ userId })), userId => matrixPresenceOnline(userId))
         ])]
       : []
+
     if (!matrixSendMentionsFit(humanMentionIds)) { return rejectSend(new Error(MATRIX_TOO_MANY_MENTIONS)) }
 
     if (matrixBroadcastNeedsConfirmation(broadcast, broadcastAudience.length) && !roomMentionConfirmed.current) {
       if (roomMentionConfirmationRef.current) { return false }
+
       return new Promise<boolean>(resolve => {
         const confirmation = { body, broadcast: matrixBroadcastConfirmationKind(broadcast), audience: broadcastAudience.length, attachments, reply, resolve, task }
         roomMentionConfirmationRef.current = confirmation
@@ -1744,6 +1950,7 @@ const MatrixComposer = memo(function MatrixComposer({
 
     const driveTask = task && hasTaskFiles && !botApiReply
     const deferredCheck = attachments.length > 0 || driveTask
+
     if (deferredCheck ? chatMemory.heldNow() || !chatMemory.isCurrent() || (chatMemory.held && !intent) : !(await chatMemoryRelease(body, intent, task ? 'box' : 'retry'))) {
       return deferredCheck ? rejectSend() : false
     }
@@ -1755,20 +1962,27 @@ const MatrixComposer = memo(function MatrixComposer({
     const addressedBotTarget = addressedBotTargets.length === 1 ? addressedBotTargets[0] : undefined
     const addressedBotProblem = addressedBotTarget ? appBotGroupMessageError({ body, attachment: attachments.length > 0, edited: false, decryptable: true }) : null
     const routedBotTarget = !threadRootId && !botApiRoom && addressedBotTarget?.ready && appBridge && !addressedBotProblem ? addressedBotTarget : undefined
+
     const legacyBotRoute = routedBotTarget && appBridge
       ? { appId: routedBotTarget.appId, botUserId: routedBotTarget.userId, displayName: snapshot.apps?.apps.find(a => a.app_id === routedBotTarget.appId)?.bot?.display_name, allowQuote: true }
       : recipient && !botApiRoom
         ? { appId: recipient, botUserId: recipientBot?.user_id, displayName: recipientBot?.display_name, allowQuote: Boolean(recipientBot && !room.direct) }
         : undefined
+
     const matrixTxnSend = Boolean(botApiReply) || botApiRoom || (!legacyBotRoute && !(room.assistant && !listening && !cloudAssistant))
     const accountUserId = snapshot.identity?.userId ?? ''
+
     const isActiveComposer = () =>
       mountedRef.current && (snapshotRef.current.identity?.userId ?? '') === accountUserId
+
     const priorTimedOut = timedOutSendTxnRef.current
+
     const reuseTimedOutTxn = matrixTxnSend && priorTimedOut !== null && priorTimedOut.accountUserId === accountUserId &&
       priorTimedOut.roomId === room.id && priorTimedOut.threadRootId === threadRootId && priorTimedOut.body === body && priorTimedOut.replyTo === reply?.id
+
     const transactionId = reuseTimedOutTxn ? priorTimedOut.transactionId : `atum-m-${crypto.randomUUID()}`
     timedOutSendTxnRef.current = null
+
     const restore = () => {
       if (!isActiveComposer()) { return }
       const typed = composer.current?.getState().text ?? ''
@@ -1776,15 +1990,19 @@ const MatrixComposer = memo(function MatrixComposer({
       composer.current?.setText(words)
       updateDraftText(words)
     }
+
     let wordsStarted = false
 
     try {
       for (const attachment of attachments) {
         const { file, prepared: readyMedia, transactionId: fileTxn } = stagedRef.current.find(e => e.id === attachment.id) ?? attachment
         const prepared = teamSpaceBox ? undefined : readyMedia
+
         try {
           const bytes = prepared?.bytes ?? new Uint8Array(await file.arrayBuffer())
+
           if (!isActiveComposer() || !stagedRef.current.some(e => e.id === attachment.id) || !(await chatMemoryRelease(body, intent))) { return false }
+
           const attached = await runMatrixCommand({
             kind: 'attach', roomId: room.id, name: prepared?.name ?? file.name,
             contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'), bytes,
@@ -1792,45 +2010,65 @@ const MatrixComposer = memo(function MatrixComposer({
             matrixTransactionId: fileTxn,
             ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
           })
+
           if (!isActiveComposer()) { return false }
           acceptTurn(attached)
         } catch (error) {
           if (isActiveComposer() && matrixSendHasPendingEvent(error)) { unstage(attachment.id) }
           throw error
         }
+
         unstage(attachment.id)
+
         if (intent?.kind === 'unprotected' && chatMemory.held?.intendedGeneration) {
           intent = { kind: 'protected', intendedGeneration: chatMemory.held.intendedGeneration }
         }
       }
-      if (attachments.length > 0 && !body.trim()) { if (isActiveComposer()) { onSent?.() } return true }
+
+      if (attachments.length > 0 && !body.trim()) { if (isActiveComposer()) { onSent?.() }
+
+ return true }
+
       if (attachments.length > 0 && !driveTask && !(await chatMemoryRelease(body, intent))) { return false }
+
       if (!isActiveComposer()) { return false }
 
       wordsStarted = true
+
       if (driveTask) {
         const bridge = window.atumMatrix.drive
+
         if (!bridge || taskStatus !== 'ready' || driveSelection.revision === null || (await bridge.taskStatus(room.id)).state !== 'ready') {
           if (isActiveComposer()) { setTaskStatus('unavailable'); composer.current?.setText(body); fail() }
+
           return false
         }
+
         if (!isActiveComposer() || !(await chatMemoryRelease(body, intent))) { return false }
         taskSendStarted = true
         const sent = await bridge.sendTask({ roomId: room.id, body, revision: driveSelection.revision, selections: matrixDriveTaskInputSelections(driveSelection) })
+
         if (!isActiveComposer()) { return false }
-        if (sent.state === 'not_sent') { setTaskStatus('unavailable'); composer.current?.setText(body); fail(); return false }
+
+        if (sent.state === 'not_sent') { setTaskStatus('unavailable'); composer.current?.setText(body); fail();
+
+ return false }
+
         if (sent.state === 'sent') { acceptTurn(sent.eventId) }
         clearMatrixDriveTaskSelectionsIfCurrent(driveSelection)
         setTaskNotice(sent.state === 'grant_failed_after_ack' ? 'files_unavailable' : sent.state === 'send_unknown' ? 'delivery_unknown' : null)
       } else if (legacyBotRoute && !botApiReply) {
         if (!appBridge || (recipient && !routedBotTarget && !appReady)) { throw new Error('matrix_app_unavailable') }
+
         const quote = legacyBotRoute.allowQuote && reply && reply.sender !== legacyBotRoute.botUserId && includeBotQuote &&
           isEligibleAppBotQuote({ body: reply.body, attachment: reply.attachment, edited: Boolean(reply.edited), decryptable: !reply.decryptionFailed, redacted: Boolean(reply.redacted) })
           ? reply.id : undefined
+
         const sent = await (legacyBotRoute.allowQuote && (reply?.id || quote)
           ? appBridge.send(legacyBotRoute.appId, room.id, body, locale, reply?.id, quote)
           : appBridge.send(legacyBotRoute.appId, room.id, body, locale)
         ).catch((error: unknown) => { throw legacyBotRoute.displayName ? aboutAppBot(error, legacyBotRoute.displayName) : error })
+
         if (!isActiveComposer()) { return false }
         setAppResult({ ...sent, roomId: room.id, appId: legacyBotRoute.appId })
       } else if (!botApiReply && room.assistant && !listening) {
@@ -1839,7 +2077,9 @@ const MatrixComposer = memo(function MatrixComposer({
           : matrixTxnSend
             ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
             : await window.atumMatrix.sendAssistant(room.id, body, locale)
+
         if (!isActiveComposer()) { return false }
+
         if (sent.result.state === 'published') { acceptTurn(sent.eventId) }
         setResult(sent.result)
       } else {
@@ -1848,7 +2088,9 @@ const MatrixComposer = memo(function MatrixComposer({
           ...groupTypedMentions(body, agentRecipients.map(a => ({ userId: a.userId, name: agentName(a) }))),
           ...companyAIMentionUserIds(body, companyAI), ...humanMentionIds, ...addressedBotTargets.map(t => t.userId)
         ])]
+
         if (!matrixSendMentionsFit(mentions)) { throw new Error(MATRIX_TOO_MANY_MENTIONS) }
+
         const sent = await runMatrixCommand({
           kind: 'send', roomId: room.id, body, transactionId,
           ...(botApiReply ? { botApiReply } : {
@@ -1859,37 +2101,51 @@ const MatrixComposer = memo(function MatrixComposer({
             ...(page && !reply && !threadRootId && !roomMention && !driveTask && !reuseTimedOutTxn && attachments.length === 0 ? { panelContext: panelContextIntent(page) } : {})
           })
         })
+
         if (!isActiveComposer()) { return false }
+
         if (!botApiReply) { acceptTurn(sent) }
       }
 
       if (!isActiveComposer()) { return false }
       timedOutSendTxnRef.current = null
       onSent?.()
+
       return true
     } catch (error) {
       if (!isActiveComposer()) { return false }
+
       const sdkOwnsSend = matrixSendHasPendingEvent(error) ||
         (matrixTxnSend && wordsStarted && matrixSendTimedOut(error) && snapshotHasOwnTransaction(snapshotStore.$snapshot.get(), room.id, threadRootId, transactionId))
+
       if (sdkOwnsSend) {
         if (!wordsStarted && body.trim() && !composer.current?.getState().text.trim()) { restore() }
         reportMatrixWindowFailure('chat.send', error, snapshot.state !== 'offline', true)
+
         return false
       }
+
       if (!botApiReply && matrixTxnSend && wordsStarted && matrixSendTimedOut(error)) {
         timedOutSendTxnRef.current = { accountUserId, roomId: room.id, threadRootId, body, replyTo: reply?.id, transactionId }
       }
+
       if (task && hasTaskFiles) {
         if (taskSendStarted) { clearMatrixDriveTaskSelectionsIfCurrent(driveSelection); setTaskNotice('delivery_unknown') }
         else { setTaskStatus('unavailable'); restore(); fail() }
+
         return false
       }
+
       if (!botApiReply && (task || !composer.current?.getState().text.trim())) { restore() }
+
       if (isMatrixFounderRefusal(matrixChatFailure(error)) || (snapshot.deviceIsolation?.value === 'signed' && !taskSendStarted)) {
         fail(error, 'chat.send')
+
         return false
       }
+
       failSend(error)
+
       return false
     } finally {
       if (isActiveComposer()) { setSending(false) }
@@ -1932,16 +2188,31 @@ const MatrixComposer = memo(function MatrixComposer({
   }
 
   const saveEdit = async (body: string, editing: Extract<MatrixComposerMode, { kind: 'edit' }>, intent?: ChatMemorySendIntent) => {
-    if (body.trim() === editing.message.body.trim()) { leaveEdit(); return }
-    if (channelUnknown) { composer.current?.setText(body); return }
-    if (channelArchived) { composer.current?.setText(body); fail(new Error(MATRIX_CHANNEL_ARCHIVED)); return }
-    if (editing.reask && paused) { composer.current?.setText(body); fail(new Error(MATRIX_ASSISTANT_NOT_READY)); return }
+    if (body.trim() === editing.message.body.trim()) { leaveEdit();
+
+ return }
+
+    if (channelUnknown) { composer.current?.setText(body);
+
+ return }
+
+    if (channelArchived) { composer.current?.setText(body); fail(new Error(MATRIX_CHANNEL_ARCHIVED));
+
+ return }
+
+    if (editing.reask && paused) { composer.current?.setText(body); fail(new Error(MATRIX_ASSISTANT_NOT_READY));
+
+ return }
+
     if (!(await chatMemoryRelease(body, intent)) || modeRef.current !== editing) { return }
     setSending(true)
+
     try {
       await runMatrixCommand({ kind: 'edit', roomId: room.id, eventId: editing.message.id, body })
+
       if (modeRef.current !== editing || !chatMemory.isCurrent()) { return }
       leaveEdit(); onSent?.()
+
       if (editing.reask) {
         const originalRoom = chatMemory.view.room
         const generation = chatMemory.held?.intendedGeneration ?? (originalRoom?.state === 'excluded' ? originalRoom.generation : null)
@@ -1959,10 +2230,12 @@ const MatrixComposer = memo(function MatrixComposer({
     messages: EMPTY_COMPOSER_MESSAGES, isDisabled: disabled, isRunning: sending,
     onNew: async message => {
       const body = message.content.filter(p => p.type === 'text').map(p => p.text).join('\n')
+
       if (mode?.kind === 'edit') { return saveEdit(body, mode) }
       await submitBox(body)
     }
   })
+
   // The draft is in the box from its first render. Set in an effect, a chat with a draft shows an empty box first.
   useState(() => { if (initialDraft) { runtime.thread.composer.setText(initialDraft) } })
 
@@ -1970,29 +2243,42 @@ const MatrixComposer = memo(function MatrixComposer({
     const replying = mode?.kind === 'reply' ? mode.message : undefined
     const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged ? parseTeamSpaceSlash(typed.trim()) : null
     setSlashNotice(null)
+
     if (slash?.kind === 'unknown') {
-      composer.current?.setText(typed); updateDraftText(typed); setSlashNotice(slashCommandsCopy(locale).unknown(slash.name)); return
+      composer.current?.setText(typed); updateDraftText(typed); setSlashNotice(slashCommandsCopy(locale).unknown(slash.name));
+
+ return
     }
+
     if (slash?.kind === 'command') {
       composer.current?.setText(typed); updateDraftText(typed)
       const isMsg = slash.name === 'msg'
       const lines = slashCommandsCopy(locale)
-      if (isMsg && messageInFlight.current) { setSlashNotice(lines.busy); return }
+
+      if (isMsg && messageInFlight.current) { setSlashNotice(lines.busy);
+
+ return }
+
       if (isMsg) { messageInFlight.current = true }
+
       const outcome = await runTeamSpaceSlash(slash, {
         roomId: room.id, muted: Boolean(room.muted),
         ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
         ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
       }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent)).finally(() => { if (isMsg) { messageInFlight.current = false } })
+
       if (outcome === 'done') {
         if (composer.current?.getState().text === typed) { composer.current.setText(''); clearDraftText() }
       } else {
         setSlashNotice({ automatic: lines.automatic, not_taken: lines.notTaken, busy: lines.busy, not_here: lines.notHere(slash.name) }[outcome])
       }
+
       return
     }
+
     const body = slash?.kind === 'text' ? slash.body : typed
     const page = retry || intent || replying ? undefined : (panelPage ?? undefined)
+
     if (await sendMatrixMessage(body, staged, { reply: replying, intent, page })) {
       forgetPanelContextDismissal(panelDraft)
       clearDraftText(); setMentionCursor(0); setSelectedHumanMentions(new Set())
@@ -2002,8 +2288,10 @@ const MatrixComposer = memo(function MatrixComposer({
 
   const retryBoxRef = useRef(() => {})
   const retryingRef = useRef(false)
+
   retryBoxRef.current = () => {
     const text = composer.current?.getState().text ?? ''
+
     if (retryingRef.current || mode?.kind === 'edit' || sending || (!text.trim() && !hasSendableStaged)) { return }
     retryingRef.current = true
     composer.current?.setText('')
@@ -2013,17 +2301,24 @@ const MatrixComposer = memo(function MatrixComposer({
   const resubmitHeld = (intent: ChatMemorySendIntent) => {
     const draft = heldDraft.current
     heldDraft.current = null
+
     if (!draft || disabled || paused || sending || draft.mode !== modeRef.current || draft.staged !== stagedRef.current) { return }
+
     if (draft.source === 'voice') {
       if (voiceNote.state.kind === 'review' && voiceRoom) { void voiceNote.send(voiceNote.state.provider, () => chatMemoryRelease('', intent, 'voice')) }
+
       return
     }
+
     const text = composer.current?.getState().text ?? ''
+
     if (draft.source === 'retry') {
       if (text === draft.body && !mode) { composer.current?.setText('') }
       void sendMatrixMessage(draft.body, [], { task: false, intent }).catch(() => {})
+
       return
     }
+
     if (text !== draft.body || (!text.trim() && !hasSendableStaged)) { return }
     composer.current?.setText('')
     void (mode?.kind === 'edit' ? saveEdit(text, mode, intent) : submitBox(text, intent)).catch(() => {})
@@ -2034,15 +2329,19 @@ const MatrixComposer = memo(function MatrixComposer({
 
   const closeRoomMentionConfirmation = () => {
     const pending = roomMentionConfirmationRef.current
+
     if (!pending) { return }
+
     if (pending.body.trim() && !composer.current?.getState().text.trim()) { composer.current?.setText(pending.body); updateDraftText(pending.body) }
     roomMentionConfirmationRef.current = null; setRoomMentionConfirmation(null); pending.resolve(false)
   }
 
   const confirmRoomMention = async () => {
     const pending = roomMentionConfirmationRef.current
+
     if (!pending) { return }
     roomMentionConfirmed.current = true
+
     try { pending.resolve(await sendRef.current(pending.body, pending.attachments, { task: pending.task, reply: pending.reply })) }
     finally { roomMentionConfirmed.current = false; roomMentionConfirmationRef.current = null; setRoomMentionConfirmation(null) }
   }
@@ -2050,18 +2349,29 @@ const MatrixComposer = memo(function MatrixComposer({
   const beginEditRef = useRef(beginEdit)
   beginEditRef.current = beginEdit
   const ready = !disabled && !paused && !sending
+
   const chipsIdle = chipsEligible && chatChipsComposerIdle({
     composerReady: !disabledWhen(false) && !paused && room.membership === 'join',
     mode: Boolean(mode), voice: voiceNote.state.kind !== 'idle', draft: draftText, staged: hasStaged
   })
+
   const chipsStarters = appChips.chips.length === 0 &&
     starterChipsShown(appChips.state, starterChips, Boolean(snapshot.confirmedZeroOwnMessages && !snapshot.historyFocused && !snapshot.messages.some(m => m.own)))
     ? starterChips : null
 
   const tapChatChip = (tap: ChatChipTap) => {
     if (!composerApp || sending) { return }
-    if (tap.kind === 'reply') { composer.current?.setText(tap.text); updateDraftText(tap.text); focusInput(); return }
-    if (tap.kind === 'url') { const safe = safeBotApiButtonUrl(tap.url); if (safe) { openBotApiButtonLink(safe) } return }
+
+    if (tap.kind === 'reply') { composer.current?.setText(tap.text); updateDraftText(tap.text); focusInput();
+
+ return }
+
+    if (tap.kind === 'url') { const safe = safeBotApiButtonUrl(tap.url);
+
+ if (safe) { openBotApiButtonLink(safe) }
+
+ return }
+
     void launchChatChipRoute(tap, { app: composerApp, menu: appId => window.atumMatrix.apps?.menu(appId) ?? Promise.reject(new Error('matrix_app_unavailable')), openAppRoute: onAppAction, openUrl: openBotApiButtonLink })
   }
 
@@ -2089,12 +2399,16 @@ const MatrixComposer = memo(function MatrixComposer({
     const check = (list: readonly MatrixMessage[]) => {
       if (!mode) { return }
       const target = list.find(v => v.id === mode.message.id)
+
       if (!target || target.redacted || (mode.kind === 'reply' && !replies)) {
         if (mode.kind === 'edit') { leaveEdit() } else { setMode(null) }
       }
     }
+
     check(contextMessages ?? snapshotStore.$snapshot.get().messages)
+
     if (!mode || contextMessages) { return }
+
     return snapshotStore.$openRoom.listen(openSnap => check(openSnap.messages))
   }, [contextMessages, leaveEdit, mode, modeMessage, replies, snapshotStore])
   useEffect(() => { if (threadRootId) { focusInput() } else { focusMatrixComposer({ ifIdle: true }) } }, [focusInput, threadRootId])
@@ -2103,6 +2417,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const agentTyping = isAssistantRunningOrTyping(room, snapshot, snapshot.hermesActivity, snapshot.typing)
   const cloudStop = useMatrixCloudStop({ messages: contextMessages ?? snapshot.messages, room, snapshot, working: agentTyping })
   useEffect(() => { onStopDismissed?.(cloudStop.dismissedEvents) }, [cloudStop.dismissedEvents, onStopDismissed])
+
   const turnHeld = useMatrixComposerTurnHold({
     agent: cloudAssistant && !threadRootId ? roomAgent?.userId : undefined,
     sent: acceptedTurn, messages: snapshot.messages, dismissedEvents: cloudStop.dismissedEvents,
@@ -2110,7 +2425,9 @@ const MatrixComposer = memo(function MatrixComposer({
   })
 
   if (channelArchived && composerChannel.channel) { return <ArchivedChannelBanner abilities={composerChannel.abilities} channel={composerChannel.channel} /> }
+
   if (channelArchived && composerChannel.conversation) { return <ReadOnlyConversationBanner /> }
+
   if (channelUnknown) {
     return <NoticeBand data-matrix-channel-loading role="status" tone="notice">{companyConversation ? notesCopy.conversationsLoading : matrixCompanyCopy(locale).loadingChannels}</NoticeBand>
   }
@@ -2118,7 +2435,7 @@ const MatrixComposer = memo(function MatrixComposer({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <MatrixComposerRuntimeRef target={composer} />
-      <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
+      <MatrixStoreDraftSeedHost roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
       {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
         <Suspense fallback={null}>
           <LazyAppBotSetupCard app={recipientApp} onReadyChange={onBotSetupReady} snapshot={snapshot} />
@@ -2160,11 +2477,27 @@ const MatrixComposer = memo(function MatrixComposer({
           {cloudStop.stopped ? matrixAgentStatusText('stopped', locale) : t.cloud.stopRefused}
         </NoticeBand>
       )}
-      {richDialog && richAvailable && !disabled && <MatrixRichContentDialog close={() => setRichDialog(undefined)} kind={richDialog} roomId={room.id} sent={onSent} />}
+      {richDialog && richAvailable && !disabled && (
+        <Suspense fallback={null}>
+          <LazyMatrixRichContentDialog close={() => setRichDialog(undefined)} kind={richDialog} roomId={room.id} sent={onSent} />
+        </Suspense>
+      )}
       <ComposerPrimitive.Root className="group/composer relative z-30 mx-auto w-[min(var(--composer-width),calc(100%-2rem))] max-w-full shrink-0 rounded-[1rem] pt-2 pb-[var(--composer-shell-pad-block-end)]" data-composer-recipe="t3" data-matrix-kit-composer data-slot="composer-root">
-        {threadRootId && <ChatMemoryThreadStatus roomId={room.id} />}
-        <ChatMemoryComposerHoldNotice hold={chatMemory.composerHold} />
-        <ChatMemorySendGuardBanner guard={chatMemory} onResubmit={resubmitHeld} />
+        {threadRootId && chatMemoryBridgeAvailable() && (
+          <Suspense fallback={null}>
+            <LazyChatMemoryThreadStatus roomId={room.id} />
+          </Suspense>
+        )}
+        {chatMemory.composerHold && (
+          <Suspense fallback={null}>
+            <LazyChatMemoryComposerHoldNotice hold={chatMemory.composerHold} />
+          </Suspense>
+        )}
+        {chatMemory.held && (
+          <Suspense fallback={null}>
+            <LazyChatMemorySendGuardBanner guard={chatMemory} onResubmit={resubmitHeld} />
+          </Suspense>
+        )}
         {snapshot.error === 'matrix_disk_full' && !threadRootId && (
           <div className="ak-notice ak-notice--warn mb-(--ak-s2) rounded-(--ak-r-xl)" data-matrix-composer-notice="disk-full" role="status">
             <AlertTriangle aria-hidden className="ak-icon" />
@@ -2239,13 +2572,17 @@ const MatrixComposer = memo(function MatrixComposer({
                   onSendFile={() => void sendMatrixMessage('', staged).catch(() => {})}
                 />
                 {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !hasStaged && (
-                  <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
-                    const body = draftText.trim()
-                    const res = await scheduleAttemptsRef.current!.run({ companyId: scheduleCompanyId, roomId: room.id, ...(threadRootId ? { threadRootId } : {}), body, scheduledAt: at })
-                    if (!res.ok) { throw new Error(res.error) }
-                    const shown = composer.current?.getState().text ?? ''
-                    if (shown.trim() === body) { composer.current?.setText(''); clearScheduledDraftText(shown) }
-                  }} />
+                  <Suspense fallback={null}>
+                    <LazyScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
+                      const body = draftText.trim()
+                      const res = await scheduleAttemptsRef.current!.run({ companyId: scheduleCompanyId, roomId: room.id, ...(threadRootId ? { threadRootId } : {}), body, scheduledAt: at })
+
+                      if (!res.ok) { throw new Error(res.error) }
+                      const shown = composer.current?.getState().text ?? ''
+
+                      if (shown.trim() === body) { composer.current?.setText(''); clearScheduledDraftText(shown) }
+                    }} />
+                  </Suspense>
                 )}
               </>
             )
@@ -2286,23 +2623,36 @@ const MatrixComposer = memo(function MatrixComposer({
               onCompositionStart={() => { composing.current = true }}
               onKeyDown={event => {
                 if (mentionOptions.length > 0 && !event.nativeEvent.isComposing && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-                  event.preventDefault(); setMentionIndex(cur => (cur + (event.key === 'ArrowDown' ? 1 : -1) + mentionOptions.length) % mentionOptions.length); return
+                  event.preventDefault(); setMentionIndex(cur => (cur + (event.key === 'ArrowDown' ? 1 : -1) + mentionOptions.length) % mentionOptions.length);
+
+ return
                 }
+
                 if (mentionOptions.length > 0 && (event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault(); chooseMention(mentionOptions[Math.min(mentionIndex, mentionOptions.length - 1)]!); return
+                  event.preventDefault(); chooseMention(mentionOptions[Math.min(mentionIndex, mentionOptions.length - 1)]!);
+
+ return
                 }
+
                 if (event.key === 'Escape' && mode && !event.nativeEvent.isComposing) {
-                  event.preventDefault(); event.stopPropagation(); cancelMode(); return
+                  event.preventDefault(); event.stopPropagation(); cancelMode();
+
+ return
                 }
+
                 if (event.key === 'ArrowUp' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.nativeEvent.isComposing && !event.currentTarget.value && mode?.kind !== 'edit' && lastEditable && ready) {
-                  event.preventDefault(); beginEdit(lastEditable); return
+                  event.preventDefault(); beginEdit(lastEditable);
+
+ return
                 }
+
                 if (mode?.kind !== 'edit' && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && hasSendableStaged && !event.currentTarget.value.trim() && !paused && !disabled && !sending && !preparingMedia) {
                   event.preventDefault(); void sendMatrixMessage('', staged).catch(() => {})
                 }
               }}
               onPaste={event => {
                 const files = pastedAttachments(event.clipboardData, canAttach)
+
                 if (files.length === 0) { return }
                 event.preventDefault(); stageFiles(files, { media: true })
               }}
@@ -2418,14 +2768,17 @@ const MatrixComposer = memo(function MatrixComposer({
 
 function useStableCompanyBinding(binding: MatrixCompanyPresentationBinding | undefined): MatrixCompanyPresentationBinding | undefined {
   const key = binding ? JSON.stringify(binding) : ''
+
   return useMemo(() => (key ? (JSON.parse(key) as MatrixCompanyPresentationBinding) : undefined), [key])
 }
 
 function useProjectedSlice(atom: MatrixSnapshotStore['$roster'] | MatrixSnapshotStore['$openRoom'] | MatrixSnapshotStore['$composer'], forRoom = false): MatrixSnapshot {
   const raw = useStore(atom)
   const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
+
   return useMemo(() => {
     const projected = projectPrivateCosSnapshot(raw, boundPrivateCosRooms)
+
     return forRoom ? snapshotForRoom(projected) : projected
   }, [boundPrivateCosRooms, forRoom, raw])
 }
@@ -2451,6 +2804,7 @@ function projectEventRows(
     agents, answeredEvents, answeredTurns, appBotOutcomes, firstUnreadId, latestIncomingId, pinnedIds, prevMap,
     savedIds, threadReplyCount, threadsByRootId
   } = options
+
   const nextMap = new Map<string, MatrixEventTranscriptRow>()
   let lastQuestion: MatrixMessage | undefined
   let latestAnswerId: string | undefined
@@ -2461,9 +2815,11 @@ function projectEventRows(
   // instead of invalidating ConversationActions context for all 40-60 mounted bubbles.
   for (let i = messages.length - 1; i >= 0; i--) {
     const candidate = messages[i]!
+
     if (candidate.own && !candidate.redacted) {
       latestOwnId = candidate.id
       latestOwnKey = matrixMessageRenderKey(candidate) ?? candidate.id
+
       break
     }
   }
@@ -2479,6 +2835,7 @@ function projectEventRows(
     if (message.own) {
       lastQuestion = message
     }
+
     if (answer && !message.decryptionFailed && !message.attachment) {
       latestAnswerId = message.id
     }
@@ -2512,12 +2869,16 @@ function projectEventRows(
     }
 
     const prior = prevMap?.get(message.id)
+
     if (prior && matrixEventMetadataEqual(prior.row, custom)) {
       nextMap.set(message.id, prior)
+
       return prior
     }
+
     const entry: MatrixEventTranscriptRow = { id: message.id, ...(renderKey ? { renderKey } : {}), timestamp: message.timestamp, row: custom }
     nextMap.set(message.id, entry)
+
     return entry
   })
 
@@ -2537,23 +2898,31 @@ function resolveMatrixTypingParticipants({
 
   return typingUserIds.map(userId => {
     const avatarMxc = membersByUserId.get(userId)?.avatarMxc
+
     if (companyPresentation && userId === companyPresentation.agentUserId) {
       return { id: userId, name: boundCompanyAgentName, companyAI: { name: boundCompanyAgentName, principal: companyPresentation.agentPrincipal } }
     }
+
     if (companyAI && userId === companyAI.agent.userId) {
       return { id: userId, name: companyAI.agent.displayName, companyAI: { name: companyAI.agent.displayName, principal: companyAI.agent.principal } }
     }
+
     const botApp = appBotsByUserId.get(userId)
+
     if (botApp?.bot) {
       return { id: userId, name: botApp.bot.display_name, app: botApp, avatarMxc }
     }
+
     if (room.assistant && (userId === (conversationAgent?.userId ?? snapshot.assistant?.userId) || userId === room.id)) {
       return { id: userId, name: assistantName, agent: conversationAgent, avatarMxc }
     }
+
     const agent = agentsByUserId.get(userId)
+
     if (agent) {
       return { id: userId, name: matrixRosterAgentName(agent, defaultAssistantTitle), agent, avatarMxc }
     }
+
     return { id: userId, name: matrixTypingPersonName(userId, people), avatarMxc }
   })
 }
@@ -2566,6 +2935,7 @@ function isAssistantRunningOrTyping(
 ): boolean {
   if (!room.assistant) { return false }
   const agentId = roomAgentUserId(snapshot, room)
+
   return Boolean((activity?.roomId === room.id && activity.state === 'running') || (agentId && typing?.includes(agentId)))
 }
 
@@ -2585,6 +2955,7 @@ function useConversationActionsValue(params: ConversationActionsInput): Conversa
     openAppRoute, openThread, recover, restoreMessages, reviewDevices, room, savedWritable, snapshot, teamSpaceLayout,
     threadRootId
   } = params
+
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot
   const localeRef = useRef(locale); localeRef.current = locale
   const failRef = useRef(fail); failRef.current = fail
@@ -2592,11 +2963,14 @@ function useConversationActionsValue(params: ConversationActionsInput): Conversa
 
   const openAppBot = useCallback((appId: string) => openAppBotChat(snapshotRef.current, appId, localeRef.current, failRef.current), [])
   const topUp = useCallback(() => openMatrixTopUp(snapshotRef.current), [])
+
   const citationSenderName = useCallback((eventId: string) => {
     const current = snapshotRef.current
     const cited = current.messages.find(item => item.id === eventId)
+
     return cited && !cited.own ? current.members?.find(m => m.userId === cited.sender)?.name : undefined
   }, [])
+
   const forwardStable = useCallback((m: MatrixMessage, sourceName: string) => forwardRef.current?.(m, sourceName), [])
   const agentKey = [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId)].join('\n')
   const agentUserIds = useMemo(() => agentKey.split('\n').filter(Boolean), [agentKey])
@@ -2632,13 +3006,17 @@ function useTranscriptTyping({
   const liveRoomTyping = ephemeral.roomTyping[room.id] as string[] | undefined
   const agentTyping = includeAssistantTyping && isAssistantRunningOrTyping(room, snapshot, ephemeral.hermesActivity, liveTyping)
   const typingUserIds: string[] = []
+
   const add = (userId: string | undefined) => { if (userId && !typingUserIds.includes(userId)) { typingUserIds.push(userId) } }
   const roomWithLive = liveRoomTyping !== room.typing ? { ...room, typing: liveRoomTyping } : room
   const snapWithLive = liveTyping !== snapshot.typing ? { ...snapshot, typing: liveTyping } : snapshot
+
   for (const userId of roomTypingUsers(roomWithLive, snapWithLive)) { add(userId) }
   const typingAgent = roomRosterAgent(snapshot, room) ?? conversationAgent
   const typingAgentId = typingAgent?.userId ?? snapshot.assistant?.userId
+
   if (agentTyping) { add(typingAgentId ?? room.id) }
+
   if (workingLine) { add(companyPresentation?.agentUserId ?? workingLine.sender ?? typingAgentId ?? room.id) }
 
   const participants = resolveMatrixTypingParticipants({
@@ -2646,6 +3024,7 @@ function useTranscriptTyping({
     boundCompanyAgentName, companyAI, companyPresentation, conversationAgent: typingAgent,
     defaultAssistantTitle: t.matrixShell.assistantName, people, room: roomWithLive, snapshot: snapWithLive, typingUserIds
   })
+
   return { agentTyping, label: formatMatrixTypingLabel(participants.map(p => p.name), chat, locale), participants }
 }
 
@@ -2681,10 +3060,12 @@ function MatrixThreadDetail({
   const companyAIScope = room.companyChannel ? companySpaceScope(companyAIAccount, room.companyChannel.companyId) : ''
   const cachedCompanyAI = useStore($companyAIStatuses, { keys: companyAIScope ? [companyAIScope] : [] })[companyAIScope]
   const strangerSignal = useCompanyStrangerSignal(replies, cachedCompanyAI?.agent.userId)
+
   const { fresh: companyAIFresh, view: companyAI } = useCompanyAIStatus(companyAIAccount, room.companyChannel?.companyId, {
     refreshKey: `${channelMembers}\u0000${strangerSignal}`,
     maxAgeMs: replies.some(m => m.company) ? COMPANY_CHANNEL_BINDING_MAX_AGE_MS : undefined
   })
+
   const companyPresentation = useStableCompanyBinding(companyChannelPresentationBinding(room, companyAI, companyAIFresh))
   const companyName = useCompanyBotLabel(companyAIAccount, room.companyChannel?.companyId, companyAI?.agent.displayName)
   const companyTurns = companyTurnMemory(companyAIAccount)
@@ -2693,14 +3074,18 @@ function MatrixThreadDetail({
 
   const threadPinnedIds = useMemo(() => {
     const entries = isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages?.entries
+
     return entries && entries.length > 0 ? new Set(entries.map(e => e.eventId)) : undefined
   }, [room, snapshot.pinnedMessages?.entries])
 
   const threadSavedIds = useMemo(() => {
     const records = snapshot.savedMessages?.records
+
     if (!records || records.length === 0) { return undefined }
     const set = new Set<string>()
+
     for (const s of records) { if (s.room_id === room.id) { set.add(s.event_id) } }
+
     return set.size > 0 ? set : undefined
   }, [room.id, snapshot.savedMessages?.records])
 
@@ -2712,13 +3097,16 @@ function MatrixThreadDetail({
     const visible = matrixHideEndedTransientLines(admitted, lineAgents, { memory: companyTurns, now: companyNow })
     const threadReplies = visible.filter(m => !isMatrixTransientLine(m, lineAgents))
     const all = [root, ...threadReplies]
+
     const projected = projectEventRows(all, new Map(all.map(m => [m.id, m])), {
       pinnedIds: threadPinnedIds,
       prevMap: prevThreadProjectedRef.current,
       savedIds: threadSavedIds,
       threadReplyCount: threadReplies.length
     })
+
     prevThreadProjectedRef.current = projected.nextMap
+
     return {
       messages: projected.rows,
       workingLine: companyPresentation ? matrixLiveWorkingLine(visible, lineAgents, companyPresentation.agentUserId) : undefined
@@ -2726,6 +3114,7 @@ function MatrixThreadDetail({
   }, [admitted, companyNow, companyPresentation, companyTurns, root, threadPinnedIds, threadSavedIds])
 
   const threadConversationAgent = roomRosterAgent(snapshot, room) ?? snapshot.agents?.find(a => a.userId === snapshot.assistant?.userId)
+
   const threadTyping = useTranscriptTyping({
     assistantName: threadConversationAgent ? matrixRosterAgentName(threadConversationAgent, t.matrixShell.assistantName) : assistantName,
     boundCompanyAgentName: companyName, companyAI, companyPresentation, conversationAgent: threadConversationAgent,
@@ -2735,15 +3124,19 @@ function MatrixThreadDetail({
   useEffect(() => setFollowed(Boolean(summary?.followed)), [rootId, summary?.followed])
   useEffect(() => {
     const attempt = summary?.unread ? `${rootId}:${summary.replyCount}:${summary.lastActivityAt}` : null
+
     if (!attempt || readAttempt.current === attempt) { return }
+
     const acknowledge = () => {
       if (document.visibilityState !== 'visible' || !document.hasFocus() || readAttempt.current === attempt) { return }
       readAttempt.current = attempt
       void window.atumMatrix.command({ kind: 'threadRead', roomId: room.id, rootId }).catch(() => { if (readAttempt.current === attempt) { readAttempt.current = null } })
     }
+
     acknowledge()
     window.addEventListener('focus', acknowledge)
     document.addEventListener('visibilitychange', acknowledge)
+
     return () => { window.removeEventListener('focus', acknowledge); document.removeEventListener('visibilitychange', acknowledge) }
   }, [room.id, rootId, summary?.lastActivityAt, summary?.replyCount, summary?.unread])
 
@@ -2866,6 +3259,7 @@ function MatrixThreadPanel({
       const target = opener.current?.isConnected
         ? opener.current
         : document.querySelector<HTMLElement>('[data-matrix-threads-button], [data-matrix-chat-menu="company"], [data-matrix-side-panel-opens="info"]')
+
       target?.focus({ preventScroll: true })
     })
   }, [onClose])
@@ -2873,9 +3267,12 @@ function MatrixThreadPanel({
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) { return }
+
       if (view.rootId && view.fromList) { back() } else { close() }
     }
+
     window.addEventListener('keydown', escape)
+
     return () => window.removeEventListener('keydown', escape)
   }, [back, close, view.fromList, view.rootId])
 
@@ -2934,6 +3331,7 @@ function CompanyChannelEmptyState({ accountKey, assistant, assistantEnabled, onA
   accountKey: string; assistant: string; assistantEnabled: boolean; onAsk(prompt: string): void; room: MatrixRoom
 }) {
   const copy = matrixTeamSpaceCopy(useI18n().locale)
+
   return (
     <div className="row-start-2 min-w-0" data-matrix-company-channel-empty>
       <ChannelIntroFor
@@ -2960,11 +3358,13 @@ function useMatrixForwarding(snapshot: MatrixSnapshot) {
     void window.atumMatrix.companies.request({ action: 'list' }).then(res => {
       if (live && res.ok && 'companies' in res.value) { setCompanyNames(new Map(res.value.companies.map(c => [c.id, c.displayName]))) }
     }).catch(() => {})
+
     return () => { live = false }
   }, [source])
 
   const selfRefs = useMemo(() => new Map(Object.entries(selfRefRecords).map(([k, v]) => [k.slice(k.lastIndexOf('\n') + 1), v])), [selfRefRecords])
   const forwardHandles = useMatrixHandles(snapshot.identity?.userId)
+
   const targets = useMemo(() => source ? matrixForwardTargets({
     rooms: snapshot.rooms, ownerUserId: snapshot.identity?.userId, agents: snapshot.agents, apps: snapshot.apps?.apps,
     sourceRoomId: source.roomId, encryptedFile: Boolean(source.message.attachment && source.message.encrypted),
@@ -2975,46 +3375,60 @@ function useMatrixForwarding(snapshot: MatrixSnapshot) {
   const send = async (target: MatrixForwardTarget, dialogNonce: string) => {
     if (!source) { throw new Error('matrix_forward_invalid') }
     const eventId = await window.atumMatrix.command({ kind: 'forward', roomId: source.roomId, eventId: source.message.id, toRoomId: target.room.id, dialogNonce })
+
     if (typeof eventId !== 'string' || !eventId.startsWith('$')) { throw new Error('matrix_forward_failed') }
   }
 
   const sourceRoom = snapshot.rooms.find(r => r.id === source?.roomId)
   const companyId = sourceRoom?.companyChannel?.companyId ?? sourceRoom?.companyConversation?.companyId
+
   return {
     open: (message: MatrixMessage, name: string) => { if (snapshot.roomId) { setSource({ message, name, roomId: snapshot.roomId }) } },
     dialog: source ? (
-      <MatrixForwardDialog key={source.message.id} onOpenChange={open => { if (!open) { setSource(undefined) } }} onSend={send} open source={source.message} sourceName={source.name} targets={targets} teamName={companyId ? companyNames.get(companyId) ?? sourceRoom?.name : undefined} />
+      <Suspense fallback={null}>
+        <LazyMatrixForwardDialog key={source.message.id} onOpenChange={open => { if (!open) { setSource(undefined) } }} onSend={send} open source={source.message} sourceName={source.name} targets={targets} teamName={companyId ? companyNames.get(companyId) ?? sourceRoom?.name : undefined} />
+      </Suspense>
     ) : null
   }
 }
 
 const $companyPrivateCosBoundRoomsKey = computed($companyPrivateCos, records => {
   const entries: string[] = []
+
   for (const [key, state] of Object.entries(records)) {
     const roomId = companyPrivateCosBoundRoomId(state)
+
     if (roomId) {
       const nl = key.indexOf('\n')
       entries.push(`${nl >= 0 ? key.slice(0, nl) : key}\t${roomId}`)
     }
   }
+
   return entries.length ? entries.sort().join('\n') : ''
 })
 
 function projectPrivateCosSnapshot(projectedSnapshot: MatrixSnapshot, boundRoomsKey: string): MatrixSnapshot {
   let boundRoomIds: Set<string> | undefined
+
   if (boundRoomsKey) {
     const prefix = `${teamSpaceAccountKey(projectedSnapshot.identity)}\t`
+
     for (const entry of boundRoomsKey.split('\n')) {
       if (entry.startsWith(prefix)) { (boundRoomIds ??= new Set()).add(entry.slice(prefix.length)) }
     }
   }
+
   let changed = false
+
   const rooms = projectedSnapshot.rooms.map(room => {
     const bound = boundRoomIds?.has(room.id) && !room.companyPrivateCosBound ? { ...room, companyPrivateCosBound: true as const } : room
     const next = withoutPersonalAgent(bound)
+
     if (next !== room) { changed = true }
+
     return next
   })
+
   return withoutFirstRunGreetingSeed(changed ? { ...projectedSnapshot, rooms } : projectedSnapshot)
 }
 
@@ -3022,9 +3436,12 @@ function useEphemeralBoolean(snapshotStore: MatrixSnapshotStore, enabled: boolea
   const [value, setValue] = useState(compute)
   useEffect(() => {
     setValue(compute())
+
     if (!enabled) { return }
+
     return snapshotStore.$ephemeral.listen(() => { const next = compute(); setValue(cur => (cur === next ? cur : next)) })
   }, [compute, enabled, snapshotStore])
+
   return enabled && value
 }
 
@@ -3064,6 +3481,7 @@ function useAgentScreenMessageSignals(
     const workingLine = agentScreenWorkingLine(messages, agentUserId)
     const hasWorkingLine = Boolean(workingLine)
     const workingPhase = workingLine?.progress?.phase
+
     const exchangeId =
       baseBusy || hasWorkingLine
         ? messages.findLast(m => m.own && !m.redacted && !m.pending && !m.failed)?.id
@@ -3097,8 +3515,10 @@ function useEphemeralAgentTyping(snapshotStore: MatrixSnapshotStore, roomId: str
   const compute = useCallback(() => {
     if (!enabled || !roomId || !agentUserId) { return false }
     const eph = snapshotStore.$ephemeral.get()
+
     return eph.roomId === roomId && eph.typing.includes(agentUserId)
   }, [agentUserId, enabled, roomId, snapshotStore])
+
   return useEphemeralBoolean(snapshotStore, Boolean(enabled && roomId && agentUserId), compute)
 }
 
@@ -3107,11 +3527,14 @@ function useEphemeralScreenActivity(snapshotStore: MatrixSnapshotStore, roomId: 
     (onChange: () => void) => (enabled && roomId ? snapshotStore.$ephemeral.listen(onChange) : () => {}),
     [enabled, roomId, snapshotStore]
   )
+
   const getSnapshot = useCallback(() => {
     if (!enabled || !roomId) { return undefined }
     const eph = snapshotStore.$ephemeral.get()
+
     return eph.roomId === roomId ? eph.hermesActivity : undefined
   }, [enabled, roomId, snapshotStore])
+
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
@@ -3121,9 +3544,12 @@ function useEmptyRoomEphemeralActive(snapshotStore: MatrixSnapshotStore, room: M
     const eph = snapshotStore.$ephemeral.get()
     const typing = eph.roomId === room.id ? eph.typing : undefined
     const roomTyping = eph.roomTyping[room.id]
+
     if ((typing && typing.length > 0) || (roomTyping && roomTyping.length > 0)) { return true }
+
     return isAssistantRunningOrTyping(room, snapshot, eph.hermesActivity, typing)
   }, [enabled, room, snapshot, snapshotStore])
+
   return useEphemeralBoolean(snapshotStore, Boolean(enabled && room), compute)
 }
 
@@ -3136,6 +3562,7 @@ const ConversationNoReplyBanner = memo(function ConversationNoReplyBanner({
   const ephemeral = useStore(useMatrixSnapshotStore().$ephemeral)
   const typing = ephemeral.roomId === room.id ? (ephemeral.typing as string[]) : snapshot.typing
   const agentTyping = isAssistantRunningOrTyping(room, snapshot, ephemeral.hermesActivity, typing)
+
   return <MatrixNoReplyBanner agentPrincipal={agentPrincipal} assistantName={assistantName} locale={locale} message={message} onResend={onResend} readStatus={readStatus} typing={agentTyping} />
 })
 
@@ -3152,12 +3579,16 @@ const ConversationLoadingIndicator = memo(function ConversationLoadingIndicator(
   videoConsentOpen: boolean; welcomePending: boolean; workingLine: MatrixMessage | undefined
 }) {
   const { locale } = useI18n()
+
   const { agentTyping, label, participants } = useTranscriptTyping({
     assistantName, boundCompanyAgentName: privateCosName, companyAI, companyPresentation, conversationAgent,
     includeAssistantTyping: true, people, room, snapshot, workingLine
   })
+
   const working = firstLearningProgress ? (
-    <MatrixFirstLearningTiles progress={firstLearningProgress} />
+    <Suspense fallback={null}>
+      <LazyMatrixFirstLearningTiles progress={firstLearningProgress} />
+    </Suspense>
   ) : participants.length > 0 && !firstRunHere && !welcomePending ? (
     <MatrixTypingIndicator
       agentWorking={Boolean(agentTyping || workingLine)} flat={isTeamSpaceRoom(room)} label={label} line={workingLine}
@@ -3170,7 +3601,11 @@ const ConversationLoadingIndicator = memo(function ConversationLoadingIndicator(
   return (
     <>
       {working}
-      {videoConsentOpen && videoConsentBridge && <VideoConsentCard bridge={videoConsentBridge} onDismiss={onCloseVideoConsent} onSettled={onCloseVideoConsent} />}
+      {videoConsentOpen && videoConsentBridge && (
+        <Suspense fallback={null}>
+          <LazyVideoConsentCard bridge={videoConsentBridge} onDismiss={onCloseVideoConsent} onSettled={onCloseVideoConsent} />
+        </Suspense>
+      )}
     </>
   )
 })
@@ -3180,6 +3615,7 @@ const MatrixComposerSliceHost = memo(function MatrixComposerSliceHost({
 }: Omit<ComponentProps<typeof MatrixComposer>, 'room' | 'snapshot'> & { fallbackRoom: MatrixRoom }) {
   const composerView = useProjectedSlice(useMatrixSnapshotStore().$composer, true)
   const composerRoom = useMemo(() => composerView.rooms.find(v => v.id === fallbackRoom.id) ?? fallbackRoom, [composerView.rooms, fallbackRoom])
+
   return <MatrixComposer {...props} room={composerRoom} snapshot={composerView} />
 })
 
@@ -3228,49 +3664,81 @@ const Conversation = memo(function Conversation({
     const before = historyMessageCountRef.current
     const [page, appHasMore] = await Promise.all([loadTimelineHistoryPage(selectedRoomId), appHistory.loadEarlier()])
     await waitForTimelineProjection(() => historyMessageCountRef.current, before)
+
     return page.hasMore || appHasMore
   }, [appHistory, selectedRoomId])
 
   useEffect(() => {
     if (!historyReveal?.owner) { return }
-    if (historyReveal.accountKey !== accountKey) { clearExactMatrixHistoryReveal(historyReveal); return }
-    if (historyReveal.roomId !== selectedRoomId) { if (historyReveal.owner === 'pinned') { clearExactMatrixHistoryReveal(historyReveal) }; return }
+
+    if (historyReveal.accountKey !== accountKey) { clearExactMatrixHistoryReveal(historyReveal);
+
+ return }
+
+    if (historyReveal.roomId !== selectedRoomId) { if (historyReveal.owner === 'pinned') { clearExactMatrixHistoryReveal(historyReveal) };
+
+ return }
+
     let cancelled = false
     let jumpFrame = 0
     const projected = () => companyHistoryRevealProjected(historyReveal, historyMessagesRef.current, historyThreadsRef.current)
+
     const retire = (failed = false) => {
       if (cancelled) { return }
       clearExactMatrixHistoryReveal(historyReveal)
+
       if (failed && historyReveal.owner !== 'unread') {
         failRef.current(new Error(historyReveal.owner === 'pinned' ? 'matrix_pinned_message_unavailable' : 'matrix_company_search_result_unavailable'))
       }
     }
+
     const reveal = () => {
       let attempts = 0
+
       const tryJump = () => {
         if (cancelled) { return }
         const transcript = window.document.querySelector<HTMLElement>(historyReveal.threadRootId ? '[data-matrix-thread-transcript]' : '[data-matrix-channel-transcript]')
-        if (transcript && jumpToMessage(historyReveal.eventId, transcript)) { retire(); return }
-        if (++attempts >= 60) { retire(true); return }
+
+        if (transcript && jumpToMessage(historyReveal.eventId, transcript)) { retire();
+
+ return }
+
+        if (++attempts >= 60) { retire(true);
+
+ return }
+
         jumpFrame = requestAnimationFrame(tryJump)
       }
+
       jumpFrame = requestAnimationFrame(tryJump)
     }
+
     if (projected() || historyReveal.owner === 'roster') {
       reveal()
+
       return () => { cancelled = true; cancelAnimationFrame(jumpFrame) }
     }
+
     void (async () => {
       for (let page = 0; page < MATRIX_TIMELINE_SEARCH_PAGES && !cancelled; page++) {
         const before = historyMessageCountRef.current
         const res = await loadTimelineHistoryPage(historyReveal.roomId)
         await waitForTimelineProjection(() => historyMessageCountRef.current, before)
+
         if (cancelled) { return }
-        if (projected()) { reveal(); return }
-        if (!res.hasMore) { retire(true); return }
+
+        if (projected()) { reveal();
+
+ return }
+
+        if (!res.hasMore) { retire(true);
+
+ return }
       }
+
       retire(true)
     })().catch(() => retire(true))
+
     return () => { cancelled = true; cancelAnimationFrame(jumpFrame) }
   }, [accountKey, historyReveal, selectedRoomId])
 
@@ -3295,6 +3763,7 @@ const Conversation = memo(function Conversation({
     if (!mainInstead || movingToMain.current) { return }
     movingToMain.current = true
     const draft = composerRef.current?.draft().trim()
+
     if (draft) { $matrixStoreDraft.set({ roomId: mainInstead, text: draft }) }
     void runMatrixCommand({ kind: 'select', roomId: mainInstead }).catch(error => {
       if ($matrixStoreDraft.get()?.roomId === mainInstead) { $matrixStoreDraft.set(null) }
@@ -3303,9 +3772,11 @@ const Conversation = memo(function Conversation({
   }, [mainInstead, snapshot.state])
 
   const [appBotOutcomes, setAppBotOutcomes] = useState<Readonly<Record<string, AppBotMessageOutcome>>>({})
+
   const recordAppBotOutcome = useCallback((eventId: string, appId: string, outcome: AppBotOutcome) => {
     setAppBotOutcomes(cur => ({ ...cur, [eventId]: { appId, outcome } }))
   }, [])
+
   const agentKey = [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(a => a.userId)].join('\n')
   const privateCosRecordKey = room?.companyPrivateCos ? teamSpaceKey(teamAccountKey, room.companyPrivateCos.companyId) : ''
   const privateCosRecords = useStore($companyPrivateCos, { keys: privateCosRecordKey ? [privateCosRecordKey] : [] })
@@ -3322,8 +3793,12 @@ const Conversation = memo(function Conversation({
   const unreadFromRoomId = room?.id
   useEffect(() => { unreadFromRevealed.current = null }, [unreadFromRoomId])
   useEffect(() => {
-    if (!unreadFromEventId || !room) { unreadFromRevealed.current = null; return }
+    if (!unreadFromEventId || !room) { unreadFromRevealed.current = null;
+
+ return }
+
     const key = `${room.id}\0${unreadFromEventId}`
+
     if (unreadFromRevealed.current === key || snapshot.messages.some(m => m.id === unreadFromEventId)) { return }
     unreadFromRevealed.current = key
     revealMatrixHistoryMessage(room.id, unreadFromEventId, 'unread', undefined, accountKey)
@@ -3334,6 +3809,7 @@ const Conversation = memo(function Conversation({
     teamSpaceTranscript && room?.unread ? teamSpaceFirstUnreadMessageId(snapshot.messages, room.unreadNotifications ?? 1) : undefined,
     unreadFromEventId
   )
+
   const [dismissedStopEvents, setDismissedStopEvents] = useState<readonly string[]>([])
   useEffect(() => { setDismissedStopEvents([]) }, [accountKey, room?.id])
   const dismissedNoReplyIds = useMemo(() => (dismissedStopEvents.length ? new Set(dismissedStopEvents) : undefined), [dismissedStopEvents])
@@ -3342,20 +3818,29 @@ const Conversation = memo(function Conversation({
     () => (snapshot.historyFocused ? snapshot.latestIncomingMessageId : snapshot.latestIncomingMessageId ?? snapshot.messages.findLast(m => !m.own && !m.redacted)?.id),
     [snapshot.historyFocused, snapshot.latestIncomingMessageId, snapshot.messages]
   )
+
   const showThreads = Boolean(room && room.membership === 'join' && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room) || snapshot.threads !== undefined))
+
   const savedIds = useMemo(() => {
     const records = snapshot.savedMessages?.records
+
     if (!room || !records || records.length === 0) { return undefined }
     const set = new Set<string>()
+
     for (const s of records) { if (s.room_id === room.id) { set.add(s.event_id) } }
+
     return set.size > 0 ? set : undefined
   }, [room, snapshot.savedMessages?.records])
+
   const pinnedIds = useMemo(() => {
     const entries = snapshot.pinnedMessages?.entries
+
     return entries && entries.length > 0 ? new Set(entries.map(e => e.eventId)) : undefined
   }, [snapshot.pinnedMessages?.entries])
+
   const threadsByRootId = useMemo(() => {
     if (!showThreads || !snapshot.threads || snapshot.threads.length === 0) { return undefined }
+
     return new Map(snapshot.threads.map(thread => [thread.root.id, thread] as const))
   }, [showThreads, snapshot.threads])
 
@@ -3369,14 +3854,17 @@ const Conversation = memo(function Conversation({
     const transcriptList = matrixFoldSubscriptionFallbacks(visible.filter(m => !isMatrixTransientLine(m, lineAgents)), lineAgents)
     const answeredEvents = new Set(transcriptList.flatMap(m => (!m.own && !m.notice && m.replyTo ? [m.replyTo] : [])))
     const answeredTurns = new Set(transcriptList.flatMap(m => (!m.own && m.turn ? [m.turn] : [])))
+
     const projected = projectEventRows(transcriptList, sources, {
       agents, answeredEvents, answeredTurns, appBotOutcomes, firstUnreadId, latestIncomingId, pinnedIds,
       prevMap: prevProjectedRef.current, savedIds, threadsByRootId
     })
+
     prevProjectedRef.current = projected.nextMap
 
     const projectedHistory: MatrixTranscriptRow[] = appHistory.entries.map(entry => ({ id: `app-history:${entry.id}`, timestamp: entry.occurredAt, row: { appHistory: entry } }))
     const projectedMembership: MatrixTranscriptRow[] = (room?.companyChannel ? (snapshot.membershipLines ?? []) : []).map(l => ({ id: `membership:${l.id}`, timestamp: l.timestamp, row: { membership: l } }))
+
     const combined: MatrixTranscriptRow[] = projectedHistory.length === 0 && projectedMembership.length === 0
       ? projected.rows
       : [...projectedHistory, ...projectedMembership, ...projected.rows].sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
@@ -3386,6 +3874,7 @@ const Conversation = memo(function Conversation({
       workingLine: line, unfoldedMessages: visible, unansweredMessage: matrixUnansweredOwnerMessage(transcriptList, agents, dismissedNoReplyIds)
     }
   }, [snapshot.messages, snapshot.membershipLines, room?.assistant, room?.companyChannel, snapshot.assistant?.userId, agentKey, appBotOutcomes, appHistory.entries, firstUnreadId, latestIncomingId, pinnedIds, savedIds, threadsByRootId, admittedMessages, companyNow, companyPresentation, companyTurns, dismissedNoReplyIds])
+
   const videoConsentAsk = useVideoConsentAsk(room?.id, workingLine)
   const videoConsentBridge = window.atumMatrix.subscriptions?.videoConsent ? window.atumMatrix.subscriptions : undefined
   const workConsentAsk = useWorkConsentAsk({ room: room && snapshot.roomId === room.id ? room : null, ownerUserId: snapshot.identity?.userId, assistantUserId: matrixAssistantChatUserId(snapshot), messages: unfoldedMessages })
@@ -3397,8 +3886,10 @@ const Conversation = memo(function Conversation({
   const cloudAgent = room ? cloudRoomAgent(snapshot, room) : undefined
   const cloudAgentPrincipal = cloudAgent?.principal
   const [googleWriteWaiting, setGoogleWriteWaiting] = useState(false)
+
   const readServiceStatus = useCallback(() => {
     if (!cloudAgentPrincipal || !window.atumMatrix.cloudAgent) { return Promise.reject(new Error('matrix_service_status_unavailable')) }
+
     return window.atumMatrix.cloudAgent({ action: 'serviceStatus', principal: cloudAgentPrincipal })
   }, [cloudAgentPrincipal])
 
@@ -3433,13 +3924,16 @@ const Conversation = memo(function Conversation({
 
   const greetingStartedHere = Boolean(room && (greetingSent.has(room.id) || greetingFailed.has(room.id)))
   const greetingStarted = Boolean(room && (greetingSent.has(room.id) || firstRunGreetingSent(room.id) || greetingFailed.has(room.id)))
+
   const firstRunHere = Boolean(
     room?.assistant && assistantEligible &&
     (room.dialogue !== 'started' || greetingStarted || greetingInCard || snapshot.messages.some(m => !isFirstRunDialogueMessage(m))) &&
     (dialogueMessages.length === 0 || greetingInCard) && matrixFirstRunPlace(snapshot, room.id)
   )
+
   const firstRunTrackingHere = Boolean(firstRunHere || (defaultAssistantChat && snapshot.firstRunGreetingReplyId && (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask')))
   const usesAtumFree = accountUsesAtumFree(snapshot.agents)
+
   const firstRunConnectionsFacts = useMemo(() => room ? {
     assistantName, googleAssistant: snapshot.googleAssistant, learningOffered: snapshot.firstRunOpen === true,
     roomId: room.id, trackOpen: firstRunTrackingHere, usesAtumFree
@@ -3463,11 +3957,13 @@ const Conversation = memo(function Conversation({
   const notesSelfKnownRoom = Boolean(room && matrixNotesSelfKnownRoom(snapshot.notesSelf, room.id))
   const notesCopy = matrixTeamSpaceCopy(locale)
   const greetingReply = greetingInCard ? snapshot.messages.find(m => m.id === greetingReplyId) : undefined
+
   const firstRunSkippedHere = Boolean(
     room?.assistant && assistantEligible && conversationAgent?.isDefault &&
     (room.dialogue !== 'started' || greetingStartedHere || snapshot.messages.some(m => !isFirstRunDialogueMessage(m))) &&
     dialogueMessages.length === 0 && snapshot.firstRunWelcome === 'dismissed'
   )
+
   const welcomePending = Boolean(((firstRunHere && greetingStarted) || (firstRunSkippedHere && greetingStartedHere)) && !greetingReply)
   const welcomeSeed = firstRunHere || welcomePending ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName) : undefined
   const firstLearningProgress = defaultAssistantChat && !latestAnswerId && snapshot.firstRunProgress && Object.keys(snapshot.firstRunProgress).length ? snapshot.firstRunProgress : undefined
@@ -3476,8 +3972,11 @@ const Conversation = memo(function Conversation({
 
   const timelineEmptyPlaceholder = useMemo(() => {
     if (!room || firstRunHere || firstRunSkippedHere) { return undefined }
-    if (founderRoomHere) { return <FounderIntroCard /> }
+
+    if (founderRoomHere) { return <Suspense fallback={null}><LazyFounderIntroCard /></Suspense> }
+
     if (notesSelfKnownRoom) { return <p className="self-center justify-self-center text-(--atum-ink-muted)">{notesCopy.personalNotes}</p> }
+
     if (companyChannel) {
       return (
         <CompanyChannelEmptyState
@@ -3487,6 +3986,7 @@ const Conversation = memo(function Conversation({
         />
       )
     }
+
     if (room.assistant) {
       return (
         <AssistantGreeting
@@ -3496,6 +3996,7 @@ const Conversation = memo(function Conversation({
         />
       )
     }
+
     return <p className="self-center justify-self-center text-(--atum-ink-muted)">{copy.empty}</p>
   }, [
     assistantEligible, assistantName, channelBotName, chat.starters, companyAI, companyChannel, composer,
@@ -3524,14 +4025,20 @@ const Conversation = memo(function Conversation({
   const sendGreeting = useCallback((body: string) => {
     const guard = latestGreetingGuard.current
     const targetRoomId = room?.id
+
     if (!targetRoomId || guard.view.roomId !== targetRoomId) { return Promise.reject(new Error('matrix_not_ready')) }
     const send = () => runMatrixCommand({ kind: 'send', roomId: targetRoomId, body })
+
     if (!guard.requiresCheck()) { return send() }
-    return guard.check().then(async outcome => { if (outcome !== 'release') { guard.dismiss(); throw new Error('matrix_not_ready') } return send() })
+
+    return guard.check().then(async outcome => { if (outcome !== 'release') { guard.dismiss(); throw new Error('matrix_not_ready') }
+
+ return send() })
   }, [room?.id])
 
   const timelineLeading = useMemo(() => {
     if (!room) { return undefined }
+
     if (firstRunHere || firstRunSkippedHere) {
       return (
         <Suspense fallback={null}>
@@ -3546,15 +4053,19 @@ const Conversation = memo(function Conversation({
         </Suspense>
       )
     }
+
     if (companyChannel && snapshot.historyStart && snapshot.roomId === room.id) {
       return <ChannelIntroFor accountKey={teamAccountKey} room={room} />
     }
+
     if (room.companyPrivateCos && isCompanyPrivateCosClaim(room) && snapshot.historyStart && snapshot.roomId === room.id) {
       return <CompanyBotDmIntro accountKey={teamAccountKey} companyId={room.companyPrivateCos.companyId} />
     }
+
     if (defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId && firstRunConnectionsFacts) {
       return <Suspense fallback={null}><LazyMatrixFirstRun connections={firstRunConnectionsFacts} /></Suspense>
     }
+
     return undefined
   }, [
     assistantName, companyChannel, defaultAssistantChat, firstRunConnectionsFacts, firstRunHere, firstRunSkippedHere,
@@ -3633,11 +4144,13 @@ const Conversation = memo(function Conversation({
               <button className="ak-btn ak-btn--sm ak-btn--primary shrink-0" data-matrix-agent-screen-prompt-action onClick={screenPrompt.onTakeControl} type="button">{matrixAgentScreenText(locale).takeOver}</button>
             </div>
           )}
-          {defaultAssistantChat && room.membership === 'join' && (
-            <MatrixCheckInsNotice
-              introReady={!blocked && !firstRunNoticesHeld && !firstRunSkippedHere && snapshot.roomId === room.id && snapshot.messages.some(m => !m.own && m.sender === snapshot.assistant?.userId)}
-              onOpenSettings={onCheckInSettings} snapshot={snapshot}
-            />
+          {defaultAssistantChat && room.membership === 'join' && Boolean(snapshot.checkIns) && (
+            <Suspense fallback={null}>
+              <LazyMatrixCheckInsNotice
+                introReady={!blocked && !firstRunNoticesHeld && !firstRunSkippedHere && snapshot.roomId === room.id && snapshot.messages.some(m => !m.own && m.sender === snapshot.assistant?.userId)}
+                onOpenSettings={onCheckInSettings} snapshot={snapshot}
+              />
+            </Suspense>
           )}
           {room.membership === 'join' && (
             <>
@@ -3650,8 +4163,16 @@ const Conversation = memo(function Conversation({
                   <LazyMatrixGoogleWriteProposals activity={snapshot.messages.at(-1)?.id} key={room.id} onWaiting={setGoogleWriteWaiting} roomId={room.id} />
                 </Suspense>
               )}
-              {room.assistant && !firstRunNoticesHeld && snapshot.identity && <MatrixMacSourcesNotice scope={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />}
-              {workConsentAsk.asking && workConsentAsk.ask && <WorkConsentCard ask={workConsentAsk.ask} error={workConsentAsk.error} onAllow={() => void workConsentAsk.allow()} onDismiss={workConsentAsk.dismiss} phase={workConsentAsk.phase} />}
+              {room.assistant && !firstRunNoticesHeld && snapshot.identity && window.atumMatrix?.agentSources && (
+                <Suspense fallback={null}>
+                  <LazyMatrixMacSourcesNotice scope={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />
+                </Suspense>
+              )}
+              {workConsentAsk.asking && workConsentAsk.ask && (
+                <Suspense fallback={null}>
+                  <LazyWorkConsentCard ask={workConsentAsk.ask} error={workConsentAsk.error} onAllow={() => void workConsentAsk.allow()} onDismiss={workConsentAsk.dismiss} phase={workConsentAsk.phase} />
+                </Suspense>
+              )}
               <MatrixComposerSliceHost
                 assistantName={assistantName} bind={setComposer} blocked={blocked} cloudOnly={cloudOnly} draftTarget={composerDraftTarget}
                 fail={fail} fallbackRoom={room} key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
@@ -3666,18 +4187,21 @@ const Conversation = memo(function Conversation({
         <MatrixThreadPanel assistantName={assistantName} blocked={blocked} cloudOnly={cloudOnly} compact={compact} fail={fail} onChange={onThreadViewChange} onClose={onCloseThreads} onSubscriptions={onSubscriptions} room={room} snapshot={snapshot} view={threadView} />
       )}
       {snapshot.pinnedMessages && pinsOpen && (
-        <PinnedMessagesPanel
-          compact={compact}
-          nameOf={userId => (userId === snapshot.identity?.userId ? t.dm.you : snapshot.members?.find(m => m.userId === userId)?.name ?? userId)}
-          onClose={onClosePins}
-          onJump={(eventId, threadRootId) => {
-            if (threadRootId) { onThreadViewChange({ roomId: room.id, filter: threadView?.filter ?? 'recent', rootId: threadRootId }) }
-            else if (threadView) { onCloseThreads() }
-            onClosePins()
-            revealMatrixHistoryMessage(room.id, eventId, 'pinned', threadRootId, accountKey)
-          }}
-          pinned={snapshot.pinnedMessages}
-        />
+        <Suspense fallback={null}>
+          <LazyPinnedMessagesPanel
+            compact={compact}
+            nameOf={userId => (userId === snapshot.identity?.userId ? t.dm.you : snapshot.members?.find(m => m.userId === userId)?.name ?? userId)}
+            onClose={onClosePins}
+            onJump={(eventId, threadRootId) => {
+              if (threadRootId) { onThreadViewChange({ roomId: room.id, filter: threadView?.filter ?? 'recent', rootId: threadRootId }) }
+              else if (threadView) { onCloseThreads() }
+
+              onClosePins()
+              revealMatrixHistoryMessage(room.id, eventId, 'pinned', threadRootId, accountKey)
+            }}
+            pinned={snapshot.pinnedMessages}
+          />
+        </Suspense>
       )}
     </div>
   )
@@ -3694,9 +4218,16 @@ function ConversationHeaderActions({
   const chat = useChatCopy()
   const threadCopy = matrixThreadCopy(locale)
   const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
+  const callExperience = useCallExperience()
   const [members, setMembers] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
+  const [lookPickerMounted, setLookPickerMounted] = useState(false)
   const handledLookRequest = useRef(lookPickerRequest)
+  useEffect(() => {
+    if (lookPicker) {
+      setLookPickerMounted(true)
+    }
+  }, [lookPicker])
   useEffect(() => {
     if (lookPickerRequest !== undefined && lookPickerRequest !== handledLookRequest.current) {
       handledLookRequest.current = lookPickerRequest
@@ -3706,7 +4237,9 @@ function ConversationHeaderActions({
 
   const accountKey = teamSpaceAccountKey(snapshot.identity)
   const roomChannel = useCompanyChannelFacts(accountKey, room).channel
+
   if (!room || room.membership !== 'join') { return null }
+
   if (matrixNotesSelfRoom(snapshot.notesSelf, room.id)) { return <>{search}</> }
 
   const eligible = Boolean(room.assistant && isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId))
@@ -3721,8 +4254,16 @@ function ConversationHeaderActions({
   return (
     <>
       {!companyChannel && search}
-      {!room.assistant && !companyChannel && !companyConversation && !privateCos && <CallHeaderControls roomId={room.id} />}
-      {eligible && <ChatMemoryHeaderControl roomId={room.id} />}
+      {callExperience && !room.assistant && !companyChannel && !companyConversation && !privateCos && (
+        <Suspense fallback={null}>
+          <LazyCallHeaderControls roomId={room.id} />
+        </Suspense>
+      )}
+      {eligible && chatMemoryBridgeAvailable() && (
+        <Suspense fallback={null}>
+          <LazyChatMemoryHeaderControl roomId={room.id} />
+        </Suspense>
+      )}
       {onPins && ((snapshot.pinnedMessages?.entries.length ?? 0) > 0 || pinsOpen) && (
         <PinnedMessagesButton count={snapshot.pinnedMessages?.entries.length ?? 0} onClick={onPins} open={Boolean(pinsOpen)} />
       )}
@@ -3734,7 +4275,11 @@ function ConversationHeaderActions({
           </button>
         </Tip>
       )}
-      {!companyChannel && !privateCos && groupAssistantRecipients(room, snapshot).length > 0 && <GroupRoomSettings room={room} snapshot={snapshot} />}
+      {!companyChannel && !privateCos && groupAssistantRecipients(room, snapshot).length > 0 && (
+        <Suspense fallback={null}>
+          <LazyGroupRoomSettings room={room} snapshot={snapshot} />
+        </Suspense>
+      )}
       {companyChannel && <MatrixCompanyMembersButton snapshot={snapshot} />}
       {companyChannel && search}
       {group && <MatrixMembersButton onOpen={() => setMembers(true)} snapshot={snapshot} />}
@@ -3751,7 +4296,11 @@ function ConversationHeaderActions({
           room={room} snapshot={snapshot} title={title}
         />
       )}
-      <ChatLookPicker appearance={appearance} current={currentLook} onOpenChange={setLookPicker} onPreview={onLookPreview} open={lookPicker} room={room} snapshot={snapshot} />
+      {lookPickerMounted && (
+        <Suspense fallback={null}>
+          <LazyChatLookPicker appearance={appearance} current={currentLook} onOpenChange={setLookPicker} onPreview={onLookPreview} open={lookPicker} room={room} snapshot={snapshot} />
+        </Suspense>
+      )}
     </>
   )
 }
@@ -3762,8 +4311,10 @@ function useWindowFacts() {
     let live = true
     const unsubscribe = window.atumMatrix.subscribeWindow(v => { if (live) { setFacts(v) } })
     void window.atumMatrix.windowFacts().then(v => { if (live) { setFacts(v) } }).catch(() => {})
+
     return () => { live = false; unsubscribe() }
   }, [])
+
   return facts
 }
 
@@ -3773,8 +4324,10 @@ function useResizeFlag(compute: () => boolean): boolean {
     const update = () => setValue(compute())
     update()
     window.addEventListener('resize', update)
+
     return () => window.removeEventListener('resize', update)
   }, [compute])
+
   return value
 }
 
@@ -3783,7 +4336,9 @@ function useAppPanelCramped(active: boolean, sidebarShowing: boolean) {
     () => active && appPanelCramped(window.innerWidth - ATUM_DESTINATION_RAIL_WIDTH - (sidebarShowing ? ATUM_ROSTER_WIDTH : 0)),
     [active, sidebarShowing]
   )
+
   const cramped = useResizeFlag(compute)
+
   return active && cramped
 }
 
@@ -3793,9 +4348,13 @@ const useCompact = () => useResizeFlag(isCompactViewport)
 function MatrixAuthGate({ error, fail, clearError, snapshot }: { error: boolean; fail: () => void; clearError: () => void; snapshot: MatrixSnapshot }) {
   const { locale } = useI18n()
   const [attempted, setAttempted] = useState(false)
+
   if (matrixAccountUnavailable(snapshot)) {
-    return <MatrixAccountUnavailable onRetry={() => { clearError(); return window.atumMatrix.retry().catch(fail) }} onSignOut={() => window.atumMatrix.signOut().catch(fail)} snapshot={snapshot} />
+    return <MatrixAccountUnavailable onRetry={() => { clearError();
+
+ return window.atumMatrix.retry().catch(fail) }} onSignOut={() => window.atumMatrix.signOut().catch(fail)} snapshot={snapshot} />
   }
+
   return (
     <MatrixSignIn
       attempted={attempted} browser={snapshot.signInBrowser} cleanupRequired={snapshot.agentCleanupRequired}
@@ -3845,6 +4404,7 @@ const MatrixRoster = memo(function MatrixRoster({
   const { activeSearch, companyNames, coverage, files, globalPeople, globalSearching, hits, matchingChats, resetSearch, searchableRooms, visibleHit } = useRosterSearch(snapshot, query, searchScope)
 
   const changeSearchScope = (scope: MatrixRosterSearchScope) => { if (scope !== searchScope) { resetSearch(scope); setSearchScope(scope); setQuery('') } }
+
   const clearQuery = () => { resetSearch(searchScope); setQuery('') }
   const eligibleRooms = snapshot.rooms.filter(r => isAssistantRoom(r, snapshot.identity?.userId, snapshot.assistant?.userId))
   const assistantRoom = rosterConversationRoom(eligibleRooms, snapshot.roomId, resolveProjectedConversation(eligibleRooms, snapshot.identity?.userId, snapshot.assistant?.userId).main)
@@ -3854,13 +4414,17 @@ const MatrixRoster = memo(function MatrixRoster({
   const sawStartup = useRef(false)
   const gating = matrixStartupBlocking(snapshot)
   const assistantStarting = snapshot.readiness?.phase === 'starting' || snapshot.readiness?.phase === 'blocked'
+
   if (snapshot.startup || gating || assistantStarting) { sawStartup.current = true }
+
   const closeDrawer = () => { if (compact) { onCloseDrawer() } }
+
   const leaveRoster = () => { onNavigate(); closeDrawer() }
 
   const openGlobalPerson = async (userId: string) => {
     const existing = directRoomWith(snapshot, userId)
     const roomId = existing?.id ?? await runMatrixCommand({ kind: 'create', name: '', invite: [userId], direct: true })
+
     if (typeof roomId !== 'string' || !roomId) { throw new Error('matrix_direct_room_missing') }
     await runMatrixCommand({ kind: 'select', roomId })
     leaveRoster()
@@ -3868,19 +4432,26 @@ const MatrixRoster = memo(function MatrixRoster({
 
   const openGlobalEvent = async (result: MatrixRosterHit) => {
     const room = searchableRooms.get(result.roomId)
+
     if (!room || !visibleHit(result) || !snapshot.identity) { throw new Error('matrix_roster_search_result_unavailable') }
+
     if ('companyId' in result) {
       const opened = await window.atumMatrix.companies?.open?.({
         companyId: result.companyId, channelId: result.channelId, roomId: result.roomId, eventId: result.eventId,
         ...(result.threadRootId ? { threadRootId: result.threadRootId } : {})
       })
+
       if (!opened?.ok) { throw new Error('matrix_company_search_unavailable') }
     }
+
     const isFile = 'file' in result && result.file
+
     const threadRootId = isFile
       ? (isTeamSpaceRoom(room) ? result.threadRootId : undefined)
       : await runMatrixCommand({ kind: 'selectSearchEvent', scope: searchScope, roomId: result.roomId, eventId: result.eventId, threadRootId: result.threadRootId })
+
     const targetThread = typeof threadRootId === 'string' ? threadRootId : undefined
+
     if (targetThread) { onSearchThread(result.roomId, targetThread) }
     revealMatrixHistoryMessage(result.roomId, result.eventId, isFile ? 'company' : 'roster', targetThread, teamSpaceAccountKey(snapshot.identity))
     clearQuery(); leaveRoster()
@@ -3888,10 +4459,12 @@ const MatrixRoster = memo(function MatrixRoster({
 
   const openAssistant = async (fresh = false, agentId?: string, preferredRoomId?: string) => {
     agentId = assistantTarget(snapshot, agentId, preferredRoomId)
+
     if (!agentId || !snapshot.identity || assistantOpening) { return }
     leaveRoster()
     onAssistantOpeningChange(agentId)
     let failureSource: MatrixWindowFailureSource = 'command.select'
+
     try {
       const agent = snapshot.agents?.find(v => v.userId === agentId)
       const connectsHere = agent?.answering !== 'cloud' || agent.macRole === 'answering'
@@ -3902,16 +4475,21 @@ const MatrixRoster = memo(function MatrixRoster({
       const preferred = agentRooms.find(r => r.id === preferredRoomId)?.id
       const signupRoom = !fresh && agent?.isDefault && !connectsHere ? matrixManagedFirstRunRoom(snapshot) : undefined
       const existingRoomId = fresh && agentResolution.source === 'legacy' ? undefined : (preferred ?? signupRoom ?? pendingRoomId ?? agentRoom?.id)
+
       if (existingRoomId) {
         await runMatrixCommand({ kind: 'select', roomId: existingRoomId })
+
         if (connectsHere) { void window.atumMatrix.connectHermes(existingRoomId).catch(error => reportMatrixWindowFailure('connectHermes', error, snapshot.state !== 'offline')) }
       } else {
         failureSource = 'command.create'
         const roomId = await runMatrixCommand({ kind: 'create', name: '', invite: [agentId], direct: true })
+
         if (typeof roomId !== 'string' || !roomId) { throw new Error('matrix_assistant_room_missing') }
         onCreatedAssistantRoomIdChange({ ownerId: snapshot.identity.userId, agentId, roomId })
+
         if (connectsHere) { failureSource = 'connectHermes'; await window.atumMatrix.connectHermes(roomId) }
       }
+
       onCreatedAssistantRoomIdChange(null)
     } catch (error) {
       fail(error, failureSource)
@@ -3921,24 +4499,37 @@ const MatrixRoster = memo(function MatrixRoster({
   }
 
   openAssistantRef.current = () => openAssistant()
+
   if (openRef) { openRef.current = openAssistant }
+
   if (newMessageRef) { newMessageRef.current = () => setCreating({ kind: 'start' }) }
 
   const assistantRoomId = assistantRoom?.id
   const placed = Boolean(snapshot.roomId || snapshot.destination)
   useEffect(() => {
     if (landed.current || !sawStartup.current || snapshot.state !== 'ready' || gating || (!snapshot.assistant && primary?.answering !== 'cloud')) { return }
-    if (placed) { landed.current = true; return }
+
+    if (placed) { landed.current = true;
+
+ return }
+
     if (compact || matrixManagedFirstRunRoom(snapshot) !== undefined || matrixChatRoomToOpen(snapshot) === null) { return }
     const lastChat = matrixRememberedChat(snapshot)
-    if (lastChat) { landed.current = true; void runMatrixCommand({ kind: 'select', roomId: lastChat }).catch(() => {}); return }
+
+    if (lastChat) { landed.current = true; void runMatrixCommand({ kind: 'select', roomId: lastChat }).catch(() => {});
+
+ return }
+
     if (primary?.answering === 'cloud' && primary.macRole !== 'answering' && primary.managedSignupRoomId !== undefined &&
       snapshot.firstRunMarker === 'unseen' && (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open') &&
       !snapshot.rooms.some(r => r.id === primary.managedSignupRoomId && isAssistantRoom(r, snapshot.identity?.userId, primary.userId))) { return }
+
     if (snapshot.startup || assistantStarting) {
       if (assistantRoomId) { landed.current = true; void runMatrixCommand({ kind: 'select', roomId: assistantRoomId }).catch(() => {}) }
+
       return
     }
+
     landed.current = true
     void openAssistantRef.current()
   }, [assistantRoomId, assistantStarting, compact, gating, placed, primary, snapshot, snapshot.assistant, snapshot.startup, snapshot.state])
@@ -3967,14 +4558,18 @@ const MatrixRoster = memo(function MatrixRoster({
         />
         <MatrixStartChatButton canFindPeople={canAddContacts} disabled={snapshot.state !== 'ready'} onCreate={kind => setCreating({ kind })} />
       </MatrixPanelSearchRow>
-      <MatrixRosterCreate
-        creating={creating} onConversationCreated={onConversationCreated} onCreatingChange={setCreating}
-        openAgentChat={agent => void openAssistant(false, agent.userId)}
-        openApp={app => { leaveRoster(); openApp(app) }}
-        openAssistant={() => void openAssistant(false)}
-        selectRoom={roomId => { leaveRoster(); void runMatrixCommand({ kind: 'select', roomId }).catch(fail) }}
-        snapshot={snapshot}
-      />
+      {creating !== null && (
+        <Suspense fallback={null}>
+          <LazyMatrixRosterCreate
+            creating={creating} onConversationCreated={onConversationCreated} onCreatingChange={setCreating}
+            openAgentChat={agent => void openAssistant(false, agent.userId)}
+            openApp={app => { leaveRoster(); openApp(app) }}
+            openAssistant={() => void openAssistant(false)}
+            selectRoom={roomId => { leaveRoster(); void runMatrixCommand({ kind: 'select', roomId }).catch(fail) }}
+            snapshot={snapshot}
+          />
+        </Suspense>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {(activeSearch || searchScope === 'device') && (
           <div className="grid gap-1 pb-2" data-matrix-global-search-results>
@@ -4070,6 +4665,7 @@ const ConversationSliceHost = memo(function ConversationSliceHost(props: Omit<Co
 
 const MatrixChatSearchHost = memo(function MatrixChatSearchHost({ openRef, roomId }: { openRef: MutableRefObject<(() => void) | null>; roomId: string }) {
   const openRoom = useStore(useMatrixSnapshotStore().$openRoom)
+
   return <Suspense fallback={null}><LazyMatrixChatSearch messages={withoutFirstRunGreetingSeed(openRoom).messages} openRef={openRef} roomId={roomId} /></Suspense>
 })
 
@@ -4084,12 +4680,15 @@ function usePendingCompanyInvites(snapshot: MatrixSnapshot) {
   useEffect(() => { setCompanyInviteInboxAccount(accountKey) }, [accountKey])
   useEffect(() => {
     const bridge = window.atumMatrix.companies
+
     if (!ready || !accountKey || !bridge) { return }
     const polling = startCompanyInviteInboxPolling(bridge, accountKey)
     const onFocus = () => polling.nudge()
     window.addEventListener('focus', onFocus)
+
     return () => { polling.stop(); window.removeEventListener('focus', onFocus) }
   }, [accountKey, ready])
+
   return accountKey ? pendingCompanyInvitations(inbox, accountKey) : []
 }
 
@@ -4107,6 +4706,7 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
   useEffect(() => {
     const prev = previousDraftIdentity.current
     const cur = snapshot.identity
+
     if (prev && (prev.userId !== cur?.userId || prev.deviceId !== cur?.deviceId)) { clearLocalMatrixDraftsForIdentity(prev) }
     previousDraftIdentity.current = cur
   }, [snapshot.identity])
@@ -4118,13 +4718,16 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
   useEffect(() => {
     let live = true
     let received = false
+
     const applyIncoming = (next: MatrixSnapshot) => {
       reconcileMatrixRoomShared(rawReceivedRef.current, next)
+
       if (next.identity || next.state === 'signed_out') {
         const key = next.identity ? teamSpaceAccountKey(next.identity) : null
         activateTeamSpaceCacheAccount(key)
         bindCompanyBotAccount(key)
       }
+
       if (next.identity) {
         bindAgentPlansAccount(next.identity.userId)
         bindModelNamesAccount(next.identity.userId)
@@ -4132,6 +4735,7 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
         bindAgentPlansAccount(null)
         bindModelNamesAccount(null)
       }
+
       bindMatrixHandleOwnerFromSnapshot(next)
       bindMatrixAppFacesFromSnapshot(next)
       learnSnapshotModelNames(next)
@@ -4142,7 +4746,11 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
       snapshotStore.publish(projected)
       setReceivedSnapshot(true)
     }
-    const unsubscribe = subscribeMatrixSnapshots(window.atumMatrix, next => { received = true; if (live) { applyIncoming(next) } })
+
+    const unsubscribe = subscribeMatrixSnapshots(window.atumMatrix, next => { received = true;
+
+ if (live) { applyIncoming(next) } })
+
     void window.atumMatrix.snapshot().then(next => { if (live && !received) { applyIncoming(next) } }).catch(() => {
       if (live && !received) {
         const failed: MatrixSnapshot = { ...initial, state: 'error', error: MATRIX_SNAPSHOT_UNAVAILABLE }
@@ -4151,6 +4759,7 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
         setReceivedSnapshot(true)
       }
     })
+
     return () => { live = false; unsubscribe(); forgetMatrixRoomShared() }
   }, [snapshotStore])
 
@@ -4166,24 +4775,116 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
   useMatrixWindowMode({ identity: identityId, settled: receivedSnapshot })
   useMatrixAgentHandleBackfill(snapshot)
 
-  const [peopleRolesBridge] = useState(() => adoptCompanyPeopleRolesBridge(window.atumMatrix?.companyPeopleRoles))
-  const peopleRolesUserId = snapshot.identity?.userId
-  const peopleRolesDeviceId = snapshot.identity?.deviceId
-  const peopleRolesOwner = useMemo(() => (peopleRolesUserId && peopleRolesDeviceId ? { userId: peopleRolesUserId, deviceId: peopleRolesDeviceId } : null), [peopleRolesDeviceId, peopleRolesUserId])
+  return (
+    <MatrixSnapshotStoreProvider value={snapshotStore}>
+      <MatrixLanguageProvider snapshot={snapshot}>
+        {children}
+        <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
+        <PersonalContactsProvider identity={snapshot.identity}>
+          <MatrixAccountView cloudOnly={cloudOnly} facts={facts} key={JSON.stringify(snapshot.identity)} settled={receivedSnapshot} startupActive={startupActive} />
+        </PersonalContactsProvider>
+        {startupActive && <MatrixStartupScreenHost onDone={finishStartup} />}
+      </MatrixLanguageProvider>
+    </MatrixSnapshotStoreProvider>
+  )
+}
+
+function MatrixRailNavigation({
+  accountMenuOpen,
+  changeDestination,
+  fail,
+  onAccountMenuOpenChange,
+  onOpenAttention,
+  onOpenProtons,
+  onOpenSettings,
+  onTopUp,
+  phone,
+  railDestination,
+  snapshot,
+  storeOpen,
+  surfaces,
+  work,
+  workOnScreen,
+  workplaceBadge,
+  workplaceOnRail
+}: {
+  accountMenuOpen: boolean
+  changeDestination(destination: AtumShellDestination): void
+  fail(): void
+  onAccountMenuOpenChange(open: boolean): void
+  onOpenAttention(item: MatrixAttentionItem): void
+  onOpenProtons(): void
+  onOpenSettings(pane: MatrixSettingsPane): void
+  onTopUp?: () => void
+  phone?: ComponentProps<typeof MatrixRailAccount>['phone']
+  railDestination: AtumShellDestination
+  snapshot: MatrixSnapshot
+  storeOpen: boolean
+  surfaces: ReturnType<typeof useMatrixSurfaces>
+  work: ReturnType<typeof $work.get>
+  workOnScreen: boolean
+  workplaceBadge: ComponentProps<typeof AtumNavSwitchSurface>['workplaceBadge']
+  workplaceOnRail: boolean
+}) {
+  const { locale, t } = useI18n()
+  const shell = t.matrixShell
+  const snapshotStore = useMatrixSnapshotStore()
+  const liveListening = useStore(snapshotStore.$listening)
+
+  const attentionSnapshot = useMemo(
+    () => (liveListening === snapshot.hermesListening ? snapshot : { ...snapshot, hermesListening: liveListening }),
+    [liveListening, snapshot]
+  )
+
+  const attentionNow = useMatrixAttentionNow(attentionSnapshot)
+  const attentionItems = matrixAttentionItems(attentionSnapshot, attentionNow)
+  const railCopy = useRailBadgeCopy()
+  const driveRailView = useMatrixDriveRailView(window.atumMatrix?.drive)
+  const workAttention = useMatrixWorkAttention(window.atumMatrix?.work)
+  const storeSeenAt = useMatrixStoreSeen(snapshot.identity?.userId ?? '', storeOpen)
+
+  const railBadges = {
+    home: matrixChatRailBadge(snapshot.rooms, attentionItems.filter(i => i.kind === 'agent' || i.kind === 'plan_sign_in').length, railCopy),
+    drive: matrixDriveRailBadge(driveRailView, railCopy.driveProblem),
+    discover: matrixStoreRailBadge(snapshot.store, storeSeenAt, railCopy.storeArrived)
+  }
+
+  const workRailBadge = matrixWorkRailBadge(workAttention, railCopy)
+  const attentionShown = attentionItems.length > 0
+
+  const attentionAgentName = (principal: string) => {
+    const agent = snapshot.agents?.find(each => each.principal === principal)
+
+    return agent ? matrixRosterAgentName(agent, shell.assistantName) : shell.assistantName
+  }
+
+  const attentionSummary = useMatrixAttentionSummary(attentionSnapshot, attentionAgentName)
+
+  const attentionSection = attentionShown ? (
+    <MatrixAttentionSection agentName={attentionAgentName} onDone={() => onAccountMenuOpenChange(false)} onOpen={onOpenAttention} snapshot={attentionSnapshot} />
+  ) : undefined
 
   return (
-    <MatrixSnapshotStoreContext.Provider value={snapshotStore}>
-      <MatrixLanguageProvider snapshot={snapshot}>
-        <CompanyPeopleRolesProvider bridge={peopleRolesBridge} owner={peopleRolesOwner}>
-          {children}
-          <MatrixAppearance preference={snapshot.identity ? snapshot.displayPreferences?.appearance.value : 'system'} />
-          <PersonalContactsProvider identity={snapshot.identity}>
-            <MatrixAccountView cloudOnly={cloudOnly} facts={facts} key={JSON.stringify(snapshot.identity)} settled={receivedSnapshot} startupActive={startupActive} />
-          </PersonalContactsProvider>
-          {startupActive && <MatrixStartupScreenHost onDone={finishStartup} />}
-        </CompanyPeopleRolesProvider>
-      </MatrixLanguageProvider>
-    </MatrixSnapshotStoreContext.Provider>
+    <TipNative native={workOnScreen && work?.view === 'ready'}>
+      <AtumNavSwitchSurface
+        ariaLabel={shell.navigation} badges={railBadges} destination={railDestination}
+        disabledDiscoverLabel={railSurfaceState('discover', surfaces) === 'coming_soon' ? shell.discoverUnavailable : undefined}
+        discoverLabel={shell.discover} driveLabel={shell.drive} homeLabel={shell.home}
+        onDestinationChange={changeDestination} surfaceCopy={t.surfaces} surfaces={surfaces} tray
+        workBadge={workRailBadge} workLabel={workOnRail(work) ? workCopy(locale).rail : undefined}
+        workplaceAvailable={workplaceOnRail} workplaceBadge={workplaceBadge} workplaceLabel={shell.workplace}
+      />
+      <div className="atum-rail-foot" data-matrix-rail-foot>
+        <MatrixAttentionAnnouncer agentName={attentionAgentName} snapshot={attentionSnapshot} />
+        <MatrixUpdateFooter />
+        <MatrixRailAccount
+          attention={attentionSection} attentionLabel={attentionSummary.label} attentionMarker={attentionSummary.marker}
+          balance={snapshot.wallet} fail={fail} onOpenChange={onAccountMenuOpenChange} onOpenProtons={onOpenProtons}
+          onOpenRecovery={() => onOpenSettings('recovery')} onOpenSettings={() => onOpenSettings('general')}
+          onTopUp={onTopUp} open={accountMenuOpen} phone={phone} snapshot={snapshot}
+        />
+      </div>
+    </TipNative>
   )
 }
 
@@ -4209,7 +4910,8 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const workbenchCopy = useMatrixWorkbenchCopy()
   const personInfoCopy = matrixPersonInfoCopy(locale)
   const shell = t.matrixShell
-  const assistantCardCopy = useAssistantCardCopy()
+  const assistantCardCopy = useAssistantCardLabelCopy()
+  const callExperience = useCallExperience()
   const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
   const snapshot = useMemo(() => projectPrivateCosSnapshot(projectedSnapshot, boundPrivateCosRooms), [boundPrivateCosRooms, projectedSnapshot])
 
@@ -4231,6 +4933,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     checkoutAvailable: Boolean(snapshot.checkout),
     storeUnavailable: !snapshot.store || snapshot.store.state === 'unavailable'
   })
+
   const { onQueryChange: setStoreQuery, onShelfChange: setStoreShelf, query: storeQuery, shelf: storeShelf } = storeNavigation
   const sidebarToggleLabel = (compact ? drawerOpen : sidebarShowing) ? t.atum.chat.closeSidebar : t.atum.chat.openSidebar
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -4285,7 +4988,10 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const paletteOwnerLive = useRef(true)
   useLayoutEffect(() => {
     paletteOwnerLive.current = true
-    return () => { paletteOwnerLive.current = false; if (paletteFocusFrame.current !== null) { cancelAnimationFrame(paletteFocusFrame.current) } }
+
+    return () => { paletteOwnerLive.current = false;
+
+ if (paletteFocusFrame.current !== null) { cancelAnimationFrame(paletteFocusFrame.current) } }
   }, [])
 
   const [profileEditor, setProfileEditor] = useState<{ target: MatrixProfileTarget; name: string } | null>(null)
@@ -4297,6 +5003,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const assistantCardOpen = Boolean(assistantCardTarget) && !cardPanelRoom
   const mobileCopy = useMobileCopy()
   const { name: ownName } = useOwnName(snapshot)
+
   const phone = snapshot.identity
     ? { icon: <DeviceMobile aria-hidden />, label: mobileCopy.title, onOpen: () => { setAccountMenuOpen(false); setMobileOpen(true) } }
     : undefined
@@ -4315,7 +5022,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   }, [snapshot.state])
 
   const openSettings = (pane: MatrixSettingsPane) => { setAccountMenuOpen(false); setSettingsPane(pane); setSettingsOpen(true) }
+
   const leaveSideViews = () => { setWorkplaceActive(false); setDriveActive(false) }
+
   const clearTeamSpacePages = () => { setSettingsTrip(undefined); setWorkplacePage(undefined); setDriveActive(false); setWorkplaceActive(false) }
 
   const [paletteEverOpened, setPaletteEverOpened] = useState(false)
@@ -4355,45 +5064,78 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   useEffect(() => setError(cur => (cur === 'invitation_blocked_not_declined' ? cur : null)), [snapshot.roomId])
   useEffect(() => setError(cur => (cur === 'invitation_blocked_not_declined' ? null : cur)), [snapshot.identity?.userId])
   const approvalSheet = useMatrixApprovalSheet(snapshot.security?.approval)
+  const [approvalSheetMounted, setApprovalSheetMounted] = useState(false)
+  useEffect(() => {
+    if (approvalSheet.open) {
+      setApprovalSheetMounted(true)
+    }
+  }, [approvalSheet.open])
 
   const openAgentConnections = (agentPrincipal: string) => {
-    if (!window.atumMatrix.pages) { void window.atumMatrix.retryReadiness().catch(fail); return }
+    if (!window.atumMatrix.pages) { void window.atumMatrix.retryReadiness().catch(fail);
+
+ return }
+
     setSettingsOpen(false); setDriveActive(false)
     setSettingsTrip(trip => ({ agentPrincipal, serial: (trip?.serial ?? 0) + 1, from: 'chat' }))
     setWorkplacePage('connections'); setWorkplaceActive(true)
   }
+
   const openPlanSignIn = () => openSettings('aiPlans')
 
   const storeHubRequest = useStore($matrixStoreHubRequest)
   useEffect(() => {
     if (!storeHubRequest) { return }
     $matrixStoreHubRequest.set(null)
-    if (!window.atumMatrix.pages) { void window.atumMatrix.retryReadiness().catch(fail); return }
+
+    if (!window.atumMatrix.pages) { void window.atumMatrix.retryReadiness().catch(fail);
+
+ return }
+
     setSettingsOpen(false); setDriveActive(false)
     setSettingsTrip(trip => ({ agentPrincipal: storeHubRequest.agentPrincipal, serial: (trip?.serial ?? 0) + 1, from: 'store', hub: storeHubRequest.hub }))
     setWorkplacePage(storeHubRequest.page); setWorkplaceActive(true)
   }, [fail, storeHubRequest])
 
   const openAttention = (item: MatrixAttentionItem) => {
-    if (item.kind === 'plan_sign_in') { openPlanSignIn(); return }
-    if (item.kind === 'approval') { approvalSheet.show(); return }
-    if (item.kind === 'recovery') { openSettings('recovery'); return }
-    if (item.kind === 'device_unverified') { $matrixDeviceToShow.set(item.device?.deviceId ?? null); openSettings('signedInDevices'); return }
+    if (item.kind === 'plan_sign_in') { openPlanSignIn();
+
+ return }
+
+    if (item.kind === 'approval') { approvalSheet.show();
+
+ return }
+
+    if (item.kind === 'recovery') { openSettings('recovery');
+
+ return }
+
+    if (item.kind === 'device_unverified') { $matrixDeviceToShow.set(item.device?.deviceId ?? null); openSettings('signedInDevices');
+
+ return }
+
     if (item.kind === 'agent') {
       const agent = snapshot.agents?.find(each => each.principal === item.principal)
+
       if (!agent) { return }
+
       const listeningRoom = matrixAgentAttention(agent, Date.now()).listening
         ? snapshot.rooms.find(each => each.id === agent.listening?.roomId && each.membership === 'join')
         : undefined
+
       const main = resolveProjectedConversation(snapshot.rooms, snapshot.identity?.userId, agent.userId).main
       const latest = attentionConversationRoom(snapshot.rooms, { markedMain: main, listeningRoom, agentPrincipal: agent.principal })
       leaveSideViews()
+
       if (latest) { void runMatrixCommand({ kind: 'select', roomId: latest.id }).catch(fail) }
       else { void rosterOpen.current?.(!agent.isDefault, agent.isDefault ? undefined : agent.userId) }
+
       return
     }
+
     const action = ({ sign_in: 'sign_in', protons: 'top_up', runtime: 'download', connect: 'connect' } as const)[item.kind as 'sign_in' | 'protons' | 'runtime' | 'connect']
     const asking = snapshot.agents?.find(each => matrixAgentAttention(each, Date.now()).waitsOn === item.kind && each.readiness)?.readiness
+
     if (action) { void runMatrixReadinessAction(action, asking ? { ...snapshot, readiness: asking } : snapshot).catch(fail) }
   }
 
@@ -4405,11 +5147,16 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const refreshWallet = () => { void window.atumMatrix.wallet?.refresh().catch(fail) }
   const openOwnModel = () => openSettings(cloudOnly ? 'aiPlans' : 'assistant')
+
   const switchDefaultToAtum = window.atumMatrix.useAtumModel
-    ? async () => { const res = await window.atumMatrix.useAtumModel!(); if (res.state !== 'ready') { throw new Error('matrix_setup_failed') } }
+    ? async () => { const res = await window.atumMatrix.useAtumModel!();
+
+ if (res.state !== 'ready') { throw new Error('matrix_setup_failed') } }
     : undefined
+
   const openProtons = () => { openSettings('protons'); refreshWallet() }
   useFounderChatRequests(() => { leaveSideViews(); setDrawerOpen(false) })
+
   const openTopUp = () => {
     if (matrixInAppTopUp(snapshot)) { setAccountMenuOpen(false); setSettingsOpen(false); clearTeamSpacePages() }
     void openMatrixTopUp(snapshot).catch(fail)
@@ -4420,22 +5167,28 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const overlaid = startupActive || accountMenuOpen || settingsOpen || mobileOpen || profileEditorOpen || assistantCardOpen || paletteVisible
   const signedIn = Boolean(snapshot.identity)
 
-  useEffect(() => window.atumMatrix.onDocumentClose?.(async updating => { await prepareMatrixDocumentClose(); if (updating) { checkpointBrowserForUpdate() } }), [])
+  useEffect(() => window.atumMatrix.onDocumentClose?.(async updating => { await prepareMatrixDocumentClose();
+
+ if (updating) { checkpointBrowserForUpdate() } }), [])
   useEffect(() => window.atumMatrix.onDocumentCloseReleased?.(releaseMatrixDocumentClose), [])
   useEffect(() => { if (paletteBlocked) { setPaletteOpen(false) } }, [paletteBlocked])
   useEffect(() => {
     if (!snapshot.identity) { return }
+
     const active = (event: Event) => { if (event.isTrusted) { window.atumDesktopServices?.active() } }
     window.addEventListener('pointerdown', active, { capture: true, passive: true })
     window.addEventListener('keydown', active, { capture: true })
+
     return () => { window.removeEventListener('pointerdown', active, true); window.removeEventListener('keydown', active, true) }
   }, [snapshot.identity])
 
   useEffect(() => {
     const scope = snapshot.identity?.userId ?? null
     const retainedDestination = snapshot.destination?.kind === 'room' || (Boolean(snapshot.apps) && Boolean(snapshot.destination))
+
     if (snapshot.state !== 'ready' || !scope || snapshot.roomId || retainedDestination || launchChatOpened.current === scope) { return }
     const roomId = matrixChatRoomToOpen(snapshot)
+
     if (!roomId) { return }
     launchChatOpened.current = scope
     void runMatrixCommand({ kind: 'select', roomId }).catch(err => reportMatrixWindowFailure('command.select', err, snapshot.state !== 'offline'))
@@ -4444,7 +5197,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const listedCreatedRoom = useRef<string | null>(null)
   useEffect(() => {
     const created = createdAssistantRoomId ? snapshot.rooms.find(v => v.id === createdAssistantRoomId.roomId) : undefined
+
     if (created) { listedCreatedRoom.current = created.id }
+
     if (createdAssistantRoomId && ((created && ['leave', 'ban'].includes(created.membership)) || (!created && listedCreatedRoom.current === createdAssistantRoomId.roomId))) {
       listedCreatedRoom.current = null
       setCreatedAssistantRoomId(null)
@@ -4509,18 +5264,21 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   useEffect(() => {
     const cur = $matrixDriveTaskSelection.get().scope
+
     if (cur && (!driveTaskScope || cur.userId !== driveTaskScope.userId || cur.deviceId !== driveTaskScope.deviceId || cur.roomId !== driveTaskScope.roomId)) {
       setMatrixDriveTaskScope(null, null)
     }
   }, [driveTaskScope])
   useEffect(() => window.atumMatrix.drive?.subscribe(view => {
     const cur = $matrixDriveTaskSelection.get()
+
     if (cur.scope && (view.state !== 'ready' || cur.revision !== view.revision)) { setMatrixDriveTaskScope(null, null) }
   }), [])
 
   const selectedApp = snapshot.destination?.kind === 'app'
     ? snapshot.apps?.apps.find(app => snapshot.destination?.kind === 'app' && app.app_id === snapshot.destination.appId)
     : undefined
+
   const currentWorkspaceScope = founderDraftShown ? 'founder-draft' : companyChannelBound && !teamSpaceChannelOpen ? 'home' : (snapshot.roomId ?? 'home')
   const currentWorkbenchScope = matrixWorkbenchScope(snapshot)
   const workspaceOpen = workspaceScope === currentWorkspaceScope
@@ -4560,12 +5318,14 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const closeWorkspace = () => { restoreWorkspaceFocus.current = true; setWorkspaceScope(null) }
   const rosterFoldedForPanel = useRef(false)
   useEffect(() => { if (!workspaceOpen && rosterFoldedForPanel.current) { rosterFoldedForPanel.current = false; setSidebarShowing(true) } }, [workspaceOpen])
+
   const reportWorkspaceTabs = useCallback((count: number) => {
     setWorkspaceTabs(prev => (prev.scope === currentWorkspaceScope && prev.count === count ? prev : { scope: currentWorkspaceScope, count }))
   }, [currentWorkspaceScope])
 
   const openWorkspace = (kind: 'workbench' | 'info' = 'workbench') => {
     setThreadView(null); setPinnedRoomId(null); setWorkspaceKind(kind); setWorkspaceScope(currentWorkspaceScope); setWorkspaceExpanded(false)
+
     if (!compact && sidebarShowing && matrixWorkbenchCrowdsRoster(window.innerWidth, workspacePercent)) { rosterFoldedForPanel.current = true; setSidebarShowing(false) }
   }
 
@@ -4579,17 +5339,22 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const conversationInfo = !founderDraftShown && !driveActive && !appDestination ? matrixConversationInfo(room, snapshot) : null
   const assistantInfo = !conversationInfo && !founderDraftShown && !driveActive && !appDestination ? matrixAgentDeskAgent(snapshot, room) : undefined
   const panelOpensInfo = Boolean(conversationInfo || assistantInfo)
+
   const requestDesk = (principal: string, focus?: 'name' | 'routines') =>
     setDeskRequest(prev => ({ serial: (prev?.serial ?? 0) + 1, scope: currentWorkbenchScope, principal, ...(focus ? { focus } : {}) }))
+
   const openSidePanel = () => {
     if (panelOpensInfo) { setMatrixRightPanel('chat', true) }
+
     if (assistantInfo) { requestDesk(assistantInfo.principal) }
     openWorkspace(panelOpensInfo ? 'info' : 'workbench')
   }
+
   const infoShown = Boolean(workspaceOpen && workspaceKind === 'info' && (conversationInfo || assistantInfo) && room)
   const personInfoShown = infoShown && Boolean(conversationInfo)
   const agentRequest = infoShown && deskRequest?.scope === currentWorkbenchScope && deskRequest.principal === assistantInfo?.principal ? deskRequest : undefined
   useEffect(() => { if (deskRequest?.focus && (!agentRequest || workOnScreen)) { setDeskRequest(cur => (cur === deskRequest ? { ...deskRequest, focus: undefined } : cur)) } }, [agentRequest, deskRequest, workOnScreen])
+
   const closeSidePanel = () => { if (infoShown || assistantInfo) { setMatrixRightPanel('chat', false) }; closeWorkspace() }
   const infoOrphaned = workspaceOpen && workspaceKind === 'info' && !conversationInfo && !assistantInfo
   useEffect(() => { if (infoOrphaned) { setWorkspaceScope(null) } }, [infoOrphaned])
@@ -4597,9 +5362,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const chatPanelWanted = useStore($matrixRightPanel).chat
   const [seenPanelScope, setSeenPanelScope] = useState<string | null>(null)
   const chatPanelScope = (conversationInfo || assistantInfo) && room && !workplaceActive && !driveActive && !workActive ? currentWorkspaceScope : null
+
   // Adjusted while rendering, not in an effect: an effect paints the new chat without its panel first, then slides it back in.
   if (chatPanelScope !== seenPanelScope) {
     setSeenPanelScope(chatPanelScope)
+
     if (chatPanelScope && chatPanelWanted && !compact && !workspaceOpen && window.innerWidth >= MATRIX_RIGHT_PANEL_MIN_WINDOW) {
       if (assistantInfo) { requestDesk(assistantInfo.principal) }
       setWorkspaceKind('info'); setWorkspaceScope(chatPanelScope); setWorkspaceExpanded(false)
@@ -4614,6 +5381,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     const attempt = ++panelAttempt.current
     closeAssistantCard()
     setPanelRequest({ attempt, principal, roomId: cardPanelRoom.id, ...(snapshot.roomId ? { fromRoomId: snapshot.roomId } : {}), ...(focus ? { focus } : {}) })
+
     if (cardPanelRoom.id !== snapshot.roomId || (snapshot.destination && snapshot.destination.kind !== 'room')) {
       void runMatrixCommand({ kind: 'select', roomId: cardPanelRoom.id }).catch(err => { setPanelRequest(cur => (cur?.attempt === attempt ? undefined : cur)); fail(err) })
     }
@@ -4622,7 +5390,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   useEffect(() => {
     if (!panelRequest) { return }
-    if (room?.id && room.id !== panelRequest.roomId && room.id !== panelRequest.fromRoomId) { setPanelRequest(undefined); return }
+
+    if (room?.id && room.id !== panelRequest.roomId && room.id !== panelRequest.fromRoomId) { setPanelRequest(undefined);
+
+ return }
+
     if (room?.id !== panelRequest.roomId || (room && matrixAgentDeskAgent(snapshot, room))?.principal !== panelRequest.principal) { return }
     setPanelRequest(undefined); leaveSideViews(); setWorkActive(false); setDrawerOpen(false)
     setMatrixRightPanel('chat', true); requestDesk(panelRequest.principal, panelRequest.focus); openWorkspace('info')
@@ -4630,14 +5402,18 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   }, [panelRequest, room?.id, snapshot.agents])
 
   const askAgent = primaryAgent(snapshot)
+
   const askAtumRoom = askAgent
     ? snapshot.rooms.filter(each => each.agentPrincipal === askAgent.principal && each.membership === 'join' && !each.appBot).sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0))[0]
     : undefined
+
   const askAtumAbout = (text: string) => {
     if (!askAtumRoom) { return }
     $matrixComposerAsk.set({ roomId: askAtumRoom.id, text }); leaveSideViews()
+
     if (askAtumRoom.id !== snapshot.roomId) { void runMatrixCommand({ kind: 'select', roomId: askAtumRoom.id }).catch(fail) }
   }
+
   const revealDocument = () => { openWorkspace(); setDocumentRequest(v => v + 1) }
 
   const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
@@ -4656,18 +5432,26 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const screenRunning = screenStatus.running || nativeRunning
   const screenWaiting = screenSignals.workingPhase === 'waiting'
   const screenActive = screenWaiting || screenStatus.humanHolder || nativeRunning || (screenStatus.running && screenBusy)
+
   const watchDesk = () => { if (!screenScope) { return }; openWorkspace('workbench'); setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, browser: screenRunning }) }
+
   const takeOverScreen = () => { if (!screenScope) { return }; openWorkspace('workbench'); setScreenRequest({ scope: screenScope, serial: ++screenRequestSerial.current, take: true, browser: true }) }
 
   const openThreads = (rootId?: string) => {
     if (!room || !threadRoom) { return }
+
     if (workspaceOpen) { closeWorkspace() }
     setPinnedRoomId(null)
     setThreadView({ roomId: room.id, filter: currentThreadView?.filter ?? 'recent', ...(rootId ? { rootId } : {}) })
   }
+
   const togglePinnedMessages = () => {
     if (!room || !snapshot.pinnedMessages) { return }
-    if (pinsOpen) { setPinnedRoomId(null); return }
+
+    if (pinsOpen) { setPinnedRoomId(null);
+
+ return }
+
     if (workspaceOpen) { closeWorkspace() }
     setThreadView(null); setPinnedRoomId(room.id)
   }
@@ -4675,16 +5459,20 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const selectDefaultConversation = () => {
     if (room && !teamSpaceSelected && !appDestination) { return }
     const roomId = matrixChatRoomToOpen(snapshot, { anyConversation: true })
+
     if (roomId) { void runMatrixCommand({ kind: 'select', roomId }).catch(fail) }
   }
+
   const selectTeamSpaceRoom = () => {
     if (teamSpaceSelected || appDestination) { return }
     const roomId = matrixTeamSpaceRoomToOpen(snapshot, activeCompanyId)
+
     if (!roomId) { return }
     const requestId = ++teamSpaceRestoreSeq.current
     pendingTeamSpaceRestore.current = { id: requestId, roomId }
     void runMatrixCommand({ kind: 'select', roomId }).catch(err => {
       if (pendingTeamSpaceRestore.current?.id === requestId) { pendingTeamSpaceRestore.current = null }
+
       if (supersededTeamSpaceRestore.current?.id === requestId) { supersededTeamSpaceRestore.current = null }
       fail(err)
     })
@@ -4692,28 +5480,37 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const toggle = () => {
     rosterFoldedForPanel.current = false
+
     if (compact) { setDrawerOpen(o => !o) } else { setSidebarShowing(s => !s) }
   }
+
   const escapeTeamSpaceIfNeeded = () => { if (room && teamSpaceSelected) { homeEscapeRoomId.current = room.id }; leaveSideViews() }
+
   const focusRosterSearch = () => {
     escapeTeamSpaceIfNeeded()
+
     if (compact) { setDrawerOpen(true) } else { setSidebarShowing(true) }
+
     if (paletteFocusFrame.current !== null) { cancelAnimationFrame(paletteFocusFrame.current) }
     paletteFocusFrame.current = requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-atum-roster] input')?.focus())
   }
+
   const togglePalette = () => {
     if (!paletteVisible) {
       paletteReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       paletteFocusTarget.current = null
     }
+
     setPaletteOpen(!paletteVisible)
   }
 
   const roomAgent = room?.assistant && isAssistantRoom(room, roomView.identity?.userId, roomView.assistant?.userId)
     ? snapshot.agents?.find(a => a.userId === roomView.assistant?.userId)
     : undefined
+
   const newMessage = () => {
     escapeTeamSpaceIfNeeded()
+
     if (AGENT_ONE_CONVERSATION) { newMessageOpen.current?.() }
     else { void rosterOpen.current?.(true, roomAgent && !roomAgent.isDefault ? roomAgent.userId : undefined) }
   }
@@ -4723,8 +5520,10 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const chatWorkspaceShown = workspaceOpen && !workOnScreen
   const chatWorkspaceOverFrame = workspaceOverFrame && !workOnScreen
   const chatInfoShown = infoShown && !workOnScreen
+
   const railDestination: MatrixNavScreen = workOnScreen ? 'work' : driveActive ? 'drive' : workplaceOnScreen ? 'workplace'
     : snapshot.destination?.kind === 'discover' || (snapshot.apps && snapshot.destination?.kind === 'app') ? 'discover' : 'chat'
+
   const visibleChatRoomId = railDestination === 'chat' && conversationShellVisible && !appDestination ? room?.id : undefined
 
   // The three effects below move the screen to where the newly selected room lives (chat, Team Space, off
@@ -4732,6 +5531,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const workRoomId = useRef(room?.id)
   useLayoutEffect(() => {
     const prev = workRoomId.current; workRoomId.current = room?.id
+
     if (prev && room?.id && prev !== room.id && room.id !== supersededTeamSpaceRestore.current?.roomId) { setWorkActive(false) }
   }, [room?.id])
   useEffect(() => { if (work === null) { setWorkActive(false) } }, [work])
@@ -4739,10 +5539,18 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     if (request.action === 'store' || request.action === 'change') {
       $matrixStoreShelfRequest.set('pets'); setWorkActive(false); clearTeamSpacePages()
       void runMatrixCommand({ kind: 'discoverApps' }).catch(() => $matrixStoreShelfRequest.set(null))
+
       return true
     }
-    if (request.action === 'settings' || request.action === 'size') { openSettings('work'); return true }
-    if (request.action === 'work') { clearTeamSpacePages(); setWorkActive(true); void window.atumMatrix?.work?.open().catch(() => {}); return true }
+
+    if (request.action === 'settings' || request.action === 'size') { openSettings('work');
+
+ return true }
+
+    if (request.action === 'work') { clearTeamSpacePages(); setWorkActive(true); void window.atumMatrix?.work?.open().catch(() => {});
+
+ return true }
+
     return false
   }), [])
 
@@ -4759,47 +5567,36 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     : null, [chatShown, lookAppearance, lookPreview, room, snapshot])
 
   useLayoutEffect(() => {
-    if (!room || !teamSpaceSelected) { homeEscapeRoomId.current = null; return }
+    if (!room || !teamSpaceSelected) { homeEscapeRoomId.current = null;
+
+ return }
+
     if (homeEscapeRoomId.current !== room.id && !settingsTrip && !driveActive && !appDestination && !workOnScreen) { setWorkplaceActive(true) }
   }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workOnScreen])
 
   const workplaceSelectedRoomId = useRef(room?.id)
   useLayoutEffect(() => {
     const prev = workplaceSelectedRoomId.current; workplaceSelectedRoomId.current = room?.id
+
     if (workplaceActive && room && room.id !== prev && room.membership === 'join' && !teamSpaceSelected && !settingsTrip && !driveActive && !appDestination) { setWorkplaceActive(false) }
   }, [appDestination, driveActive, room, settingsTrip, teamSpaceSelected, workplaceActive])
-
-  const attentionNow = useMatrixAttentionNow(snapshot)
-  const attentionItems = matrixAttentionItems(snapshot, attentionNow)
-  const railCopy = useRailBadgeCopy()
-  const driveRailView = useMatrixDriveRailView(window.atumMatrix?.drive)
-  const workAttention = useMatrixWorkAttention(window.atumMatrix?.work)
-  const storeSeenAt = useMatrixStoreSeen(snapshot.identity?.userId ?? '', storeOpen)
-  const railBadges = {
-    home: matrixChatRailBadge(snapshot.rooms, attentionItems.filter(i => i.kind === 'agent' || i.kind === 'plan_sign_in').length, railCopy),
-    drive: matrixDriveRailBadge(driveRailView, railCopy.driveProblem),
-    discover: matrixStoreRailBadge(snapshot.store, storeSeenAt, railCopy.storeArrived)
-  }
-  const workRailBadge = matrixWorkRailBadge(workAttention, railCopy)
-  const attentionShown = attentionItems.length > 0
-  const attentionAgentName = (principal: string) => {
-    const agent = snapshot.agents?.find(each => each.principal === principal)
-    return agent ? matrixRosterAgentName(agent, shell.assistantName) : shell.assistantName
-  }
-  const attentionSummary = useMatrixAttentionSummary(snapshot, attentionAgentName)
 
   const changeDestination = (destination: AtumShellDestination) => {
     const pendingRestore = pendingTeamSpaceRestore.current
     pendingTeamSpaceRestore.current = null
+
     if (destination !== 'workplace' && pendingRestore && room?.id !== pendingRestore.roomId) {
       homeEscapeRoomId.current = pendingRestore.roomId
       supersededTeamSpaceRestore.current = pendingRestore
     } else if (destination === 'workplace') {
       supersededTeamSpaceRestore.current = null
     }
+
     setWorkActive(destination === 'work'); setSettingsTrip(undefined); setWorkplacePage(undefined); setDriveActive(destination === 'drive')
+
     if (destination === 'chat' && room && teamSpaceSelected) { homeEscapeRoomId.current = room.id }
     setWorkplaceActive(destination === 'workplace')
+
     if (destination === 'discover' && snapshot.apps) { void runMatrixCommand({ kind: 'discoverApps' }).catch(fail) }
     else if (destination === 'chat') { selectDefaultConversation() }
     else if (destination === 'workplace') { selectTeamSpaceRoom() }
@@ -4807,9 +5604,12 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   useEffect(() => {
     if (!room) { return }
+
     if (room.id === pendingTeamSpaceRestore.current?.roomId) { pendingTeamSpaceRestore.current = null }
+
     if (room.id === supersededTeamSpaceRestore.current?.roomId) {
       supersededTeamSpaceRestore.current = null
+
       if (railDestination === 'chat') { selectDefaultConversation() }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the selected room's arrival is the only trigger.
@@ -4829,6 +5629,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     : railDestination === 'discover' ? { screen: 'discover', shelf: storeShelf }
     : railDestination === 'drive' ? { screen: 'drive', ...(drivePlace ? { place: drivePlace.kind === 'folder' ? `folder:${drivePlace.name}` : drivePlace.kind } : {}) }
     : { screen: 'work' }
+
   const navKey = navEntry ? JSON.stringify(navEntry) : ''
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `navKey` is the entry's identity.
   useEffect(() => { if (navEntry) { recordMatrixNav(navEntry) } }, [navKey])
@@ -4836,29 +5637,39 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const goToNav = (entry: MatrixNavEntry) => {
     if (entry.screen !== railDestination) { changeDestination(entry.screen === 'chat' && entry.roomId ? 'chat' : entry.screen) }
+
     if ((entry.screen === 'chat' || entry.screen === 'workplace') && entry.roomId && entry.roomId !== snapshot.roomId) {
       const target = snapshot.rooms.find(each => each.id === entry.roomId && each.membership === 'join')
+
       if (target) { void runMatrixCommand({ kind: 'select', roomId: target.id }).catch(fail) }
     }
+
     if (entry.screen === 'discover' && entry.shelf) { setStoreShelf(entry.shelf as typeof storeShelf) }
+
     if (entry.screen === 'drive' && entry.place) {
       if (entry.place === 'recents') { setDriveDestination('recents'); requestMatrixDriveIntent({ kind: 'root' }) }
       else { setDriveDestination('all'); requestMatrixDriveIntent(entry.place.startsWith('folder:') ? { kind: 'folder', name: entry.place.slice(7) } : { kind: 'root' }) }
     }
   }
+
   const goToNavRef = useRef(goToNav); goToNavRef.current = goToNav
-  useEffect(() => { setMatrixNavHandler(entry => goToNavRef.current(entry)); return () => setMatrixNavHandler(null) }, [])
+  useEffect(() => { setMatrixNavHandler(entry => goToNavRef.current(entry));
+
+ return () => setMatrixNavHandler(null) }, [])
 
   const roomsBadge = companyRoomsBadge(snapshot.rooms)
   const inviteCount = pendingCompanyInvites.length
   const roomMentions = roomsBadge?.kind === 'mention' ? roomsBadge.count : 0
+
   const workplaceBadge = inviteCount > 0
     ? { mentions: inviteCount + roomMentions, label: roomMentions > 0 ? `${matrixTeamSpaceCopy(locale).inviteSheet.railInvitations} · ${rosterCopy.mentions}` : matrixTeamSpaceCopy(locale).inviteSheet.railInvitations }
     : roomsBadge ? { mentions: roomMentions, label: roomsBadge.kind === 'mention' ? rosterCopy.mentions : rosterCopy.newMessages } : undefined
 
   const openCompanyChannelRoom = (roomId: string) => { clearMatrixHistoryReveal(undefined, 'company'); void runMatrixCommand({ kind: 'select', roomId }).catch(fail) }
+
   const stepCompanyChannel = (direction: 1 | -1, unreadOnly: boolean) => {
     const target = neighbouringCompanyChannel(companyOrder, companyPaletteChannels(snapshot.rooms, activeCompanyId, companyOrder), room?.companyChannel ? room.id : undefined, direction, unreadOnly)
+
     if (target) { openCompanyChannelRoom(target) }
   }
 
@@ -4874,16 +5685,22 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
       ...companyShortcutHandlers()
     } : {}),
     ...(snapshot.assistant && snapshot.state === 'ready' ? {
-      'session.new': () => { const own = (workplaceOnScreen || driveActive) && $matrixScreenNew.get(); if (own) { own() } else { newMessage() } }
+      'session.new': () => { const own = (workplaceOnScreen || driveActive) && $matrixScreenNew.get();
+
+ if (own) { own() } else { newMessage() } }
     } : {}),
     ...(chatShown ? { 'chat.find': () => chatSearchOpen.current?.() } : {})
   }
+
   useShellShortcuts({ enabled: signedIn && !paletteBlocked, paletteOpen: paletteVisible, handlers: shellHandlers })
 
   const chatTitle = (value: MatrixRoom) => matrixChatTitle(value, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn })
+
   const openFromPalette = (roomId: string) => { escapeTeamSpaceIfNeeded(); setDrawerOpen(false); void runMatrixCommand({ kind: 'select', roomId }).catch(fail) }
+
   const paletteActions: MatrixPaletteAction[] = !paletteVisible ? EMPTY_PALETTE_ACTIONS : (() => {
     const paletteRoster: MatrixRosterProjection = projectMatrixRoster(snapshot)
+
     const paletteChannels: MatrixPaletteAction[] = workplaceOnScreen
       ? companyPaletteChannels(snapshot.rooms, activeCompanyId, companyOrder).map(value => ({
           id: `channel:${value.id}`, group: 'channels' as const, label: chatTitle(value), keywords: [value.name],
@@ -4891,6 +5708,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
           run: () => openCompanyChannelRoom(value.id)
         }))
       : []
+
     const settingsIndex = settingsIndexCopy(locale)
 
     return [
@@ -4911,6 +5729,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
       ...paletteRoster.groups.map(({ agent, rooms }) => {
         const name = matrixRosterAgentName(agent, shell.assistantName)
         const next = matrixAgentConversationRoom(rooms, resolveProjectedConversation(rooms, snapshot.identity?.userId, agent.userId).main)
+
         return {
           id: `assistant:${agent.principal}`, group: 'assistants' as const, label: name, adornment: agent.isDefault ? <MainAgentBadge /> : undefined,
           icon: <AtumAssistantAvatar brand={agent.isDefault} className="size-5 shrink-0 rounded-md text-[0.625rem] leading-none" id={agent.principal} name={name} />,
@@ -4922,6 +5741,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         .filter(v => v.membership === 'join' || v.membership === 'invite')
         .map(value => {
           const title = chatTitle(value)
+
           return {
             id: `room:${value.id}`, group: value.direct && !value.assistant ? ('people' as const) : ('chats' as const),
             label: title, keywords: [value.name, value.firstLine ?? ''].filter(Boolean),
@@ -4937,6 +5757,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     : snapshot.error === 'matrix_direct_mapping_pending' ? conversation.directMapping
     : snapshot.error === 'matrix_disk_full' ? launch.diskFullHelp
     : matrixChatFailureCopy(error ?? 'generic', chat, locale, failureSubject)
+
   const setupCooldown = matrixSetupCooldown(snapshot.readiness) === undefined ? undefined : matrixReadinessCopy(snapshot.readiness!, snapshot.startup, shell, shell.startupSignedIn, locale)
 
   const latestRef = useRef({ changeDestination, closeWorkspace, currentWorkbenchScope, openAgentConnections, openOwnModel, openPlanSignIn, openWorkspace, revealDocument, snapshot, switchDefaultToAtum, takeOverScreen, toggle, watchDesk, workspaceOpen })
@@ -4957,12 +5778,19 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     setAppRouteRequest({ appId, routeId, ...(startParam ? { startParam } : {}), scope: latestRef.current.currentWorkbenchScope, serial: ++appRouteRequestSerialRef.current })
     latestRef.current.openWorkspace()
   }, [])
+
   const handleConversationBackToAtum = useCallback(() => latestRef.current.switchDefaultToAtum?.(), [])
+
   const handleConversationCheckInSettings = useCallback(() => {
     const agent = primaryAgent(latestRef.current.snapshot)
-    if (agent) { openAssistantCard({ kind: 'agent', principal: agent.principal }); return }
+
+    if (agent) { openAssistantCard({ kind: 'agent', principal: agent.principal });
+
+ return }
+
     setSettingsPane('assistants'); setSettingsOpen(true)
   }, [])
+
   const handleConversationClosePins = useCallback(() => setPinnedRoomId(null), [])
   const handleConversationCloseThreads = useCallback(() => setThreadView(null), [])
   const roomAgentPrincipalForSettings = room?.agentPrincipal
@@ -4971,16 +5799,20 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const handleConversationPlanSignIn = useCallback(() => latestRef.current.openPlanSignIn(), [])
   const handleConversationPreview = useCallback(() => latestRef.current.revealDocument(), [])
   const handleConversationRestoreMessages = useCallback(() => { setSettingsPane('recovery'); setSettingsOpen(true) }, [])
+
   const handleConversationReviewDevices = useCallback((thisMac: boolean) => {
     $matrixDeviceToShow.set(thisMac ? (latestRef.current.snapshot.identity?.deviceId ?? null) : null)
     setSettingsPane('signedInDevices'); setSettingsOpen(true)
   }, [])
+
   const handleConversationSent = useCallback(() => setError(null), [])
   const handleConversationSubscriptions = useCallback(() => { setSettingsPane('aiPlans'); setSettingsOpen(true) }, [])
+
   const handleConversationThreadViewChange = useCallback((next: MatrixThreadView) => {
     if (latestRef.current.workspaceOpen) { latestRef.current.closeWorkspace() }
     setPinnedRoomId(null); setThreadView(next)
   }, [])
+
   const handleConversationWatchDesk = useCallback(() => latestRef.current.watchDesk(), [])
   const handleConversationTakeOverScreen = useCallback(() => latestRef.current.takeOverScreen(), [])
   const screenPromptActive = Boolean(deskEligible && screenShown && screenStatus.running && !screenTabActive && screenWaiting)
@@ -4995,21 +5827,25 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const reserveLights = !facts.isFullscreen && Boolean(facts.windowButtonPosition)
   const titleBarLeads = compact || !sidebarShowing || workplaceOnScreen || workOnScreen
   const workBand = workCopy(locale).band
-  const attentionSection = attentionShown ? <MatrixAttentionSection agentName={attentionAgentName} onDone={() => setAccountMenuOpen(false)} onOpen={openAttention} snapshot={snapshot} /> : undefined
   const discoverOpenable = Boolean(snapshot.apps) && ['on', 'needs_setup'].includes(railSurfaceState('discover', surfaces))
   const personalContactsActive = !workplaceActive && !driveActive && !storeOpen && !workOnScreen && !appDestination
+
   const compactWindowControls = compact || !sidebarShowing
     ? <AtumWindowControlsSurface onToggleSidebar={toggle} reserveLights={reserveLights} sidebarLabel={sidebarToggleLabel} />
     : null
 
   const roster = storeOpen ? (
-    <MatrixStoreSidebar
-      compact={compact} onOpenSettings={() => { setSettingsPane('store'); setSettingsOpen(true) }} onQueryChange={setStoreQuery}
-      onShelfChange={next => { setStoreShelf(next); if (compact) { setDrawerOpen(false) } }}
-      onTopUp={snapshot.checkout ? openTopUp : undefined} query={storeQuery} shelf={storeShelf}
-      titleBarAction={titleBarLeads ? null : <MatrixNavArrows />}
-      windowControls={<AtumWindowControlsSurface onToggleSidebar={toggle} reserveLights={reserveLights} sidebarLabel={t.atum.chat.closeSidebar} />}
-    />
+    <Suspense fallback={null}>
+      <LazyMatrixStoreSidebar
+        compact={compact} onOpenSettings={() => { setSettingsPane('store'); setSettingsOpen(true) }} onQueryChange={setStoreQuery}
+        onShelfChange={next => { setStoreShelf(next);
+
+ if (compact) { setDrawerOpen(false) } }}
+        onTopUp={snapshot.checkout ? openTopUp : undefined} query={storeQuery} shelf={storeShelf}
+        titleBarAction={titleBarLeads ? null : <MatrixNavArrows />}
+        windowControls={<AtumWindowControlsSurface onToggleSidebar={toggle} reserveLights={reserveLights} sidebarLabel={t.atum.chat.closeSidebar} />}
+      />
+    </Suspense>
   ) : (
     <MatrixRosterSliceHost
       assistantOpening={assistantOpening} cloudOnly={cloudOnly} compact={compact} createdAssistantRoomId={createdAssistantRoomId}
@@ -5032,13 +5868,17 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   )
 
   const conversationContent = !appDestination && (founderDraftShown ? (
-    <FounderDraftChat snapshot={snapshot} />
+    <Suspense fallback={null}>
+      <LazyFounderDraftChat snapshot={snapshot} />
+    </Suspense>
   ) : room ? (
     <ConversationSliceHost
       blocked={assistantOpeningBlocksRoom(assistantOpening, room, snapshot.identity?.userId)} cloudOnly={cloudOnly} compact={compact} fail={fail} key={room.id}
       onAppAction={handleConversationAppAction} onBackToAtum={roomAgent?.isDefault && switchDefaultToAtum ? handleConversationBackToAtum : undefined}
       onCheckInSettings={handleConversationCheckInSettings} onClosePins={handleConversationClosePins} onCloseThreads={handleConversationCloseThreads}
-      onModelSettings={window.atumMatrix.pages && room.agentPrincipal && (() => { const a = snapshot.agents?.find(e => e.principal === room.agentPrincipal); return !a || matrixAgentNeedsLocalSetup(a, cloudOnly) })() ? handleConversationModelSettings : undefined}
+      onModelSettings={window.atumMatrix.pages && room.agentPrincipal && (() => { const a = snapshot.agents?.find(e => e.principal === room.agentPrincipal);
+
+ return !a || matrixAgentNeedsLocalSetup(a, cloudOnly) })() ? handleConversationModelSettings : undefined}
       onOwnModel={handleConversationOwnModel} onPlanSignIn={handleConversationPlanSignIn} onPreview={handleConversationPreview}
       onRestoreMessages={handleConversationRestoreMessages} onReviewDevices={handleConversationReviewDevices} onSent={handleConversationSent}
       onSubscriptions={handleConversationSubscriptions} onThreadViewChange={handleConversationThreadViewChange}
@@ -5057,7 +5897,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const statusStack = (
     <div className="mx-auto w-full max-w-[700px] shrink-0 px-10 empty:hidden" data-matrix-status-stack>
-      <CallJoinBanner roomId={room && !room.assistant && !isCompanyRoom(room) && !isCompanyConversationRoom(room) ? room.id : undefined} />
+      {callExperience && (
+        <Suspense fallback={null}>
+          <LazyCallJoinBanner roomId={room && !room.assistant && !isCompanyRoom(room) && !isCompanyConversationRoom(room) ? room.id : undefined} />
+        </Suspense>
+      )}
       <ConversationRetryLine
         onRetry={() => {
           if (!snapshot.identity || !profileAgent) { return }
@@ -5071,7 +5915,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         </Suspense>
       )}
       {snapshot.deviceIsolation?.value === 'signed' && error === 'identity_review' && !settingsOpen && (
-        <MatrixPeerIdentityPanel onResolved={() => setError(cur => (cur === 'identity_review' ? null : cur))} snapshot={snapshot} />
+        <Suspense fallback={null}>
+          <LazyMatrixPeerIdentityPanel onResolved={() => setError(cur => (cur === 'identity_review' ? null : cur))} snapshot={snapshot} />
+        </Suspense>
       )}
       {!workplaceActive && !driveActive && !appDestination && (
         <>
@@ -5080,7 +5926,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
               <LazyMatrixTerminalOffers onOpened={(id, scope) => { setTerminalRequest({ id, scope, serial: Date.now() }); openWorkspace() }} scope={currentWorkbenchScope} snapshot={snapshot} />
             </Suspense>
           )}
-          <MatrixWebPreviewOfferCard full={workspaceTabCount >= 32} offer={snapshot.webPreview} onOpened={value => { setBrowserRequest(value); openWorkspace() }} roomId={snapshot.roomId} scope={currentWorkbenchScope} />
+          {snapshot.webPreview && (
+            <Suspense fallback={null}>
+              <LazyMatrixWebPreviewOfferCard full={workspaceTabCount >= 32} offer={snapshot.webPreview} onOpened={value => { setBrowserRequest(value); openWorkspace() }} roomId={snapshot.roomId} scope={currentWorkbenchScope} />
+            </Suspense>
+          )}
         </>
       )}
       {(error || (snapshot.error && snapshot.error !== 'matrix_disk_full')) && (
@@ -5096,7 +5946,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
       )}
       {snapshot.agentCleanupRequired && <NoticeBand tone="notice">{copy.enrollmentOrphaned}</NoticeBand>}
       <MatrixDeviceHealthNotice snapshot={{ deviceAccessRepair: snapshot.deviceAccessRepair, deviceDamaged: snapshot.deviceDamaged, ownerDeviceRepair: snapshot.ownerDeviceRepair }} />
-      <MatrixApprovalSheet open={approvalSheet.open} snapshot={snapshot} />
+      {approvalSheetMounted && (
+        <Suspense fallback={null}>
+          <LazyMatrixApprovalSheet open={approvalSheet.open} snapshot={snapshot} />
+        </Suspense>
+      )}
       {setupCooldown && <NoticeBand role="status" tone="notice">{setupCooldown.title} {setupCooldown.help}</NoticeBand>}
     </div>
   )
@@ -5112,6 +5966,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const agentHeaded = Boolean(!roomBot && profileAgent && conversationShellVisible && !driveActive && !appDestination)
   const agentTitleNode = profileAgent?.title ? <span className="truncate text-[0.8125rem] text-(--atum-ink-faint)" data-matrix-agent-title>{profileAgent.title}</span> : null
+
   const headerIdentityCore = (
     <>
       {teamSpaceChannelHeaded && !driveActive && !appDestination && room && (
@@ -5150,6 +6005,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
       )}
     </>
   )
+
   const privateCosProfile = room?.companyPrivateCos && isCompanyPrivateCosClaim(room) && conversationHeaderShown
     ? { accountKey: teamAccountKey, companyId: room.companyPrivateCos.companyId, roomId: room.id }
     : undefined
@@ -5157,7 +6013,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   return (
     <>
       <div className="contents" data-matrix-shell-layer inert={settingsOpen || startupActive || profileEditorOpen || assistantCardOpen || paletteVisible || undefined}>
-        <Suspense fallback={null}><LazyCallExperienceHost currentRoomId={visibleChatRoomId} onOpenRoom={roomId => goToNav({ screen: 'chat', roomId })} /></Suspense>
+        {callExperience && (
+          <Suspense fallback={null}><LazyCallExperienceHost currentRoomId={visibleChatRoomId} onOpenRoom={roomId => goToNav({ screen: 'chat', roomId })} /></Suspense>
+        )}
         {room && !founderDraftShown && conversationShellVisible && !driveActive && !appDestination && !workOnScreen && (
           <a className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-1/2 focus:z-[300] focus:-translate-x-1/2 focus:rounded-(--atum-r-button) focus:bg-(--atum-ink) focus:px-3 focus:py-1.5 focus:text-(length:--atum-t-control) focus:text-(--atum-on-accent)" data-matrix-skip-link href="#matrix-composer" onClick={e => { e.preventDefault(); focusMatrixComposer() }}>
             {chat.skipToComposer}
@@ -5183,8 +6041,10 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                 <AtumMainHeaderSurface
                   actions={
                     <>
-                      {!workplaceActive && !driveActive && !appDestination && !profileAgent?.home && profileAgent?.executionPolicy && window.atumMatrix.executionPolicy && executionPolicyOffersChoice(profileAgent.executionPolicy, cloudOnly) && (
-                        <MatrixExecutionPolicyControl agentPrincipal={profileAgent.principal} bridge={window.atumMatrix.executionPolicy} cloudOnly={cloudOnly} memoryNote={profileAgent.memoryNote} view={profileAgent.executionPolicy} />
+                      {!workplaceActive && !driveActive && !appDestination && !profileAgent?.home && profileAgent?.executionPolicy && window.atumMatrix.executionPolicy && !cloudOnly && profileAgent.executionPolicy.policy.order.filter(id => id !== 'cloud').length > 1 && (
+                        <Suspense fallback={null}>
+                          <LazyMatrixExecutionPolicyControl agentPrincipal={profileAgent.principal} bridge={window.atumMatrix.executionPolicy} cloudOnly={cloudOnly} memoryNote={profileAgent.memoryNote} view={profileAgent.executionPolicy} />
+                        </Suspense>
                       )}
                       {conversationHeaderShown && room && (
                         <ConversationHeaderActions
@@ -5269,27 +6129,30 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                     />
                   </Suspense>
                 ) : workplaceActive ? (
-                  <MatrixWorkspace
-                    channelContent={companyChannelContentAuthorized || companyNotesSelfBound ? conversationContent : undefined}
-                    cloudOnly={cloudOnly} comingSoon={teamSpaceSoon && !settingsTrip}
-                    exitTo={settingsTrip?.from === 'store' ? 'store' : settingsTrip && settingsTrip.from !== 'chat' ? 'settings' : 'chat'}
-                    initialHub={settingsTrip?.hub} initialPage={workplacePage}
-                    key={settingsTrip ? `settings:${settingsTrip.serial}` : 'workplace'}
-                    notices={statusStack}
-                    obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot) || isMatrixVerificationPending(snapshot.security?.verification) || workspaceOverFrame}
-                    onChannelVisibilityChange={setTeamSpaceTranscriptVisible}
-                    onExit={settingsTrip ? () => {
-                      setWorkplacePage(undefined); setWorkplaceActive(false); setSettingsTrip(undefined)
-                      if (settingsTrip.from === 'store') { $matrixStoreShelfRequest.set('skills') }
-                      else if (settingsTrip.from !== 'chat') { setSettingsPane('advanced'); setSettingsOpen(true) }
-                    } : workplaceOnRail ? undefined : () => { setWorkplacePage(undefined); setWorkplaceActive(false) }}
-                    onMessageLinkFailure={kind => fail(new Error(kind === 'membership' ? 'matrix_message_link_membership' : 'matrix_message_link_unavailable'))}
-                    onOpenConversation={target => setThreadView(target.threadRootId ? { roomId: target.roomId, filter: 'recent', rootId: target.threadRootId } : null)}
-                    onOpenDrive={() => { setWorkplacePage(undefined); setWorkplaceActive(false); setDriveActive(true) }}
-                    onOpenRoutines={window.atumMatrix.routines ? agentPrincipal => { setWorkplacePage(undefined); setWorkplaceActive(false); openAssistantCard({ kind: 'agent', principal: agentPrincipal }) } : undefined}
-                    onOpenStore={snapshot.apps ? () => { setWorkplacePage(undefined); setWorkplaceActive(false); void runMatrixCommand({ kind: 'discoverApps' }).catch(fail) } : undefined}
-                    preferredAgentPrincipal={settingsTrip?.agentPrincipal ?? activeAgentPrincipal} snapshot={snapshot}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyMatrixWorkspace
+                      channelContent={companyChannelContentAuthorized || companyNotesSelfBound ? conversationContent : undefined}
+                      cloudOnly={cloudOnly} comingSoon={teamSpaceSoon && !settingsTrip}
+                      exitTo={settingsTrip?.from === 'store' ? 'store' : settingsTrip && settingsTrip.from !== 'chat' ? 'settings' : 'chat'}
+                      initialHub={settingsTrip?.hub} initialPage={workplacePage}
+                      key={settingsTrip ? `settings:${settingsTrip.serial}` : 'workplace'}
+                      notices={statusStack}
+                      obstructed={drawerOpen || overlaid || anyAgentPrompts(snapshot) || isMatrixVerificationPending(snapshot.security?.verification) || workspaceOverFrame}
+                      onChannelVisibilityChange={setTeamSpaceTranscriptVisible}
+                      onExit={settingsTrip ? () => {
+                        setWorkplacePage(undefined); setWorkplaceActive(false); setSettingsTrip(undefined)
+
+                        if (settingsTrip.from === 'store') { $matrixStoreShelfRequest.set('skills') }
+                        else if (settingsTrip.from !== 'chat') { setSettingsPane('advanced'); setSettingsOpen(true) }
+                      } : workplaceOnRail ? undefined : () => { setWorkplacePage(undefined); setWorkplaceActive(false) }}
+                      onMessageLinkFailure={kind => fail(new Error(kind === 'membership' ? 'matrix_message_link_membership' : 'matrix_message_link_unavailable'))}
+                      onOpenConversation={target => setThreadView(target.threadRootId ? { roomId: target.roomId, filter: 'recent', rootId: target.threadRootId } : null)}
+                      onOpenDrive={() => { setWorkplacePage(undefined); setWorkplaceActive(false); setDriveActive(true) }}
+                      onOpenRoutines={window.atumMatrix.routines ? agentPrincipal => { setWorkplacePage(undefined); setWorkplaceActive(false); openAssistantCard({ kind: 'agent', principal: agentPrincipal }) } : undefined}
+                      onOpenStore={snapshot.apps ? () => { setWorkplacePage(undefined); setWorkplaceActive(false); void runMatrixCommand({ kind: 'discoverApps' }).catch(fail) } : undefined}
+                      preferredAgentPrincipal={settingsTrip?.agentPrincipal ?? activeAgentPrincipal} snapshot={snapshot}
+                    />
+                  </Suspense>
                 ) : companyChannelBound || teamSpaceSelected ? (
                   <EmptyState className="m-auto p-8" description={copy.noRoomHelp} title={copy.noRoom} />
                 ) : conversationContent}
@@ -5312,26 +6175,14 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
             ) : null
           ]}
           navigation={
-            <TipNative native={workOnScreen && work?.view === 'ready'}>
-              <AtumNavSwitchSurface
-                ariaLabel={shell.navigation} badges={railBadges} destination={railDestination}
-                disabledDiscoverLabel={railSurfaceState('discover', surfaces) === 'coming_soon' ? shell.discoverUnavailable : undefined}
-                discoverLabel={shell.discover} driveLabel={shell.drive} homeLabel={shell.home}
-                onDestinationChange={changeDestination} surfaceCopy={t.surfaces} surfaces={surfaces} tray
-                workBadge={workRailBadge} workLabel={workOnRail(work) ? workCopy(locale).rail : undefined}
-                workplaceAvailable={workplaceOnRail} workplaceBadge={workplaceBadge} workplaceLabel={shell.workplace}
-              />
-              <div className="atum-rail-foot" data-matrix-rail-foot>
-                <MatrixAttentionAnnouncer agentName={attentionAgentName} snapshot={snapshot} />
-                <MatrixUpdateFooter />
-                <MatrixRailAccount
-                  attention={attentionSection} attentionLabel={attentionSummary.label} attentionMarker={attentionSummary.marker}
-                  balance={snapshot.wallet} fail={fail} onOpenChange={setAccountMenuOpen} onOpenProtons={openProtons}
-                  onOpenRecovery={() => openSettings('recovery')} onOpenSettings={() => openSettings('general')}
-                  onTopUp={openTopUp} open={accountMenuOpen} phone={phone} snapshot={snapshot}
-                />
-              </div>
-            </TipNative>
+            <MatrixRailNavigation
+              accountMenuOpen={accountMenuOpen} changeDestination={changeDestination} fail={fail}
+              onAccountMenuOpenChange={setAccountMenuOpen} onOpenAttention={openAttention}
+              onOpenProtons={openProtons} onOpenSettings={openSettings} onTopUp={openTopUp}
+              phone={phone} railDestination={railDestination} snapshot={snapshot}
+              storeOpen={storeOpen} surfaces={surfaces} work={work} workOnScreen={workOnScreen}
+              workplaceBadge={workplaceBadge} workplaceOnRail={workplaceOnRail}
+            />
           }
           onCloseRosterDrawer={() => setDrawerOpen(false)}
           roster={driveActive ? driveRoster : roster}
@@ -5397,14 +6248,18 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
             actions={paletteVisible ? paletteActions : []}
             onCloseAutoFocus={event => {
               event.preventDefault()
+
               if (!paletteOwnerLive.current) { return }
               const next = paletteFocusTarget.current; paletteFocusTarget.current = null
+
               if (paletteFocusFrame.current !== null) { cancelAnimationFrame(paletteFocusFrame.current) }
               paletteFocusFrame.current = requestAnimationFrame(() => {
                 if (next) { next() }
                 else if (!paletteBlocked) {
                   const back = paletteReturnFocus.current
+
                   const visible = back?.isConnected && back !== document.body && !back.closest('[hidden], [inert]')
+
                   ;(visible ? back : document.querySelector<HTMLElement>('[data-matrix-rail-account]'))?.focus()
                 }
               })
@@ -5419,7 +6274,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
           onEditProfile={window.atumMatrix.profiles ? () => { setSettingsOpen(false); setProfileEditor({ target: { kind: 'human' }, name: ownName }) } : undefined}
           onOpenAdvancedPage={(page, agentPrincipal) => { setSettingsOpen(false); setDriveActive(false); setSettingsTrip(trip => ({ agentPrincipal, serial: (trip?.serial ?? 0) + 1 })); setWorkplacePage(page); setWorkplaceActive(true) }}
           onOpenTeamSpace={workplaceOnRail ? () => changeDestination('workplace') : undefined}
-          onPaneChange={pane => { setSettingsPane(pane); if (pane === 'protons' || pane === 'billing') { refreshWallet() } }}
+          onPaneChange={pane => { setSettingsPane(pane);
+
+ if (pane === 'protons' || pane === 'billing') { refreshWallet() } }}
           open={settingsOpen} pane={settingsPane}
           protons={snapshot.wallet ? { data: snapshot.wallet, history: walletHistory, onAbout: matrixInAppTopUp(snapshot) ? () => void window.atumMatrix.openTopUp().catch(fail) : undefined, onLoadMore: walletHistory.loadMore, onTopUp: openTopUp } : undefined}
           snapshot={snapshot}
@@ -5452,9 +6309,11 @@ function AssistantSetupCard({ state }: { state: MatrixSnapshot['assistantSetup']
   const shell = useI18n().t.matrixShell
   const chat = useChatCopy()
   const [pending, setPending] = useState(false)
+
   if (state === 'working' || pending) {
     return <div className="mb-2 flex items-center gap-2 px-2 py-1.5 text-sm" role="status"><Loader size="sm" /><span>{shell.assistantSetupWorking}</span></div>
   }
+
   return (
     <div className="atum-glass-card mb-2 grid gap-2.5 p-3" data-matrix-setup-card>
       <p className={`text-(length:--atum-t-control) ${state === 'failed' ? 'text-(--atum-danger)' : 'text-(--atum-ink-soft)'}`}>{state === 'failed' ? shell.assistantSetupFailed : chat.setupLead}</p>

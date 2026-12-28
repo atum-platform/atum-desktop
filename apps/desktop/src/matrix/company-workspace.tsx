@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ATUM_RIGHT_CARD, ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
 import { useIsDark } from '@/components/assistant-ui/embeds/use-is-dark'
@@ -80,6 +80,7 @@ import { companyDesktopAdapter, companyPrivateCosDesktopAdapter } from './compan
 import { MatrixCompanyFundingPanel } from './company-funding'
 import { CompanyMarketplace } from './company-marketplace'
 import { $companyMarketplaces, companySpaceTabIds, effectiveCompanySpaceTab, refreshCompanyMarketplace } from './company-marketplace-store'
+import { adoptCompanyPeopleRolesBridge, EnsureCompanyPeopleRolesProvider } from './company-people-roles/context'
 import { useTeamSpacePeopleRoles } from './company-people-roles/team-space-entry'
 import { CompanyProjectBrief } from './company-project-brief'
 import { MatrixCompanyProjectSourcesPanel } from './company-project-sources'
@@ -129,7 +130,6 @@ import { CompanyAvatarSettings } from './team-space/company-avatar-settings'
 import { companyBadge, companyUnread } from './team-space/company-badge'
 import { CompanyBaseMacSection } from './team-space/company-base-mac-section'
 import { openCompanyBotProfile } from './team-space/company-bot-profile-sheet'
-import { CompanyBotSettings } from './team-space/company-bot-settings'
 import { useCompanyBotName } from './team-space/company-bot-store'
 import { CompanyCreateCosPane, type CompanyCreateCosPhase } from './team-space/company-create-cos-pane'
 import { CompanyCreateDialog, type CompanyCreationSetup } from './team-space/company-create-dialog'
@@ -233,6 +233,11 @@ import {
   rosterName
 } from './team-space/views'
 import { useWorkspaceTheme, workspaceThemeStyle } from './team-space/workspace-theme'
+import { startVisibleInterval } from './visible-interval'
+
+const LazyCompanyBotSettings = lazy(() =>
+  import('./team-space/company-bot-settings').then(module => ({ default: module.CompanyBotSettings }))
+)
 import { runMatrixCommand } from './text-document-actions'
 
 export interface MatrixCompanyWorkspaceProps {
@@ -389,7 +394,23 @@ function CompanyRetryAlert({
 
 interface PendingMessage { memberRef: string; body: string }
 
-export function MatrixCompanyWorkspace({
+export function MatrixCompanyWorkspace(props: MatrixCompanyWorkspaceProps) {
+  const [peopleRolesBridge] = useState(() => adoptCompanyPeopleRolesBridge(window.atumMatrix?.companyPeopleRoles))
+  const userId = props.identity?.userId
+  const deviceId = props.identity?.deviceId
+  const peopleRolesOwner = useMemo(
+    () => (userId && deviceId ? { userId, deviceId } : null),
+    [deviceId, userId]
+  )
+
+  return (
+    <EnsureCompanyPeopleRolesProvider bridge={peopleRolesBridge} owner={peopleRolesOwner}>
+      <MatrixCompanyWorkspaceInner {...props} />
+    </EnsureCompanyPeopleRolesProvider>
+  )
+}
+
+function MatrixCompanyWorkspaceInner({
   accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge, identity,
   fundingEnabled = false, projectSourcesEnabled = false, projectReaderEnabled = false,
   projectsEnabled = false, rooms = [], searchEnabled = false, overviewFallback = false,
@@ -2131,10 +2152,10 @@ export function MatrixCompanyWorkspace({
     if (pendingLoading || activeMutation) { return }
     const scope = scopeRef.current
     if (reconnectPendingRef.current) { reconnectPendingRef.current = false; void quietRefreshRef.current(scope, { restart: true }) }
-    const quiet = () => { if (typeof document === 'undefined' || !document.hidden) { void quietRefreshRef.current(scope) } }
-    const timer = setInterval(quiet, directoryError || channelsState?.stale ? 15_000 : 60_000)
+    const quiet = () => { void quietRefreshRef.current(scope) }
+    const stopTimer = startVisibleInterval(quiet, directoryError || channelsState?.stale ? 15_000 : 60_000, { runOnVisible: false })
     window.addEventListener('focus', quiet)
-    return () => { clearInterval(timer); window.removeEventListener('focus', quiet) }
+    return () => { stopTimer(); window.removeEventListener('focus', quiet) }
   }, [activeMutation, pendingLoading, directoryError, channelsState?.stale])
 
   const fundingRecoveryDisabled = !fundingEnabled && retryMutation?.action === 'funding'
@@ -2557,7 +2578,11 @@ export function MatrixCompanyWorkspace({
                   )}
                   {settingsShows('ai') && (
                     <div className="grid gap-3 border-t border-(--atum-line) pt-5" data-company-ai-setting>
-                      {window.atumMatrix?.companyBotProfile && <CompanyBotSettings accountKey={accountKey} companyId={visibleSnapshot.company.id} />}
+                      {window.atumMatrix?.companyBotProfile && (
+                        <Suspense fallback={null}>
+                          <LazyCompanyBotSettings accountKey={accountKey} companyId={visibleSnapshot.company.id} />
+                        </Suspense>
+                      )}
                       <CompanyAIStatus accountKey={accountKey} companyId={visibleSnapshot.company.id} manage />
                       {showingOverview && !hiringAvailable && <p className="text-sm text-(--atum-ink-muted)" data-matrix-company-hiring-preparing>{revampCopy.hiringPreparing}</p>}
                     </div>

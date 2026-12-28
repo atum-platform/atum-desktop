@@ -1,3 +1,7 @@
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')
+}
+
 /**
  * Runs a periodic callback only while the document is visible, pausing ticks while the
  * window is hidden and optionally invoking once when visibility returns.
@@ -11,7 +15,7 @@ export function startVisibleInterval(
   let disposed = false
 
   const tick = () => {
-    if (disposed || (typeof document !== 'undefined' && document.hidden)) {
+    if (disposed || isDocumentHidden()) {
       return
     }
 
@@ -21,7 +25,7 @@ export function startVisibleInterval(
   const timer = globalThis.setInterval(tick, intervalMs)
 
   const onVisibilityChange = () => {
-    if (!disposed && typeof document !== 'undefined' && !document.hidden) {
+    if (!disposed && !isDocumentHidden()) {
       callback()
     }
   }

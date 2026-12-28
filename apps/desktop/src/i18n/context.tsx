@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { HermesConfigRecord } from '@/types/hermes'
 
@@ -89,6 +89,7 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
   const [isSavingLocale, setIsSavingLocale] = useState(false)
   const [configLoadError, setConfigLoadError] = useState<Error | null>(null)
   const [saveError, setSaveError] = useState<Error | null>(null)
+  const transitionSeqRef = useRef(0)
 
   const loadedCatalog = getLoadedTranslations(locale)
 
@@ -125,6 +126,7 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
     }
 
     let cancelled = false
+    const seq = ++transitionSeqRef.current
 
     setIsLoadingConfig(true)
     setConfigLoadError(null)
@@ -139,14 +141,14 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
           await loadLocaleTranslations(next).catch(() => {})
         }
 
-        if (!cancelled) {
+        if (!cancelled && transitionSeqRef.current === seq) {
           setHasConfiguredLocale(isSupportedLocaleValue(configured))
           setLocaleState(next)
           void window.hermesDesktop?.setLocale?.(next)
         }
       })
       .catch(error => {
-        if (!cancelled) {
+        if (!cancelled && transitionSeqRef.current === seq) {
           setHasConfiguredLocale(false)
           setConfigLoadError(toError(error))
           setLocaleState(DEFAULT_LOCALE)
@@ -168,11 +170,16 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
       // Roll back to this render's visible locale. An effect-maintained ref
       // can still hold the startup default when a newly loaded locale paints.
       const previousLocale = locale
+      const seq = ++transitionSeqRef.current
 
       setSaveError(null)
 
       if (!getLoadedTranslations(next)) {
         await loadLocaleTranslations(next).catch(() => {})
+      }
+
+      if (transitionSeqRef.current !== seq) {
+        return
       }
 
       setLocaleState(next)
@@ -185,14 +192,27 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
 
       try {
         const latestConfig = await configClient.getConfig()
+
+        if (transitionSeqRef.current !== seq) {
+          return
+        }
+
         const result = await configClient.saveConfig(withConfigDisplayLanguage(latestConfig, next))
 
         if (!result.ok) {
           throw new Error('Failed to save language')
         }
 
+        if (transitionSeqRef.current !== seq) {
+          return
+        }
+
         await window.hermesDesktop?.setLocale?.(next)
       } catch (error) {
+        if (transitionSeqRef.current !== seq) {
+          return
+        }
+
         const nextError = toError(error)
 
         setLocaleState(previousLocale)
@@ -200,7 +220,9 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
 
         throw nextError
       } finally {
-        setIsSavingLocale(false)
+        if (transitionSeqRef.current === seq) {
+          setIsSavingLocale(false)
+        }
       }
     },
     [configClient, locale]
@@ -210,7 +232,9 @@ export function I18nProvider({ children, configClient = null, initialLocale }: I
   // process. It needs the same React-owned locale transition as the picker,
   // but must not re-save a cloud value into this machine's profile config.
   const applyLocale = useCallback((next: Locale) => {
+    transitionSeqRef.current += 1
     setSaveError(null)
+    setIsSavingLocale(false)
     setLocaleState(normalizeLocale(next))
   }, [])
 

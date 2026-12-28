@@ -243,8 +243,7 @@ it('reconnects an enrolled folder once after verification, but never after dispo
     drive.autoConnect()
     if (quit) {await drive.dispose()}
     resolve(f.options.engine)
-    await settle()
-    expect(f.options.spawn).toHaveBeenCalledTimes(quit ? 0 : 1)
+    await waitForImmediate(() => expect(f.options.spawn).toHaveBeenCalledTimes(quit ? 0 : 1))
     if (!quit) {f.child.emit('close', 0)}
   }
 })
@@ -829,7 +828,7 @@ it('gives Turn off cleanup the full 45 seconds before killing it', async () => {
 
     await vi.advanceTimersByTimeAsync(1)
     expect(f.child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
-    expect(f.options.spawn).toHaveBeenCalledTimes(2)
+    await waitForImmediate(() => expect(f.options.spawn).toHaveBeenCalledTimes(2))
 
     helper.stdout.write(JSON.stringify(engineHello) + '\n')
     expect(drainCommands(helper).map(command => command.kind)).toEqual(['cleanup'])
@@ -910,7 +909,7 @@ it('keeps reconnect blocked after cleanup timeout until a later helper completes
     const refused = f.drive.connect()
     const refusal = expect(refused).rejects.toThrow('matrix_drive_cleanup_pending')
     await vi.advanceTimersByTimeAsync(0)
-    expect(f.options.spawn).toHaveBeenCalledTimes(1)
+    await waitForImmediate(() => expect(f.options.spawn).toHaveBeenCalledTimes(1))
     timedOut.stdout.write(JSON.stringify(engineHello) + '\n')
     expect(drainCommands(timedOut).map(command => command.kind)).toEqual(['cleanup'])
 
@@ -926,7 +925,7 @@ it('keeps reconnect blocked after cleanup timeout until a later helper completes
 
     const reconnect = f.drive.connect()
     await vi.advanceTimersByTimeAsync(0)
-    expect(f.options.spawn).toHaveBeenCalledTimes(2)
+    await waitForImmediate(() => expect(f.options.spawn).toHaveBeenCalledTimes(2))
     valid.stdout.write(JSON.stringify(engineHello) + '\n')
     expect(drainCommands(valid).map(command => command.kind)).toEqual(['cleanup'])
     valid.stdout.write(JSON.stringify({ kind: 'state', state: 'disconnected' }) + '\n')
@@ -1963,6 +1962,23 @@ async function settle() {
   for (let turn = 0; turn < 5; turn++) {
     await new Promise(resolve => setImmediate(resolve))
   }
+}
+
+async function waitForImmediate(assertion: () => void, turns = 50): Promise<void> {
+  let lastError: unknown
+
+  for (let turn = 0; turn < turns; turn++) {
+    try {
+      assertion()
+
+      return
+    } catch (error) {
+      lastError = error
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+
+  throw lastError
 }
 
 /** Real turns (file system work included) until `check` passes, without moving fake timers. */
@@ -3414,7 +3430,7 @@ it('keeps a new listing handle valid when a concurrent Work file open finishes',
   let finish!: (value: string) => void
   f.options.openPath.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
   const opening = f.drive.openWorkDeliverable('report.txt', lstatSync(file))
-  expect(f.options.openPath).toHaveBeenCalledWith(file)
+  await waitForImmediate(() => expect(f.options.openPath).toHaveBeenCalledWith(file))
   const listing = await f.drive.read()
   const row = listing.rows.find(item => item.name === 'report.txt')!
   finish('')

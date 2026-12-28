@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { type Locale, useI18n } from '@/i18n'
@@ -17,6 +17,17 @@ import { useLaunchCopy } from './launch-copy'
 import { MatrixNewSignInDetail, matrixNewSignInLabel } from './new-sign-in-notice'
 import { MatrixOwnerDeviceRepairNotice } from './owner-device-repair-notice'
 import { matrixSecurityCopy } from './security-copy'
+import { useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
+
+function useSnapshotWithLiveListening(snapshot: MatrixSnapshot): MatrixSnapshot {
+  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const listening = useOptionalStore(snapshotStore?.$listening, snapshot.hermesListening)
+
+  return useMemo(
+    () => (listening === snapshot.hermesListening ? snapshot : { ...snapshot, hermesListening: listening }),
+    [listening, snapshot]
+  )
+}
 
 /** "Not now" on a device to verify: until tomorrow, on this Mac only (device ID → that day). */
 const DEVICE_PUT_OFF_KEY = 'io.atum.attention.devicePutOff'
@@ -215,10 +226,11 @@ export function MatrixAttentionSection(props: SectionProps) {
 
 /** What waits for the person right now, for the account face's red dot and label. */
 export function useMatrixAttentionSummary(snapshot: MatrixSnapshot, agentName: (principal: string) => string) {
+  const liveSnapshot = useSnapshotWithLiveListening(snapshot)
   const { locale } = useI18n()
   const copy = useAttentionCopy()
-  const now = useMatrixAttentionNow(snapshot)
-  const items = snapshot.identity ? matrixAttentionItems(snapshot, now) : []
+  const now = useMatrixAttentionNow(liveSnapshot)
+  const items = liveSnapshot.identity ? matrixAttentionItems(liveSnapshot, now) : []
   const single = items.length === 1 ? items[0]! : undefined
 
   return {
@@ -236,10 +248,11 @@ export function MatrixAttentionAnnouncer({
   agentName,
   snapshot
 }: Pick<SectionProps, 'agentName' | 'snapshot'>) {
+  const liveSnapshot = useSnapshotWithLiveListening(snapshot)
   const { locale } = useI18n()
   const copy = useAttentionCopy()
-  const now = useMatrixAttentionNow(snapshot)
-  const items = snapshot.identity ? matrixAttentionItems(snapshot, now) : []
+  const now = useMatrixAttentionNow(liveSnapshot)
+  const items = liveSnapshot.identity ? matrixAttentionItems(liveSnapshot, now) : []
   const keys = items.map(itemKey).join('|')
   const seen = useRef<Set<string> | null>(null)
   const [announcement, setAnnouncement] = useState('')
@@ -270,13 +283,14 @@ export function MatrixAttentionAnnouncer({
 }
 
 function AttentionSection({ agentName, onDone, onOpen, snapshot }: SectionProps) {
+  const liveSnapshot = useSnapshotWithLiveListening(snapshot)
   const { locale } = useI18n()
   const copy = useAttentionCopy()
-  const now = useMatrixAttentionNow(snapshot)
-  const ownerId = snapshot.identity?.userId ?? ''
+  const now = useMatrixAttentionNow(liveSnapshot)
+  const ownerId = liveSnapshot.identity?.userId ?? ''
   const [putOff, setPutOff] = useState(() => devicesPutOff(ownerId))
 
-  const items = matrixAttentionItems(snapshot, now)
+  const items = matrixAttentionItems(liveSnapshot, now)
 
   if (!items.length) {
     return null

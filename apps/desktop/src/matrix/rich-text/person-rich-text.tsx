@@ -1,10 +1,10 @@
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { safeWebLink } from '@/lib/external-link'
 
 import { MATRIX_MARKDOWN_HOST, openMatrixMarkdownLink } from '../markdown-host'
 
-import { parseMatrixHtml } from './matrix-html'
+import { getLoadedParseMatrixHtml, loadParseMatrixHtml, type ParseMatrixHtmlFn } from './load-matrix-html'
 import { MatrixRichTextView } from './matrix-rich-text'
 
 /**
@@ -41,9 +41,31 @@ export function MatrixPersonRichText({
   formattedBody: string
   onOpenLink?: (url: string) => void
 }) {
+  const [parseHtml, setParseHtml] = useState<ParseMatrixHtmlFn | null>(() => getLoadedParseMatrixHtml())
+
+  useEffect(() => {
+    if (parseHtml) {
+      return
+    }
+
+    let active = true
+
+    void loadParseMatrixHtml()
+      .then(fn => {
+        if (active) {
+          setParseHtml(() => fn)
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      active = false
+    }
+  }, [parseHtml])
+
   const document = useMemo(
-    () => parseMatrixHtml(formattedBody, { mode: 'person', resolveLink: resolvePersonLink, sourceBody }),
-    [formattedBody, sourceBody]
+    () => (parseHtml ? parseHtml(formattedBody, { mode: 'person', resolveLink: resolvePersonLink, sourceBody }) : null),
+    [formattedBody, parseHtml, sourceBody]
   )
 
   if (!document) {

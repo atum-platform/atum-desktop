@@ -1,11 +1,19 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { type FileHandle, mkdir, open, rename, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 
 export interface DurableWriteOptions {
   mode?: number
   dirMode?: number
   requireDirectorySync?: boolean
+}
+
+export interface DurableWriteAsyncOptions extends DurableWriteOptions {
+  /** Create the parent directory if missing before staging the sibling file (default: true). */
+  ensureParentDir?: boolean
+  /** Test seam for forcing short writes or partial write failures. */
+  writeChunk?: (file: FileHandle, bytes: Buffer, offset: number) => Promise<number>
 }
 
 export function syncDirectory(path: string, required = false) {
@@ -20,6 +28,21 @@ export function syncDirectory(path: string, required = false) {
   } catch (error) {
     // The purchase journals require a durable rename wherever directory fsync is supported.
     if (required && process.platform !== 'win32') { throw error }
+  }
+}
+
+export async function syncDirectoryAsync(directory: string, required = false): Promise<void> {
+  let handle: FileHandle | null = null
+
+  try {
+    handle = await open(directory, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0))
+    await handle.sync()
+  } catch (error) {
+    if (required && process.platform !== 'win32') {
+      throw error
+    }
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 
@@ -51,6 +74,70 @@ export function writeFileDurably(path: string, data: string, options?: DurableWr
   }
 
   syncDirectory(dirname(path), options?.requireDirectorySync)
+}
+
+/** Async crash-safe write-then-rename with exclusive no-follow creation, fsync, and parent dir sync. */
+export async function writeFileDurablyAsync(
+  filePath: string,
+  data: string | Uint8Array,
+  options?: DurableWriteAsyncOptions
+): Promise<void> {
+  const mode = options?.mode ?? 0o600
+  const dirMode = options?.dirMode ?? 0o700
+  const directory = dirname(filePath)
+
+  if (options?.ensureParentDir !== false) {
+    await mkdir(directory, { recursive: true, mode: dirMode })
+  }
+
+  const temporary = join(directory, `.${basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
+  let handle: FileHandle | null = null
+  let ownsTemporary = false
+
+  try {
+    handle = await open(temporary, flags, mode)
+    ownsTemporary = true
+
+    if (process.platform !== 'win32') {
+      await handle.chmod(mode)
+    }
+
+    if (options?.writeChunk) {
+      const bytes = typeof data === 'string'
+        ? Buffer.from(data, 'utf8')
+        : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+      let offset = 0
+
+      while (offset < bytes.byteLength) {
+        const written = await options.writeChunk(handle, bytes, offset)
+
+        if (!Number.isInteger(written) || written <= 0 || written > bytes.byteLength - offset) {
+          throw new Error('USER_SELECTED_FILE_WRITE_INCOMPLETE')
+        }
+
+        offset += written
+      }
+    } else {
+      await handle.writeFile(data)
+    }
+
+    await handle.sync()
+    await handle.close()
+    handle = null
+    await rename(temporary, filePath)
+    ownsTemporary = false
+  } catch (error) {
+    await handle?.close().catch(() => {})
+
+    if (ownsTemporary) {
+      await rm(temporary, { force: true }).catch(() => {})
+    }
+
+    throw error
+  }
+
+  await syncDirectoryAsync(directory, options?.requireDirectorySync)
 }
 
 export function readJson(path: string): unknown {

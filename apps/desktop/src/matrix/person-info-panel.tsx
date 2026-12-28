@@ -32,7 +32,7 @@ import type { MatrixRoomSharedItem, MatrixRoomSharedSection } from '../../shared
 
 import { useChatCopy } from './chat-copy'
 import { matrixChatDate, matrixChatTitle } from './chat-title'
-import { PersonalContactChatInfoSection } from './contacts/entry-points'
+import { PersonalContactChatInfoSection } from './contacts/chat-info-section'
 import { MatrixMembers } from './conversation-controls'
 import { useMatrixChatActions } from './conversation-menu'
 import { MatrixFileGlyph } from './file-glyph'

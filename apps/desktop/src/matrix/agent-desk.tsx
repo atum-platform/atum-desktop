@@ -1,6 +1,6 @@
 import './agent-desk.css'
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { AtumAtom } from '@/components/brand/atum-atom'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -33,6 +33,7 @@ import { useMinuteNow } from './minute-clock'
 import { roomAgentActivity } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { settingsIndexCopy } from './settings-index-copy'
+import { useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
 import { runMatrixCommand } from './text-document-actions'
 import {
   isTransientReadError,
@@ -981,28 +982,43 @@ export interface MatrixAgentDeskInput {
 /** What the desk knows of its agent right now: one read, for the desk tab and the agent's panel. */
 export function useMatrixAgentDesk({ active, agent, cloudStop, room, snapshot }: MatrixAgentDeskInput) {
   const { locale } = useI18n()
+  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
+  const effectiveSnapshot = useMemo(() => {
+    if (!ephemeral) {
+      return snapshot
+    }
+
+    const typing = ephemeral.roomId === room.id ? [...ephemeral.typing] : snapshot.typing
+
+    return {
+      ...snapshot,
+      hermesActivity: ephemeral.rawHermesActivity,
+      typing
+    }
+  }, [ephemeral, room.id, snapshot])
   const name = useMatrixAgentDeskName(agent)
   const macs = useMatrixReachMacs(active)
-  const running = roomAgentActivity(snapshot, room.id)?.state === 'running'
-  const prompts = snapshot.agentTurns?.find(turn => turn.roomId === room.id)?.prompts
+  const running = roomAgentActivity(effectiveSnapshot, room.id)?.state === 'running'
+  const prompts = effectiveSnapshot.agentTurns?.find(turn => turn.roomId === room.id)?.prompts
 
   const now = matrixAgentDeskNow({
     roomId: room.id,
     agentId: agent.userId,
-    messages: snapshot.messages,
-    typing: snapshot.typing,
-    turns: snapshot.localTurns,
+    messages: effectiveSnapshot.messages,
+    typing: effectiveSnapshot.typing,
+    turns: effectiveSnapshot.localTurns,
     running,
     ...(prompts ? { prompts } : {}),
     ...(cloudStop.target ? { stopTarget: cloudStop.target } : {}),
-    terminalOpen: Boolean(snapshot.terminals?.some(tab => tab.open)),
+    terminalOpen: Boolean(effectiveSnapshot.terminals?.some(tab => tab.open)),
     locale
   })
 
   const devices = matrixAgentDeskDevices(macs ?? [], now)
   const stop = matrixAgentDeskStop({ cloud: cloudStop, roomId: room.id, running })
   const deviceInUse = devices.some(each => each.inUse)
-  const sent = matrixAgentDeskSentFiles(snapshot.messages, agent.userId)
+  const sent = matrixAgentDeskSentFiles(effectiveSnapshot.messages, agent.userId)
   const steers = matrixAgentDeskSteers({ runtime: agent.runtime, running })
 
   return { name, now, devices, stop, deviceInUse, sent, steers }

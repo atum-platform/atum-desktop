@@ -133,4 +133,20 @@ describe('the background follow-up owner setting transport', () => {
       readMatrixBackgroundSweepSetting('https://platform.test', 'secret', ASSISTANT, new AbortController().signal)
     ).rejects.toThrow('matrix_background_sweep_unavailable')
   })
+
+  it.each([
+    [401, 'application/json', JSON.stringify({ error: 'unauthorized' })],
+    [401, 'text/plain', 'Unauthorized'],
+    [403, 'application/json', JSON.stringify({ error: 'forbidden' })],
+    [403, 'text/html', '<html>Forbidden</html>']
+  ])('maps %i (%s) responses to matrix_background_sweep_denied regardless of body format', async (status, contentType, body) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { status, headers: { 'Content-Type': contentType } }))
+    )
+
+    await expect(
+      readMatrixBackgroundSweepSetting('https://platform.test', 'secret', ASSISTANT, new AbortController().signal)
+    ).rejects.toThrow('matrix_background_sweep_denied')
+  })
 })

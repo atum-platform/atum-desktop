@@ -1,5 +1,6 @@
+import { useStore } from '@nanostores/react'
 import { atom, type ReadableAtom } from 'nanostores'
-import { createContext, useContext } from 'react'
+import { createContext, createElement, type ReactNode, useContext } from 'react'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
@@ -22,6 +23,8 @@ export interface MatrixEphemeralSlice {
   hermesActivity?: MatrixSnapshot['hermesActivity']
   hermesListening?: MatrixSnapshot['hermesListening']
   presence?: MatrixSnapshot['presence']
+  /** Raw primary-agent activity from the latest snapshot (independent of `roomId`). */
+  rawHermesActivity?: MatrixSnapshot['hermesActivity']
   roomId: string | null
   roomTyping: Readonly<Record<string, readonly string[]>>
   typing: readonly string[]
@@ -41,12 +44,16 @@ export interface MatrixSyncStatusSlice {
 }
 
 export interface MatrixSnapshotStore {
-  /** Account-wide shell state excluding pure ephemeral updates (`presence`, open-room `typing`, background sync). */
+  /** Account-wide shell state excluding ephemeral updates (`presence`, `typing`, `room.typing`, `drafts`, `hermesListening`, `hermesActivity`, background sync). */
   $account: ReadableAtom<MatrixSnapshot>
   /** Composer-scoped snapshot slice (stable across other rooms, presence, receipts, and background sync). */
   $composer: ReadableAtom<MatrixSnapshot>
+  /** Synced draft records slice for Team Space Drafts without re-rendering `MatrixAccountView`. */
+  $drafts: ReadableAtom<MatrixSnapshot['drafts']>
   /** Ephemeral typing, presence, and live agent activity. */
   $ephemeral: ReadableAtom<MatrixEphemeralSlice>
+  /** Assistant listening state slice for attention indicators without re-rendering `MatrixAccountView`. */
+  $listening: ReadableAtom<MatrixSnapshot['hermesListening']>
   /** Open-room timeline and room state (stable across other rooms, presence, typing, and background sync). */
   $openRoom: ReadableAtom<MatrixSnapshot>
   /** Roster-scoped snapshot slice (stable across open-room messages, presence, wallet/store, and background sync). */
@@ -392,11 +399,10 @@ const COMPOSER_KEYS: readonly (keyof MatrixSnapshot)[] = [
 ]
 
 /**
- * Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them.
- * `drafts`, `hermesListening`, `hermesActivity` and each room's `typing` are not among them: the
- * account view hands this slice on as a prop to Team Space (its Drafts list and channel typing),
- * the workbench and agent desk (the primary agent's activity) and attention (listening). Move
- * those readers to their own subscriptions before ignoring any of the four here.
+ * Keys ignored by `MatrixAccountView` because dedicated leaf/ephemeral/open-room slices handle them
+ * (`$drafts` in Team Space, `$listening` in attention/rail, `$ephemeral` in workbench/agent-desk/typing).
+ * `rooms` is compared separately via `sameRoomsIgnoringTyping` so per-room `m.typing` pulses do not
+ * re-render `MatrixAccountView`.
  */
 const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'messages',
@@ -404,6 +410,10 @@ const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'degraded',
   'cacheOnly',
   'typing',
+  'rooms',
+  'drafts',
+  'hermesListening',
+  'hermesActivity',
   'membershipLines',
   'readMarkerEventId',
   'unreadFromEventId',
@@ -415,6 +425,14 @@ const ACCOUNT_VIEW_IGNORED_KEYS = new Set<keyof MatrixSnapshot>([
   'departedRoomIds',
   'rosterPrivateHistoryRevision'
 ])
+
+function sameRoomsIgnoringTyping(prevRooms: readonly MatrixRoom[], nextRooms: readonly MatrixRoom[]): boolean {
+  return (
+    prevRooms === nextRooms ||
+    (prevRooms.length === nextRooms.length &&
+      prevRooms.every((room, index) => sameExcept(room, nextRooms[index]!, OPEN_ROOM_IGNORED)))
+  )
+}
 
 function findRoom(snapshot: MatrixSnapshot, roomId: string | null): MatrixRoom | undefined {
   return roomId ? snapshot.rooms.find(room => room.id === roomId) : undefined
@@ -602,7 +620,23 @@ function selectAccountSlice(previous: MatrixSnapshot, next: MatrixSnapshot): Mat
     return previous
   }
 
-  return sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_KEYS) ? previous : next
+  return sameExcept(previous, next, ACCOUNT_VIEW_IGNORED_KEYS) && sameRoomsIgnoringTyping(previous.rooms, next.rooms)
+    ? previous
+    : next
+}
+
+function selectDraftsSlice(
+  previous: MatrixSnapshot['drafts'],
+  next: MatrixSnapshot
+): MatrixSnapshot['drafts'] {
+  return shallowEqualValue(previous, next.drafts, 3) ? previous : next.drafts
+}
+
+function selectListeningSlice(
+  previous: MatrixSnapshot['hermesListening'],
+  next: MatrixSnapshot
+): MatrixSnapshot['hermesListening'] {
+  return shallowEqualValue(previous, next.hermesListening, 2) ? previous : next.hermesListening
 }
 
 function selectRosterSlice(previous: MatrixSnapshot, next: MatrixSnapshot): MatrixSnapshot {
@@ -718,6 +752,7 @@ function buildEphemeralSlice(snapshot: MatrixSnapshot): MatrixEphemeralSlice {
     roomTyping,
     presence: snapshot.presence,
     hermesActivity: snapshot.roomId ? roomAgentActivity(snapshot, snapshot.roomId) : undefined,
+    rawHermesActivity: snapshot.hermesActivity,
     hermesListening: snapshot.hermesListening,
     appTurn: snapshot.appTurn
   }
@@ -761,6 +796,8 @@ export function createMatrixSnapshotStore(initialSnapshot: MatrixSnapshot = INIT
   const $roster = atom<MatrixSnapshot>(initialSnapshot)
   const $openRoom = atom<MatrixSnapshot>(initialSnapshot)
   const $composer = atom<MatrixSnapshot>(initialSnapshot)
+  const $drafts = atom<MatrixSnapshot['drafts']>(initialSnapshot.drafts)
+  const $listening = atom<MatrixSnapshot['hermesListening']>(initialSnapshot.hermesListening)
   const $ephemeral = atom<MatrixEphemeralSlice>(buildEphemeralSlice(initialSnapshot))
   const $syncStatus = atom<MatrixSyncStatusSlice>(buildSyncStatusSlice(initialSnapshot))
 
@@ -778,6 +815,8 @@ export function createMatrixSnapshotStore(initialSnapshot: MatrixSnapshot = INIT
     syncSlice($roster, selectRosterSlice, stabilized)
     syncSlice($openRoom, selectOpenRoomSlice, stabilized)
     syncSlice($composer, selectComposerSlice, stabilized)
+    syncSlice($drafts, selectDraftsSlice, stabilized)
+    syncSlice($listening, selectListeningSlice, stabilized)
     syncSlice($ephemeral, selectEphemeralSlice, stabilized)
     syncSlice($syncStatus, selectSyncStatusSlice, stabilized)
     return stabilized
@@ -790,6 +829,8 @@ export function createMatrixSnapshotStore(initialSnapshot: MatrixSnapshot = INIT
     $roster.set(next)
     $openRoom.set(next)
     $composer.set(next)
+    $drafts.set(next.drafts)
+    $listening.set(next.hermesListening)
     $ephemeral.set(buildEphemeralSlice(next))
     $syncStatus.set(buildSyncStatusSlice(next))
 
@@ -803,6 +844,8 @@ export function createMatrixSnapshotStore(initialSnapshot: MatrixSnapshot = INIT
     $roster,
     $openRoom,
     $composer,
+    $drafts,
+    $listening,
     $ephemeral,
     $syncStatus,
     publish,
@@ -818,6 +861,8 @@ export const $matrixAccount = defaultStore.$account
 export const $matrixRoster = defaultStore.$roster
 export const $matrixOpenRoom = defaultStore.$openRoom
 export const $matrixComposer = defaultStore.$composer
+export const $matrixDrafts = defaultStore.$drafts
+export const $matrixListening = defaultStore.$listening
 export const $matrixEphemeral = defaultStore.$ephemeral
 export const $matrixSyncStatus = defaultStore.$syncStatus
 
@@ -830,7 +875,34 @@ export function resetMatrixSnapshotStore(next: MatrixSnapshot = INITIAL_MATRIX_S
 }
 
 export const MatrixSnapshotStoreContext = createContext<MatrixSnapshotStore>(defaultStore)
+const MatrixSnapshotStoreProviderContext = createContext<MatrixSnapshotStore | null>(null)
+const UNSET_ATOM = atom<unknown>(undefined)
+
+export function MatrixSnapshotStoreProvider({
+  children,
+  value
+}: {
+  children: ReactNode
+  value: MatrixSnapshotStore
+}) {
+  return createElement(
+    MatrixSnapshotStoreContext.Provider,
+    { value },
+    createElement(MatrixSnapshotStoreProviderContext.Provider, { value }, children)
+  )
+}
 
 export function useMatrixSnapshotStore(): MatrixSnapshotStore {
   return useContext(MatrixSnapshotStoreContext)
+}
+
+export function useOptionalMatrixSnapshotStore(): MatrixSnapshotStore | null {
+  return useContext(MatrixSnapshotStoreProviderContext)
+}
+
+/** Subscribes to `storeAtom` when mounted under a store provider, else returns `fallback` (for standalone component tests). */
+export function useOptionalStore<T>(storeAtom: ReadableAtom<T> | undefined, fallback: T): T {
+  const live = useStore((storeAtom ?? UNSET_ATOM) as ReadableAtom<T>)
+
+  return storeAtom ? live : fallback
 }

@@ -1,6 +1,6 @@
 import '../styles.css'
 
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -11,7 +11,10 @@ import { MatrixApp } from './app'
 import { applyMatrixMaterial } from './appearance'
 import { MatrixCrashFallback } from './crash-fallback'
 import { installMatrixDiagnostics, MatrixDesktopServicesBootstrap, reportMatrixRendererError } from './desktop-services'
-import { MatrixLoginStartupMention } from './login-startup-settings'
+
+const LazyMatrixLoginStartupMention = lazy(() =>
+  import('./login-startup-settings').then(module => ({ default: module.MatrixLoginStartupMention }))
+)
 
 function mountMatrixApp() {
   createRoot(document.getElementById('root')!).render(
@@ -24,7 +27,11 @@ function mountMatrixApp() {
         >
           <MatrixApp>
             <MatrixDesktopServicesBootstrap />
-            <MatrixLoginStartupMention />
+            {window.atumLoginStartup && (
+              <Suspense fallback={null}>
+                <LazyMatrixLoginStartupMention />
+              </Suspense>
+            )}
           </MatrixApp>
         </ErrorBoundary>
       </I18nProvider>

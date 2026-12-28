@@ -14,8 +14,7 @@ import {
 } from '../../shared/matrix-guest-intro'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult, parseRetryAfter } from './domain-http'
 
 export type MatrixGuestIntroInternalErrorCode = MatrixGuestIntroErrorCode | 'cancelled'
 
@@ -42,11 +41,25 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
   return keys.length === expected.length && expected.every(key => Object.hasOwn(value, key))
 }
 
-async function throwGuestHttpError(response: Response, allowIntroReasons: boolean): Promise<never> {
-  const retryAfter = response.status === 429 ? parseRetryAfter(response.headers) : undefined
+function errorEnvelopeFields(value: unknown): { error?: string; reason?: string } {
+  if (!isPlainObject(value)) {
+    return {}
+  }
 
-  if (response.status === 403) {
-    const { reason } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+  const details = isPlainObject(value.details) ? value.details : {}
+
+  return {
+    error: typeof value.error === 'string' ? value.error : undefined,
+    reason: typeof details.reason === 'string' ? details.reason : undefined
+  }
+}
+
+function throwGuestHttpError(fetched: FetchDomainJsonResult, allowIntroReasons: boolean): never {
+  const { status, response, okJson, value } = fetched
+  const retryAfter = status === 429 ? parseRetryAfter(response.headers) : undefined
+
+  if (status === 403) {
+    const { reason } = okJson ? errorEnvelopeFields(value) : {}
 
     if (allowIntroReasons && reason === 'invite_denied') {
       throw new MatrixGuestIntroError('invite_denied')
@@ -59,8 +72,8 @@ async function throwGuestHttpError(response: Response, allowIntroReasons: boolea
     throw new MatrixGuestIntroError('denied')
   }
 
-  if (response.status === 503) {
-    const { error } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+  if (status === 503) {
+    const { error } = okJson ? errorEnvelopeFields(value) : {}
 
     if (error === 'matrix_503') {
       throw new MatrixGuestIntroError('disabled')
@@ -69,22 +82,64 @@ async function throwGuestHttpError(response: Response, allowIntroReasons: boolea
     throw new MatrixGuestIntroError('unavailable')
   }
 
-  await response.body?.cancel()
-
-  if (response.status === 400) {
+  if (status === 400) {
     throw new MatrixGuestIntroError('invalid')
   }
 
-  if (response.status === 401) {
+  if (status === 401) {
     throw new MatrixGuestIntroError('authentication')
   }
 
-  if (response.status === 429) {
+  if (status === 429) {
     // Synapse-originated 429s on guests/intro may omit Retry-After; keep it optional.
     throw new MatrixGuestIntroError('rate_limited', retryAfter)
   }
 
   throw new MatrixGuestIntroError('unavailable')
+}
+
+async function fetchGuestJson(options: {
+  url: string
+  method: 'GET' | 'POST'
+  token: string
+  body?: Record<string, unknown>
+  maxBytes: number
+  signal: AbortSignal
+  allowIntroReasons: boolean
+}): Promise<unknown> {
+  options.signal.throwIfAborted()
+  let fetched: FetchDomainJsonResult
+
+  try {
+    fetched = await fetchDomainJson({
+      url: options.url,
+      method: options.method,
+      token: options.token,
+      ...(options.body !== undefined ? { body: options.body } : {}),
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: options.signal,
+      readStatuses: [200, 403, 503],
+      maxBytes: status => (status === 200 ? options.maxBytes : MAX_ERROR_BYTES),
+      swallowJsonError: true
+    })
+  } catch {
+    if (options.signal.aborted) {
+      throw new MatrixGuestIntroError('cancelled')
+    }
+
+    throw new MatrixGuestIntroError('unavailable')
+  }
+
+  if (fetched.status !== 200) {
+    throwGuestHttpError(fetched, options.allowIntroReasons)
+  }
+
+  if (!fetched.okJson) {
+    throw new MatrixGuestIntroError('unavailable')
+  }
+
+  return fetched.value
 }
 
 export function parseMatrixGuestListRequest(value: unknown): { assistantId: string } {
@@ -155,54 +210,14 @@ export async function requestMatrixGuestList(
   signal: AbortSignal
 ): Promise<readonly MatrixGuestContact[]> {
   const input = parseMatrixGuestListRequest({ assistantId })
-  signal.throwIfAborted()
-
-  let response: Response
-
-  try {
-    response = await fetch(`${resource}/agents/${encodeURIComponent(input.assistantId)}/guests`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json'
-      },
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal
-    })
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixGuestIntroError('cancelled')
-    }
-
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  if (response.status !== 200) {
-    await throwGuestHttpError(response, false)
-  }
-
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  let data: unknown
-
-  try {
-    data = await readDomainJson(response, MAX_LIST_BYTES)
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixGuestIntroError('cancelled')
-    }
-
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  if (signal.aborted) {
-    throw new MatrixGuestIntroError('cancelled')
-  }
+  const data = await fetchGuestJson({
+    url: `${resource}/agents/${encodeURIComponent(input.assistantId)}/guests`,
+    method: 'GET',
+    token: grant.accessToken,
+    maxBytes: MAX_LIST_BYTES,
+    signal,
+    allowIntroReasons: false
+  })
 
   const decoded = decodeMatrixGuestListResponse(data)
 
@@ -224,61 +239,20 @@ export async function requestMatrixGuestSet(
   options?: { ownerMxid?: string; agentMxid?: string }
 ): Promise<MatrixGuestContact> {
   const input = parseMatrixGuestSetRequest(value, options)
-  signal.throwIfAborted()
-
-  let response: Response
-
-  try {
-    response = await fetch(`${resource}/agents/${encodeURIComponent(input.assistantId)}/guests`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        enabled: input.enabled,
-        monthlyMicroUsd: input.monthlyMicroUsd,
-        mxid: input.mxid,
-        room: input.room
-      }),
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal
-    })
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixGuestIntroError('cancelled')
-    }
-
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  if (response.status !== 200) {
-    await throwGuestHttpError(response, false)
-  }
-
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  let data: unknown
-
-  try {
-    data = await readDomainJson(response, MAX_ITEM_BYTES)
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixGuestIntroError('cancelled')
-    }
-
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  if (signal.aborted) {
-    throw new MatrixGuestIntroError('cancelled')
-  }
+  const data = await fetchGuestJson({
+    url: `${resource}/agents/${encodeURIComponent(input.assistantId)}/guests`,
+    method: 'POST',
+    token: grant.accessToken,
+    body: {
+      enabled: input.enabled,
+      monthlyMicroUsd: input.monthlyMicroUsd,
+      mxid: input.mxid,
+      room: input.room
+    },
+    maxBytes: MAX_ITEM_BYTES,
+    signal,
+    allowIntroReasons: false
+  })
 
   const decoded = decodeMatrixGuestSetResponse(data)
 
@@ -301,60 +275,19 @@ export async function requestMatrixGuestIntro(
   options?: { ownerMxid?: string; agentMxid?: string }
 ): Promise<{ contact: MatrixGuestContact; room: string; introEventId: string }> {
   const input = parseMatrixGuestIntroRequest(value, options)
-  signal.throwIfAborted()
-
-  let response: Response
-
-  try {
-    response = await fetch(`${resource}/agents/${encodeURIComponent(input.assistantId)}/guests/intro`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        mxid: input.mxid,
-        monthlyMicroUsd: input.monthlyMicroUsd,
-        introMessage: input.introMessage
-      }),
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal
-    })
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixGuestIntroError('cancelled')
-    }
-
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  if (response.status !== 200) {
-    await throwGuestHttpError(response, true)
-  }
-
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  let data: unknown
-
-  try {
-    data = await readDomainJson(response, MAX_ITEM_BYTES)
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixGuestIntroError('cancelled')
-    }
-
-    throw new MatrixGuestIntroError('unavailable')
-  }
-
-  if (signal.aborted) {
-    throw new MatrixGuestIntroError('cancelled')
-  }
+  const data = await fetchGuestJson({
+    url: `${resource}/agents/${encodeURIComponent(input.assistantId)}/guests/intro`,
+    method: 'POST',
+    token: grant.accessToken,
+    body: {
+      mxid: input.mxid,
+      monthlyMicroUsd: input.monthlyMicroUsd,
+      introMessage: input.introMessage
+    },
+    maxBytes: MAX_ITEM_BYTES,
+    signal,
+    allowIntroReasons: true
+  })
 
   const decoded = decodeMatrixGuestIntroResponse(data)
 

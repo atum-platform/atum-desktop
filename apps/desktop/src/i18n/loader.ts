@@ -3,9 +3,8 @@ import { desktopLocaleFor } from '../../shared/desktop-locale'
 import { en } from './en'
 import { DEFAULT_LOCALE, isSupportedLocaleValue, normalizeLocale } from './languages'
 import type { Locale, Translations } from './types'
-import { vi } from './vi'
 
-const LOADED: Partial<Record<Locale, Translations>> = { en, vi }
+const LOADED: Partial<Record<Locale, Translations>> = { en }
 const IN_FLIGHT = new Map<Locale, Promise<Translations>>()
 
 export function getLoadedTranslations(locale: Locale): Translations | undefined {
@@ -34,7 +33,7 @@ export function loadLocaleTranslations(locale: Locale): Promise<Translations> {
       case 'zh-hant':
         return import('./zh-hant').then(module => module.zhHant)
       case 'vi':
-        return Promise.resolve(vi)
+        return import('./vi').then(module => module.vi)
       case 'en':
       default:
         return Promise.resolve(en)
@@ -108,4 +107,15 @@ export function localesToPreload(): Locale[] {
 
 export function registerTranslationsForTest(catalogs: Partial<Record<Locale, Translations>>): void {
   Object.assign(LOADED, catalogs)
+}
+
+export function resetLoadedTranslationsForTest(locales?: readonly Locale[]): void {
+  const targets: readonly Locale[] = locales ?? (Object.keys(LOADED) as Locale[])
+
+  for (const locale of targets) {
+    if (locale !== 'en') {
+      delete LOADED[locale]
+      IN_FLIGHT.delete(locale)
+    }
+  }
 }

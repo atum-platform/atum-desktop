@@ -18,7 +18,7 @@ import {
   parseMatrixShelfModel
 } from '../../shared/matrix-shelf-models'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 
 /**
  * The cloud's model choice, read and written through the platform's `atum.model-choice/1.1`
@@ -296,36 +296,24 @@ export async function requestMatrixCloudModelChoice(
 
   const route = action === 'write' ? 'model-choice' : 'models'
 
-  const response = await fetch(`${resource}/agents/${encodeURIComponent(agentPrincipal)}/${route}`, {
+  const fetched = await fetchDomainJson({
+    url: `${resource}/agents/${encodeURIComponent(agentPrincipal)}/${route}`,
     method: action === 'write' ? 'PUT' : 'GET',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      ...(action === 'write' ? { 'Content-Type': 'application/json; charset=utf-8' } : {})
-    },
-    ...(action === 'write' ? { body: JSON.stringify(body) } : {}),
+    token: accessToken,
+    ...(action === 'write' ? { headers: { 'Content-Type': 'application/json; charset=utf-8' }, body } : {}),
     cache: 'no-store',
     credentials: 'omit',
-    redirect: 'error',
+    readStatuses: 'any',
+    maxBytes: MAX_RESPONSE_BYTES,
+    swallowJsonError: true,
     signal
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (fetched.status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
-
-    return { status: response.status, value: null }
-  }
-
-  try {
-    return { status: response.status, value: await readDomainJson(response, MAX_RESPONSE_BYTES) }
-  } catch {
-    return { status: response.status, value: null }
-  }
+  return { status: fetched.status, value: fetched.okJson ? fetched.value : null }
 }
 
 export interface MatrixCloudModelChoiceScope {

@@ -11,44 +11,36 @@ import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { visitParents } from 'unist-util-visit-parents'
 
-import { withinPersonHtmlLimit } from './limits'
+import {
+  linkifyMatrixText,
+  type MatrixRichCell,
+  type MatrixRichDocument,
+  type MatrixRichMark,
+  type MatrixRichMode,
+  type MatrixRichNode,
+  type MatrixRichOptions,
+  type MatrixRichRow,
+  withinPersonHtmlLimit
+} from './limits'
 
-export { MATRIX_RICH_PERSON_MAX_BYTES } from './limits'
-
-export type MatrixRichMode = 'person' | 'bot'
-export type MatrixRichMark = 'strong' | 'em' | 'underline' | 'strike' | 'sup' | 'sub'
-export type MatrixRichNode =
-  | { kind: 'text'; text: string }
-  | { kind: 'break' }
-  | { kind: 'mark'; mark: MatrixRichMark; children: MatrixRichNode[] }
-  | { kind: 'inline-code'; text: string }
-  | { kind: 'link'; href: string; children: MatrixRichNode[] }
-  | { kind: 'color'; color: string | null; background: string | null; children: MatrixRichNode[] }
-  | { kind: 'spoiler'; children: MatrixRichNode[] }
-  | { kind: 'paragraph'; children: MatrixRichNode[] }
-  | { kind: 'block'; children: MatrixRichNode[] }
-  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; children: MatrixRichNode[] }
-  | { kind: 'quote'; children: MatrixRichNode[] }
-  | { kind: 'code-block'; language: string | null; text: string }
-  | { kind: 'list'; ordered: boolean; start: number; depth: number; items: MatrixRichNode[][] }
-  | { kind: 'rule' }
-  | { kind: 'table'; caption: MatrixRichNode[] | null; head: MatrixRichRow[]; body: MatrixRichRow[] }
-  | { kind: 'details'; summary: MatrixRichNode[]; children: MatrixRichNode[] }
-  | { kind: 'math'; display: boolean; tex: string }
-export interface MatrixRichCell { header: boolean; children: MatrixRichNode[] }
-export interface MatrixRichRow { cells: MatrixRichCell[] }
-export interface MatrixRichDocument { nodes: MatrixRichNode[]; colors: boolean; spoilers: number }
-export interface MatrixRichOptions {
-  sourceBody?: string
-  mode: MatrixRichMode
-  resolveLink: (href: string) => string | null
-}
+export {
+  linkifyMatrixText,
+  MATRIX_RICH_MAX_LIST_INDENT,
+  MATRIX_RICH_PERSON_MAX_BYTES,
+  matrixPlainDocument,
+  type MatrixRichCell,
+  type MatrixRichDocument,
+  type MatrixRichMark,
+  type MatrixRichMode,
+  type MatrixRichNode,
+  type MatrixRichOptions,
+  type MatrixRichRow
+} from './limits'
 
 export const MATRIX_RICH_BOT_MAX_UTF16 = 16_384
 export const MATRIX_RICH_MAX_TAGS = 8_192
 export const MATRIX_RICH_MAX_ELEMENTS = 4_096
 export const MATRIX_RICH_MAX_DEPTH = 48
-export const MATRIX_RICH_MAX_LIST_INDENT = 4
 export const MATRIX_RICH_MAX_COLUMNS = 12
 export const MATRIX_RICH_MAX_MATH_UTF16 = 4_096
 
@@ -56,8 +48,6 @@ const MAX_ORDERED_START = 999_999
 const MAX_IMAGE_ALT = 256
 const COLOR = /^#[0-9a-f]{6}$/iu
 const LANGUAGE = /^language-([A-Za-z0-9_+#.-]{1,32})$/u
-const BARE_LINK = /\bhttps?:\/\/[^\s<>"'`\u00a0]+/giu
-const TRAILING = /[.,;:!?'"»”’\]}>]$/u
 
 const FORBIDDEN = [
   'mx-reply', 'script', 'style', 'template', 'head', 'title', 'iframe', 'object', 'embed',
@@ -142,34 +132,6 @@ const mathTex = (el: Element, walk: Walk): string | null => {
 
 const count = (walk: Walk, depth: number) => {
   if (++walk.elements > MATRIX_RICH_MAX_ELEMENTS || depth > MATRIX_RICH_MAX_DEPTH) { throw new Bounded() }
-}
-
-function trimLink(value: string): string {
-  while (TRAILING.test(value) || (value.endsWith(')') && (value.match(/\(/gu)?.length ?? 0) < (value.match(/\)/gu)?.length ?? 0))) {
-    value = value.slice(0, -1)
-  }
-
-  return value
-}
-
-export function linkifyMatrixText(text: string, resolveLink: (href: string) => string | null): MatrixRichNode[] {
-  const nodes: MatrixRichNode[] = []
-  let cursor = 0
-
-  for (const match of text.matchAll(BARE_LINK)) {
-    const raw = trimLink(match[0])
-    const href = /^https?:\/\//iu.test(raw) ? resolveLink(raw) : null
-
-    if (!href || raw.length <= 'https://'.length) { continue }
-
-    if (match.index > cursor) { nodes.push({ kind: 'text', text: text.slice(cursor, match.index) }) }
-    nodes.push({ kind: 'link', href, children: [{ kind: 'text', text: raw }] })
-    cursor = match.index + raw.length
-  }
-
-  if (cursor < text.length) { nodes.push({ kind: 'text', text: text.slice(cursor) }) }
-
-  return nodes
 }
 
 function textValue(node: Text, parentTag: string): string | null {
@@ -499,8 +461,4 @@ export function parseMatrixHtml(html: string, options: MatrixRichOptions): Matri
 
     return visible(nodes) ? { nodes, colors: walk.colors, spoilers: walk.spoilers } : null
   } catch { return null }
-}
-
-export function matrixPlainDocument(body: string, resolveLink: (href: string) => string | null): MatrixRichDocument {
-  return { nodes: linkifyMatrixText(body, resolveLink), colors: false, spoilers: 0 }
 }

@@ -1,6 +1,5 @@
 import { useAssistantRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
 import { setWorkActive } from '@/app/work/store'
@@ -13,10 +12,9 @@ import { projectMatrixRoster } from '../roster-model'
 import { runMatrixCommand } from '../text-document-actions'
 
 import { localizedStoreText } from './store-card'
+import { $matrixStoreDraft } from './store-nav-atoms'
 
-/** A draft left for one chat's composer: the Store's "Try it now", or what was typed in a chat
- * that gave way to its agent's main conversation (app.tsx). The composer takes it once. */
-export const $matrixStoreDraft = atom<{ roomId: string; text: string } | null>(null)
+export { $matrixStoreDraft }
 
 function bundledPetSlugFromItemId(itemId: string): (typeof MATRIX_BUNDLED_PETS)[number] | undefined {
   if (!itemId.startsWith('pet/')) {

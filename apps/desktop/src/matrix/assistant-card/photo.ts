@@ -1,5 +1,4 @@
-import { encodeBase64 } from 'matrix-js-sdk/lib/base64'
-
+import { encodeBase64 } from '../../../shared/base64-url'
 import { MATRIX_PROFILE_PHOTO_MAX_BYTES } from '../../../shared/matrix-profile'
 
 /** The longest side of a picture as it is uploaded: plenty for an 88 px face at 3×. */

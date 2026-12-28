@@ -17,8 +17,7 @@ import {
 } from '../../shared/matrix-peer-bots'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { parseRetryAfter, readDomainErrorEnvelope } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult, parseRetryAfter } from './domain-http'
 
 export type MatrixPeerBotInternalErrorCode = MatrixPeerBotErrorCode | 'cancelled'
 
@@ -52,11 +51,25 @@ function hasAllowedKeys(
   )
 }
 
-async function throwPeerBotHttpError(response: Response): Promise<never> {
-  const retryAfter = response.status === 429 ? parseRetryAfter(response.headers) : undefined
+function errorEnvelopeFields(value: unknown): { error?: string; reason?: string } {
+  if (!isPlainObject(value)) {
+    return {}
+  }
 
-  if (response.status === 403) {
-    const { reason } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+  const details = isPlainObject(value.details) ? value.details : {}
+
+  return {
+    error: typeof value.error === 'string' ? value.error : undefined,
+    reason: typeof details.reason === 'string' ? details.reason : undefined
+  }
+}
+
+function throwPeerBotHttpError(fetched: FetchDomainJsonResult): never {
+  const { status, response, okJson, value } = fetched
+  const retryAfter = status === 429 ? parseRetryAfter(response.headers) : undefined
+
+  if (status === 403) {
+    const { reason } = okJson ? errorEnvelopeFields(value) : {}
 
     if (reason === 'invite_denied') {
       throw new MatrixPeerBotError('invite_denied')
@@ -69,8 +82,8 @@ async function throwPeerBotHttpError(response: Response): Promise<never> {
     throw new MatrixPeerBotError('denied')
   }
 
-  if (response.status === 503) {
-    const { error } = await readDomainErrorEnvelope(response, MAX_ERROR_BYTES)
+  if (status === 503) {
+    const { error } = okJson ? errorEnvelopeFields(value) : {}
 
     if (error === 'matrix_503') {
       throw new MatrixPeerBotError('disabled')
@@ -79,21 +92,19 @@ async function throwPeerBotHttpError(response: Response): Promise<never> {
     throw new MatrixPeerBotError('unavailable')
   }
 
-  await response.body?.cancel()
-
-  if (response.status === 400) {
+  if (status === 400) {
     throw new MatrixPeerBotError('invalid')
   }
 
-  if (response.status === 401) {
+  if (status === 401) {
     throw new MatrixPeerBotError('authentication')
   }
 
-  if (response.status === 409) {
+  if (status === 409) {
     throw new MatrixPeerBotError('conflict')
   }
 
-  if (response.status === 429) {
+  if (status === 429) {
     // Synapse-proxied 429s may omit Retry-After; preserve it when present, never fail if absent.
     throw new MatrixPeerBotError('rate_limited', retryAfter)
   }
@@ -270,14 +281,10 @@ export async function requestMatrixPeerBots(
 
   const assistantSegment = encodeURIComponent(input.assistantId)
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${grant.accessToken}`,
-    Accept: 'application/json'
-  }
-
   let url: string
   let method: 'GET' | 'POST'
-  let body: string | undefined
+  let headers: Record<string, string> | undefined
+  let body: Record<string, unknown> | undefined
   let maxBytes: number
 
   if (input.action === 'list') {
@@ -287,47 +294,48 @@ export async function requestMatrixPeerBots(
   } else if (input.action === 'propose') {
     url = `${resource}/agents/${assistantSegment}/peer-bots`
     method = 'POST'
-    headers['Content-Type'] = 'application/json'
-    headers['Idempotency-Key'] = input.requestId
-    body = JSON.stringify({
+    headers = { 'Idempotency-Key': input.requestId }
+    body = {
       peerOwnerMxid: input.peerOwnerMxid,
       requestId: input.requestId,
       ...(input.peerAgentMxid !== undefined ? { peerAgentMxid: input.peerAgentMxid } : {}),
       ...(input.dailyTurns !== undefined ? { dailyTurns: input.dailyTurns } : {}),
       ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),
       ...(input.scope !== undefined ? { scope: input.scope } : {})
-    })
+    }
     maxBytes = MAX_ITEM_BYTES
   } else if (input.action === 'accept') {
     const roomSegment = encodePeerBotRoomIdSegment(input.roomId)
     url = `${resource}/agents/${assistantSegment}/peer-bots/${roomSegment}/accept`
     method = 'POST'
-    headers['Content-Type'] = 'application/json'
-    body = JSON.stringify({
+    body = {
       ...(input.dailyTurns !== undefined ? { dailyTurns: input.dailyTurns } : {}),
       ...(input.scope !== undefined ? { scope: input.scope } : {})
-    })
+    }
     maxBytes = MAX_ITEM_BYTES
   } else {
     const roomSegment = encodePeerBotRoomIdSegment(input.roomId)
     url = `${resource}/agents/${assistantSegment}/peer-bots/${roomSegment}/revoke`
     method = 'POST'
-    headers['Content-Type'] = 'application/json'
-    body = JSON.stringify({ leaveRoom: input.leaveRoom })
+    body = { leaveRoom: input.leaveRoom }
     maxBytes = MAX_ITEM_BYTES
   }
 
-  let response: Response
+  let fetched: FetchDomainJsonResult
 
   try {
-    response = await fetch(url, {
+    fetched = await fetchDomainJson({
+      url,
       method,
-      headers,
+      token: grant.accessToken,
+      ...(headers ? { headers } : {}),
       ...(body !== undefined ? { body } : {}),
-      redirect: 'error',
       credentials: 'omit',
       cache: 'no-store',
-      signal
+      signal,
+      readStatuses: [200, 403, 503],
+      maxBytes: status => (status === 200 ? maxBytes : MAX_ERROR_BYTES),
+      swallowJsonError: true
     })
   } catch {
     if (signal.aborted) {
@@ -337,30 +345,15 @@ export async function requestMatrixPeerBots(
     throw new MatrixPeerBotError('unavailable')
   }
 
-  if (response.status !== 200) {
-    await throwPeerBotHttpError(response)
+  if (fetched.status !== 200) {
+    throwPeerBotHttpError(fetched)
   }
 
-  if (!response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new MatrixPeerBotError('unavailable')
   }
 
-  let data: unknown
-
-  try {
-    data = await readDomainJson(response, maxBytes)
-  } catch {
-    if (signal.aborted) {
-      throw new MatrixPeerBotError('cancelled')
-    }
-
-    throw new MatrixPeerBotError('unavailable')
-  }
-
-  if (signal.aborted) {
-    throw new MatrixPeerBotError('cancelled')
-  }
+  const data = fetched.value
 
   if (input.action === 'list') {
     const rooms = decodePeerBotListResponse(data)

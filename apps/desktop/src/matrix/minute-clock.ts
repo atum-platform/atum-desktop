@@ -1,20 +1,21 @@
 import { atom } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 
+import { startVisibleInterval } from './visible-interval'
+
 const MINUTE_MS = 60_000
 
 /**
  * Shared visibility-aware minute clock atom.
- * Runs a single `setInterval(..., 60_000)` only while at least one subscriber is mounted and
- * the document is visible, replacing per-row timers across thread summaries, roster, and desk.
+ * Runs a single visibility-gated interval only while at least one subscriber is mounted and
+ * the document is visible, snapping immediately when visibility returns.
  * Uses synchronous subscriber teardown rather than `nanostores`'s `onMount` (whose 1s unmount
  * delay would leave a real-timer interval active across fake-timer transitions).
  */
 export const $minuteNow = atom<number>(Date.now())
 
 const listeners = new Set<() => void>()
-let timer: ReturnType<typeof setInterval> | null = null
-let visibilityListener: (() => void) | null = null
+let stopClockHandle: (() => void) | null = null
 
 function updateNow(): void {
   const next = Date.now()
@@ -31,36 +32,13 @@ function updateNow(): void {
 }
 
 function startClock(): void {
-  const tick = () => {
-    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-      updateNow()
-    }
-  }
-
   $minuteNow.set(Date.now())
-  timer = setInterval(tick, MINUTE_MS)
-
-  if (typeof document !== 'undefined') {
-    visibilityListener = () => {
-      if (document.visibilityState !== 'hidden') {
-        updateNow()
-      }
-    }
-
-    document.addEventListener('visibilitychange', visibilityListener)
-  }
+  stopClockHandle = startVisibleInterval(updateNow, MINUTE_MS, { runOnVisible: true })
 }
 
 function stopClock(): void {
-  if (timer !== null) {
-    clearInterval(timer)
-    timer = null
-  }
-
-  if (visibilityListener !== null && typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', visibilityListener)
-    visibilityListener = null
-  }
+  stopClockHandle?.()
+  stopClockHandle = null
 }
 
 const noopSubscribe = () => () => {}

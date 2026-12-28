@@ -20,10 +20,13 @@ import type { MatrixAgentSourcesBridge } from '../../shared/matrix-agent-sources
 
 import { agentHomeCopy, agentHomeIssue, agentHomePlace, agentHomeStatus } from './agent-home-copy'
 import type { AgentPlace } from './agent-place'
-import { AgentPlaceGlyph, AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
+import { AgentPlaceGlyph } from './agent-place-icon'
+import { agentHomeTitleIconShown, agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-title-place'
 import { openMatrixYourMacs } from './connections-request'
 import { MatrixCanUseList, useMatrixReachMacs } from './mac-reach-rows'
 import { SettingsTip } from './settings-row'
+
+export { agentHomeTitleIconShown, agentTitleHomeControlShown, MatrixAgentTitlePlace }
 
 export interface MatrixAgentHomeRowProps {
   agentPrincipal: string
@@ -64,21 +67,6 @@ function PlaceIcon({ className, kind }: { className?: string; kind?: PlaceKind }
 }
 
 type Readiness = 'ready' | 'checking' | 'asleep' | 'unavailable' | 'moving'
-
-export function agentHomeTitleIconShown(
-  view: MatrixAgentHomeView,
-  cloudOnly: boolean = AGENT_HOMES_CLOUD_ONLY
-): boolean {
-  if (!cloudOnly) {
-    return true
-  }
-
-  const moving = Boolean(
-    view.move || (view.placement?.progress && !['ready', 'failed'].includes(view.placement.progress.state))
-  )
-
-  return view.lives.kind === 'mac' || moving
-}
 
 const READINESS_DOT: Record<Readiness, string> = {
   ready: 'bg-(--ak-ok)',
@@ -552,43 +540,5 @@ export function MatrixAgentPlaceRow({
         ) : null}
       </PopoverContent>
     </Popover>
-  )
-}
-
-export function agentTitleHomeControlShown(
-  agent: Pick<MatrixAgentView, 'home'>,
-  bridge: MatrixAgentHomeBridge | undefined,
-  cloudOnly: boolean = AGENT_HOMES_CLOUD_ONLY
-): boolean {
-  return Boolean(agent.home && bridge && agentHomeTitleIconShown(agent.home, cloudOnly))
-}
-
-export function MatrixAgentTitlePlace({
-  accountUserId,
-  agent,
-  bridge = window.atumMatrix?.agentHome,
-  cloudOnly = AGENT_HOMES_CLOUD_ONLY,
-  labelId
-}: {
-  accountUserId: string | undefined
-  agent: Pick<MatrixAgentView, 'answering' | 'home' | 'macRole' | 'name' | 'principal'>
-  bridge?: MatrixAgentHomeBridge
-  cloudOnly?: boolean
-  labelId?: string
-}) {
-  const place = useAgentPlace(agent, accountUserId)
-
-  return bridge && agent.home && agentTitleHomeControlShown(agent, bridge, cloudOnly) ? (
-    <MatrixAgentHomeRow
-      agentName={agent.name}
-      agentPrincipal={agent.principal}
-      bridge={bridge}
-      cloudOnly={cloudOnly}
-      display="icon"
-      place={place}
-      view={agent.home}
-    />
-  ) : (
-    <AgentPlaceIcon labelId={labelId} place={place} />
   )
 }

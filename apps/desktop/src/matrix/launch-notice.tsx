@@ -12,13 +12,15 @@ import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
 import { runMatrixReadinessAction } from './launch-actions'
 import { useLaunchCopy } from './launch-copy'
 import { LAUNCH_STEPS, launchPercent, launchStepIndex } from './launch-progress'
-import { useModelPickerCopy } from './model-picker-copy'
+import { useModelPickerStatusCopy } from './model-picker-status-copy'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
 import { useSecurityCopy } from './security-copy'
-import { SubscriptionConnectDialog } from './subscriptions'
 
 const LazyRecoveryKeyPanel = lazy(() =>
   import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
+)
+const LazySubscriptionConnectDialog = lazy(() =>
+  import('./subscriptions').then(module => ({ default: module.SubscriptionConnectDialog }))
 )
 
 /** A step still running this long says it can take a minute (the launch's own timing). */
@@ -126,7 +128,7 @@ export function MatrixLaunchNotice({
   const { locale, t } = useI18n()
   const shell = t.matrixShell
   const words = useLaunchCopy()
-  const modelWords = useModelPickerCopy()
+  const modelWords = useModelPickerStatusCopy()
   const securityCopy = useSecurityCopy()
   const readiness = snapshot.readiness
   const kind = matrixLaunchNoticeKind(readiness)
@@ -266,15 +268,17 @@ export function MatrixLaunchNotice({
       )}
       {actions}
       {planSignInOpen && (
-        <SubscriptionConnectDialog
-          onClose={() => setPlanSignInOpen(false)}
-          onConnected={() => {
-            setPlanSignInOpen(false)
-            void window.atumMatrix.retryReadiness().catch(() => fail?.())
-          }}
-          open
-          provider="openai-codex"
-        />
+        <Suspense fallback={null}>
+          <LazySubscriptionConnectDialog
+            onClose={() => setPlanSignInOpen(false)}
+            onConnected={() => {
+              setPlanSignInOpen(false)
+              void window.atumMatrix.retryReadiness().catch(() => fail?.())
+            }}
+            open
+            provider="openai-codex"
+          />
+        </Suspense>
       )}
     </>
   )

@@ -14,14 +14,14 @@ import {
 import { cn } from '@/lib/utils'
 
 import { MatrixRichCode } from './code'
-import { MatrixRichMath } from './math'
 import {
   MATRIX_RICH_MAX_LIST_INDENT,
   type MatrixRichDocument,
   type MatrixRichMode,
   type MatrixRichNode,
   type MatrixRichRow
-} from './matrix-html'
+} from './limits'
+import { MatrixRichMath } from './math'
 import { matrixRichSpanColors, type MatrixRichSurface, measureMatrixRichSurface } from './surface'
 
 interface RenderContext {

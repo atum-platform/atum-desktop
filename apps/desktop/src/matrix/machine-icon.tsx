@@ -8,9 +8,9 @@
  *
  * Only the kinds an owner's Mac can be are kept (a laptop, a mini, a studio, else T3's desktop).
  */
-import { LaptopIcon, type LucideProps, MonitorIcon } from 'lucide-react'
-import type { FunctionComponent, SVGProps } from 'react'
+import type { ComponentType, SVGProps } from 'react'
 
+import { DeviceDesktop, Laptop } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { WorkRelayMachine, WorkRelayMachineKind } from '../../shared/matrix-work-relay'
@@ -50,14 +50,16 @@ function MacStudioIcon(props: SVGProps<SVGSVGElement>) {
   )
 }
 
-const ICON_BY_KIND: Record<WorkRelayMachineKind, FunctionComponent<LucideProps>> = {
-  desktop: MonitorIcon,
-  laptop: LaptopIcon,
+type MachineIconProps = SVGProps<SVGSVGElement> & { size?: string | number }
+
+const ICON_BY_KIND: Record<WorkRelayMachineKind, ComponentType<MachineIconProps>> = {
+  desktop: DeviceDesktop,
+  laptop: Laptop,
   'mac-mini': MacMiniIcon,
   'mac-studio': MacStudioIcon
 }
 
-export function MachineIcon({ kind, ...props }: LucideProps & { readonly kind: WorkRelayMachineKind }) {
+export function MachineIcon({ kind, ...props }: MachineIconProps & { readonly kind: WorkRelayMachineKind }) {
   const Icon = ICON_BY_KIND[kind]
 
   return <Icon {...props} />

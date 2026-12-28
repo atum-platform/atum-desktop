@@ -5,6 +5,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { Calendar, Flag, Robot, User } from '@/lib/icons'
 
 import type { WaveABall, WaveACard, WaveADue, WaveAReadPriority } from '../../../../shared/matrix-team-space-board-wave-a'
+import { startVisibleInterval } from '../../visible-interval'
 
 import type { WaveABoardCopy } from './copy'
 
@@ -214,9 +215,8 @@ export function useNow(active: boolean, intervalMs = 1_000): number {
     }
 
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs)
 
-    return () => window.clearInterval(timer)
+    return startVisibleInterval(() => setNow(Date.now()), intervalMs)
   }, [active, intervalMs])
 
   return now

@@ -3,7 +3,7 @@ import { atom } from 'nanostores'
 import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect } from 'react'
 
 import type { MatrixCompanyBotProfileBridge } from '../../../shared/matrix-company-bot-profile'
-import { useAssistantCardCopy } from '../assistant-card/copy'
+import { useAssistantCardLabelCopy } from '../assistant-card/label-copy'
 
 import { useCompanyBotName } from './company-bot-store'
 import { teamSpaceKey } from './keys'
@@ -80,7 +80,7 @@ export function CompanyBotProfileButton({ children, className, target, ...rest }
   className?: string
   target: CompanyBotProfileTarget
 } & Omit<ComponentProps<'button'>, 'children' | 'className' | 'onClick' | 'type'>) {
-  const copy = useAssistantCardCopy()
+  const copy = useAssistantCardLabelCopy()
   const name = useCompanyBotName(target.accountKey, target.companyId)
 
   return (

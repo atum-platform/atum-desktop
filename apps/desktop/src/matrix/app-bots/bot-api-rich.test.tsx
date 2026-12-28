@@ -216,11 +216,13 @@ describe('MatrixBotApiRich', () => {
     })
   )!.rich!
 
-  it('draws the clean text, the cards and the typed keyboard, never the v1 fallback tail', () => {
+  it('draws the clean text, the cards and the typed keyboard, never the v1 fallback tail', async () => {
     const { container } = render(<MatrixBotApiRich body="Summary ready." context={context()} menu={vi.fn()} rich={full} />)
 
     expect(container.textContent).not.toContain('v1 fallback tail')
-    expect(container.querySelector('strong')?.textContent).toBe('Summary ready.')
+    await waitFor(() => {
+      expect(container.querySelector('strong')?.textContent).toBe('Summary ready.')
+    })
     expect(container.querySelector('[data-matrix-bot-api-cards]')?.getAttribute('data-matrix-bot-api-cards')).toBe('carousel')
     expect(container.querySelectorAll('[data-matrix-bot-api-card]')).toHaveLength(2)
     expect(screen.getByText('Ready').getAttribute('data-tone')).toBe('positive')

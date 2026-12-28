@@ -13,6 +13,7 @@ import type {
   MatrixSavedMessageView
 } from '../../../shared/matrix-saved-messages'
 import { virtualRowLayout } from '../virtual-row-layout'
+import { startVisibleInterval } from '../visible-interval'
 
 import { useSavedMessagesCopy } from './saved-messages-copy'
 
@@ -161,11 +162,7 @@ export function SavedMessagesView({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountKey, admissionKey, recordsKey])
 
-  useEffect(() => {
-    const timer = setInterval(() => void loadRef.current(true), recheckMs)
-
-    return () => clearInterval(timer)
-  }, [recheckMs])
+  useEffect(() => startVisibleInterval(() => void loadRef.current(true), recheckMs, { runOnVisible: false }), [recheckMs])
 
   const remove = async (message: MatrixSavedMessageView) => {
     const key = keyOf(message)

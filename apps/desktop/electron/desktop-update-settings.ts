@@ -11,7 +11,7 @@ import { z } from 'zod'
 import type { AtumUpdateChannel, AtumUpdateNotes } from '../shared/atum-update-flow'
 
 import type { DesktopUpdateNotes, DesktopUpdateSettings } from './t3-updates/settings-contract'
-import { writeFileDurably } from './work/session/files'
+import { writeFileDurably, writeFileDurablyAsync } from './work/session/files'
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/
 const STOCK_MIGRATION = 1
@@ -559,15 +559,7 @@ export function createDesktopUpdateSettings(options: {
       delete record.failureDays
       delete record.lastVersion
       record.updates = updates
-      await mkdir(path.dirname(options.file), { recursive: true })
-      const temporary = `${options.file}.${randomUUID()}.tmp`
-
-      try {
-        await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
-        await rename(temporary, options.file)
-      } finally {
-        await rm(temporary, { force: true })
-      }
+      await writeFileDurablyAsync(options.file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
     })
 
     writes = pending.catch(() => undefined)

@@ -16,9 +16,8 @@ export type CompanyAIThreadStatus = 'unfunded' | 'stopped' | 'couldnt_confirm' |
 
 /**
  * The lines a Chief of Staff task ends with when it has no answer. The cloud controller seals the
- * code into its outbox and publishes only this frozen English sentence as the thread reply
- * (`apps/desktop/shared/matrix-company-ai-status.tscompanyAIStatusText`), so the app reads the
- * code back from the exact sentence and says it in the reader's language.
+ * code into its outbox and publishes only this frozen English sentence as the thread reply,
+ * so the app reads the code back from the exact sentence and says it in the reader's language.
  */
 const COMPANY_AI_THREAD_LINES: ReadonlyMap<string, CompanyAIThreadStatus> = new Map([
   ['Company AI needs Protons.', 'unfunded'],
