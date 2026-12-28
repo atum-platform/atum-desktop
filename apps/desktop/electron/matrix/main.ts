@@ -3366,12 +3366,72 @@ function cloudHomeOffers(principal: string) {
   return cloudModelChoices?.offer(principal)?.models
 }
 
+const AGENT_HOME_ACCESS_TTL_MS = 5_000
+const agentHomeAccessCache = new Map<string, { accessible: boolean; checkedAt: number; pending?: Promise<void> }>()
+
+function markAgentHomeAccessible(home: string, accessible: boolean): void {
+  // A completed mkdir supersedes any earlier probe, including its pending flag.
+  agentHomeAccessCache.set(home, { accessible, checkedAt: Date.now() })
+}
+
+function refreshAgentHomeAccessible(home: string): void {
+  const existing = agentHomeAccessCache.get(home)
+
+  if (existing?.pending) {
+    return
+  }
+
+  const entry: { accessible: boolean; checkedAt: number; pending?: Promise<void> } = existing ?? {
+    accessible: false,
+    checkedAt: 0
+  }
+
+  entry.pending = access(home)
+    .then(
+      () => true,
+      () => false
+    )
+    .then(accessible => {
+      if (agentHomeAccessCache.get(home) !== entry) { return }
+      const changed = entry.accessible !== accessible
+      entry.accessible = accessible
+      entry.checkedAt = Date.now()
+      entry.pending = undefined
+
+      if (changed && !closing) {
+        publish(state)
+      }
+    })
+
+  agentHomeAccessCache.set(home, entry)
+}
+
+function isAgentHomeAccessible(home: string | null): boolean {
+  if (!home) {
+    return false
+  }
+
+  const entry = agentHomeAccessCache.get(home)
+
+  if (!entry) {
+    refreshAgentHomeAccessible(home)
+
+    return false
+  }
+
+  if (Date.now() - entry.checkedAt >= AGENT_HOME_ACCESS_TTL_MS) {
+    refreshAgentHomeAccessible(home)
+  }
+
+  return entry.accessible
+}
+
 /** Whether this Mac already holds the agent: an enrollment that names it and a Hermes home that exists. */
 function agentHomeCustody(principal: string): boolean {
   const agentRuntime = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
   const home = agentRuntime ? agentHomeDir(agentRuntime) : null
 
-  return Boolean(home && existsSync(home))
+  return isAgentHomeAccessible(home)
 }
 
 function agentHomeOwnerScope(): string | null {
@@ -3581,7 +3641,7 @@ function agentHomeHandle(principal: string): MacAgentHandle | null {
       const host = hosts.get(agentRuntime.role)
 
       return {
-        homeAccessible: Boolean(home && existsSync(home)),
+        homeAccessible: isAgentHomeAccessible(home),
         runtimeUsable: usable(),
         matrixIntakeWorking: Boolean(host?.ready) && !host?.degraded
       }
@@ -3638,6 +3698,7 @@ async function materializeAgentHomeTarget(principal: string, signal: AbortSignal
   }
 
   await mkdir(home, { recursive: true, mode: 0o700 })
+  markAgentHomeAccessible(home, true)
   signal.throwIfAborted()
 }
 
@@ -5578,6 +5639,23 @@ const openingAppChats = new Map<string, Host>()
 let closing = false
 // The stamped build (a commit), or 'development'; set once at start.
 let buildRevision = 'development'
+let buildRevisionPromise: Promise<string> | undefined
+
+function loadBuildRevision(): Promise<string> {
+  return (buildRevisionPromise ??= readFile(path.join(assets, 'matrix-build-stamp.json'), 'utf8')
+    .then(raw => {
+      const stamp = JSON.parse(raw) as { commit?: unknown }
+      const revision =
+        typeof stamp.commit === 'string' && /^[a-f0-9]{40}$/.test(stamp.commit) ? stamp.commit : 'development'
+      buildRevision = revision
+
+      return revision
+    })
+    .catch(() => {
+      /* Unbundled development has no stamped release. */
+      return buildRevision
+    }))
+}
 let agentCleanupRequired = false
 /** Set once this launch, or this sign-in, has tried to finish an old sign-out's revocations. */
 let orphanedEnrollmentsTried = false
@@ -6501,8 +6579,10 @@ interface MatrixKeepAwakePreference {
   noticeShown: boolean
 }
 
-let keepAwakePreference: MatrixKeepAwakePreference = { on: true, noticeShown: true }
+let keepAwakePreference: MatrixKeepAwakePreference = { on: false, noticeShown: true }
 let keepAwakeRegistered = false
+let keepAwakeUserOverridden = false
+let keepAwakeHydration: Promise<void> | null = null
 
 const keepAwakeNotice: Record<DesktopLocale, string> = {
   en: 'Atum now keeps this Mac awake so your assistants can keep working while you are away. You can turn this off in Settings.',
@@ -6589,9 +6669,10 @@ function matrixKeepAwakePath(): string {
   return path.join(app.getPath('userData'), 'keep-awake.json')
 }
 
-function readMatrixKeepAwakePreference(): MatrixKeepAwakePreference {
+async function readMatrixKeepAwakePreferenceAsync(): Promise<MatrixKeepAwakePreference> {
   try {
-    const value = JSON.parse(readFileSync(matrixKeepAwakePath(), 'utf8')) as Record<string, unknown>
+    const raw = await readFile(matrixKeepAwakePath(), 'utf8')
+    const value = JSON.parse(raw) as Record<string, unknown>
 
     return {
       on: typeof value.on === 'boolean' ? value.on : true,
@@ -6616,20 +6697,54 @@ function writeMatrixKeepAwakePreference(): void {
     })
 }
 
+function hydrateMatrixKeepAwakePreference(): Promise<void> {
+  if (keepAwakeHydration) {
+    return keepAwakeHydration
+  }
+
+  const hydration = keepAwakeWriteQueue
+    .then(() => readMatrixKeepAwakePreferenceAsync())
+    .then(async loaded => {
+      if (keepAwakeUserOverridden) {
+        return
+      }
+
+      keepAwakePreference = loaded
+      // Persist the once-per-Mac default before applying it. A crash may delay the notice, never the choice.
+      await writeFileDurablyAsync(matrixKeepAwakePath(), JSON.stringify(keepAwakePreference, null, 2)).catch(error => {
+        console.warn(`[keep-awake] preference write failed: ${error instanceof Error ? error.message : 'unexpected'}`)
+      })
+
+      if (keepAwakeUserOverridden) {
+        return
+      }
+
+      atumKeepAwake.setEnabled(keepAwakePreference.on)
+      scheduleExecutionPolicyReconcile()
+    })
+    .catch(error => {
+      console.warn(`[keep-awake] preference read failed: ${error instanceof Error ? error.message : 'unexpected'}`)
+    })
+
+  keepAwakeWriteQueue = hydration
+  keepAwakeHydration = hydration
+
+  return hydration
+}
+
 function registerAtumKeepAwake(): void {
   if (keepAwakeRegistered) {
     return
   }
 
   keepAwakeRegistered = true
-  keepAwakePreference = readMatrixKeepAwakePreference()
-  // Persist the once-per-Mac default before applying it. A crash may delay the notice, never the choice.
-  writeMatrixKeepAwakePreference()
   atumKeepAwake.setEnabled(keepAwakePreference.on)
   atumKeepAwake.setOnBattery(powerMonitor.isOnBatteryPower())
+  void hydrateMatrixKeepAwakePreference()
 
-  ipcMain.handle(MATRIX_KEEP_AWAKE.status, event => {
+  ipcMain.handle(MATRIX_KEEP_AWAKE.status, async event => {
     requireMatrixCaller(event, ui?.webContents, UI_URL)
+    await hydrateMatrixKeepAwakePreference()
 
     return keepAwakePreference.on
   })
@@ -6641,6 +6756,7 @@ function registerAtumKeepAwake(): void {
     }
 
     const enabled = on
+    keepAwakeUserOverridden = true
     keepAwakePreference = {
       on: enabled,
       // Turning the default off before it first holds is itself an informed choice; do not nag later.
@@ -10923,6 +11039,7 @@ async function reconcileAgentHome(
 
   const settled = (home: string) => {
     agentRuntime.hermesHome = { executorId: identity.executorId, profiles: selectedRuntime.profiles, home }
+    refreshAgentHomeAccessible(home)
 
     return home
   }
@@ -11911,10 +12028,12 @@ async function configureManagedModelLocked(
   const executorId = identity.executorId
   agentRuntime.ownModel = readOwnModel(executorId, agentRuntime)
 
+  const revision = await loadBuildRevision()
+
   const check: MatrixModelCheckContext = {
     store: agentRuntime.store,
     executorId,
-    build: `${app.getVersion()}+${buildRevision}`,
+    build: `${app.getVersion()}+${revision}`,
     writes: MATRIX_MODEL_CHECK_WRITES,
     proxy,
     readConfig: () => readFileSync(path.join(agentHermesHome(agentRuntime, identity, selectedRuntime), 'config.yaml'))
@@ -12310,19 +12429,7 @@ async function start() {
   deviceLaunch = process.platform === 'darwin' ? deviceLaunchFrom(app.getLoginItemSettings()) : 'interactive'
   appMenu.apply(state)
 
-  let revision = 'development'
-
-  try {
-    const stamp = JSON.parse(readFileSync(path.join(assets, 'matrix-build-stamp.json'), 'utf8'))
-
-    if (/^[a-f0-9]{40}$/.test(stamp.commit)) {
-      revision = stamp.commit
-    }
-  } catch {
-    /* Unbundled development has no stamped release. */
-  }
-
-  buildRevision = revision
+  const revisionPromise = loadBuildRevision()
 
   const handoffDirectory = path.join(app.getPath('userData'), 'update-handoff')
   previousUpdateBounds = app.isPackaged ? readUpdateBounds(handoffDirectory) : null
@@ -12359,6 +12466,7 @@ async function start() {
 
   /** The admitted restart, bound to its request and the account it started on (restart-refusal.ts `BoundRestart`). */
   let admittedUpdate: BoundRestart | undefined
+  const revision = await revisionPromise
   desktopServices = new MatrixDesktopServices({
     configPath: path.join(process.resourcesPath, 'atum-desktop-services.json'),
     applicationIdentifier: 'com.atum.matrix-candidate',

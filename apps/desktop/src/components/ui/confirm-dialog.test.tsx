@@ -14,6 +14,9 @@ describe('ConfirmDialog done beat', () => {
   async function confirmAndSettle(onClose: () => void) {
     const view = render(<ConfirmDialog onClose={onClose} onConfirm={async () => {}} open title="Delete chat" />)
 
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     await act(async () => {})
 
@@ -42,13 +45,13 @@ describe('ConfirmDialog done beat', () => {
 describe('ConfirmDialog when the action stops being available', () => {
   afterEach(cleanup)
 
-  it('says why and turns Confirm off, by button and by keyboard, while Cancel still works', () => {
+  it('says why and turns Confirm off, by button and by keyboard, while Cancel still works', async () => {
     const onConfirm = vi.fn(async () => {})
     const onClose = vi.fn()
 
     render(<ConfirmDialog blockedReason="Your role changed." onClose={onClose} onConfirm={onConfirm} open title="Make Lan the owner?" />)
 
-    expect(screen.getByRole('alert').textContent).toContain('Your role changed.')
+    expect((await screen.findByRole('alert')).textContent).toContain('Your role changed.')
     expect(screen.getByRole('button', { name: /confirm/i }).hasAttribute('disabled')).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
@@ -63,6 +66,7 @@ describe('ConfirmDialog when the action stops being available', () => {
     const onConfirm = vi.fn(async () => {})
     const view = render(<ConfirmDialog blockedReason="No." onClose={() => {}} onConfirm={onConfirm} open title="Archive?" />)
 
+    await screen.findByRole('alert')
     view.rerender(<ConfirmDialog onClose={() => {}} onConfirm={onConfirm} open title="Archive?" />)
     expect(screen.queryByRole('alert')).toBeNull()
 
@@ -74,7 +78,7 @@ describe('ConfirmDialog when the action stops being available', () => {
 describe('ConfirmDialog keyboard activation', () => {
   afterEach(cleanup)
 
-  it.each(['Enter', ' '])('lets %j on focused Cancel cancel instead of confirming', key => {
+  it.each(['Enter', ' '])('lets %j on focused Cancel cancel instead of confirming', async key => {
     const onConfirm = vi.fn(async () => {})
     const onClose = vi.fn()
 
@@ -90,7 +94,7 @@ describe('ConfirmDialog keyboard activation', () => {
       />
     )
 
-    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
     cancel.focus()
 
     const event = createEvent.keyDown(cancel, { key, bubbles: true, cancelable: true })

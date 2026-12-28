@@ -7,7 +7,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { X } from '@/lib/icons-core'
 
 import type { MatrixBotApiMessage, MatrixMessage } from '../../shared/matrix'
-import { type MatrixLinkPreview, matrixLinkPreviewKey } from '../../shared/matrix-link-preview'
+import { type MatrixLinkPreview, matrixLinkPreviewKey } from '../../shared/matrix-link-preview-helpers'
 
 import { useChatCopy } from './chat-copy'
 import {

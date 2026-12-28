@@ -112,7 +112,7 @@ describe('Convert a channel between public and private (Wave 1)', () => {
     wrap(<ChannelVisibilityDialog allowed bridge={bridge('private', true)} channel={channel('private')} companyId={COMPANY}
       mutate={mutate} onChanged={onChanged} onClose={vi.fn()} />)
 
-    expect(screen.getByText(/including ones sent while it was private/u)).toBeTruthy()
+    expect(await screen.findByText(/including ones sent while it was private/u)).toBeTruthy()
     const confirm = await screen.findByRole('button', { name: 'Make public' }) as HTMLButtonElement
     await waitFor(() => expect(confirm.disabled).toBe(false))
     fireEvent.click(confirm)

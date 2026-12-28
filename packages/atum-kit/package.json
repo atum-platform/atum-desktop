@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "sideEffects": false,
   "description": "Atum Kit 0.1: the shared token and component layer for desktop, web and phone. tokens.json is the single source; dist/ is generated and committed.",
   "exports": {
     "./atum-kit.css": "./dist/atum-kit.css",
@@ -10,6 +11,14 @@
     "./icon": "./src/icon.tsx",
     "./composer": "./src/composer/index.ts",
     "./atum-t3-theme.json": "./dist/atum-t3-theme.json",
+    "./phosphor-icons": {
+      "types": "./dist/phosphor-icons.d.mts",
+      "default": "./dist/phosphor-icons.mjs"
+    },
+    "./phosphor-icons-core": {
+      "types": "./dist/phosphor-icons-core.d.mts",
+      "default": "./dist/phosphor-icons-core.mjs"
+    },
     "./pet": "./pet/index.ts",
     "./pet/*": "./pet/*"
   },

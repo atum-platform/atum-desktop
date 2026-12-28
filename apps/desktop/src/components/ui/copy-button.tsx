@@ -1,16 +1,14 @@
 import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
-import { ContextMenuItem } from '@/components/ui/context-menu'
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Copy, X } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
-type CopyPayload = string | (() => Promise<string> | string)
-type CopyButtonAppearance = 'button' | 'icon' | 'inline' | 'menu-item' | 'context-menu-item' | 'tool-row'
+export type CopyPayload = string | (() => Promise<string> | string)
+type CopyButtonAppearance = 'button' | 'icon' | 'inline' | 'tool-row'
 type CopyStatus = 'copied' | 'error' | 'idle'
 const COPIED_RESET_MS = 1_500
 
@@ -42,13 +40,8 @@ export async function writeClipboardText(text: string) {
   throw new Error('Clipboard API is unavailable')
 }
 
-export interface CopyButtonProps {
-  appearance?: CopyButtonAppearance
-  buttonSize?: React.ComponentProps<typeof Button>['size']
-  buttonVariant?: React.ComponentProps<typeof Button>['variant']
+export interface CopyActionOptions {
   children?: React.ReactNode
-  className?: string
-  disabled?: boolean
   errorMessage?: string
   haptic?: boolean
   iconClassName?: string
@@ -57,19 +50,13 @@ export interface CopyButtonProps {
   onCopyError?: (error: unknown) => void
   preventDefault?: boolean
   showLabel?: boolean
-  side?: React.ComponentProps<typeof Tip>['side']
   stopPropagation?: boolean
   text: CopyPayload
   title?: string
 }
 
-export function CopyButton({
-  appearance = 'button',
-  buttonSize,
-  buttonVariant = 'ghost',
+export function useCopyAction({
   children,
-  className,
-  disabled = false,
   errorMessage,
   haptic = true,
   iconClassName,
@@ -77,12 +64,11 @@ export function CopyButton({
   onCopied,
   onCopyError,
   preventDefault = false,
-  showLabel,
-  side,
+  showLabel = true,
   stopPropagation = false,
   text,
   title
-}: CopyButtonProps) {
+}: CopyActionOptions) {
   const { t } = useI18n()
   const resolvedErrorMessage = errorMessage ?? t.common.copyFailed
   const resolvedLabel = label ?? t.common.copy
@@ -150,14 +136,13 @@ export function CopyButton({
   const Icon = status === 'copied' ? Check : status === 'error' ? X : Copy
   const icon = <Icon className={cn('size-3.5', iconClassName)} />
 
-  const visibleChildren =
-    (showLabel ?? (appearance !== 'icon' && appearance !== 'tool-row'))
-      ? status === 'copied'
-        ? t.common.copied
-        : status === 'error'
-          ? t.common.failed
-          : (children ?? resolvedLabel)
-      : null
+  const visibleChildren = showLabel
+    ? status === 'copied'
+      ? t.common.copied
+      : status === 'error'
+        ? t.common.failed
+        : (children ?? resolvedLabel)
+    : null
 
   const content = (
     <>
@@ -171,22 +156,52 @@ export function CopyButton({
 
   const ariaLabel = status === 'idle' ? resolvedLabel : feedbackLabel
 
-  if (appearance === 'menu-item' || appearance === 'context-menu-item') {
-    const MenuItem = appearance === 'menu-item' ? DropdownMenuItem : ContextMenuItem
+  return { ariaLabel, content, copy, feedbackLabel, icon }
+}
 
-    return (
-      <MenuItem
-        className={className}
-        disabled={disabled}
-        onSelect={event => {
-          event.preventDefault()
-          void copy(event)
-        }}
-      >
-        {content}
-      </MenuItem>
-    )
-  }
+export interface CopyButtonProps extends CopyActionOptions {
+  appearance?: CopyButtonAppearance
+  buttonSize?: React.ComponentProps<typeof Button>['size']
+  buttonVariant?: React.ComponentProps<typeof Button>['variant']
+  className?: string
+  disabled?: boolean
+  side?: React.ComponentProps<typeof Tip>['side']
+}
+
+export function CopyButton({
+  appearance = 'button',
+  buttonSize,
+  buttonVariant = 'ghost',
+  children,
+  className,
+  disabled = false,
+  errorMessage,
+  haptic = true,
+  iconClassName,
+  label,
+  onCopied,
+  onCopyError,
+  preventDefault = false,
+  showLabel,
+  side,
+  stopPropagation = false,
+  text,
+  title
+}: CopyButtonProps) {
+  const { ariaLabel, content, copy, feedbackLabel, icon } = useCopyAction({
+    children,
+    errorMessage,
+    haptic,
+    iconClassName,
+    label,
+    onCopied,
+    onCopyError,
+    preventDefault,
+    showLabel: showLabel ?? (appearance !== 'icon' && appearance !== 'tool-row'),
+    stopPropagation,
+    text,
+    title
+  })
 
   if (appearance === 'inline') {
     return (

@@ -1,33 +1,24 @@
 import { useStore } from '@nanostores/react'
-import { lazy, type ReactNode, Suspense, useEffect, useId, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useId, useRef, useState } from 'react'
 
-import { ProtonMark } from '@/components/brand/proton-mark'
-import { StatusDot, type StatusTone } from '@/components/status-dot'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+import type { StatusTone } from '@/components/status-dot'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { LogOut, MessageCircle, MoodSmile, RefreshCw, Settings } from '@/lib/icons-core'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
-import { matrixPresenceCopy } from '../../shared/matrix-presence-copy'
 
 import { useConversationCopy } from './conversation-copy'
 import { useMatrixCopy } from './copy'
-import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-services'
 import { useOwnMatrixHandle } from './person-handles'
 import { matrixPersonLabel, matrixPersonName } from './person-name'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { $matrixSignOutOpen } from './sign-out-atoms'
 import type { ProtonsWalletData } from './store/protons-pane'
 import { $matrixFeedbackOpen } from './update-footer'
-import { matrixWalletCopy } from './wallet-copy'
+
+const loadMatrixRailAccountMenu = () =>
+  import('./rail-account-menu').then(module => ({ default: module.MatrixRailAccountMenu }))
+const LazyMatrixRailAccountMenu = lazy(loadMatrixRailAccountMenu)
 
 const LazyMatrixFeedbackDialog = lazy(() =>
   import('./desktop-settings').then(module => ({ default: module.MatrixFeedbackDialog }))
@@ -148,24 +139,27 @@ export function MatrixRailAccount({
   snapshot: MatrixSnapshot
 }) {
   const copy = useMatrixCopy()
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const shell = t.matrixShell
   const own = useOwnName(snapshot)
   const { name } = own
   const handleLine = ownHandleLine(own)
-  const tone = accountTone(snapshot.state)
-  const services = useStore($matrixDesktopServices)
   const feedbackOpen = useStore($matrixFeedbackOpen)
   const signOutOpen = useStore($matrixSignOutOpen)
-  const feedbackCopy = useMatrixDesktopServicesCopy()
-  // Feedback is offered only where it can be delivered.
-  const feedback = Boolean(services?.reporting.configured && window.atumDesktopServices)
   const [statusOpen, setStatusOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(open)
   // Latch each dialog mounted on first open so chunks stay evicted at boot while Radix
   // Dialog exit animations still play cleanly on close.
   const [feedbackMounted, setFeedbackMounted] = useState(false)
   const [statusMounted, setStatusMounted] = useState(false)
   const [signOutMounted, setSignOutMounted] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (open) {
+      setMenuMounted(true)
+    }
+  }, [open])
 
   useEffect(() => {
     if (feedbackOpen) {
@@ -196,123 +190,94 @@ export function MatrixRailAccount({
           ? shell.accountDisconnected
           : null
 
+  const toggleMenu = (next: boolean) => {
+    if (next) {
+      void loadMatrixRailAccountMenu()
+      setMenuMounted(true)
+    }
+
+    onOpenChange(next)
+  }
+
   return (
     <>
-      <DropdownMenu onOpenChange={onOpenChange} open={open}>
+      <span className="relative inline-flex shrink-0">
         {/* A constant label: dropping the tip while open would remount the trigger. */}
         <Tip label={name} side="right">
-          <DropdownMenuTrigger asChild>
-            <button
-              aria-describedby={status ? statusId : undefined}
-              aria-label={`${shell.account}: ${name}${attentionLabel ? ` · ${attentionLabel}` : ''}`}
-              className="atum-nav-item atum-rail-account relative"
-              data-matrix-attention={attentionMarker}
-              data-matrix-rail-account
-              type="button"
-            >
-              {/* A 24px face in the rail's 36px frame, the nav glyphs' weight (owner 2026-11-30). */}
-              <span className="atum-rail-account-face grid size-6 place-items-center" data-matrix-rail-account-face>
-                <OwnAvatar className="size-6 rounded-full text-[0.625rem]" snapshot={snapshot} />
-              </span>
-              {attentionLabel && (
-                <span
-                  aria-hidden
-                  className="absolute top-1 right-1 size-2 rounded-full bg-(--atum-danger) animate-in fade-in-0 duration-150 motion-reduce:animate-none"
-                  data-matrix-attention-badge="danger"
-                />
-              )}
-              {/* Trouble is named accessibly and in the opened account menu, not marked on the face. */}
-              {status && (
-                <span className="sr-only" id={statusId}>
-                  {status}
-                </span>
-              )}
-            </button>
-          </DropdownMenuTrigger>
-        </Tip>
-        {/* The app's one menu recipe (styles.css › T3 overlays), as every other menu wears it:
-            only the width is the account menu's own. */}
-        <DropdownMenuContent
-          align="end"
-          className={attention ? 'w-80' : 'w-64'}
-          data-matrix-account-menu
-          side="right"
-          sideOffset={10}
-        >
-          {attention && <div className="pt-0.5">{attention}</div>}
-          {/* Who is signed in: the Kit's 28px circle (the rail's face, larger), the name at the
-              rows' size and the handle as a menu label, on the rows' 8px inset. */}
-          <div className="flex items-center gap-2 px-2 py-1.5" data-matrix-account-identity>
-            <OwnAvatar className="shrink-0" snapshot={snapshot} />
-            <span className="min-w-0 flex-1 leading-tight">
-              <span className="block truncate text-sm font-medium">{name}</span>
-              {/* The handle only when it says something the name does not. */}
-              {handleLine && (
-                <span className="block truncate text-xs text-(--app-theme-muted-foreground)">{handleLine}</span>
-              )}
+          <button
+            aria-describedby={status ? statusId : undefined}
+            aria-expanded={open}
+            aria-haspopup="menu"
+            aria-label={`${shell.account}: ${name}${attentionLabel ? ` · ${attentionLabel}` : ''}`}
+            className="atum-nav-item atum-rail-account relative"
+            data-matrix-attention={attentionMarker}
+            data-matrix-rail-account
+            onFocus={() => void loadMatrixRailAccountMenu()}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                toggleMenu(!open)
+              } else if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                toggleMenu(true)
+              }
+            }}
+            onPointerDown={event => {
+              if (event.button !== 0 || event.ctrlKey) {
+                return
+              }
+
+              if (!open) {
+                event.preventDefault()
+              }
+
+              toggleMenu(!open)
+            }}
+            onPointerEnter={() => void loadMatrixRailAccountMenu()}
+            ref={triggerRef}
+            type="button"
+          >
+            {/* A 24px face in the rail's 36px frame, the nav glyphs' weight (owner 2026-11-30). */}
+            <span className="atum-rail-account-face grid size-6 place-items-center" data-matrix-rail-account-face>
+              <OwnAvatar className="size-6 rounded-full text-[0.625rem]" snapshot={snapshot} />
             </span>
-          </div>
-          {status && (
-            <div className="mx-1 mb-1 flex items-center gap-2 rounded-lg bg-(--atum-sunk) px-2 py-1.5" role="status">
-              {tone && <StatusDot tone={tone} />}
-              <span className="min-w-0 flex-1 truncate text-xs text-(--app-theme-muted-foreground)">{status}</span>
-            </div>
-          )}
-          {(snapshot.state === 'offline' || snapshot.state === 'error') && (
-            <DropdownMenuItem onSelect={() => void window.atumMatrix.retry().catch(fail)}>
-              <RefreshCw aria-hidden />
-              {copy.retry}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          {snapshot.identity && snapshot.state === 'ready' && (
-            <DropdownMenuItem data-matrix-set-status onSelect={() => setStatusOpen(true)}>
-              <MoodSmile aria-hidden />
-              {matrixPresenceCopy(locale).status}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem data-matrix-open-settings onSelect={onOpenSettings}>
-            <Settings aria-hidden />
-            {shell.settings}
-            <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
-          </DropdownMenuItem>
-          {phone && (
-            <DropdownMenuItem data-matrix-open-phone onSelect={phone.onOpen}>
-              {phone.icon}
-              {phone.label}
-            </DropdownMenuItem>
-          )}
-          {balance && (
-            // Protons opens Settings → Protons; the trailing "Top up" opens the top-up.
-            <div className="flex items-center gap-1" role="none">
-              <DropdownMenuItem
-                className="min-w-0 flex-1"
-                data-matrix-open-protons
-                onSelect={onOpenProtons ?? onOpenSettings}
-              >
-                <ProtonMark />
-                {t.atum.protons.title}
-              </DropdownMenuItem>
-              {onTopUp && (
-                <DropdownMenuItem className="atum-account-topup" data-matrix-account-topup onSelect={onTopUp}>
-                  {matrixWalletCopy(locale).topUpShort}
-                </DropdownMenuItem>
-              )}
-            </div>
-          )}
-          {feedback && (
-            <DropdownMenuItem data-matrix-open-feedback onSelect={() => $matrixFeedbackOpen.set(true)}>
-              <MessageCircle aria-hidden />
-              {feedbackCopy.feedbackOpen}
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem data-matrix-sign-out onSelect={() => $matrixSignOutOpen.set(true)}>
-            <LogOut aria-hidden />
-            {copy.signOut}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+            {attentionLabel && (
+              <span
+                aria-hidden
+                className="absolute top-1 right-1 size-2 rounded-full bg-(--atum-danger) animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                data-matrix-attention-badge="danger"
+              />
+            )}
+            {/* Trouble is named accessibly and in the opened account menu, not marked on the face. */}
+            {status && (
+              <span className="sr-only" id={statusId}>
+                {status}
+              </span>
+            )}
+          </button>
+        </Tip>
+        {(open || menuMounted) && (
+          <Suspense fallback={null}>
+            <LazyMatrixRailAccountMenu
+              attention={attention}
+              balance={balance}
+              fail={fail}
+              handleLine={handleLine}
+              name={name}
+              onOpenChange={onOpenChange}
+              onOpenProtons={onOpenProtons}
+              onOpenSettings={onOpenSettings}
+              onOpenStatus={() => setStatusOpen(true)}
+              onTopUp={onTopUp}
+              open={open}
+              phone={phone}
+              snapshot={snapshot}
+              status={status}
+              triggerRef={triggerRef}
+            />
+          </Suspense>
+        )}
+      </span>
       {feedbackMounted && (
         <Suspense fallback={null}>
           <LazyMatrixFeedbackDialog />

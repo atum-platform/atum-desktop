@@ -721,7 +721,7 @@ describe('Team Space threads', () => {
     )!
 
     fireEvent.keyDown(multilineMenu, { key: 'Enter' })
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Save message' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Save message' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({
       kind: 'savedMessage', roomId: '!launch:test', eventId: '$multi', saved: true
     }))
@@ -6201,7 +6201,12 @@ describe('isolated Matrix composition', () => {
       release()
       fireEvent.keyDown(await screen.findByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
-      const panel = window.document.querySelector<HTMLElement>('[data-matrix-thread-panel]')!
+      const panel = await waitFor(() => {
+        const found = window.document.querySelector<HTMLElement>('[data-matrix-thread-panel]')
+        expect(found).toBeTruthy()
+
+        return found!
+      })
       fireEvent.click(await within(panel).findByRole('button', { name: /Launch plan/ }))
 
       await waitFor(() => expect(panel.querySelector('[data-matrix-channel-archived]')).toBeTruthy())
@@ -8388,6 +8393,11 @@ describe('isolated Matrix composition', () => {
 
     expect(await roster.findByText('Searched 3 chats')).toBeTruthy()
     expect(within(roster.getByRole('region', { name: 'Company channel' })).getByText('Alpha')).toBeTruthy()
+    fireEvent.click(within(roster.getByRole('region', { name: 'People group' })).getByRole('button', { name: /invoice 1042/ }))
+    await waitFor(() => expect((query as HTMLInputElement).value).toBe(''))
+    // Pasting the whole next query remounts the panel without a second keystroke.
+    fireEvent.change(query, { target: { value: 'invoice 1042' } })
+    await roster.findByRole('region', { name: 'People group' })
     emit({ ...state, rooms: state.rooms.filter(room => room.id !== groupId) })
     expect(roster.queryByRole('region', { name: 'People group' })).toBeNull()
   })
@@ -8428,6 +8438,8 @@ describe('isolated Matrix composition', () => {
 
     const query = (await screen.findByRole('textbox', { name: 'Search everything' })) as HTMLInputElement
     const roster = within(query.closest<HTMLElement>('[data-atum-roster]')!)
+    // Warm the lazy filter menu module before starting the 250ms live search debounce timer.
+    await import('./roster-filter-menu')
 
     fireEvent.change(query, { target: { value: 'scheduled plain' } })
     // The scope lives in the filter menu, never as a raw row on the roster (owner 2026-11-29).
@@ -11399,8 +11411,8 @@ describe('isolated Matrix composition', () => {
       roomId: room.id
     })
 
+    expect(await screen.findByText("This Mac's disk is full")).toBeTruthy()
     const notice = view.container.querySelector<HTMLElement>('[data-matrix-composer-notice="disk-full"]')!
-    expect(await within(notice).findByText("This Mac's disk is full")).toBeTruthy()
     expect(within(notice).getByText('Free up space and Atum reconnects on its own.')).toBeTruthy()
     expect(notice.closest('[data-slot="composer-root"]')).toBeTruthy()
     expect(view.container.querySelector('[data-matrix-status-stack] [data-matrix-composer-notice]')).toBeNull()

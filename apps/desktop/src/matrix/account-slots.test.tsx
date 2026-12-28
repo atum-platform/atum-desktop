@@ -30,7 +30,7 @@ function wrap(node: React.ReactNode) {
 }
 
 describe('the account menu', () => {
-  it("offers the phone feature's entry, and a Protons row without a balance once a wallet exists", () => {
+  it("offers the phone feature's entry, and a Protons row without a balance once a wallet exists", async () => {
     const onOpen = vi.fn()
     const onOpenSettings = vi.fn()
     const onOpenProtons = vi.fn()
@@ -48,7 +48,7 @@ describe('the account menu', () => {
       />
     )
 
-    const menu = screen.getByRole('menu')
+    const menu = await screen.findByRole('menu')
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Use on phone' }))
     expect(onOpen).toHaveBeenCalledOnce()
     const protons = within(menu).getByRole('menuitem', { name: /Protons/ })
@@ -59,7 +59,7 @@ describe('the account menu', () => {
     expect(onOpenSettings).not.toHaveBeenCalled()
   })
 
-  it('puts the top-up beside the Protons row', () => {
+  it('puts the top-up beside the Protons row', async () => {
     const onTopUp = vi.fn()
     const onOpenProtons = vi.fn()
 
@@ -76,12 +76,12 @@ describe('the account menu', () => {
       />
     )
 
-    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Top up' }))
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Top up' }))
     expect(onTopUp).toHaveBeenCalledOnce()
     expect(onOpenProtons).not.toHaveBeenCalled()
   })
 
-  it('wears the app menu recipe, not its own glass, type or row padding (REQ-RAIL-AVATAR-POPOVER-POLISH-01)', () => {
+  it('wears the app menu recipe, not its own glass, type or row padding (REQ-RAIL-AVATAR-POPOVER-POLISH-01)', async () => {
     wrap(
       <MatrixRailAccount
         balance={wallet}
@@ -94,7 +94,7 @@ describe('the account menu', () => {
       />
     )
 
-    const menu = screen.getByRole('menu')
+    const menu = await screen.findByRole('menu')
 
     // Only the width is its own; radius, padding and material come from the shared recipe.
     for (const name of ['atum-account-menu', 'rounded-xl', 'p-1.5']) {
@@ -114,7 +114,7 @@ describe('the account menu', () => {
     expect(face.className).not.toMatch(/size-|rounded-/u)
   })
 
-  it('has neither while their providers are missing', () => {
+  it('has neither while their providers are missing', async () => {
     wrap(
       <MatrixRailAccount
         fail={() => {}}
@@ -125,7 +125,7 @@ describe('the account menu', () => {
       />
     )
 
-    const menu = screen.getByRole('menu')
+    const menu = await screen.findByRole('menu')
     expect(within(menu).queryByRole('menuitem', { name: 'Use on phone' })).toBeNull()
     expect(menu.querySelector('[data-matrix-balance]')).toBeNull()
   })

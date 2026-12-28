@@ -147,7 +147,7 @@ describe('conversation controls', () => {
     const { command, rerender } = setup(<Members room={room} snapshot={initial} />)
     fireEvent.click(screen.getByRole('button', { name: 'Members (1)' }))
     memberAction('Bob', 'Ban from room')
-    expect(screen.getByRole('dialog', { name: 'Ban Bob from this chat?' })).toBeTruthy()
+    expect(await screen.findByRole('dialog', { name: 'Ban Bob from this chat?' })).toBeTruthy()
 
     const banned = {
       ...snapshot,
@@ -161,7 +161,7 @@ describe('conversation controls', () => {
     expect(command).not.toHaveBeenCalled()
     memberAction('Bob', 'Unban')
     fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Let Bob back in?' })).getByRole('button', { name: 'Unban' })
+      within(await screen.findByRole('dialog', { name: 'Let Bob back in?' })).getByRole('button', { name: 'Unban' })
     )
     await waitFor(() =>
       expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'unban', roomId: room.id, userId: '@bob:test' })
@@ -175,7 +175,7 @@ describe('conversation controls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Members (1)' }))
     memberAction('Bob', 'Ignore')
-    const ignore = screen.getByRole('dialog', { name: 'Ignore Bob?' })
+    const ignore = await screen.findByRole('dialog', { name: 'Ignore Bob?' })
     expect(within(ignore).getByText(/won’t see their messages/)).toBeTruthy()
     expect(command).not.toHaveBeenCalled()
     fireEvent.click(within(ignore).getByRole('button', { name: 'Ignore' }))
@@ -183,7 +183,7 @@ describe('conversation controls', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Ignore Bob?' })).toBeNull())
 
     memberAction('Bob', 'Ban from room')
-    const ban = screen.getByRole('dialog', { name: 'Ban Bob from this chat?' })
+    const ban = await screen.findByRole('dialog', { name: 'Ban Bob from this chat?' })
     expect(within(ban).getByText(/can’t rejoin this chat/)).toBeTruthy()
     expect(command).toHaveBeenCalledTimes(1)
     fireEvent.click(within(ban).getByRole('button', { name: 'Ban from room' }))

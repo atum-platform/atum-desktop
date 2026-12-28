@@ -80,8 +80,9 @@ const header = (room: MatrixRoom, patch?: Partial<MatrixSnapshot>) => (
   <MatrixChatMenu fail={vi.fn()} room={room} snapshot={snapshotFor(room, patch)} title={room.name} />
 )
 
-function openHeaderMenu() {
+async function openHeaderMenu() {
   fireEvent.keyDown(screen.getByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
+  await screen.findByRole('menu')
 }
 
 afterEach(() => {
@@ -92,7 +93,7 @@ afterEach(() => {
 describe('low priority', () => {
   it('marks and unmarks a chat with the m.lowpriority tag from the header menu', async () => {
     const command = setup(header(linh))
-    openHeaderMenu()
+    await openHeaderMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as low priority' }))
     await waitFor(() =>
       expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'lowPriority', roomId: linh.id, lowPriority: true })
@@ -100,7 +101,7 @@ describe('low priority', () => {
 
     cleanup()
     const again = setup(header({ ...linh, lowPriority: true }))
-    openHeaderMenu()
+    await openHeaderMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Remove low priority' }))
     await waitFor(() =>
       expect(again).toHaveBeenCalledExactlyOnceWith({ kind: 'lowPriority', roomId: linh.id, lowPriority: false })
@@ -117,7 +118,7 @@ describe('low priority', () => {
     )
 
     fireEvent.contextMenu(screen.getByText('Friends'))
-    const menu = screen.getByRole('menu')
+    const menu = await screen.findByRole('menu')
     const items = (await within(menu).findAllByRole('menuitem')).map(item => item.textContent)
     expect(items.indexOf('Mark as low priority')).toBe(items.indexOf('Pin') + 1)
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Mark as low priority' }))
@@ -126,9 +127,9 @@ describe('low priority', () => {
     )
   })
 
-  it('is not offered on an assistant’s chat, which its own section orders', () => {
+  it('is not offered on an assistant’s chat, which its own section orders', async () => {
     setup(header(assistant))
-    openHeaderMenu()
+    await openHeaderMenu()
     expect(screen.getByRole('menuitem', { name: 'Pin' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Mark as low priority' })).toBeNull()
   })
@@ -137,7 +138,7 @@ describe('low priority', () => {
 describe('report a person', () => {
   it('reports the other person in a DM after one short confirmation with an optional reason', async () => {
     const command = setup(header(linh))
-    openHeaderMenu()
+    await openHeaderMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report person' }))
     const dialog = await screen.findByRole('dialog', { name: 'Report this person?' })
     expect(within(dialog).getByText('Atum’s moderators get the report. They aren’t blocked.')).toBeTruthy()
@@ -166,7 +167,7 @@ describe('report a person', () => {
       vi.fn<MatrixUiBridge['command']>().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(null)
     )
 
-    openHeaderMenu()
+    await openHeaderMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report person' }))
     const dialog = await screen.findByRole('dialog', { name: 'Report this person?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Report' }))
@@ -193,7 +194,7 @@ describe('report a person', () => {
 
     for (const row of ['Friends row', 'Atum row']) {
       fireEvent.contextMenu(screen.getByText(row))
-      const menu = screen.getByRole('menu')
+      const menu = await screen.findByRole('menu')
       await within(menu).findAllByRole('menuitem')
       expect(within(menu).queryByRole('menuitem', { name: 'Report person' })).toBeNull()
       fireEvent.keyDown(menu, { key: 'Escape' })
@@ -201,7 +202,7 @@ describe('report a person', () => {
     }
 
     fireEvent.contextMenu(screen.getByText('Linh row'))
-    fireEvent.click(await within(screen.getByRole('menu')).findByRole('menuitem', { name: 'Report person' }))
+    fireEvent.click(await within(await screen.findByRole('menu')).findByRole('menuitem', { name: 'Report person' }))
     const dialog = await screen.findByRole('dialog', { name: 'Report this person?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Report' }))
     await waitFor(() =>
@@ -245,14 +246,14 @@ describe('report a person', () => {
     )
   })
 
-  it('the Founder is never offered it in the Founder chat', () => {
+  it('the Founder is never offered it in the Founder chat', async () => {
     setup(
       header(linh, {
         founder: { userId: owner, roomId: linh.id },
         officialAccounts: [{ userId: owner, role: 'founder', tier: 'official' }]
       } as Partial<MatrixSnapshot>)
     )
-    openHeaderMenu()
+    await openHeaderMenu()
     expect(screen.queryByRole('menuitem', { name: 'Report person' })).toBeNull()
   })
 })

@@ -1,4 +1,3 @@
-import { useAssistantRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
@@ -7,6 +6,7 @@ import { setWorkActive } from '@/app/work/store'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 import { MATRIX_BUNDLED_PETS, MATRIX_PET_DEFAULT_SCALE } from '../../../shared/matrix-pet'
 import type { MatrixStoreItem } from '../../../shared/matrix-store'
+import { useMatrixComposerController } from '../composer-runtime'
 import { $matrixPetHatchRequest } from '../pet/hatch-request'
 import { projectMatrixRoster } from '../roster-model'
 import { runMatrixCommand } from '../text-document-actions'
@@ -145,7 +145,7 @@ export function matrixStoreHatchAction(
 
 /** Mounted inside a chat's composer: puts the draft left for that chat in the box and focuses it. */
 export function MatrixStoreDraftSeed({ roomId }: { roomId: string }) {
-  const runtime = useAssistantRuntime()
+  const controller = useMatrixComposerController()
   const draft = useStore($matrixStoreDraft)
 
   useEffect(() => {
@@ -153,13 +153,13 @@ export function MatrixStoreDraftSeed({ roomId }: { roomId: string }) {
       return
     }
 
-    runtime.thread.composer.setText(draft.text)
+    controller.setText(draft.text)
     // Taking the draft re-renders this seed; the focus waits a frame for the box to hold the text.
     $matrixStoreDraft.set(null)
     requestAnimationFrame(() =>
       document.querySelector<HTMLTextAreaElement>('[data-slot="composer-rich-input"]')?.focus()
     )
-  }, [draft, roomId, runtime])
+  }, [controller, draft, roomId])
 
   return null
 }

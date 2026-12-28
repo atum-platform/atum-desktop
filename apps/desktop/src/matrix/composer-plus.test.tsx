@@ -10,6 +10,7 @@ import {
   composerPlusKinds,
   ComposerPlusMenu
 } from './composer-plus'
+import { MatrixComposerForm, MatrixComposerInput, MatrixComposerProvider } from './composer-runtime'
 import { richContentCopy } from './rich-content-copy'
 
 // A beta account sees every entry; the public state has its own block below.
@@ -49,6 +50,28 @@ describe('composerPlusKinds', () => {
 })
 
 describe('the composer plus menu', () => {
+  it('never submits the current draft when opening attachments, composing or inserting a newline', async () => {
+    const submit = vi.fn()
+    render(
+      <MatrixComposerProvider initialText="unfinished" onSubmit={submit}>
+        <MatrixComposerForm>
+          <MatrixComposerInput />
+          <ComposerPlusMenu availability={ALL} onAction={vi.fn()} />
+        </MatrixComposerForm>
+      </MatrixComposerProvider>
+    )
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    openMenu()
+    expect(submit).not.toHaveBeenCalled()
+    expect(input.value).toBe('unfinished')
+    fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(submit).toHaveBeenCalledExactlyOnceWith('unfinished')
+  })
+
   it('opens a short menu with the four entries, each with its own icon', async () => {
     renderMenu()
     openMenu()

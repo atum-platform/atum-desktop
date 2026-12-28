@@ -10,7 +10,7 @@ import {
   type LookPackRadius,
   type LookRoomAccountData,
   preferredLookVariant
-} from '../../../shared/look-pack'
+} from '../../../shared/look-pack-helpers'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
 import { bubbleRichTextLook } from './bubble-text-look'

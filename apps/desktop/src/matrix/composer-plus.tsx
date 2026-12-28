@@ -1,22 +1,14 @@
-import { useStore } from '@nanostores/react'
-import { Fragment, type ReactNode, useId } from 'react'
+import { lazy, type ReactNode, Suspense, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
-import { BarChart3, Calendar, Files, ImageIcon, Pin, Plus, Sparkles } from '@/lib/icons-core'
-import { $betaFeatures } from '@/store/beta-features'
+import { Plus } from '@/lib/icons-core'
 
 import { useMatrixCopy } from './copy'
-import { useRichContentCopy } from './rich-content-copy'
+
+const loadComposerPlusDropdown = () =>
+  import('./composer-plus-menu').then(module => ({ default: module.ComposerPlusDropdown }))
+const LazyComposerPlusDropdown = lazy(loadComposerPlusDropdown)
 
 /**
  * Every chat composer's one "+" (REQ-COMPOSER-UNIFIED-PLUS-01, owner 2026-12-07): the same button in an assistant's
@@ -53,15 +45,6 @@ export function composerPlusKinds(availability: ComposerPlusAvailability): Compo
   return ORDER.filter(kind => availability[kind])
 }
 
-const ICONS: Record<ComposerPlusKind, ReactNode> = {
-  photos: <ImageIcon aria-hidden />,
-  files: <Files aria-hidden />,
-  poll: <BarChart3 aria-hidden />,
-  location: <Pin aria-hidden />,
-  routines: <Calendar aria-hidden />,
-  skills: <Sparkles aria-hidden />
-}
-
 export function ComposerPlusMenu({
   appActions = [],
   attachUnavailable,
@@ -77,112 +60,76 @@ export function ComposerPlusMenu({
   onAction(kind: ComposerPlusKind): void
 }) {
   const copy = useMatrixCopy()
-  const rich = useRichContentCopy()
-  const { t } = useI18n()
-  const kinds = composerPlusKinds(availability)
-  // Skills wait for beta accounts (store/beta-features.ts): the entry stays, greyed "Coming soon".
-  const skillsSoon = !useStore($betaFeatures).granted
-  const reasonId = useId()
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const attachOpen = availability.photos || availability.files
   const attachNote = !availability.files ? attachUnavailable : undefined
-  // With Photos open, the greyed Files entry follows it in the attach group; otherwise it stands alone.
   const filesClosedAlone = attachNote && !attachOpen ? attachNote : undefined
 
-  const filesClosed = (
-    <DropdownMenuItem aria-describedby={reasonId} data-composer-plus-attach-closed disabled>
-      {ICONS.files}
-      {copy.attachFiles}
-    </DropdownMenuItem>
-  )
+  const openMenu = (next: boolean) => {
+    if (next) {
+      void loadComposerPlusDropdown()
+      setMounted(true)
+    }
 
-  const labels: Record<ComposerPlusKind, string> = {
-    photos: copy.attachPhotos,
-    files: copy.attachFiles,
-    poll: rich.createPoll,
-    location: rich.shareLocation,
-    routines: copy.addRoutines,
-    skills: copy.addSkills
+    setOpen(next)
   }
 
   return (
-    <DropdownMenu>
+    <span className="relative inline-flex">
       <Tip label={copy.composerAdd}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            aria-label={copy.composerAdd}
-            className="atum-icon-btn size-7"
-            data-attach-closed={filesClosedAlone ? true : undefined}
-            data-composer-plus
-            disabled={disabled}
-            size="icon"
-            variant="ghost"
-          >
-            <Plus aria-hidden className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
-      </Tip>
-      {/* Atum Kit (FlowChat › Add menu): the app's own screens, then what to attach, then what to add to the
-          assistant, then one quiet line (dropping and pasting, or why no file goes here), each set off by a separator. */}
-      <DropdownMenuContent align="start" className="max-w-[min(20rem,calc(100vw-2rem))] min-w-56" side="top">
-        {appActions.length > 0 && (
-          <>
-            {appActions.map(action => (
-              <DropdownMenuItem
-                data-composer-plus-app-action={action.id}
-                disabled={action.disabled}
-                key={action.id}
-                onSelect={action.onSelect}
-              >
-                {action.icon}
-                {action.label}
-              </DropdownMenuItem>
-            ))}
-            {(kinds.length > 0 || filesClosedAlone) && <DropdownMenuSeparator />}
-          </>
-        )}
-        {filesClosedAlone && filesClosed}
-        {[
-          kinds.filter(kind => kind === 'photos' || kind === 'files' || kind === 'poll' || kind === 'location'),
-          kinds.filter(kind => kind === 'routines' || kind === 'skills')
-        ]
-          .filter(group => group.length > 0)
-          .map((group, index) => (
-            <Fragment key={group[0]}>
-              {(index > 0 || filesClosedAlone) && <DropdownMenuSeparator />}
-              {group.map(kind => {
-                const soon = kind === 'skills' && skillsSoon
+        <Button
+          aria-expanded={open}
+          aria-haspopup="menu"
+          aria-label={copy.composerAdd}
+          className="atum-icon-btn size-7"
+          data-attach-closed={filesClosedAlone ? true : undefined}
+          data-composer-plus
+          disabled={disabled}
+          onFocus={() => void loadComposerPlusDropdown()}
+          onKeyDown={event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openMenu(!open)
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              openMenu(true)
+            }
+          }}
+          onPointerDown={event => {
+            if (event.button !== 0 || event.ctrlKey) {
+              return
+            }
 
-                return (
-                  <Fragment key={kind}>
-                    <DropdownMenuItem
-                      data-composer-plus-coming-soon={soon ? true : undefined}
-                      disabled={soon}
-                      onSelect={() => onAction(kind)}
-                    >
-                      {ICONS[kind]}
-                      {labels[kind]}
-                      {soon && <span className="ml-auto pl-3">{t.surfaces.comingSoon}</span>}
-                    </DropdownMenuItem>
-                    {kind === 'photos' && attachNote && filesClosed}
-                  </Fragment>
-                )
-              })}
-            </Fragment>
-          ))}
-        {(attachOpen || attachNote) && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel
-              className="font-normal whitespace-normal text-(--ak-ink-3) [font:var(--ak-t-caption)]"
-              data-composer-plus-attach-reason={attachNote ? true : undefined}
-              data-composer-plus-hint={attachOpen && !attachNote ? true : undefined}
-              id={attachNote ? reasonId : undefined}
-            >
-              {attachNote ?? copy.plusHint}
-            </DropdownMenuLabel>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            if (!open) {
+              event.preventDefault()
+            }
+
+            openMenu(!open)
+          }}
+          onPointerEnter={() => void loadComposerPlusDropdown()}
+          ref={triggerRef}
+          size="icon"
+          type="button"
+          variant="ghost"
+        >
+          <Plus aria-hidden className="size-4" />
+        </Button>
+      </Tip>
+      {(open || mounted) && (
+        <Suspense fallback={null}>
+          <LazyComposerPlusDropdown
+            appActions={appActions}
+            attachUnavailable={attachUnavailable}
+            availability={availability}
+            onAction={onAction}
+            onOpenChange={setOpen}
+            open={open}
+            triggerRef={triggerRef}
+          />
+        </Suspense>
+      )}
+    </span>
   )
 }

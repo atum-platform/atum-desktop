@@ -15,9 +15,11 @@ import {
   ICON_ARROWS_OUT_SIMPLE,
   ICON_ASTERISK,
   ICON_AT,
+  ICON_BELL,
   ICON_BINOCULARS,
   ICON_BOOK,
   ICON_BOOK_OPEN,
+  ICON_BOOKMARK_SIMPLE,
   ICON_BOX_ARROW_UP,
   ICON_BRACKETS_CURLY,
   ICON_BRAIN,
@@ -25,6 +27,7 @@ import {
   ICON_BROOM,
   ICON_BUG,
   ICON_BUILDINGS,
+  ICON_CALENDAR_BLANK,
   ICON_CALENDAR_CHECK,
   ICON_CAMERA,
   ICON_CARET_DOWN,
@@ -32,6 +35,7 @@ import {
   ICON_CARET_RIGHT,
   ICON_CARET_UP,
   ICON_CARET_UP_DOWN,
+  ICON_CHART_BAR,
   ICON_CHART_LINE,
   ICON_CHAT_CIRCLE_DOTS,
   ICON_CHAT_TEXT,
@@ -60,6 +64,9 @@ import {
   ICON_DOTS_THREE,
   ICON_DOTS_THREE_VERTICAL,
   ICON_EGG,
+  ICON_ENVELOPE_SIMPLE,
+  ICON_ENVELOPE_SIMPLE_OPEN,
+  ICON_EYE,
   ICON_EYE_SLASH,
   ICON_FILE_AUDIO,
   ICON_FILE_CODE,
@@ -71,8 +78,11 @@ import {
   ICON_FILE_TEXT,
   ICON_FILE_XLS,
   ICON_FILE_ZIP,
+  ICON_FILES,
   ICON_FILM_STRIP,
   ICON_FIRE,
+  ICON_FLAG,
+  ICON_FLAG_FILL,
   ICON_FLASK,
   ICON_FLOPPY_DISK,
   ICON_FOLDER_OPEN,
@@ -80,6 +90,7 @@ import {
   ICON_FOLDER_SIMPLE_PLUS,
   ICON_FOLDER_SIMPLE_USER,
   ICON_FOLDERS,
+  ICON_GEAR,
   ICON_GEAR_SIX,
   ICON_GIFT,
   ICON_GIT_BRANCH,
@@ -104,7 +115,9 @@ import {
   ICON_LIGHTNING_FILL,
   ICON_LINK,
   ICON_LIST,
+  ICON_LIST_CHECKS,
   ICON_LIST_NUMBERS,
+  ICON_MAGNIFYING_GLASS,
   ICON_MAGNIFYING_GLASS_MINUS,
   ICON_MAGNIFYING_GLASS_PLUS,
   ICON_MARKDOWN_LOGO,
@@ -117,6 +130,7 @@ import {
   ICON_NOTE_PENCIL,
   ICON_PACKAGE,
   ICON_PAINT_BRUSH,
+  ICON_PALETTE,
   ICON_PAPER_PLANE_RIGHT,
   ICON_PAPERCLIP,
   ICON_PAUSE,
@@ -131,6 +145,8 @@ import {
   ICON_PRESENTATION,
   ICON_PROHIBIT,
   ICON_PULSE,
+  ICON_PUSH_PIN,
+  ICON_PUSH_PIN_SLASH,
   ICON_PUZZLE_PIECE,
   ICON_QUESTION,
   ICON_QUOTES,
@@ -141,7 +157,10 @@ import {
   ICON_SHIELD_CHECK,
   ICON_SIDEBAR_SIMPLE,
   ICON_SIGN_IN,
+  ICON_SIGN_OUT,
   ICON_SLIDESHOW,
+  ICON_SMILEY,
+  ICON_SPARKLE,
   ICON_SPEAKER_SIMPLE_HIGH,
   ICON_SPEAKER_SIMPLE_LOW,
   ICON_SPEAKER_SIMPLE_SLASH,
@@ -164,6 +183,7 @@ import {
   ICON_THUMBS_UP,
   ICON_TRAY,
   ICON_TREE_STRUCTURE,
+  ICON_USER,
   ICON_USER_CIRCLE,
   ICON_WIFI_SLASH,
   ICON_WRENCH,
@@ -183,10 +203,13 @@ const ArrowsDiagonalMinimize = /*#__PURE__*/ phosphorIconFromPaths('arrows-in-si
 const ArrowsExchange = /*#__PURE__*/ phosphorIconFromPaths('arrows-left-right', ICON_ARROWS_LEFT_RIGHT)
 const AtSign = /*#__PURE__*/ phosphorIconFromPaths('at', ICON_AT)
 const Ban = /*#__PURE__*/ phosphorIconFromPaths('prohibit', ICON_PROHIBIT)
+const BarChart3 = /*#__PURE__*/ phosphorIconFromPaths('chart-bar', ICON_CHART_BAR)
+const Bell = /*#__PURE__*/ phosphorIconFromPaths('bell', ICON_BELL)
 const Blockquote = /*#__PURE__*/ phosphorIconFromPaths('quotes', ICON_QUOTES)
 const Bold = /*#__PURE__*/ phosphorIconFromPaths('text-b', ICON_TEXT_B)
 const Bolt = /*#__PURE__*/ phosphorIconFromPaths('lightning', ICON_LIGHTNING)
 const Book = /*#__PURE__*/ phosphorIconFromPaths('book', ICON_BOOK)
+const Bookmark = /*#__PURE__*/ phosphorIconFromPaths('bookmark-simple', ICON_BOOKMARK_SIMPLE)
 const Box = /*#__PURE__*/ phosphorIconFromPaths('package', ICON_PACKAGE)
 const Brain = /*#__PURE__*/ phosphorIconFromPaths('brain', ICON_BRAIN)
 const Broadcast = /*#__PURE__*/ phosphorIconFromPaths('broadcast', ICON_BROADCAST)
@@ -194,11 +217,13 @@ const Brush = /*#__PURE__*/ phosphorIconFromPaths('paint-brush', ICON_PAINT_BRUS
 const Bug = /*#__PURE__*/ phosphorIconFromPaths('bug', ICON_BUG)
 const Building = /*#__PURE__*/ phosphorIconFromPaths('buildings', ICON_BUILDINGS)
 const Bulb = /*#__PURE__*/ phosphorIconFromPaths('lightbulb', ICON_LIGHTBULB)
+const Calendar = /*#__PURE__*/ phosphorIconFromPaths('calendar-blank', ICON_CALENDAR_BLANK)
 const CalendarCheck = /*#__PURE__*/ phosphorIconFromPaths('calendar-check', ICON_CALENDAR_CHECK)
 const Camera = /*#__PURE__*/ phosphorIconFromPaths('camera', ICON_CAMERA)
 const ChartLine = /*#__PURE__*/ phosphorIconFromPaths('chart-line', ICON_CHART_LINE)
 const CheckCircle2 = /*#__PURE__*/ phosphorIconFromPaths('check-circle', ICON_CHECK_CIRCLE)
 const CheckIcon = /*#__PURE__*/ phosphorIconFromPaths('check', ICON_CHECK)
+const Checklist = /*#__PURE__*/ phosphorIconFromPaths('list-checks', ICON_LIST_CHECKS)
 const Checks = /*#__PURE__*/ phosphorIconFromPaths('checks', ICON_CHECKS)
 const ChevronDown = /*#__PURE__*/ phosphorIconFromPaths('caret-down', ICON_CARET_DOWN)
 const ChevronDownIcon = /*#__PURE__*/ phosphorIconFromPaths('caret-down', ICON_CARET_DOWN)
@@ -228,11 +253,13 @@ const Cube = /*#__PURE__*/ phosphorIconFromPaths('cube', ICON_CUBE)
 const Database = /*#__PURE__*/ phosphorIconFromPaths('database', ICON_DATABASE)
 const Egg = /*#__PURE__*/ phosphorIconFromPaths('egg', ICON_EGG)
 const ExternalLink = /*#__PURE__*/ phosphorIconFromPaths('arrow-square-out', ICON_ARROW_SQUARE_OUT)
+const Eye = /*#__PURE__*/ phosphorIconFromPaths('eye', ICON_EYE)
 const EyeOff = /*#__PURE__*/ phosphorIconFromPaths('eye-slash', ICON_EYE_SLASH)
 const FileCode = /*#__PURE__*/ phosphorIconFromPaths('file-code', ICON_FILE_CODE)
 const FileDiff = /*#__PURE__*/ phosphorIconFromPaths('git-diff', ICON_GIT_DIFF)
 const FileImage = /*#__PURE__*/ phosphorIconFromPaths('image', ICON_IMAGE)
 const FileMusic = /*#__PURE__*/ phosphorIconFromPaths('file-audio', ICON_FILE_AUDIO)
+const Files = /*#__PURE__*/ phosphorIconFromPaths('files', ICON_FILES)
 const FileSpreadsheet = /*#__PURE__*/ phosphorIconFromPaths('file-xls', ICON_FILE_XLS)
 const FileText = /*#__PURE__*/ phosphorIconFromPaths('file-text', ICON_FILE_TEXT)
 const FileTypeCsv = /*#__PURE__*/ phosphorIconFromPaths('file-csv', ICON_FILE_CSV)
@@ -242,6 +269,7 @@ const FileTypePpt = /*#__PURE__*/ phosphorIconFromPaths('file-ppt', ICON_FILE_PP
 const FileTypeXls = /*#__PURE__*/ phosphorIconFromPaths('file-xls', ICON_FILE_XLS)
 const FileUnknown = /*#__PURE__*/ phosphorIconFromPaths('file-dashed', ICON_FILE_DASHED)
 const FileZip = /*#__PURE__*/ phosphorIconFromPaths('file-zip', ICON_FILE_ZIP)
+const Flag = /*#__PURE__*/ phosphorIconFromPaths('flag', ICON_FLAG, { fill: ICON_FLAG_FILL })
 const Flame = /*#__PURE__*/ phosphorIconFromPaths('fire', ICON_FIRE)
 const Flask = /*#__PURE__*/ phosphorIconFromPaths('flask', ICON_FLASK)
 const Fold = /*#__PURE__*/ phosphorIconFromPaths('arrows-in-line-vertical', ICON_ARROWS_IN_LINE_VERTICAL)
@@ -264,6 +292,7 @@ const HelpCircle = /*#__PURE__*/ phosphorIconFromPaths('question', ICON_QUESTION
 const History = /*#__PURE__*/ phosphorIconFromPaths('clock-counter-clockwise', ICON_CLOCK_COUNTER_CLOCKWISE)
 const Home = /*#__PURE__*/ phosphorIconFromPaths('house', ICON_HOUSE)
 const HomeFilled = /*#__PURE__*/ phosphorIconFromPaths('house', ICON_HOUSE_FILL, { weight: 'fill' })
+const ImageIcon = /*#__PURE__*/ phosphorIconFromPaths('image', ICON_IMAGE)
 const Inbox = /*#__PURE__*/ phosphorIconFromPaths('tray', ICON_TRAY)
 const Italic = /*#__PURE__*/ phosphorIconFromPaths('text-italic', ICON_TEXT_ITALIC)
 const Json = /*#__PURE__*/ phosphorIconFromPaths('brackets-curly', ICON_BRACKETS_CURLY)
@@ -283,6 +312,9 @@ const List = /*#__PURE__*/ phosphorIconFromPaths('list', ICON_LIST)
 const ListNumbers = /*#__PURE__*/ phosphorIconFromPaths('list-numbers', ICON_LIST_NUMBERS)
 const ListTree = /*#__PURE__*/ phosphorIconFromPaths('tree-structure', ICON_TREE_STRUCTURE)
 const LogIn = /*#__PURE__*/ phosphorIconFromPaths('sign-in', ICON_SIGN_IN)
+const LogOut = /*#__PURE__*/ phosphorIconFromPaths('sign-out', ICON_SIGN_OUT)
+const Mail = /*#__PURE__*/ phosphorIconFromPaths('envelope-simple', ICON_ENVELOPE_SIMPLE)
+const MailOpened = /*#__PURE__*/ phosphorIconFromPaths('envelope-simple-open', ICON_ENVELOPE_SIMPLE_OPEN)
 const Markdown = /*#__PURE__*/ phosphorIconFromPaths('markdown-logo', ICON_MARKDOWN_LOGO)
 const Maximize = /*#__PURE__*/ phosphorIconFromPaths('arrows-out', ICON_ARROWS_OUT)
 const MessagePlus = /*#__PURE__*/ phosphorIconFromPaths('note-pencil', ICON_NOTE_PENCIL)
@@ -294,11 +326,13 @@ const Minimize = /*#__PURE__*/ phosphorIconFromPaths('arrows-in', ICON_ARROWS_IN
 const Minus = /*#__PURE__*/ phosphorIconFromPaths('minus', ICON_MINUS)
 const Monitor = /*#__PURE__*/ phosphorIconFromPaths('desktop', ICON_DESKTOP)
 const MonitorPlay = /*#__PURE__*/ phosphorIconFromPaths('monitor', ICON_MONITOR)
+const MoodSmile = /*#__PURE__*/ phosphorIconFromPaths('smiley', ICON_SMILEY)
 const Moon = /*#__PURE__*/ phosphorIconFromPaths('moon', ICON_MOON)
 const MoreHorizontalIcon = /*#__PURE__*/ phosphorIconFromPaths('dots-three', ICON_DOTS_THREE)
 const MoreVertical = /*#__PURE__*/ phosphorIconFromPaths('dots-three-vertical', ICON_DOTS_THREE_VERTICAL)
 const Movie = /*#__PURE__*/ phosphorIconFromPaths('film-strip', ICON_FILM_STRIP)
 const Package = /*#__PURE__*/ phosphorIconFromPaths('package', ICON_PACKAGE)
+const Palette = /*#__PURE__*/ phosphorIconFromPaths('palette', ICON_PALETTE)
 const PanelBottom = /*#__PURE__*/ phosphorIconFromPaths('rows', ICON_ROWS)
 const PanelLeftIcon = /*#__PURE__*/ phosphorIconFromPaths('sidebar-simple', ICON_SIDEBAR_SIMPLE)
 const Paperclip = /*#__PURE__*/ phosphorIconFromPaths('paperclip', ICON_PAPERCLIP)
@@ -308,22 +342,29 @@ const PawPrint = /*#__PURE__*/ phosphorIconFromPaths('paw-print', ICON_PAW_PRINT
 const PencilIcon = /*#__PURE__*/ phosphorIconFromPaths('pencil-simple', ICON_PENCIL_SIMPLE)
 const PencilLine = /*#__PURE__*/ phosphorIconFromPaths('pencil-simple', ICON_PENCIL_SIMPLE)
 const Photo = /*#__PURE__*/ phosphorIconFromPaths('image', ICON_IMAGE)
+const Pin = /*#__PURE__*/ phosphorIconFromPaths('push-pin', ICON_PUSH_PIN)
+const PinOff = /*#__PURE__*/ phosphorIconFromPaths('push-pin-slash', ICON_PUSH_PIN_SLASH)
 const Play = /*#__PURE__*/ phosphorIconFromPaths('play', ICON_PLAY, { fill: ICON_PLAY_FILL })
 const Plug = /*#__PURE__*/ phosphorIconFromPaths('plug', ICON_PLUG)
 const Presentation = /*#__PURE__*/ phosphorIconFromPaths('presentation', ICON_PRESENTATION)
+const Refresh = /*#__PURE__*/ phosphorIconFromPaths('arrow-clockwise', ICON_ARROW_CLOCKWISE)
+const RefreshCw = /*#__PURE__*/ phosphorIconFromPaths('arrow-clockwise', ICON_ARROW_CLOCKWISE)
 const RefreshCwIcon = /*#__PURE__*/ phosphorIconFromPaths('arrow-clockwise', ICON_ARROW_CLOCKWISE)
 const Regex = /*#__PURE__*/ phosphorIconFromPaths('asterisk', ICON_ASTERISK)
 const Repo = /*#__PURE__*/ phosphorIconFromPaths('book-open', ICON_BOOK_OPEN)
 const Rocket = /*#__PURE__*/ phosphorIconFromPaths('rocket', ICON_ROCKET)
 const Rotate = /*#__PURE__*/ phosphorIconFromPaths('arrow-counter-clockwise', ICON_ARROW_COUNTER_CLOCKWISE)
 const Save = /*#__PURE__*/ phosphorIconFromPaths('floppy-disk', ICON_FLOPPY_DISK)
+const Search = /*#__PURE__*/ phosphorIconFromPaths('magnifying-glass', ICON_MAGNIFYING_GLASS)
 const Send = /*#__PURE__*/ phosphorIconFromPaths('paper-plane-right', ICON_PAPER_PLANE_RIGHT)
 const Server = /*#__PURE__*/ phosphorIconFromPaths('hard-drives', ICON_HARD_DRIVES)
+const Settings = /*#__PURE__*/ phosphorIconFromPaths('gear', ICON_GEAR)
 const Settings2 = /*#__PURE__*/ phosphorIconFromPaths('gear-six', ICON_GEAR_SIX)
 const Share = /*#__PURE__*/ phosphorIconFromPaths('share-network', ICON_SHARE_NETWORK)
 const Shield = /*#__PURE__*/ phosphorIconFromPaths('shield', ICON_SHIELD)
 const ShieldLock = /*#__PURE__*/ phosphorIconFromPaths('shield-check', ICON_SHIELD_CHECK)
 const SourceCode = /*#__PURE__*/ phosphorIconFromPaths('code-block', ICON_CODE_BLOCK)
+const Sparkles = /*#__PURE__*/ phosphorIconFromPaths('sparkle', ICON_SPARKLE)
 const Square = /*#__PURE__*/ phosphorIconFromPaths('square', ICON_SQUARE)
 const SquareArrowRight = /*#__PURE__*/ phosphorIconFromPaths('arrow-square-right', ICON_ARROW_SQUARE_RIGHT)
 const SquareDot = /*#__PURE__*/ phosphorIconFromPaths('dot-outline', ICON_DOT_OUTLINE)
@@ -344,6 +385,8 @@ const PenNib = /*#__PURE__*/ phosphorIconFromPaths('pen-nib', ICON_PEN_NIB)
 const TextSize = /*#__PURE__*/ phosphorIconFromPaths('text-aa', ICON_TEXT_AA)
 const ThumbsDown = /*#__PURE__*/ phosphorIconFromPaths('thumbs-down', ICON_THUMBS_DOWN)
 const ThumbsUp = /*#__PURE__*/ phosphorIconFromPaths('thumbs-up', ICON_THUMBS_UP)
+const User = /*#__PURE__*/ phosphorIconFromPaths('user', ICON_USER)
+const UserCircle = /*#__PURE__*/ phosphorIconFromPaths('user-circle', ICON_USER_CIRCLE)
 const UserCircleFilled = /*#__PURE__*/ phosphorIconFromPaths('user-circle', ICON_USER_CIRCLE)
 const Volume = /*#__PURE__*/ phosphorIconFromPaths('speaker-simple-low', ICON_SPEAKER_SIMPLE_LOW)
 const Volume2 = /*#__PURE__*/ phosphorIconFromPaths('speaker-simple-high', ICON_SPEAKER_SIMPLE_HIGH)
@@ -369,10 +412,13 @@ export {
   ArrowsExchange,
   AtSign,
   Ban,
+  BarChart3,
+  Bell,
   Blockquote,
   Bold,
   Bolt,
   Book,
+  Bookmark,
   Box,
   Brain,
   Broadcast,
@@ -380,11 +426,13 @@ export {
   Bug,
   Building,
   Bulb,
+  Calendar,
   CalendarCheck,
   Camera,
   ChartLine,
   CheckCircle2,
   CheckIcon,
+  Checklist,
   Checks,
   ChevronDown,
   ChevronDownIcon,
@@ -414,11 +462,13 @@ export {
   Database,
   Egg,
   ExternalLink,
+  Eye,
   EyeOff,
   FileCode,
   FileDiff,
   FileImage,
   FileMusic,
+  Files,
   FileSpreadsheet,
   FileText,
   FileTypeCsv,
@@ -428,6 +478,7 @@ export {
   FileTypeXls,
   FileUnknown,
   FileZip,
+  Flag,
   Flame,
   Flask,
   Fold,
@@ -450,6 +501,7 @@ export {
   History,
   Home,
   HomeFilled,
+  ImageIcon,
   Inbox,
   Italic,
   Json,
@@ -469,6 +521,9 @@ export {
   ListNumbers,
   ListTree,
   LogIn,
+  LogOut,
+  Mail,
+  MailOpened,
   Markdown,
   Maximize,
   MessagePlus,
@@ -480,11 +535,13 @@ export {
   Minus,
   Monitor,
   MonitorPlay,
+  MoodSmile,
   Moon,
   MoreHorizontalIcon,
   MoreVertical,
   Movie,
   Package,
+  Palette,
   PanelBottom,
   PanelLeftIcon,
   Paperclip,
@@ -494,23 +551,30 @@ export {
   PencilLine,
   PenNib,
   Photo,
+  Pin,
+  PinOff,
   Play,
   Plug,
   Presentation,
   PuzzlePiece,
+  Refresh,
+  RefreshCw,
   RefreshCwIcon,
   Regex,
   Repo,
   Rocket,
   Rotate,
   Save,
+  Search,
   Send,
   Server,
+  Settings,
   Settings2,
   Share,
   Shield,
   ShieldLock,
   SourceCode,
+  Sparkles,
   Square,
   SquareArrowRight,
   SquareDot,
@@ -530,6 +594,8 @@ export {
   TextSize,
   ThumbsDown,
   ThumbsUp,
+  User,
+  UserCircle,
   UserCircleFilled,
   Volume,
   Volume2,

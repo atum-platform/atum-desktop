@@ -6,7 +6,8 @@ import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/m
 import { isAssistantNameLocked } from '../../shared/matrix-assistant-name-lock'
 
 import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
-import { MatrixRoomCommonMenuItems, type useRoomMenuFlags } from './conversation-menu'
+import type { useRoomMenuFlags } from './conversation-menu'
+import { MatrixRoomCommonMenuItems } from './conversation-menu-content'
 
 export interface RosterMenuAction {
   returnTo(): HTMLElement | null

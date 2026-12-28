@@ -1,12 +1,73 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, lazy, type ReactNode, Suspense, useRef, useState } from 'react'
 
 import { AtumBrandLockup } from '@/components/brand-mark'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip, TipSide } from '@/components/ui/tooltip'
 import { ATUM_TITLEBAR_LIGHTS_CONTENT_RESERVATION } from '@/lib/atum-shell-geometry'
 import { Briefcase, Compass, Folder, Laptop, LayoutSidebar, MessageCircle } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { type SurfaceId, type SurfaceSet, type SurfaceState } from '@/store/surfaces'
+
+const loadUnavailableSurfacePopover = () =>
+  import('./unavailable-surface-popover').then(module => ({ default: module.UnavailableSurfacePopover }))
+const LazyUnavailableSurfacePopover = lazy(loadUnavailableSurfacePopover)
+
+function UnavailableSurfaceNavItem({
+  help,
+  icon,
+  label,
+  marker,
+  state,
+  status
+}: {
+  help: string
+  icon: ReactNode
+  label: string
+  marker: string
+  state: SurfaceState
+  status: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const anchorRef = useRef<HTMLButtonElement>(null)
+
+  return (
+    <>
+      <Tip label={label} side="right" sideOffset={8}>
+        <button
+          aria-disabled="true"
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-label={label}
+          className="atum-nav-item relative"
+          data-icon-only
+          data-surface-state={state}
+          onClick={() => {
+            setMounted(true)
+            setOpen(current => !current)
+          }}
+          onFocus={() => void loadUnavailableSurfacePopover()}
+          onPointerEnter={() => void loadUnavailableSurfacePopover()}
+          ref={anchorRef}
+          type="button"
+          {...{ [marker]: true }}
+        >
+          {icon}
+        </button>
+      </Tip>
+      {(open || mounted) && (
+        <Suspense fallback={null}>
+          <LazyUnavailableSurfacePopover
+            anchorRef={anchorRef}
+            help={help}
+            onOpenChange={setOpen}
+            open={open}
+            status={status}
+          />
+        </Suspense>
+      )}
+    </>
+  )
+}
 
 export type AtumShellDestination = 'chat' | 'discover' | 'workplace' | 'drive' | 'work'
 
@@ -267,19 +328,27 @@ export function AtumNavSwitchSurface({
 
     const current = destination === target && !unavailable
 
+    if (unavailable) {
+      return (
+        <UnavailableSurfaceNavItem
+          help={state === 'coming_soon' ? surfaceCopy.comingSoonHelp : surfaceCopy.needsUpdateHelp}
+          icon={<Icon aria-hidden className="size-4" />}
+          label={label}
+          marker={marker}
+          state={state}
+          status={status}
+        />
+      )
+    }
+
     const button = (
       <button
         aria-current={current ? 'page' : undefined}
-        aria-disabled={unavailable ? 'true' : undefined}
         aria-label={label}
         className="atum-nav-item relative"
         data-icon-only
         data-surface-state={state}
-        onClick={() => {
-          if (!unavailable) {
-            onDestinationChange(target)
-          }
-        }}
+        onClick={() => onDestinationChange(target)}
         type="button"
         {...{ [marker]: true }}
       >
@@ -289,24 +358,7 @@ export function AtumNavSwitchSurface({
       </button>
     )
 
-    return unavailable ? (
-      <Popover>
-        <Tip label={label} side="right" sideOffset={8}>
-          <PopoverTrigger asChild>{button}</PopoverTrigger>
-        </Tip>
-        <PopoverContent
-          className="atum-popover w-60"
-          onOpenAutoFocus={event => event.preventDefault()}
-          side="right"
-          sideOffset={8}
-        >
-          <p className="text-sm font-medium">{status}</p>
-          <p className="mt-1 text-sm text-(--atum-ink-muted)">
-            {state === 'coming_soon' ? surfaceCopy.comingSoonHelp : surfaceCopy.needsUpdateHelp}
-          </p>
-        </PopoverContent>
-      </Popover>
-    ) : (
+    return (
       <Tip label={label} side="right" sideOffset={8}>
         {button}
       </Tip>

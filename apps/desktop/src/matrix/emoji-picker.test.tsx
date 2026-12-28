@@ -42,7 +42,7 @@ describe('emoji data and search', () => {
 
 describe('full reaction picker', () => {
   // Opened from the reaction row inside a message's "…", anchored to the "…" itself.
-  function show(onReact = vi.fn()) {
+  async function show(onReact = vi.fn()) {
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <MatrixMessageMenu
@@ -54,13 +54,13 @@ describe('full reaction picker', () => {
       </I18nProvider>
     )
     fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
-    fireEvent.click(screen.getByRole('menuitem', { name: 'More reactions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'More reactions' }))
 
     return onReact
   }
 
   it('searches, keeps the chosen skin tone, and remembers what was used', async () => {
-    const onReact = show()
+    const onReact = await show()
     const search = await screen.findByRole('textbox', { name: 'Search emojis' })
 
     fireEvent.click(screen.getByRole('button', { name: /^Skin tone/u }))
@@ -71,13 +71,13 @@ describe('full reaction picker', () => {
     expect(onReact).toHaveBeenCalledWith('👍🏾', true)
 
     cleanup()
-    show()
+    await show()
     const recent = await screen.findByRole('region', { name: 'Recently used' })
     expect(within(recent).getByRole('button', { name: 'thumbs up' }).textContent).toBe('👍🏾')
   })
 
   it('takes back a reaction already given', async () => {
-    const onReact = show()
+    const onReact = await show()
     const search = await screen.findByRole('textbox', { name: 'Search emojis' })
 
     fireEvent.change(search, { target: { value: 'tada' } })

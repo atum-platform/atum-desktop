@@ -1,15 +1,10 @@
-import {
-  AssistantRuntimeProvider,
-  ComposerPrimitive,
-  type ThreadMessageLike,
-  useExternalStoreRuntime
-} from '@assistant-ui/react'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../../shared/matrix-assistant-room'
 import type { MatrixStoreItem } from '../../../shared/matrix-store'
+import { MatrixComposerForm, MatrixComposerInput, MatrixComposerProvider } from '../composer-runtime'
 import { $matrixPetHatchRequest } from '../pet/hatch-request'
 
 import {
@@ -195,19 +190,13 @@ describe('Try it now', () => {
 })
 
 function Composer({ roomId }: { roomId: string }) {
-  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
-    messages: [],
-    convertMessage: message => message,
-    onNew: async () => {}
-  })
-
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
+    <MatrixComposerProvider onSubmit={async () => {}}>
       <MatrixStoreDraftSeed roomId={roomId} />
-      <ComposerPrimitive.Root>
-        <ComposerPrimitive.Input aria-label="Message" data-slot="composer-rich-input" />
-      </ComposerPrimitive.Root>
-    </AssistantRuntimeProvider>
+      <MatrixComposerForm>
+        <MatrixComposerInput aria-label="Message" data-slot="composer-rich-input" />
+      </MatrixComposerForm>
+    </MatrixComposerProvider>
   )
 }
 

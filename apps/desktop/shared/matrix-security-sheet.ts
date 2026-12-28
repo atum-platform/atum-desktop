@@ -1,5 +1,3 @@
-import * as z from 'zod/v4-mini'
-
 import type { MatrixIdentity, MatrixSnapshot } from './matrix'
 import type {
   MatrixApprovalNumbers,
@@ -133,98 +131,117 @@ export interface MatrixUiSecuritySheetBridge {
 }
 
 function plainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) { return false }
+  const proto = Object.getPrototypeOf(value)
+
+  return proto === null || proto === Object.prototype
 }
 
-function omitUndefined<T extends Record<string, unknown>>(obj: T): T {
-  const out: Record<string, unknown> = {}
+function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  const keys = Object.keys(obj)
+  return keys.length === allowed.size && keys.every(key => allowed.has(key))
+}
 
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) {
-      out[k] = v
-    }
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value)
+}
+
+const VERIFICATION_STATES: ReadonlySet<string> = new Set<MatrixVerification['state']>([
+  'requested',
+  'ready',
+  'started',
+  'compare',
+  'done',
+  'cancelled'
+])
+
+const APPROVAL_STATES: ReadonlySet<string> = new Set<MatrixApprovalView['state']>([
+  'asked',
+  'waiting',
+  'compare',
+  'unlocking',
+  'done',
+  'mismatch',
+  'declined',
+  'timeout',
+  'failed'
+])
+
+const RECOVERY_STATES: ReadonlySet<string> = new Set<MatrixSecurity['recovery']>([
+  'idle',
+  'working',
+  'ready',
+  'failed'
+])
+
+const CANCEL_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/
+
+function sanitizeApprovalMarkerForUi(value: unknown): MatrixSecurity['approvalMarker'] {
+  if (
+    !plainRecord(value) ||
+    typeof value.deviceId !== 'string' ||
+    !isFiniteNumber(value.requestedAt) ||
+    !isFiniteNumber(value.expiresAt)
+  ) {
+    return undefined
   }
 
-  return out as T
+  return {
+    deviceId: value.deviceId,
+    requestedAt: value.requestedAt,
+    expiresAt: value.expiresAt
+  }
 }
 
-const VerificationUiSchema = z.object({
-  id: z.string(),
-  userId: z.string(),
-  deviceId: z.string(),
-  incoming: z.boolean(),
-  state: z.enum(['requested', 'ready', 'started', 'compare', 'done', 'cancelled']),
-  flowId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
-  cancelCode: z.catch(z.optional(z.string().check(z.regex(/^[A-Za-z0-9._-]{1,64}$/))), undefined),
-  cancelledBy: z.catch(z.optional(z.enum(['self', 'peer'])), undefined)
-})
+function sanitizeUnverifiedDeviceForUi(
+  value: unknown
+): NonNullable<MatrixSecurity['unverifiedDevices']>[number] | undefined {
+  if (!plainRecord(value) || typeof value.deviceId !== 'string' || !isFiniteNumber(value.lastSeenAt)) {
+    return undefined
+  }
 
-const ApprovalUiSchema = z.object({
-  role: z.enum(['request', 'approve']),
-  state: z.enum(['asked', 'waiting', 'compare', 'unlocking', 'done', 'mismatch', 'declined', 'timeout', 'failed']),
-  since: z.number(),
-  deviceName: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),
-  confirm: z.catch(z.optional(z.literal(true)), undefined),
-  picked: z.catch(z.optional(z.literal(true)), undefined),
-  failure: z.catch(z.optional(z.enum(['there', 'here'])), undefined)
-})
-
-const ApprovalMarkerUiSchema = z.object({
-  deviceId: z.string(),
-  requestedAt: z.number(),
-  expiresAt: z.number()
-})
-
-const UnverifiedDeviceUiSchema = z.object({
-  deviceId: z.string(),
-  name: z.catch(z.optional(z.string()), undefined),
-  lastSeenAt: z.number()
-})
-
-const zSafeInt = z.int().check(z.gte(Number.MIN_SAFE_INTEGER), z.lte(Number.MAX_SAFE_INTEGER))
-
-const SecurityUiSchema = z.object({
-  recovery: z.catch(z.enum(['idle', 'working', 'ready', 'failed']), 'idle'),
-  verification: z.catch(z.optional(VerificationUiSchema), undefined),
-  backupAvailable: z.catch(z.optional(z.boolean()), undefined),
-  restored: z.catch(z.optional(z.number()), undefined),
-  storage: z.catch(z.optional(z.enum(['present', 'absent'])), undefined),
-  custody: z.catch(z.optional(z.literal('device')), undefined),
-  kept: z.catch(z.optional(z.literal(true)), undefined),
-  pendingRecovery: z.catch(z.optional(z.literal(true)), undefined),
-  approvalMarker: z.catch(z.optional(ApprovalMarkerUiSchema), undefined),
-  approval: z.catch(z.optional(ApprovalUiSchema), undefined),
-  icloud: z.catch(z.optional(z.enum(['on', 'off'])), undefined),
-  keyStale: z.catch(z.optional(z.literal(true)), undefined),
-  identityChanges: z.catch(z.optional(zSafeInt), undefined),
-  ownDevicesChanges: z.catch(z.optional(zSafeInt), undefined),
-  unverifiedDevices: z.catch(
-    z.optional(
-      z.pipe(
-        z.array(z.unknown()),
-        z.transform(items => {
-          const devices = items.flatMap(item => {
-            const parsed = UnverifiedDeviceUiSchema.safeParse(item)
-
-            return parsed.success ? [omitUndefined(parsed.data)] : []
-          })
-
-          return devices.length > 0 ? devices : undefined
-        })
-      )
-    ),
-    undefined
-  )
-})
+  return {
+    deviceId: value.deviceId,
+    ...(typeof value.name === 'string' ? { name: value.name } : {}),
+    lastSeenAt: value.lastSeenAt
+  }
+}
 
 /**
  * Explicit allowlist for `MatrixVerification` in normal UI snapshots.
  * Strips `decimals` and `emoji` completely; never spreads SDK verification objects.
  */
 export function sanitizeMatrixVerificationForUi(value: unknown): MatrixVerification | undefined {
-  const parsed = VerificationUiSchema.safeParse(value)
+  if (
+    !plainRecord(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.userId !== 'string' ||
+    typeof value.deviceId !== 'string' ||
+    typeof value.incoming !== 'boolean' ||
+    typeof value.state !== 'string' ||
+    !VERIFICATION_STATES.has(value.state)
+  ) {
+    return undefined
+  }
 
-  return parsed.success ? (omitUndefined(parsed.data) as MatrixVerification) : undefined
+  const flowId = typeof value.flowId === 'string' && value.flowId.length >= 1 ? value.flowId : undefined
+  const cancelCode = typeof value.cancelCode === 'string' && CANCEL_CODE_RE.test(value.cancelCode) ? value.cancelCode : undefined
+  const cancelledBy = value.cancelledBy === 'self' || value.cancelledBy === 'peer' ? value.cancelledBy : undefined
+
+  return {
+    id: value.id,
+    userId: value.userId,
+    deviceId: value.deviceId,
+    incoming: value.incoming,
+    state: value.state as MatrixVerification['state'],
+    ...(flowId !== undefined ? { flowId } : {}),
+    ...(cancelCode !== undefined ? { cancelCode } : {}),
+    ...(cancelledBy !== undefined ? { cancelledBy } : {})
+  }
 }
 
 /**
@@ -232,9 +249,30 @@ export function sanitizeMatrixVerificationForUi(value: unknown): MatrixVerificat
  * Strips `numbers` and `choices` completely; never spreads approval objects.
  */
 export function sanitizeMatrixApprovalForUi(value: unknown): MatrixApprovalView | undefined {
-  const parsed = ApprovalUiSchema.safeParse(value)
+  if (
+    !plainRecord(value) ||
+    (value.role !== 'request' && value.role !== 'approve') ||
+    typeof value.state !== 'string' ||
+    !APPROVAL_STATES.has(value.state) ||
+    !isFiniteNumber(value.since)
+  ) {
+    return undefined
+  }
 
-  return parsed.success ? (omitUndefined(parsed.data) as MatrixApprovalView) : undefined
+  const deviceName = typeof value.deviceName === 'string' && value.deviceName.length >= 1 ? value.deviceName : undefined
+  const confirm = value.confirm === true ? true : undefined
+  const picked = value.picked === true ? true : undefined
+  const failure = value.failure === 'there' || value.failure === 'here' ? value.failure : undefined
+
+  return {
+    role: value.role,
+    state: value.state as MatrixApprovalView['state'],
+    since: value.since,
+    ...(deviceName !== undefined ? { deviceName } : {}),
+    ...(confirm !== undefined ? { confirm } : {}),
+    ...(picked !== undefined ? { picked } : {}),
+    ...(failure !== undefined ? { failure } : {})
+  }
 }
 
 /**
@@ -243,23 +281,63 @@ export function sanitizeMatrixApprovalForUi(value: unknown): MatrixApprovalView 
  * approval `numbers`, `choices`, and any unexpected/nested secret-bearing keys.
  */
 export function sanitizeMatrixSecurityForUi(value: unknown): MatrixSecurity | undefined {
-  const parsed = SecurityUiSchema.safeParse(value)
-
-  if (!parsed.success) {
+  if (!plainRecord(value)) {
     return undefined
   }
 
-  const out = omitUndefined(parsed.data)
+  const recovery: MatrixSecurity['recovery'] =
+    typeof value.recovery === 'string' && RECOVERY_STATES.has(value.recovery)
+      ? (value.recovery as MatrixSecurity['recovery'])
+      : 'idle'
+  const verification = sanitizeMatrixVerificationForUi(value.verification)
+  const backupAvailable = typeof value.backupAvailable === 'boolean' ? value.backupAvailable : undefined
+  const restored = isFiniteNumber(value.restored) ? value.restored : undefined
+  const storage = value.storage === 'present' || value.storage === 'absent' ? value.storage : undefined
+  const custody = value.custody === 'device' ? 'device' : undefined
+  const kept = value.kept === true ? true : undefined
+  const pendingRecovery = value.pendingRecovery === true ? true : undefined
+  const approvalMarker = sanitizeApprovalMarkerForUi(value.approvalMarker)
+  const approval = sanitizeMatrixApprovalForUi(value.approval)
+  const icloud = value.icloud === 'on' || value.icloud === 'off' ? value.icloud : undefined
+  const keyStale = value.keyStale === true ? true : undefined
+  const identityChanges = isSafeInt(value.identityChanges) ? value.identityChanges : undefined
+  const ownDevicesChanges = isSafeInt(value.ownDevicesChanges) ? value.ownDevicesChanges : undefined
 
-  if (out.verification) {
-    out.verification = omitUndefined(out.verification)
+  let unverifiedDevices: MatrixSecurity['unverifiedDevices']
+
+  if (Array.isArray(value.unverifiedDevices)) {
+    const devices: NonNullable<MatrixSecurity['unverifiedDevices']> = []
+
+    for (const item of value.unverifiedDevices) {
+      const sanitized = sanitizeUnverifiedDeviceForUi(item)
+
+      if (sanitized) {
+        devices.push(sanitized)
+      }
+    }
+
+    if (devices.length > 0) {
+      unverifiedDevices = devices
+    }
   }
 
-  if (out.approval) {
-    out.approval = omitUndefined(out.approval)
+  return {
+    recovery,
+    ...(verification !== undefined ? { verification } : {}),
+    ...(backupAvailable !== undefined ? { backupAvailable } : {}),
+    ...(restored !== undefined ? { restored } : {}),
+    ...(storage !== undefined ? { storage } : {}),
+    ...(custody !== undefined ? { custody } : {}),
+    ...(kept !== undefined ? { kept } : {}),
+    ...(pendingRecovery !== undefined ? { pendingRecovery } : {}),
+    ...(approvalMarker !== undefined ? { approvalMarker } : {}),
+    ...(approval !== undefined ? { approval } : {}),
+    ...(icloud !== undefined ? { icloud } : {}),
+    ...(keyStale !== undefined ? { keyStale } : {}),
+    ...(identityChanges !== undefined ? { identityChanges } : {}),
+    ...(ownDevicesChanges !== undefined ? { ownDevicesChanges } : {}),
+    ...(unverifiedDevices !== undefined ? { unverifiedDevices } : {})
   }
-
-  return out as MatrixSecurity
 }
 
 const FORBIDDEN_NESTED_SECRET_KEYS = new Set<string>([
@@ -310,7 +388,7 @@ export function stripNestedUiSecrets<T>(value: T, depth = 0, parent = ''): T {
       (typeof record.recommended === 'string' && item.every(plainRecord))
     )
     if ((key === 'emoji' && !statusEmoji) || (key === 'choices' && !displayChoices) ||
-        FORBIDDEN_NESTED_SECRET_KEYS.has(key) || (key === 'kept' && plainRecord(item)) || key === '__proto__') {
+        FORBIDDEN_NESTED_SECRET_KEYS.has(key) || (key === 'kept' && item !== null && typeof item === 'object') || key === '__proto__') {
       copy ??= { ...record }
       delete copy[key]
       continue
@@ -389,69 +467,177 @@ export function sanitizeMatrixSnapshotUpdateForUi(update: MatrixSnapshotUpdate):
   }
 }
 
-const SecuritySheetIntentSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('recoveryWriteDown') }),
-  z.strictObject({ kind: z.literal('recoveryShow') }),
-  z.strictObject({ kind: z.literal('recoveryCreate') }),
-  z.strictObject({ kind: z.literal('recoveryRestore') }),
-  z.strictObject({ kind: z.literal('approval') }),
-  z.strictObject({ kind: z.literal('verification'), id: z.optional(z.string().check(z.minLength(1), z.maxLength(100))) })
+const KIND_ONLY_KEYS: ReadonlySet<string> = new Set(['kind'])
+const VERIFICATION_INTENT_KEYS: ReadonlySet<string> = new Set(['kind', 'id'])
+const ACTION_REQUEST_KEYS: ReadonlySet<string> = new Set(['version', 'token', 'operationId', 'action'])
+const RECOVERY_SET_UP_KEYS: ReadonlySet<string> = new Set(['kind', 'id'])
+const RECOVERY_RESTORE_KEYS: ReadonlySet<string> = new Set(['kind', 'key'])
+const VERIFICATION_RESPOND_KEYS: ReadonlySet<string> = new Set(['kind', 'id', 'action'])
+const APPROVAL_PICK_KEYS: ReadonlySet<string> = new Set(['kind', 'index'])
+
+const NO_ARG_INTENT_KINDS: ReadonlySet<string> = new Set([
+  'recoveryWriteDown',
+  'recoveryShow',
+  'recoveryCreate',
+  'recoveryRestore',
+  'approval'
 ])
 
-const SecuritySheetActionSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('recoveryWritten') }),
-  z.strictObject({ kind: z.literal('recoveryCreateKey') }),
-  z.strictObject({ kind: z.literal('recoveryDiscard') }),
-  z.strictObject({ kind: z.literal('approvalAccept') }),
-  z.strictObject({ kind: z.literal('approvalConfirm') }),
-  z.strictObject({ kind: z.literal('approvalDecline') }),
-  z.strictObject({ kind: z.literal('approvalSignOut') }),
-  z.strictObject({ kind: z.literal('approvalRetry') }),
-  z.strictObject({ kind: z.literal('approvalDismiss') }),
-  z.strictObject({ kind: z.literal('switchToRestore') }),
-  z.strictObject({ kind: z.literal('recoverySetUp'), id: z.string().check(z.minLength(1), z.maxLength(100)) }),
-  z.strictObject({
-    kind: z.literal('recoveryRestore'),
-    key: z.string().check(z.maxLength(256), z.refine(k => k.trim().length > 0))
-  }),
-  z.strictObject({
-    kind: z.literal('verificationRespond'),
-    id: z.string().check(z.minLength(1), z.maxLength(100)),
-    action: z.enum(['accept', 'start', 'confirm', 'mismatch', 'cancel'])
-  }),
-  z.strictObject({
-    kind: z.literal('approvalPick'),
-    index: z.union([z.literal(0), z.literal(1), z.literal(2), z.null()])
-  })
+const NO_ARG_ACTION_KINDS: ReadonlySet<string> = new Set([
+  'recoveryWritten',
+  'recoveryCreateKey',
+  'recoveryDiscard',
+  'approvalAccept',
+  'approvalConfirm',
+  'approvalDecline',
+  'approvalSignOut',
+  'approvalRetry',
+  'approvalDismiss',
+  'switchToRestore'
 ])
 
-const SecuritySheetActionRequestSchema = z.strictObject({
-  version: z.literal(1),
-  token: z.string().check(z.minLength(16), z.maxLength(128)),
-  operationId: z.string().check(z.minLength(8), z.maxLength(128)),
-  action: SecuritySheetActionSchema
-})
+const VERIFICATION_RESPOND_ACTIONS: ReadonlySet<string> = new Set([
+  'accept',
+  'start',
+  'confirm',
+  'mismatch',
+  'cancel'
+])
 
-/** Validates a normal-UI intent to open the isolated local security sheet. */
-export function parseMatrixSecuritySheetIntent(value: unknown): MatrixSecuritySheetIntent {
-  const parsed = SecuritySheetIntentSchema.safeParse(value)
-
-  if (!parsed.success) {
+function parseMatrixSecuritySheetAction(value: unknown): MatrixSecuritySheetAction {
+  if (!plainRecord(value) || typeof value.kind !== 'string') {
     throw new Error('matrix_security_sheet_invalid')
   }
 
-  return omitUndefined(parsed.data) as MatrixSecuritySheetIntent
+  if (NO_ARG_ACTION_KINDS.has(value.kind)) {
+    if (!hasOnlyAllowedKeys(value, KIND_ONLY_KEYS)) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    return { kind: value.kind } as MatrixSecuritySheetAction
+  }
+
+  if (value.kind === 'recoverySetUp') {
+    if (
+      !hasOnlyAllowedKeys(value, RECOVERY_SET_UP_KEYS) ||
+      typeof value.id !== 'string' ||
+      value.id.length < 1 ||
+      value.id.length > 100
+    ) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    return { kind: 'recoverySetUp', id: value.id }
+  }
+
+  if (value.kind === 'recoveryRestore') {
+    if (
+      !hasOnlyAllowedKeys(value, RECOVERY_RESTORE_KEYS) ||
+      typeof value.key !== 'string' ||
+      value.key.length > 256 ||
+      value.key.trim().length === 0
+    ) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    return { kind: 'recoveryRestore', key: value.key }
+  }
+
+  if (value.kind === 'verificationRespond') {
+    if (
+      !hasOnlyAllowedKeys(value, VERIFICATION_RESPOND_KEYS) ||
+      typeof value.id !== 'string' ||
+      value.id.length < 1 ||
+      value.id.length > 100 ||
+      typeof value.action !== 'string' ||
+      !VERIFICATION_RESPOND_ACTIONS.has(value.action)
+    ) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    return {
+      kind: 'verificationRespond',
+      id: value.id,
+      action: value.action as Extract<MatrixSecuritySheetAction, { kind: 'verificationRespond' }>['action']
+    }
+  }
+
+  if (value.kind === 'approvalPick') {
+    if (!hasOnlyAllowedKeys(value, APPROVAL_PICK_KEYS)) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    const { index } = value
+
+    if (index === null) {
+      return { kind: 'approvalPick', index: null }
+    }
+
+    if (index === 0 || index === 1 || index === 2) {
+      return { kind: 'approvalPick', index }
+    }
+
+    throw new Error('matrix_security_sheet_invalid')
+  }
+
+  throw new Error('matrix_security_sheet_invalid')
+}
+
+/** Validates a normal-UI intent to open the isolated local security sheet. */
+export function parseMatrixSecuritySheetIntent(value: unknown): MatrixSecuritySheetIntent {
+  if (!plainRecord(value) || typeof value.kind !== 'string') {
+    throw new Error('matrix_security_sheet_invalid')
+  }
+
+  if (NO_ARG_INTENT_KINDS.has(value.kind)) {
+    if (!hasOnlyAllowedKeys(value, KIND_ONLY_KEYS)) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    return { kind: value.kind } as MatrixSecuritySheetIntent
+  }
+
+  if (value.kind === 'verification') {
+    if (!hasOnlyAllowedKeys(value, Object.hasOwn(value, 'id') ? VERIFICATION_INTENT_KEYS : KIND_ONLY_KEYS)) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    if (!Object.hasOwn(value, 'id') || value.id === undefined) {
+      return { kind: 'verification' }
+    }
+
+    if (typeof value.id !== 'string' || value.id.length < 1 || value.id.length > 100) {
+      throw new Error('matrix_security_sheet_invalid')
+    }
+
+    return { kind: 'verification', id: value.id }
+  }
+
+  throw new Error('matrix_security_sheet_invalid')
 }
 
 /** Validates a closed action request sent from the isolated security sheet to main. */
 export function parseMatrixSecuritySheetActionRequest(value: unknown): MatrixSecuritySheetActionRequest {
-  const parsed = SecuritySheetActionRequestSchema.safeParse(value)
-
-  if (!parsed.success) {
+  if (
+    !plainRecord(value) ||
+    !hasOnlyAllowedKeys(value, ACTION_REQUEST_KEYS) ||
+    value.version !== 1 ||
+    typeof value.token !== 'string' ||
+    value.token.length < 16 ||
+    value.token.length > 128 ||
+    typeof value.operationId !== 'string' ||
+    value.operationId.length < 8 ||
+    value.operationId.length > 128
+  ) {
     throw new Error('matrix_security_sheet_invalid')
   }
 
-  return parsed.data as MatrixSecuritySheetActionRequest
+  return {
+    version: 1,
+    token: value.token,
+    operationId: value.operationId,
+    action: parseMatrixSecuritySheetAction(value.action)
+  }
 }
 
 /** Validates an owner/device tuple for binding a security sheet session. */

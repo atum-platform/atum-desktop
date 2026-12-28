@@ -183,7 +183,7 @@ describe('the chat’s menu', () => {
 
   const rename = async (name: string) => {
     fireEvent.keyDown(screen.getByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }))
     const field = await screen.findByRole('textbox', { name: 'Name' })
     fireEvent.change(field, { target: { value: name } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
