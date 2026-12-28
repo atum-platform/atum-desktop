@@ -2690,6 +2690,31 @@ it('a Turn off that arrives while a sign-out disconnect is running still release
   expect(stored(f, 'drive-auto:')).toBe('off')
 })
 
+it('does not detach the engine when a newer read validated the root during a stale marker check', async () => {
+  const f = fixture()
+  await f.enrolled()
+  let started!: () => void
+  let release!: (missing: boolean) => void
+  const checking = new Promise<void>(resolve => { started = resolve })
+  const marker = new Promise<boolean>(resolve => { release = resolve })
+  const probe = f.drive as unknown as { onlyMarkerMissingAsync(): Promise<boolean> }
+  vi.spyOn(probe, 'onlyMarkerMissingAsync').mockImplementationOnce(() => {
+    started()
+
+    return marker
+  })
+  rmSync(path.join(f.root, '.atum-drive-binding.json'))
+  const older = f.drive.read()
+  await checking
+  f.bind()
+  writeFileSync(path.join(f.root, 'notes.txt'), 'owner text')
+  const newer = await f.drive.read()
+  expect(newer).toMatchObject({ state: 'ready', canBrowseLocally: true, rows: [{ name: 'notes.txt' }] })
+  release(true)
+  expect(await older).toMatchObject({ state: 'ready', canBrowseLocally: true, rows: newer.rows })
+  expect(f.child.kill).not.toHaveBeenCalled()
+})
+
 it('a removed owner marker is a plain error, not a moved folder, and re-choosing it never nests', async () => {
   const f = fixture()
   const key = ownerKey(f)

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
-import { Users } from '@/lib/icons'
+import { Users } from '@/lib/icons-core'
 
 import type { MatrixCommand, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'

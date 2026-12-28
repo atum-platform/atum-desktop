@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -8,9 +8,11 @@ import { rememberMatrixAccountOnThisMac } from './codex-accounts'
 import {
   MATRIX_CODEX_MIGRATION_MARKER,
   matrixLegacyCodexStore,
-  migrateMatrixCodexAccounts
+  migrateMatrixCodexAccounts,
+  migrateMatrixCodexAccountsAsync,
+  startMatrixCodexMigration
 } from './hermes-codex-migration'
-import { matrixAccountCodexScope, matrixHermesHome } from './hermes-runtime'
+import { matrixAccountCodexScope, matrixHermesHome, type MatrixHermesRuntimeConfig } from './hermes-runtime'
 
 const roots: string[] = []
 
@@ -272,4 +274,92 @@ it('finds the old store where Hermes looked for it before 0.18.3', () => {
   expect(matrixLegacyCodexStore({}, atumHome, { HERMES_CODEX_SHARED_AUTH_DIR: 'relative' }, person, 'darwin')).toBe(
     undefined
   )
+})
+
+it('migrateMatrixCodexAccountsAsync matches sync migration semantics without blocking', async () => {
+  const m = mac({ pinned: false })
+  const cliBefore = readFileSync(m.cli, 'utf8')
+  const ownBefore = readFileSync(m.own, 'utf8')
+
+  await expect(
+    migrateMatrixCodexAccountsAsync(m.config, { userData: m.userData, env: {}, homeDir: m.person })
+  ).resolves.toBe('migrated')
+
+  expect(existsSync(m.legacy)).toBe(false)
+
+  for (const home of [m.mine, m.theirs]) {
+    const store = json(path.join(home, 'auth.json'))
+    expect(store.providers).toEqual({ nous: { access_token: 'synthetic-nous' } })
+    expect(store.credential_pool).toEqual({ openrouter: [{ id: 'two', access_token: 'synthetic-openrouter' }] })
+  }
+
+  expect(readFileSync(m.cli, 'utf8')).toBe(cliBefore)
+  expect(readFileSync(m.own, 'utf8')).toBe(ownBefore)
+  expect(existsSync(path.join(m.userData, MATRIX_CODEX_MIGRATION_MARKER))).toBe(true)
+
+  // Re-running after marker exists is a no-op ('already').
+  await expect(
+    migrateMatrixCodexAccountsAsync(m.config, { userData: m.userData, env: {}, homeDir: m.person })
+  ).resolves.toBe('already')
+
+  // Single-account Mac returns 'single' and leaves auth.json untouched.
+  const single = mac({ accounts: 1 })
+  const singleBefore = readFileSync(path.join(single.mine, 'auth.json'), 'utf8')
+  await expect(
+    migrateMatrixCodexAccountsAsync(single.config, { userData: single.userData, env: {}, homeDir: single.person })
+  ).resolves.toBe('single')
+  expect(readFileSync(path.join(single.mine, 'auth.json'), 'utf8')).toBe(singleBefore)
+})
+
+it('does not erase a single sign-in when account enumeration fails', async () => {
+  const m = mac({ accounts: 1, pinned: false })
+  const accounts = path.join(m.userData, 'accounts')
+  const before = readFileSync(path.join(m.mine, 'auth.json'))
+  renameSync(accounts, `${accounts}.saved`)
+  write(accounts, 'unreadable as a directory')
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  await expect(migrateMatrixCodexAccountsAsync(m.config, {
+    userData: m.userData, env: {}, homeDir: m.person
+  })).resolves.toBe('pending')
+  expect(readFileSync(path.join(m.mine, 'auth.json'))).toEqual(before)
+  expect(existsSync(m.legacy)).toBe(true)
+  expect(existsSync(path.join(m.userData, MATRIX_CODEX_MIGRATION_MARKER))).toBe(false)
+})
+
+it('protects the current account store even if an override names it as the legacy store', async () => {
+  const m = mac()
+  const before = readFileSync(m.own)
+  await expect(migrateMatrixCodexAccountsAsync(m.config, {
+    userData: m.userData, env: { HERMES_CODEX_SHARED_AUTH_DIR: path.dirname(m.own) }, homeDir: m.person
+  })).resolves.toBe('migrated')
+  expect(readFileSync(m.own)).toEqual(before)
+})
+
+it('fences concurrent launches on partial failure, then retries after credential cleanup', async () => {
+  const m = mac({ accounts: 1, pinned: false })
+  const workspace = vi.fn(async () => {})
+  const runtime: MatrixHermesRuntimeConfig = { ...m.config, beforeOpen: workspace }
+  const file = path.join(m.theirs, 'auth.json')
+  renameSync(file, `${file}.saved`)
+  mkdirSync(file)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const cleanup = startMatrixCodexMigration(runtime, {
+    userData: m.userData, accountKey: 'b'.repeat(64), env: {}, homeDir: m.person
+  })
+  const marker = path.join(m.userData, MATRIX_CODEX_MIGRATION_MARKER)
+  const open = runtime.beforeOpen!
+  const both = await Promise.allSettled([open(), open()])
+  expect(both.map(result => result.status)).toEqual(['rejected', 'rejected'])
+  expect(existsSync(marker)).toBe(false)
+  expect(existsSync(m.legacy)).toBe(false)
+
+  const clear = cleanup(async () => {
+    renameSync(file, `${file}.bad`)
+    renameSync(`${file}.saved`, file)
+  })
+  await Promise.all([open(), open(), clear])
+  expect(workspace).toHaveBeenCalledTimes(4)
+  expect(json(file).providers).toEqual({ nous: { access_token: 'synthetic-nous' } })
+  expect(existsSync(marker)).toBe(true)
 })

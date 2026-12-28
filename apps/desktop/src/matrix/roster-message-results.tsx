@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { useI18n } from '@/i18n'
-import { Lock } from '@/lib/icons'
+import { Lock } from '@/lib/icons-core'
 
 import type { MatrixRoom } from '../../shared/matrix'
 import type { MatrixRosterMessageHit, MatrixRosterSearchScope } from '../../shared/matrix-roster-search'

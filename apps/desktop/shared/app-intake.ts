@@ -7,23 +7,13 @@ export const MAX_INTAKE_FIELD_VALUE_LENGTH = 512
 
 export const MAX_INTAKE_OPTIONS = 64
 
-export const APP_INTAKE_DIRECT_PROFILE = 'atum.app-intake-direct/1'
-export const APP_INTAKE_NEGOTIATION_HEADER = 'Atum-App-Intake-Profile'
-
-export type AppBotIntakeSetupState = 'connect' | 'waiting' | 'ready'
-
-export type AppBotIntakeSetup =
-  | { state: 'connect' | 'waiting' }
-  | { state: 'ready'; linkKey: string }
-
-export interface AppBotIntakeTarget {
-  appVersionId: string
-  profile: string | null
-  locale: string
-  roomId?: string
-  linkKey?: string
-  owner?: { userId: string; deviceId: string }
-}
+export {
+  APP_INTAKE_DIRECT_PROFILE,
+  APP_INTAKE_NEGOTIATION_HEADER,
+  type AppBotIntakeSetup,
+  type AppBotIntakeSetupState,
+  type AppBotIntakeTarget
+} from './app-intake-constants'
 
 export interface AppIntakeDraft {
   schemaRevision: string

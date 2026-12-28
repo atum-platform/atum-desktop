@@ -15436,7 +15436,7 @@ describe("Home's chat (launch night, second wave)", () => {
 
     await waitFor(() => expect(row('$photo').querySelector('[data-matrix-message-more] button')).not.toBeNull())
     expect(await forwardOffered('$photo')).toBe(true)
-    expect(within(row('$video')).getByRole('button', { name: 'Play video' })).toBeTruthy()
+    expect(await within(row('$video')).findByRole('button', { name: 'Play video' })).toBeTruthy()
     expect(await forwardOffered('$video')).toBe(false)
   })
 
@@ -15800,7 +15800,7 @@ describe("Home's chat (launch night, second wave)", () => {
       security: { recovery: 'idle', backupAvailable: true },
       messages: [message('$x', { own: false, sender: '@linh:test', decryptionFailed: true, body: '' })]
     })
-    expect(screen.getByText("Couldn't load this message.")).toBeTruthy()
+    expect(await screen.findByText("Couldn't load this message.")).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Restore messages' }))
     const settings = window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
     await waitFor(() => expect(settings.hidden).toBe(false))
@@ -15819,7 +15819,7 @@ describe("Home's chat (launch night, second wave)", () => {
         messages: [message('$x', { own: false, sender: '@linh:test', decryptionFailed: true, body: '' })]
       })
 
-      expect(screen.getByText("Couldn't load this message.")).toBeTruthy()
+      expect(await screen.findByText("Couldn't load this message.")).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Restore messages' })).toBeNull()
     }
   )

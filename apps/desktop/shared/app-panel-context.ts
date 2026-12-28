@@ -5,9 +5,9 @@
  * `route_id` and `path` are observed by the host. `entity` is the app's own page speaking. All of
  * it is a hint: it proves nothing about identity or permission, and no reader may act on it alone.
  */
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
-import { strictWireObject } from './strict-wire-object'
+import { strictWireObjectMini as strictWireObject } from './strict-wire-object-mini'
 
 export const APP_PANEL_CONTEXT_PROFILE = 'atum.panel-context/1'
 export const APP_PANEL_CONTEXT_NEGOTIATION_HEADER = 'Atum-Panel-Context-Profile'
@@ -88,7 +88,7 @@ export interface AppPanelContextGrant {
 const utf8Encoder = new TextEncoder()
 
 /** Plain JSON object (works across structured-clone realms, refuses class instances & symbol keys). */
-function isPlainJsonObject(value: unknown, shape: z.ZodRawShape): value is Record<string, unknown> {
+function isPlainJsonObject(value: unknown, shape: z.core.$ZodShape): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false
   }
@@ -103,8 +103,8 @@ function isPlainJsonObject(value: unknown, shape: z.ZodRawShape): value is Recor
   return Reflect.ownKeys(value).every(key => typeof key === 'string' && Object.hasOwn(shape, key))
 }
 
-const strictJsonObject = <T extends z.ZodRawShape>(shape: T) =>
-  z.custom<Record<string, unknown>>(value => isPlainJsonObject(value, shape)).pipe(strictWireObject(shape))
+const strictJsonObject = <T extends z.core.$ZodShape>(shape: T) =>
+  z.pipe(z.custom<Record<string, unknown>>(value => isPlainJsonObject(value, shape)), strictWireObject(shape))
 
 function fits(value: unknown): boolean {
   return utf8Encoder.encode(JSON.stringify(value)).length <= APP_PANEL_CONTEXT_MAX_BYTES
@@ -112,21 +112,25 @@ function fits(value: unknown): boolean {
 
 const zPath = z
   .string()
-  .max(PATH_MAX_BYTES)
-  .regex(PATH)
-  .refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'))
+  .check(
+    z.maxLength(PATH_MAX_BYTES),
+    z.regex(PATH),
+    z.refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'))
+  )
 
 const zLabel = z
   .string()
-  .min(1)
-  .max(LABEL_MAX_SCALARS * 2)
-  .refine(
-    value =>
-      [...value].length <= LABEL_MAX_SCALARS &&
-      !LABEL_HIDDEN.test(value) &&
-      !LABEL_MARKUP.test(value) &&
-      !LABEL_TOKEN.test(value) &&
-      value.normalize('NFC') === value
+  .check(
+    z.minLength(1),
+    z.maxLength(LABEL_MAX_SCALARS * 2),
+    z.refine(
+      value =>
+        [...value].length <= LABEL_MAX_SCALARS &&
+        !LABEL_HIDDEN.test(value) &&
+        !LABEL_MARKUP.test(value) &&
+        !LABEL_TOKEN.test(value) &&
+        value.normalize('NFC') === value
+    )
   )
 
 export function isAppPanelContextPath(value: unknown): value is string {
@@ -137,59 +141,67 @@ export function isAppPanelContextLabel(value: unknown): value is string {
   return zLabel.safeParse(value).success
 }
 
-const EntitySchema = strictJsonObject({
-  kind: z.string().max(32).regex(ENTITY_KIND),
-  id: z.string().max(64).regex(ENTITY_ID),
-  label: zLabel.exactOptional()
-}).transform((row): AppPanelEntity => ({
-  kind: row.kind,
-  id: row.id,
-  ...(row.label !== undefined ? { label: row.label } : {})
-}))
+const EntitySchema = z.pipe(
+  strictJsonObject({
+    kind: z.string().check(z.maxLength(32), z.regex(ENTITY_KIND)),
+    id: z.string().check(z.maxLength(64), z.regex(ENTITY_ID)),
+    label: z.exactOptional(zLabel)
+  }),
+  z.transform((row): AppPanelEntity => ({
+    kind: row.kind,
+    id: row.id,
+    ...(row.label !== undefined ? { label: row.label } : {})
+  }))
+)
 
-const FocusSchema = strictJsonObject({
-  path: zPath,
-  entity: EntitySchema.exactOptional()
-}).transform((row): AppPanelGuestFocus => ({
-  path: row.path,
-  ...(row.entity !== undefined ? { entity: row.entity } : {})
-}))
+const FocusSchema = z.pipe(
+  strictJsonObject({
+    path: zPath,
+    entity: z.exactOptional(EntitySchema)
+  }),
+  z.transform((row): AppPanelGuestFocus => ({
+    path: row.path,
+    ...(row.entity !== undefined ? { entity: row.entity } : {})
+  }))
+)
 
 const GuestContextSchema = strictJsonObject({
   profile: z.literal(APP_PANEL_GUEST_PROFILE),
   type: z.literal('context'),
-  nonce: z.string().max(64).regex(NONCE),
+  nonce: z.string().check(z.maxLength(64), z.regex(NONCE)),
   context: FocusSchema
-}).refine(fits)
+}).check(z.refine(fits))
 
 const GuestHelloSchema = strictJsonObject({
   profile: z.literal(APP_PANEL_GUEST_PROFILE),
   type: z.literal('hello')
 })
 
-const ContextContentSchema = strictJsonObject({
-  v: z.literal(1),
-  app_id: z.string().length(36).regex(UUID),
-  surface: z.literal('panel'),
-  route_id: z.string().max(64).regex(ROUTE_ID),
-  path: zPath.exactOptional(),
-  entity: EntitySchema.exactOptional()
-})
-  .refine(row => !(row.entity !== undefined && row.path === undefined))
-  .transform((row): AppPanelContextContent => ({
-    v: 1,
-    app_id: row.app_id,
-    surface: 'panel',
-    route_id: row.route_id,
-    ...(row.path !== undefined ? { path: row.path } : {}),
-    ...(row.entity !== undefined ? { entity: row.entity } : {})
-  }))
-  .refine(fits)
+const ContextContentSchema = z
+  .pipe(
+    strictJsonObject({
+      v: z.literal(1),
+      app_id: z.string().check(z.length(36), z.regex(UUID)),
+      surface: z.literal('panel'),
+      route_id: z.string().check(z.maxLength(64), z.regex(ROUTE_ID)),
+      path: z.exactOptional(zPath),
+      entity: z.exactOptional(EntitySchema)
+    }).check(z.refine(row => !(row.entity !== undefined && row.path === undefined))),
+    z.transform((row): AppPanelContextContent => ({
+      v: 1,
+      app_id: row.app_id,
+      surface: 'panel',
+      route_id: row.route_id,
+      ...(row.path !== undefined ? { path: row.path } : {}),
+      ...(row.entity !== undefined ? { entity: row.entity } : {})
+    }))
+  )
+  .check(z.refine(fits))
 
 const ContextIntentSchema = strictJsonObject({
-  appId: z.string().length(36).regex(UUID),
-  viewId: z.string().max(64).regex(VIEW_ID),
-  revision: z.string().max(64).regex(NONCE)
+  appId: z.string().check(z.length(36), z.regex(UUID)),
+  viewId: z.string().check(z.maxLength(64), z.regex(VIEW_ID)),
+  revision: z.string().check(z.maxLength(64), z.regex(NONCE))
 })
 
 const GrantMarkerSchema = strictJsonObject({

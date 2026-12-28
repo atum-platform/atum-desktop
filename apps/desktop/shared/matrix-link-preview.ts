@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
 import { parseDiscoveryLink } from './discovery-links'
 import { parseMatrixInviteLinkPaste } from './matrix-invite-link'
@@ -156,21 +156,21 @@ export function matrixLinkPreviewHost(url: string): string {
 }
 
 const openGraphSchema = z.object({
-  'og:image': z.unknown().optional(),
-  'og:site_name': z.unknown().optional(),
-  'og:title': z.unknown().optional(),
-  'og:description': z.unknown().optional()
+  'og:image': z.optional(z.unknown()),
+  'og:site_name': z.optional(z.unknown()),
+  'og:title': z.optional(z.unknown()),
+  'og:description': z.optional(z.unknown())
 })
 
 const previewResultSchema = z.object({
   url: z.string(),
-  siteName: z.unknown().optional(),
-  title: z.unknown().optional(),
-  description: z.unknown().optional(),
-  image: z.string().optional().catch(undefined)
+  siteName: z.optional(z.unknown()),
+  title: z.optional(z.unknown()),
+  description: z.optional(z.unknown()),
+  image: z.catch(z.optional(z.string()), undefined)
 })
 
-const mxcSchema = z.string().regex(/^mxc:\/\/[^/\s?#]+\/[^/\s?#]+$/u)
+const mxcSchema = z.string().check(z.regex(/^mxc:\/\/[^/\s?#]+\/[^/\s?#]+$/u))
 
 /** The page's picture as the server stored it (`og:image`, an `mxc://` URI), or null. */
 export function matrixLinkPreviewImageMxc(og: unknown): string | null {

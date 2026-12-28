@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { BarChart3, Calendar, Files, ImageIcon, Pin, Plus, Sparkles } from '@/lib/icons'
+import { BarChart3, Calendar, Files, ImageIcon, Pin, Plus, Sparkles } from '@/lib/icons-core'
 import { $betaFeatures } from '@/store/beta-features'
 
 import { useMatrixCopy } from './copy'

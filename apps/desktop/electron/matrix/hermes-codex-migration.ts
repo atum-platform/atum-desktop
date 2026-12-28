@@ -1,10 +1,11 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { access, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { writeFileDurably } from '../work/session/files'
+import { writeFileDurably, writeFileDurablyAsync } from '../work/session/files'
 
-import { matrixCodexStoreMode } from './codex-accounts'
+import { matrixCodexStoreMode, matrixCodexStoreModeAsync } from './codex-accounts'
 import type { MatrixHermesRuntimeConfig } from './hermes-runtime'
 
 /** Written to userData once the 0.18.3 Codex migration has finished; it then never runs again. */
@@ -182,5 +183,203 @@ export function migrateMatrixCodexAccounts(
     console.warn('[Matrix] matrix_codex_migration_pending')
 
     return 'pending'
+  }
+}
+
+async function pathExistsAsync(value: string): Promise<boolean> {
+  try {
+    await access(value)
+
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error }
+
+    return false
+  }
+}
+
+async function resolvedPathAsync(value: string): Promise<string> {
+  const absolute = path.resolve(value)
+  const parent = path.dirname(absolute)
+
+  try {
+    return await realpath(absolute)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error }
+
+    return parent === absolute ? absolute : path.join(await resolvedPathAsync(parent), path.basename(absolute))
+  }
+}
+
+async function matrixLegacyCodexStoreAsync(
+  config: Pick<MatrixHermesRuntimeConfig, 'bundled'>,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<string | undefined> {
+  const named = env.HERMES_CODEX_SHARED_AUTH_DIR?.trim() || config.bundled?.sharedAuthDir || env.HERMES_SHARED_AUTH_DIR?.trim()
+
+  if (named) {
+    const folder =
+      named === '~' || named.startsWith(`~${path.sep}`) || named.startsWith('~/')
+        ? path.join(homeDir, named.slice(1))
+        : named
+
+    return path.isAbsolute(folder) ? path.join(folder, CODEX_STORE) : undefined
+  }
+
+  const native =
+    platform === 'win32'
+      ? path.join(env.LOCALAPPDATA?.trim() || path.join(homeDir, 'AppData', 'Local'), 'hermes')
+      : path.join(homeDir, '.hermes')
+
+  const [resolvedNative, resolvedHome] = await Promise.all([resolvedPathAsync(native), resolvedPathAsync(home)])
+  const inside = path.relative(resolvedNative, resolvedHome)
+
+  const root =
+    !inside.startsWith('..') && !path.isAbsolute(inside)
+      ? native
+      : path.basename(path.dirname(home)) === 'profiles'
+        ? path.dirname(path.dirname(home))
+        : home
+
+  return path.join(root, 'shared', CODEX_STORE)
+}
+
+/**
+ * Non-blocking async multi-account Codex migration (0.18.3+): started on cold boot and awaited
+ * at the Hermes launch gate so cold UI paint never stalls on synchronous FS scans. Never throws.
+ */
+export async function migrateMatrixCodexAccountsAsync(
+  config: Pick<MatrixHermesRuntimeConfig, 'profiles' | 'bundled'>,
+  input: {
+    userData: string
+    accountKey?: string
+    env?: NodeJS.ProcessEnv
+    homeDir?: string
+    platform?: NodeJS.Platform
+  }
+): Promise<'migrated' | 'already' | 'pending' | 'single'> {
+  const marker = path.join(input.userData, MATRIX_CODEX_MIGRATION_MARKER)
+
+  try {
+    if (await pathExistsAsync(marker)) {
+      return 'already'
+    }
+
+    if ((await matrixCodexStoreModeAsync(input.userData, input.accountKey)) === 'shared') {
+      return 'single'
+    }
+
+    const env = input.env ?? process.env
+    const homeDir = input.homeDir ?? os.homedir()
+    const [codexCli, accountStores, atumHermes] = await Promise.all([
+      resolvedPathAsync(path.join(homeDir, '.codex')),
+      resolvedPathAsync(path.join(config.profiles, 'accounts')),
+      resolvedPathAsync(path.dirname(config.profiles))
+    ])
+    let failed = false
+
+    let homes: string[] = []
+
+    try {
+      const entries = await readdir(config.profiles, { withFileTypes: true })
+      homes = entries
+        .filter(entry => entry.isDirectory() && AGENT_HOME.test(entry.name))
+        .map(entry => path.join(config.profiles, entry.name))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error
+      }
+    }
+
+    const legacyStores = await Promise.all(
+      homes.map(home => matrixLegacyCodexStoreAsync(config, home, env, homeDir, input.platform))
+    )
+    const stores = new Set(legacyStores.filter((store): store is string => Boolean(store)))
+
+    for (const store of stores) {
+      const resolved = await resolvedPathAsync(store)
+
+      // A named legacy path can also alias the current per-account store.
+      const within = (root: string) => {
+        const relative = path.relative(root, resolved)
+
+        return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
+      }
+
+      if (!within(atumHermes) || within(codexCli) || within(accountStores)) {
+        continue
+      }
+
+      try {
+        await rm(store, { force: true })
+      } catch {
+        failed = true
+      }
+    }
+
+    for (const home of homes) {
+      const file = path.join(home, 'auth.json')
+
+      try {
+        if (!(await pathExistsAsync(file))) {
+          continue
+        }
+
+        const cleared = withoutCodex(await readFile(file, 'utf8'))
+
+        if (cleared) {
+          await writeFileDurablyAsync(file, `${JSON.stringify(cleared, null, 2)}\n`, { mode: 0o600 })
+        }
+      } catch {
+        failed = true
+      }
+    }
+
+    if (failed) {
+      console.warn('[Matrix] matrix_codex_migration_pending')
+
+      return 'pending'
+    }
+
+    await writeFileDurablyAsync(marker, `${JSON.stringify({ completedAt: new Date().toISOString() })}\n`, { mode: 0o600 })
+
+    return 'migrated'
+  } catch {
+    console.warn('[Matrix] matrix_codex_migration_pending')
+
+    return 'pending'
+  }
+}
+
+/** Start ahead of paint. Both launch paths use Hermes's abortable beforeOpen hook.
+ * Sign-out may still clear credentials after a failed pass, but never race its writes. */
+export function startMatrixCodexMigration(
+  runtime: MatrixHermesRuntimeConfig,
+  input: Parameters<typeof migrateMatrixCodexAccountsAsync>[1]
+) {
+  const workspaceReady = runtime.beforeOpen
+  const run = () => migrateMatrixCodexAccountsAsync(runtime, input)
+  let attempt: ReturnType<typeof run> | undefined = run()
+  let cleanup = Promise.resolve()
+
+  runtime.beforeOpen = async () => {
+    await workspaceReady?.()
+    const current = (attempt ??= cleanup.then(run))
+
+    if ((await current) === 'pending') {
+      if (attempt === current) { attempt = undefined }
+      throw new Error('matrix_codex_migration_pending')
+    }
+  }
+
+  return (clear: () => Promise<void>) => {
+    const result = Promise.resolve(attempt).then(clear)
+    // Different homes can clear concurrently; a retry must wait for all of them.
+    cleanup = Promise.all([cleanup, result.catch(() => {})]).then(() => {})
+
+    return result
   }
 }

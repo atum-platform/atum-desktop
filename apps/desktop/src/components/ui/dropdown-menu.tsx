@@ -1,7 +1,7 @@
 import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui'
 import * as React from 'react'
 
-import { Codicon } from '@/components/ui/codicon'
+import { Check, ChevronRight } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
@@ -156,7 +156,7 @@ function DropdownMenuCheckboxItem({
     >
       {children}
       <DropdownMenuPrimitive.ItemIndicator className="ml-auto flex items-center pl-2 text-foreground">
-        <Codicon name="check" size="0.75rem" />
+        <Check aria-hidden className="size-3 shrink-0" />
       </DropdownMenuPrimitive.ItemIndicator>
     </DropdownMenuPrimitive.CheckboxItem>
   )
@@ -182,7 +182,7 @@ function DropdownMenuRadioItem({
     >
       {children}
       <DropdownMenuPrimitive.ItemIndicator className="ml-auto flex items-center pl-2 text-foreground">
-        <Codicon name="check" size="0.75rem" />
+        <Check aria-hidden className="size-3 shrink-0" />
       </DropdownMenuPrimitive.ItemIndicator>
     </DropdownMenuPrimitive.RadioItem>
   )
@@ -251,7 +251,7 @@ function DropdownMenuSubTrigger({
       {...props}
     >
       {children}
-      {!hideChevron && <Codicon className="ml-auto text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />}
+      {!hideChevron && <ChevronRight aria-hidden className="ml-auto size-4 shrink-0 text-(--ui-text-tertiary)" />}
     </DropdownMenuPrimitive.SubTrigger>
   )
 }

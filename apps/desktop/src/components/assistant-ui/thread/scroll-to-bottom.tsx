@@ -1,10 +1,10 @@
 import { useStore } from '@nanostores/react'
 import { useRef } from 'react'
 
-import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { ArrowDown } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 import { $threadJumpButtonVisible, requestScrollToBottom } from '@/store/thread-scroll'
 
@@ -64,7 +64,7 @@ export function ThreadScrollToBottomButton({
         tabIndex={visible ? 0 : -1}
         type="button"
       >
-        <Codicon name="arrow-down" size={approval ? '0.875rem' : '1rem'} />
+        <ArrowDown aria-hidden className={cn('shrink-0', approval ? 'size-3.5' : 'size-4')} />
         {approval && <span className="text-xs font-medium">{label}</span>}
       </button>
     </Tip>

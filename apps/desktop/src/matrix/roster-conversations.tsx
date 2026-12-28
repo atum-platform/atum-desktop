@@ -10,7 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Tip } from '@/components/ui/tooltip'
 import { VerifiedMark } from '@/components/verified-mark'
 import { useI18n } from '@/i18n'
-import { BellOff } from '@/lib/icons'
+import { BellOff } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'

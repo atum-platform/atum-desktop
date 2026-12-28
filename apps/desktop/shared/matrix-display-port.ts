@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod/v4-mini'
 
 import type {
   MatrixIdentity,
@@ -366,11 +366,11 @@ export interface MatrixSdkDisplayPortBridge {
 }
 
 const TOKEN_RE = /^[A-Za-z0-9._:-]+$/
-const zToken = (max: number) => z.string().min(1).max(max).regex(TOKEN_RE)
+const zToken = (max: number) => z.string().check(z.minLength(1), z.maxLength(max), z.regex(TOKEN_RE))
 const zGeneration = zToken(MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH)
 const zNonceToken = zToken(128)
 const zRequestId = zToken(MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH)
-const zSafeNonNegInt = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
+const zSafeNonNegInt = z.int().check(z.gte(0), z.lte(Number.MAX_SAFE_INTEGER))
 const zDisplayPortRole = z.enum(['ui', 'sdk'])
 const zDisplayPortErrorCode = z.enum([
   'matrix_display_port_denied',
@@ -420,7 +420,7 @@ const DisplayPortUiMessageSchema = z.discriminatedUnion('kind', [
     generation: zGeneration,
     requestId: zRequestId,
     sequence: zSafeNonNegInt,
-    roomId: z.string().min(1).max(MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH).startsWith('!'),
+    roomId: z.string().check(z.minLength(1), z.maxLength(MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH), z.startsWith('!')),
     selectionRevision: zSafeNonNegInt
   })
 ])
@@ -762,7 +762,7 @@ const DisplayPortSdkMessageSchema = z.union([
   z.strictObject({
     kind: z.literal('displayUpdate'),
     generation: zGeneration,
-    scopeKey: z.string().min(1).max(512),
+    scopeKey: z.string().check(z.minLength(1), z.maxLength(512)),
     decisionRevision: zSafeNonNegInt,
     selectionRevision: zSafeNonNegInt,
     update: z.custom<MatrixSnapshotUpdate>(matrixSnapshotUpdate)
@@ -876,15 +876,15 @@ export function extractMainControlFacts(
 const MainControlFactsSchema = z
   .looseObject({
     version: z.literal(1),
-    authorityRevision: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
-    engineGeneration: z.string().min(1),
+    authorityRevision: z.int().check(z.gte(Number.MIN_SAFE_INTEGER), z.lte(Number.MAX_SAFE_INTEGER)),
+    engineGeneration: z.string().check(z.minLength(1)),
     state: z.string(),
-    error: z.string().nullable(),
+    error: z.nullable(z.string()),
     selectionRevision: zSafeNonNegInt,
-    roomId: z.string().nullable(),
+    roomId: z.nullable(z.string()),
     rooms: z.array(z.unknown())
   })
-  .refine(row => !Object.hasOwn(row, 'messages'))
+  .check(z.refine(row => !Object.hasOwn(row, 'messages')))
 
 /** Validates incoming `MatrixMainControlFacts` at the main-process IPC boundary. */
 export function isMatrixMainControlFacts(value: unknown): value is MatrixMainControlFacts {

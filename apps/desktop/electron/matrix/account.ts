@@ -265,6 +265,7 @@ import {
   requestMatrixGuestSet
 } from './guest-intro'
 import type { MatrixAppTurn } from './invocation'
+import { raceWithTimeoutNative } from './native-timers'
 import { MatrixOfficialAccountsError, requestMatrixOfficialAccounts } from './official-accounts'
 import type { OwnerReaderTrustEnrollment, OwnerReaderVerification } from './owner-reader-trust'
 import { MatrixPeerBotError, requestMatrixPeerBots } from './peer-bots'
@@ -744,16 +745,7 @@ function sessionEndCause(error: unknown): MatrixSessionEndCause | undefined {
 
 /** Resolves with `promise` if it settles within `ms`, else undefined. */
 async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<undefined>(resolve => (timer = setTimeout(() => resolve(undefined), ms)))
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
+  return raceWithTimeoutNative<T | undefined>(promise, ms, undefined)
 }
 
 export class MatrixAccount {

@@ -6,7 +6,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
-import { MessageCircle, Plus, UserPlus, Users } from '@/lib/icons'
+import { MessageCircle, Plus, UserPlus, Users } from '@/lib/icons-core'
 
 import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 

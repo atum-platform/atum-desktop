@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
-import { NotebookTabs } from '@/lib/icons'
+import { NotebookTabs } from '@/lib/icons-core'
 
 import type { MatrixSnapshot } from '../../../shared/matrix'
 

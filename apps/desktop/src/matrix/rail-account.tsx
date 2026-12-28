@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { LogOut, MessageCircle, MoodSmile, RefreshCw, Settings } from '@/lib/icons'
+import { LogOut, MessageCircle, MoodSmile, RefreshCw, Settings } from '@/lib/icons-core'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 import { matrixPresenceCopy } from '../../shared/matrix-presence-copy'

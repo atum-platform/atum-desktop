@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
-import { ArrowDown, Funnel, Lock, Mail, MessageCircle, Sparkles, Star, User, Users } from '@/lib/icons'
+import { ArrowDown, Funnel, Lock, Mail, MessageCircle, Sparkles, Star, User, Users } from '@/lib/icons-core'
 import type { IconComponent } from '@/lib/phosphor-icon'
 
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'

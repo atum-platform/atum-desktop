@@ -1584,6 +1584,8 @@ export interface CloudEnrollmentAttempt {
 export class CloudAgentEnrollment {
   private handoff?: CloudOwnerHandoff
   private timer?: ReturnType<typeof setInterval>
+  private pumping?: Promise<void>
+  private pumpAgain = false
   private revocationTimer?: ReturnType<typeof setInterval>
   private revocationSweep?: Promise<void>
   private pendingRevocations = new Set<string>()
@@ -1759,7 +1761,7 @@ export class CloudAgentEnrollment {
 
     while (this.now() < deadline) {
       signal.throwIfAborted()
-      await this.handoff?.pump()
+      await (this.pumping ?? this.pumpHandoff())
       const enrollment = await this.current(agentPrincipal, signal)
 
       if (!enrollment) {
@@ -1915,6 +1917,35 @@ export class CloudAgentEnrollment {
     this.handoff.remember(enrollmentId)
   }
 
+  private pumpHandoff(): Promise<void> | undefined {
+    if (!this.handoff) {
+      return
+    }
+
+    if (this.pumping) {
+      // The running read may predate a new handoff window. Coalesce all such
+      // requests into one fresh read, without delaying it until the next tick.
+      this.pumpAgain = true
+
+      return this.pumping
+    }
+
+    const run = this.handoff
+      .pump()
+      .catch(() => {})
+      .finally(() => {
+        if (this.pumping === run) {
+          this.pumping = undefined
+          const again = this.pumpAgain
+          this.pumpAgain = false
+          if (again && this.watching.size) { void this.pumpHandoff() }
+        }
+      })
+    this.pumping = run
+
+    return run
+  }
+
   private watch(agentPrincipal: string): void {
     this.watching.add(agentPrincipal)
     this.timer ??= setInterval(() => {
@@ -1925,15 +1956,17 @@ export class CloudAgentEnrollment {
         return
       }
 
-      void this.handoff?.pump().catch(() => {})
+      void this.pumpHandoff()
     }, this.deps.pumpMs ?? 5_000)
     this.timer.unref?.()
-    void this.handoff?.pump().catch(() => {})
+    void this.pumpHandoff()
   }
 
   stop(): void {
     this.handoff?.stop()
     this.handoff = undefined
+    this.pumping = undefined
+    this.pumpAgain = false
     clearInterval(this.timer)
     this.timer = undefined
     clearInterval(this.revocationTimer)

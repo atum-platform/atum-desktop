@@ -1,7 +1,7 @@
 import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
-import { Upload } from '@/lib/icons'
+import { Upload } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import { droppedFiles, isExternalFileDrag } from './composer-attachments'

@@ -3,7 +3,7 @@ import './network-startup'
 
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { chmod, mkdir, readdir, readFile, stat } from 'node:fs/promises'
+import { access, chmod, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -233,7 +233,7 @@ import {
   readCompanyWorkSystemPolicy
 } from '../work/company'
 import { type EventLoopWatchdog, startEventLoopWatchdog } from '../work/connector/loop-watchdog'
-import { writeFileDurably } from '../work/session/files'
+import { writeFileDurablyAsync } from '../work/session/files'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
 import { startMainHeartbeat } from '../work/sidecar/main-heartbeat'
 import { startCompanyWorkRuntime } from '../work/sidecar/process'
@@ -612,7 +612,7 @@ import { MatrixGoogleFenceLog } from './google-fence-log'
 import { MatrixGoogleTools } from './google-tools'
 import { matrixGoogleWriteCopy } from './google-write-copy'
 import { requireGroupPolicyRead } from './groups/policy-read'
-import { migrateMatrixCodexAccounts } from './hermes-codex-migration'
+import { startMatrixCodexMigration } from './hermes-codex-migration'
 import {
   clearMatrixAccountChatGpt,
   clearMatrixHermesCredentials,
@@ -740,6 +740,7 @@ import {
 import { MatrixModelDestinations, requestMatrixModelDestinations, writeMatrixCloudAtumChoice } from './model-destinations'
 import { requireMatrixSessionChoice } from './model-session'
 import { readMatrixNativeAppReadiness, registerMatrixNativeApps } from './native-apps'
+import { raceWithTimeoutNative, sleepUnref } from './native-timers'
 import {
   MatrixNewSignInLedger,
   matrixNewSignInSameScope,
@@ -2262,6 +2263,7 @@ async function prepareDocumentClose(updating = false): Promise<void> {
 let pdf: AtumPdfViewController
 let clearPdfSession = () => Promise.resolve(false)
 let runtime: MatrixHermesRuntimeConfig | undefined
+let runCredentialCleanup: ReturnType<typeof startMatrixCodexMigration> = clear => clear()
 let runtimeInvalid = false
 let workspaceStartup: MatrixWorkspaceStartup | undefined
 let workspaceKnownDriveRoots: string[] = []
@@ -3065,6 +3067,23 @@ function buildDeviceRuntime(): DeviceRuntime {
     '/usr/local/bin/cua-driver'
   ]
 
+  let cuaDriverCached: boolean | undefined
+
+  if (process.platform === 'darwin') {
+    void Promise.all(
+      driverCandidates.map(file =>
+        access(file).then(
+          () => true,
+          () => false
+        )
+      )
+    ).then(results => {
+      cuaDriverCached = results.some(Boolean)
+    })
+  } else {
+    cuaDriverCached = false
+  }
+
   const device = createDeviceRuntime({
     // Native + Matrix proof transport is wired; coordinator enables only after U1 disclosure and installed proof.
     macSource: (args, grant, signal) => new RemoteMacSourcesService({
@@ -3101,7 +3120,7 @@ function buildDeviceRuntime(): DeviceRuntime {
     launcherPath: resolveDisclaimLauncher({ resourcesPath: process.resourcesPath, appRoot: app.getAppPath() }).path,
     hermes: runtime ? { python: runtime.python, source: runtime.source } : null,
     cuaDriverSocket: path.join(home, 'Library', 'Caches', 'cua-driver', 'cua-driver.sock'),
-    cuaDriverAvailable: () => process.platform === 'darwin' && driverCandidates.some(file => existsSync(file)),
+    cuaDriverAvailable: () => (cuaDriverCached ??= process.platform === 'darwin' && driverCandidates.some(file => existsSync(file))),
     store: new EncryptedStore(path.join(app.getPath('userData'), 'device', 'runtime.json'), safeStorage),
     locale: deviceLocale,
     sshAuthSock: () => process.env.SSH_AUTH_SOCK,
@@ -3975,7 +3994,7 @@ function moveAgentToCloud(agentRuntime: MatrixAgentRuntime): Promise<MigrationOu
           throw Error('matrix_migration_device_offline')
         }
 
-        await new Promise(resolve => setTimeout(resolve, 100))
+        await sleepUnref(100, signal)
       }
 
       signal.throwIfAborted()
@@ -5134,7 +5153,13 @@ function subscriptionProvidersFor(authLifecycle?: MatrixSubscriptionAuthLifecycl
         exit: exit => launchLifecycle?.hermesExit(exit)
       }
     })
-    connection = await opening
+    const current = opening
+    try {
+      connection = await current
+    } catch (error) {
+      if (opening === current) { opening = undefined }
+      throw error
+    }
   }
 
   const transport = new MatrixPagesManagementTransport({
@@ -6578,14 +6603,17 @@ function readMatrixKeepAwakePreference(): MatrixKeepAwakePreference {
   }
 }
 
+let keepAwakeWriteQueue: Promise<void> = Promise.resolve()
+
 function writeMatrixKeepAwakePreference(): void {
   const payload = JSON.stringify(keepAwakePreference, null, 2)
+  const target = matrixKeepAwakePath()
 
-  try {
-    writeFileDurably(matrixKeepAwakePath(), payload)
-  } catch (error) {
-    console.warn(`[keep-awake] preference write failed: ${error instanceof Error ? error.message : 'unexpected'}`)
-  }
+  keepAwakeWriteQueue = keepAwakeWriteQueue
+    .then(() => writeFileDurablyAsync(target, payload))
+    .catch(error => {
+      console.warn(`[keep-awake] preference write failed: ${error instanceof Error ? error.message : 'unexpected'}`)
+    })
 }
 
 function registerAtumKeepAwake(): void {
@@ -9006,10 +9034,11 @@ async function retireWork(deviceServiceId?: string) {
     return
   }
 
-  await Promise.race([
+  await raceWithTimeoutNative(
     work.retire(deviceServiceId).catch(() => console.warn('[Matrix] work_retire_failed')),
-    new Promise<void>(resolve => setTimeout(resolve, 60_000).unref())
-  ])
+    60_000,
+    undefined
+  )
 }
 
 async function stopSdk() {
@@ -9563,7 +9592,7 @@ async function stopAgentRuntime(agentRuntime: MatrixAgentRuntime) {
   const released = Promise.resolve()
   // Stopping the host also aborts a model check in flight (its turn slot).
   await stopHost(agentRuntime.role)
-  await Promise.race([agentRuntime.setup, new Promise(resolve => setTimeout(resolve, 30_000).unref())])
+  await raceWithTimeoutNative(agentRuntime.setup, 30_000, undefined)
   await stopHost(agentRuntime.role)
   await released
 }
@@ -10919,7 +10948,7 @@ async function reconcileAgentHome(
     return settled(retained.home)
   }
 
-  void clearMatrixHermesCredentials(selectedRuntime, retained.home).catch(() =>
+  void runCredentialCleanup(() => clearMatrixHermesCredentials(selectedRuntime, retained.home)).catch(() =>
     console.warn(`[Matrix] agent ${principal.slice(0, 8)} earlier home key not cleared`)
   )
 
@@ -11111,15 +11140,20 @@ function refreshAgentSouls(records: readonly { principal: string; id: string; de
 /** A rename or a persona made on another Mac shows here without a relaunch: the roster is
  * read again every quarter hour while signed in (a no-op read when nothing changed). */
 let rosterRefresh: ReturnType<typeof setInterval> | undefined
+let rosterRefreshInFlight = false
+let systemPowerPaused = false
 
 function keepRosterFresh() {
   rosterRefresh ??= setInterval(() => {
-    if (closing || !account.appScope()) {
+    if (closing || systemPowerPaused || rosterRefreshInFlight || !account.appScope()) {
       return
     }
 
+    rosterRefreshInFlight = true
     agentRoster.request()
-    void syncAgents()
+    void syncAgents().finally(() => {
+      rosterRefreshInFlight = false
+    })
   }, 15 * 60_000)
   rosterRefresh.unref?.()
 }
@@ -11480,7 +11514,7 @@ async function configureManagedModelWithRetry(
     }
 
     console.warn('[Matrix] model check failed once, retrying:', setupFailureDetail(error))
-    await new Promise(resolve => setTimeout(resolve, 3_000))
+    await sleepUnref(3_000)
 
     return configureManagedModel(agentRuntime)
   }
@@ -12194,7 +12228,7 @@ async function checkForUpdatesFromMenu(locale: DesktopLocale) {
       break
     }
 
-    await new Promise(resolve => setTimeout(resolve, 250))
+    await sleepUnref(250)
   }
 
   const answer = matrixUpdateCheckMessage({
@@ -12786,6 +12820,7 @@ async function start() {
   })
   deviceBootstrap.install()
   powerMonitor.on('suspend', () => {
+    systemPowerPaused = true
     void ownPresence.away()
     desktopServices?.inactive()
     work?.suspend()
@@ -12798,6 +12833,7 @@ async function start() {
   })
 
   const onHealthWake = () => {
+    systemPowerPaused = false
     desktopServices?.resumed()
     resumeMacAccess()
     resumeSyncHosts()
@@ -12817,6 +12853,7 @@ async function start() {
   // cannot sign until the owner unlocks (the `device_key_failed` nights, 2026-10-12→19): dial the moment
   // it does instead of waiting out the backoff.
   powerMonitor.on('lock-screen', () => {
+    systemPowerPaused = true
     void ownPresence.away()
     desktopServices?.inactive()
   })
@@ -13257,7 +13294,8 @@ async function start() {
         throw new Error('matrix_local_cleanup_pending')
       }
 
-      await clearMatrixHermesCredentials(runtime, home)
+      const selectedRuntime = runtime
+      await runCredentialCleanup(() => clearMatrixHermesCredentials(selectedRuntime, home))
     },
     async (slug, identity) => {
       await stopAppHosts(slug)
@@ -13592,7 +13630,7 @@ async function start() {
       accountKey = undefined
     }
 
-    migrateMatrixCodexAccounts(runtime, { userData: app.getPath('userData'), accountKey })
+    runCredentialCleanup = startMatrixCodexMigration(runtime, { userData: app.getPath('userData'), accountKey })
   }
 
   let driveEngine: MatrixDriveEngine | undefined
@@ -17698,7 +17736,7 @@ async function start() {
                 const deadline = Date.now() + 30_000
 
                 while (host && !host.ready && !closing && hosts.get(`app:${slug}`) === host && Date.now() < deadline) {
-                  await new Promise(resolve => setTimeout(resolve, 100))
+                  await sleepUnref(100)
                 }
 
                 if (!host?.ready || hosts.get(`app:${slug}`) !== host) {
@@ -18579,9 +18617,9 @@ async function start() {
               // rows): once before the assistants stop, so a restart cannot borrow it, and once after,
               // so a refresh a stopping assistant was finishing cannot write it back.
               const accountHome = matrixSubscriptionHostHome(runtime!, owner, accountKey)
-              await clearMatrixAccountChatGpt(runtime!, accountHome).catch(() => undefined)
+              await runCredentialCleanup(() => clearMatrixAccountChatGpt(runtime!, accountHome)).catch(() => undefined)
               await refreshSubscriptionAgents(true)
-              await clearMatrixAccountChatGpt(runtime!, accountHome)
+              await runCredentialCleanup(() => clearMatrixAccountChatGpt(runtime!, accountHome))
             }
           })
         } finally {
@@ -20780,7 +20818,7 @@ if (stagedRecovery === 'exiting') {
             ['sdk', timedStop('sdk', async () => {
               // account.close changes the generation. Give the final SSH write a bounded chance to finish first.
               if (sshStop) {
-                await Promise.race([sshStop.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1_500).unref())])
+                await raceWithTimeoutNative(sshStop.catch(() => undefined), 1_500, undefined)
               }
 
               return account ? account.close(stopSdk) : stopSdk()
