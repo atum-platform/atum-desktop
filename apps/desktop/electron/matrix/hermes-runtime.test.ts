@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
   read: vi.fn(),
   exists: vi.fn(() => false),
+  access: vi.fn<() => Promise<void>>(() => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))),
   mkdir: vi.fn(),
   rm: vi.fn(),
   stat: vi.fn(() => ({ isDirectory: () => true })),
@@ -30,6 +31,9 @@ vi.mock('node:fs', () => ({
   statSync: mocks.stat,
   lstatSync: mocks.lstat,
   realpathSync: mocks.realpath
+}))
+vi.mock('node:fs/promises', () => ({
+  access: mocks.access
 }))
 vi.mock('../backend-ready', () => ({ waitForDashboardPort: mocks.ready }))
 vi.mock('./hermes-turn', () => ({ runMatrixHermesTurn: mocks.turn }))
@@ -430,13 +434,15 @@ describe('main-owned Hermes process', () => {
     mocks.execFile.mockImplementation((_python, _args, _options, done) => done(null))
 
     // No store yet: nothing to clear and no process started.
-    mocks.exists.mockReturnValueOnce(false)
+    mocks.access.mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
     await clearMatrixAccountChatGpt(config, home)
+    mocks.access.mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+    await expect(clearMatrixAccountChatGpt(config, home)).rejects.toThrow('matrix_subscriptions_unavailable')
     expect(mocks.execFile).not.toHaveBeenCalled()
 
-    mocks.exists.mockReturnValue(true)
+    mocks.access.mockResolvedValue(undefined)
     await clearMatrixAccountChatGpt(config, home)
-    expect(mocks.exists).toHaveBeenLastCalledWith('/fixture/profiles/account-home/auth.json')
+    expect(mocks.access).toHaveBeenLastCalledWith('/fixture/profiles/account-home/auth.json')
     const [python, args, options] = mocks.execFile.mock.calls[0]!
     expect(python).toBe(config.python)
     expect(args).toEqual(['-s', '-P', '-B', '-c', 'from hermes_cli.auth import clear_provider_auth; clear_provider_auth("openai-codex")'])
@@ -445,7 +451,7 @@ describe('main-owned Hermes process', () => {
     mocks.execFile.mockImplementation((_python, _args, _options, done) => done(new Error('secret file contents')))
     await expect(clearMatrixAccountChatGpt(config, home)).rejects.toThrow('matrix_subscriptions_unavailable')
     await expect(clearMatrixAccountChatGpt(config, 'relative/home')).rejects.toThrow('matrix_subscriptions_unavailable')
-    mocks.exists.mockReturnValue(false)
+    mocks.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
   })
   it('pins one account source-policy path while stripping an inherited one', async () => {
     childFixture()

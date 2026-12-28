@@ -9,13 +9,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { useI18n } from '@/i18n'
 import { ArrowDown, Lock, Mail, MessageCircle, Sparkles, Star, User, Users } from '@/lib/icons'
 import type { IconComponent } from '@/lib/phosphor-icon'
 
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 
 import type { MatrixRosterFilter } from './roster-filter'
-import type { RosterSearchCopy } from './roster-message-results-copy'
+import { rosterSearchCopy } from './roster-message-results-copy'
+
+export { rosterSearchCopy }
 
 const ICONS: Record<MatrixRosterFilter, IconComponent> = {
   all: MessageCircle,
@@ -35,7 +38,6 @@ export function MatrixRosterFilterMenu({
   onValueChange,
   open,
   scoped,
-  searchCopy,
   searchScope,
   triggerRef,
   value
@@ -47,11 +49,11 @@ export function MatrixRosterFilterMenu({
   onValueChange(value: MatrixRosterFilter): void
   open: boolean
   scoped: boolean
-  searchCopy: RosterSearchCopy
   searchScope?: MatrixRosterSearchScope
   triggerRef: RefObject<HTMLButtonElement | null>
   value: MatrixRosterFilter
 }) {
+  const searchCopy = rosterSearchCopy(useI18n().locale)
   const interactedOutsideRef = useRef(false)
 
   return (

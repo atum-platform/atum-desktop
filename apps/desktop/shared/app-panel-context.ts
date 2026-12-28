@@ -10,14 +10,13 @@ import * as z from 'zod/v4-mini'
 import {
   APP_PANEL_CONTEXT_MAX_BYTES,
   APP_PANEL_CONTEXT_PROFILE,
-  APP_PANEL_GUEST_PROFILE,
   type AppPanelContextContent,
   type AppPanelContextGrant,
   type AppPanelContextIntent,
   type AppPanelContextRoute,
   type AppPanelEntity,
-  type AppPanelGuestContextMessage,
-  type AppPanelGuestFocus
+  isAppPanelContextLabel,
+  isAppPanelContextPath
 } from './app-panel-context-helpers'
 import { strictWireObjectMini as strictWireObject } from './strict-wire-object-mini'
 
@@ -35,20 +34,17 @@ export {
   type AppPanelEntity,
   type AppPanelGuestContextMessage,
   type AppPanelGuestFocus,
-  isPanelContextStart
+  isAppPanelContextLabel,
+  isAppPanelContextPath,
+  isAppPanelGuestHello,
+  isPanelContextStart,
+  parseAppPanelEntity,
+  parseAppPanelGuestContext
 } from './app-panel-context-helpers'
 
 const ROUTE_ID = /^[a-z][a-z0-9_-]{0,63}$/
-const PATH = /^\/(?:[A-Za-z0-9._~-]{1,64}(?:\/[A-Za-z0-9._~-]{1,64}){0,7})?$/
-const PATH_MAX_BYTES = 160
 const ENTITY_KIND = /^[a-z][a-z0-9_]{0,31}$/
 const ENTITY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
-const LABEL_MAX_SCALARS = 48
-/** Controls, bidi and other format characters, line separators and unpaired surrogates. */
-const LABEL_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u
-const LABEL_MARKUP = /[<>]|:\/\//
-/** An unbroken run this long is a token or a key, never a title. */
-const LABEL_TOKEN = /[A-Za-z0-9_-]{32,}/
 const NONCE = /^[A-Za-z0-9-]{16,64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const VIEW_ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -78,36 +74,9 @@ function fits(value: unknown): boolean {
   return utf8Encoder.encode(JSON.stringify(value)).length <= APP_PANEL_CONTEXT_MAX_BYTES
 }
 
-const zPath = z
-  .string()
-  .check(
-    z.maxLength(PATH_MAX_BYTES),
-    z.regex(PATH),
-    z.refine(value => !value.split('/').some(segment => segment === '.' || segment === '..'))
-  )
+const zPath = z.custom<string>(isAppPanelContextPath)
 
-const zLabel = z
-  .string()
-  .check(
-    z.minLength(1),
-    z.maxLength(LABEL_MAX_SCALARS * 2),
-    z.refine(
-      value =>
-        [...value].length <= LABEL_MAX_SCALARS &&
-        !LABEL_HIDDEN.test(value) &&
-        !LABEL_MARKUP.test(value) &&
-        !LABEL_TOKEN.test(value) &&
-        value.normalize('NFC') === value
-    )
-  )
-
-export function isAppPanelContextPath(value: unknown): value is string {
-  return zPath.safeParse(value).success
-}
-
-export function isAppPanelContextLabel(value: unknown): value is string {
-  return zLabel.safeParse(value).success
-}
+const zLabel = z.custom<string>(isAppPanelContextLabel)
 
 const EntitySchema = z.pipe(
   strictJsonObject({
@@ -121,29 +90,6 @@ const EntitySchema = z.pipe(
     ...(row.label !== undefined ? { label: row.label } : {})
   }))
 )
-
-const FocusSchema = z.pipe(
-  strictJsonObject({
-    path: zPath,
-    entity: z.exactOptional(EntitySchema)
-  }),
-  z.transform((row): AppPanelGuestFocus => ({
-    path: row.path,
-    ...(row.entity !== undefined ? { entity: row.entity } : {})
-  }))
-)
-
-const GuestContextSchema = strictJsonObject({
-  profile: z.literal(APP_PANEL_GUEST_PROFILE),
-  type: z.literal('context'),
-  nonce: z.string().check(z.maxLength(64), z.regex(NONCE)),
-  context: FocusSchema
-}).check(z.refine(fits))
-
-const GuestHelloSchema = strictJsonObject({
-  profile: z.literal(APP_PANEL_GUEST_PROFILE),
-  type: z.literal('hello')
-})
 
 const ContextContentSchema = z
   .pipe(
@@ -175,23 +121,6 @@ const ContextIntentSchema = strictJsonObject({
 const GrantMarkerSchema = strictJsonObject({
   profile: z.literal(APP_PANEL_CONTEXT_PROFILE)
 })
-
-export function parseAppPanelEntity(value: unknown): AppPanelEntity | null {
-  const parsed = EntitySchema.safeParse(value)
-
-  return parsed.success ? parsed.data : null
-}
-
-/** One page message, whole or not at all. The nonce's currency is main's to check. */
-export function parseAppPanelGuestContext(value: unknown): AppPanelGuestContextMessage | null {
-  const parsed = GuestContextSchema.safeParse(value)
-
-  return parsed.success ? (parsed.data as AppPanelGuestContextMessage) : null
-}
-
-export function isAppPanelGuestHello(value: unknown): boolean {
-  return GuestHelloSchema.safeParse(value).success
-}
 
 /** Strict reader of the Matrix value. Any fault drops the whole hint, never the message. */
 export function parseAppPanelContextContent(value: unknown): AppPanelContextContent | null {

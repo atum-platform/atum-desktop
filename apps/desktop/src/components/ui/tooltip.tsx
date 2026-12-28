@@ -1,32 +1,21 @@
-import { Slot, Tooltip as TooltipPrimitive } from 'radix-ui'
+import { Slot, type Tooltip as TooltipPrimitive } from 'radix-ui'
 import * as React from 'react'
 
 import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
-import { cn } from '@/lib/utils'
-import { useAppViewOverlayHoldWhenOverlapping } from '@/store/use-app-view-overlay'
 
+import type { RadixTipProps } from './tooltip-radix'
+
+/** Zero-Radix passthrough provider: `<Tip>` is self-contained and loads Radix lazily on hover/focus. */
 function TooltipProvider({
-  delayDuration = 0,
-  // Tips are labels, not interactive surfaces. Hoverable content + Radix's
-  // pointer-grace bridge is what leaves tips stuck open — especially over
-  // Electron `-webkit-app-region: drag` chrome where pointermove never fires
-  // to clear the grace area. Default off so open state tracks the trigger only.
-  disableHoverableContent = true,
-  ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
-  return (
-    <TooltipPrimitive.Provider
-      data-slot="tooltip-provider"
-      delayDuration={delayDuration}
-      disableHoverableContent={disableHoverableContent}
-      {...props}
-    />
-  )
-}
-
-function Tooltip({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
-  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
+  children
+}: {
+  children?: React.ReactNode
+  delayDuration?: number
+  disableHoverableContent?: boolean
+  skipDelayDuration?: number
+}) {
+  return <>{children}</>
 }
 
 // Radix opens a tooltip on ANY trigger focus (its pointer-down guard only
@@ -51,86 +40,40 @@ export function suppressNonKeyboardFocusOpen(event: React.FocusEvent<HTMLElement
   }
 }
 
-function TooltipTrigger({ onFocus, ...props }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return (
-    <TooltipPrimitive.Trigger
-      data-slot="tooltip-trigger"
-      onFocus={event => {
-        onFocus?.(event)
-        suppressNonKeyboardFocusOpen(event)
-      }}
-      {...props}
-    />
-  )
+type RadixTipComponent = React.ComponentType<RadixTipProps>
+
+let cachedRadixTip: RadixTipComponent | null = null
+let pendingRadixTip: Promise<RadixTipComponent> | null = null
+let prewarmScheduled = false
+
+function loadRadixTip(): Promise<RadixTipComponent> {
+  if (cachedRadixTip) {
+    return Promise.resolve(cachedRadixTip)
+  }
+
+  if (!pendingRadixTip) {
+    pendingRadixTip = import('./tooltip-radix').then(module => {
+      cachedRadixTip = module.RadixTip
+
+      return module.RadixTip
+    })
+  }
+
+  return pendingRadixTip
 }
 
-/**
- * Holds the app-view token only while the tip's own chip is over a native
- * view. Rendered AFTER the chip so React has already attached the chip's ref
- * by the time this layout effect measures it.
- *
- * A tip is a label anchored to a DOM trigger, and a trigger is always outside
- * the rectangle a native view owns — so nearly every tip overlaps nothing.
- * Holding unconditionally meant hovering any button in the window detached the
- * PDF viewer and reattached it on mouse-out, so the document blinked away on
- * every pass of the pointer across the chrome.
- */
-function TooltipAppViewHold({ chipRef }: { chipRef: React.RefObject<HTMLSpanElement | null> }): null {
-  useAppViewOverlayHoldWhenOverlapping(chipRef)
+function scheduleRadixTipPrewarm(): void {
+  if (prewarmScheduled || cachedRadixTip || typeof window === 'undefined' || typeof window.requestIdleCallback !== 'function') {
+    return
+  }
 
-  return null
-}
-
-/**
- * `asChild` and `forceMount` are deliberately not part of this component's
- * contract. The app-view detach hold is mounted as a child of the Radix
- * content, so `asChild` would hand `Slot` two children, and `forceMount`
- * would keep the hold — and therefore the detach — alive while the surface
- * is closed. Both are unrepresentable rather than silently wrong.
- */
-function TooltipContent({
-  className,
-  sideOffset = 6,
-  children,
-  ...props
-}: Omit<React.ComponentProps<typeof TooltipPrimitive.Content>, 'asChild' | 'forceMount'>) {
-  const chipRef = React.useRef<HTMLSpanElement>(null)
-
-  return (
-    <TooltipPrimitive.Portal>
-      <TooltipPrimitive.Content
-        // Transparent, width-capped wrapper. The visible chip is the inner inline
-        // span so `box-decoration-break: clone` gives a marker-style background
-        // that hugs EACH wrapped line (bg only on the text, ragged right — no
-        // rectangular dead space). Instant, no transition (delayDuration=0).
-        // pointer-events-none: the tip must never steal hover/clicks from the
-        // chrome underneath (titlebar tools, adjacent tabs, etc.).
-        className={cn('pointer-events-none z-[200] w-fit max-w-64 select-none', className)}
-        data-slot="tooltip-content"
-        sideOffset={sideOffset}
-        {...props}
-      >
-        {/* bg-foreground/text-background auto-inverts per theme. leading-normal
-            keeps lines readable; py-1 makes the cloned line-boxes overlap just
-            enough to read as one continuous fill (no gaps between lines). */}
-        {/* [&>*]:!inline-flex: a block-level label child (e.g. `flex`) collapses
-            this inline decoration's geometry, so Radix measures a zero-size chip
-            and parks an empty rectangle in the corner (#62022). Force any direct
-            child inline-flex so every call site stays safe. */}
-        <span
-          className="box-decoration-clone inline bg-foreground px-1.5 py-1 text-[11px] font-bold leading-normal text-background [font-family:Arial,sans-serif] [&>*]:!inline-flex"
-          ref={chipRef}
-        >
-          {children}
-        </span>
-        {/* Mounted with the portal content, so the token is held only while
-            this surface is actually open (through its close animation) — a
-            wrapper-level hold would detach every app view for the whole life
-            of the tree that merely declares this surface. */}
-        <TooltipAppViewHold chipRef={chipRef} />
-      </TooltipPrimitive.Content>
-    </TooltipPrimitive.Portal>
-  )
+  prewarmScheduled = true
+  window.requestIdleCallback(() => {
+    void loadRadixTip().catch(() => {
+      prewarmScheduled = false
+      pendingRadixTip = null
+    })
+  })
 }
 
 interface TipProps extends Omit<React.ComponentProps<typeof TooltipPrimitive.Content>, 'content'> {
@@ -169,9 +112,28 @@ function TipNative({ native, children }: { native: boolean; children: React.Reac
 // position-aware, themed. Self-contained (carries its own Provider) so it works
 // anywhere without a provider ancestor. Renders the child untouched when label
 // is falsy. Open state is trigger-hover only — never sticky, never click-blocking.
+//
+// Cold startup renders the child directly via Slot (zero Radix Tooltip / Floating UI
+// code on initial paint) and loads the Radix implementation on idle or first hover/focus.
 function Tip({ label, children, delayDuration = 0, side, ...props }: TipProps) {
   const contextSide = React.useContext(TipSideContext)
   const native = React.useContext(TipNativeContext)
+  const [target, setTarget] = React.useState<HTMLElement | null>(null)
+  const pending = React.useRef<HTMLElement | null>(null)
+  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const hovering = React.useRef(false)
+  const enabled = Boolean(label) && !(native && typeof label === 'string')
+
+  React.useEffect(scheduleRadixTipPrewarm, [])
+  React.useLayoutEffect(() => {
+    if (!enabled) { setTarget(null) }
+
+    return () => {
+      pending.current = null
+      hovering.current = false
+      clearTimeout(timer.current)
+    }
+  }, [enabled])
 
   if (!label) {
     return <>{children}</>
@@ -181,15 +143,61 @@ function Tip({ label, children, delayDuration = 0, side, ...props }: TipProps) {
     return <Slot.Root title={label}>{children}</Slot.Root>
   }
 
+  const activate = (element: HTMLElement, delay: number) => {
+    clearTimeout(timer.current)
+    pending.current = element
+    const open = () => {
+      if (pending.current === element && element.isConnected) { setTarget(element) }
+    }
+
+    if (delay > 0) {
+      timer.current = setTimeout(() => activate(element, 0), delay)
+    } else if (cachedRadixTip) {
+      open()
+    } else {
+      void loadRadixTip().then(open, () => { pendingRadixTip = null })
+    }
+  }
+
+  const cancelOpen = () => {
+    clearTimeout(timer.current)
+    pending.current = null
+    setTarget(null)
+  }
+
+  const hover = (event: React.PointerEvent<HTMLElement>) => {
+    if (!hovering.current && !event.defaultPrevented && event.pointerType !== 'touch') {
+      hovering.current = true
+      activate(event.currentTarget, delayDuration)
+    }
+  }
+
+  // Never replace the trigger subtree when the chunk arrives: a remount
+  // loses keyboard focus and can swallow the click following pointerdown.
+  const RadixTip = cachedRadixTip
+
   return (
-    <TooltipProvider delayDuration={delayDuration} disableHoverableContent>
-      <Tooltip disableHoverableContent>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
-        <TooltipContent side={side ?? contextSide} {...props}>
-          {label}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <>
+      <Slot.Root
+        data-slot="tooltip-trigger"
+        onBlur={cancelOpen}
+        onClick={cancelOpen}
+        onFocus={event => {
+          suppressNonKeyboardFocusOpen(event)
+          if (!event.defaultPrevented) { activate(event.currentTarget, 0) }
+        }}
+        onKeyDown={event => { if (event.key === 'Escape') { cancelOpen() } }}
+        onPointerDown={cancelOpen}
+        onPointerEnter={hover}
+        onPointerLeave={() => { hovering.current = false; cancelOpen() }}
+        onPointerMove={hover}
+      >
+        {children}
+      </Slot.Root>
+      {target && RadixTip && (
+        <RadixTip anchor={target} dismiss={cancelOpen} label={label} side={side ?? contextSide} {...props} />
+      )}
+    </>
   )
 }
 
@@ -233,4 +241,4 @@ function TipKeybindLabel({ actionId, text }: TipKeybindLabelProps) {
   return <TipHintLabel hint={hint ?? undefined} text={label} />
 }
 
-export { Tip, TipHintLabel, TipKeybindLabel, TipNative, TipSide, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger }
+export { Tip, TipHintLabel, TipKeybindLabel, TipNative, TipSide, TooltipProvider }

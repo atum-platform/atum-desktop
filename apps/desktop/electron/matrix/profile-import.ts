@@ -1,7 +1,7 @@
 /** The existing offline importer is the file boundary. Account/lifecycle owns identity;
  * no renderer path, credential, grant or arbitrary command crosses this seam. */
 import { execFile } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -81,7 +81,7 @@ export async function readMatrixProfileImport(
 export async function installMatrixProfileImport(
   runtime: MatrixHermesRuntimeConfig, profile: MatrixProfileImport, home: string, roomId: string
 ): Promise<void> {
-  mkdirSync(path.dirname(home), { recursive: true, mode: 0o700 })
+  await mkdir(path.dirname(home), { recursive: true, mode: 0o700 })
 
   const result = await helper(runtime, [
     'install', '--prepared', profile.prepared, '--expected-sha256', profile.sha256,

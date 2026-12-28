@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 
 /** Zod reads inherited fields, and some v4 releases skip __proto__ when checking extra keys.
  * Check the original object before decoding a closed wire shape. */

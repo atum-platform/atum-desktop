@@ -1,7 +1,7 @@
 /** Isolated atum.panel/1 relay: cosmetics, and the page's own word on what is open. No host capabilities or tokens. */
 import { ipcRenderer } from 'electron'
 
-import { APP_PANEL_GUEST_PROFILE, isAppPanelGuestHello, parseAppPanelGuestContext } from '../../shared/app-panel-context'
+import { APP_PANEL_GUEST_PROFILE, isAppPanelGuestHello, parseAppPanelGuestContext } from '../../shared/app-panel-context-helpers'
 
 /** A page that outpaces this is not debouncing. Its last word is then no word at all. */
 const MAX_CONTEXT_MESSAGES_PER_SECOND = 20

@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 
 /**
  * Reader for the additive `atum.bot-api/1.2` rich presentation block, a line-for-line mirror of

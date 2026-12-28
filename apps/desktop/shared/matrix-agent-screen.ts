@@ -1,10 +1,6 @@
 import { z } from 'zod'
 
-export const MATRIX_AGENT_SCREEN_IPC = {
-  request: 'matrix:agent-screen:request',
-  stream: 'matrix:agent-screen:stream',
-  data: 'matrix:agent-screen:data'
-} as const
+export { MATRIX_AGENT_SCREEN_IPC } from './matrix-agent-screen-ipc'
 
 const bindingId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u)
 const sessionId = bindingId

@@ -7,6 +7,8 @@ import type {
   MatrixSnapshot
 } from '../../shared/matrix'
 
+import { raceWithTimeoutNative } from './native-timers'
+
 /** Human SDK readiness is the main snapshot, not host.ready (agent/app only). */
 export function matrixHumanSdkReady(state: MatrixSnapshot['state'], host: object | undefined): boolean {
   return state === 'ready' && Boolean(host)
@@ -172,15 +174,11 @@ export async function matrixAgentSdkRefresh(input: {
     return first
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
-
-  await Promise.race([
-    renewing.catch(() => {}),
-    new Promise<void>(resolve => {
-      timer = setTimeout(resolve, input.waitMs ?? MATRIX_AGENT_REFRESH_WAIT_MS)
-    })
-  ])
-  clearTimeout(timer)
+  await raceWithTimeoutNative(
+    renewing.then(() => undefined, () => undefined),
+    input.waitMs ?? MATRIX_AGENT_REFRESH_WAIT_MS,
+    undefined
+  )
 
   return answer()
 }

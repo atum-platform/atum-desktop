@@ -27,7 +27,8 @@ import { cn } from '@/lib/utils'
 import type { MatrixReaction } from '../../shared/matrix'
 
 import { useChatCopy } from './chat-copy'
-import { type MatrixChatFailure, matrixChatFailureCopy } from './chat-error'
+import { type MatrixChatFailure } from './chat-error-codes'
+import { useMatrixChatFailureText } from './chat-error-text'
 import { useMatrixCopy } from './copy'
 import { reportMatrixWindowFailure } from './window-failure'
 
@@ -562,6 +563,8 @@ export function MatrixFailedSend({ failed, offline, onRetry }: {
     }
   }
 
+  const failureText = useMatrixChatFailureText(failure, copy, locale)
+
   // A retry projects as pending until the SDK gets an answer. Keep the state of
   // the clicked retry while the sending clock supplies that intermediate status.
   if (!failed) {
@@ -570,7 +573,7 @@ export function MatrixFailedSend({ failed, offline, onRetry }: {
 
   const reason = retrying ? pending
     : offline ? copy.errorOffline
-    : failure ? matrixChatFailureCopy(failure, copy, locale)
+    : failure ? (failureText ?? copy.errorGeneric)
     : copy.notSent
 
   return (

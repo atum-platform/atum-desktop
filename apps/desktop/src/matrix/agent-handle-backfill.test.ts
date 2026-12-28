@@ -135,6 +135,21 @@ function walk(bridge: MatrixAliasBridge, agents: readonly (typeof alfred)[], led
 }
 
 describe('giving every assistant a handle, once per launch', () => {
+  it('does not claim a handle after the account leaves during the availability check', async () => {
+    let live = true
+    const d = directory({ fail: input => {
+      if (input.action === 'check') { live = false }
+
+      return undefined
+    } })
+    await backfillMatrixAgentHandles({
+      active: () => live, agents: () => [alfred], bridge: d.bridge,
+      ledger: matrixHandleBackfillLedger(), log: vi.fn(), wait: async () => {}
+    })
+    expect(live).toBe(false)
+    expect(d.changes()).toHaveLength(0)
+  })
+
   it('claims a missing handle from the name once, one assistant at a time, and never again this launch', async () => {
     const d = directory()
     const w = walk(d.bridge, [alfred, council])

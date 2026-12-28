@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import type { ChatMemoryBridgeIdentity, ChatMemoryIneligibleReason, ChatMemoryRoom } from '../../shared/matrix-chat-memory'
 
+import { registerChatMemoryHooksModule } from './chat-memory-hooks-lazy'
 import {
   type ChatMemoryRoomView,
   type ChatMemoryStore,
@@ -94,13 +95,15 @@ export interface ChatMemoryHeldSend {
 export type ChatMemoryComposerHold = 'checking' | 'turning_off' | 'turning_on'
 export type ChatMemoryCheckOutcome = 'hold' | 'release' | 'stale'
 
-function composerHoldOf(view: ChatMemoryRoomView): ChatMemoryComposerHold | null {
+export function composerHoldOf(view: ChatMemoryRoomView): ChatMemoryComposerHold | null {
   if (view.inFlightToggle) { return view.inFlightToggle.targetExcluded ? 'turning_on' : 'turning_off' }
   if (view.authorizingSend) { return 'checking' }
   if (view.statusUnknown || !view.room) { return null }
 
   return view.room.state === 'excluded' && view.room.enforcement === 'applying' && view.room.capability.enforced && view.room.eligible ? 'turning_on' : null
 }
+
+registerChatMemoryHooksModule({ chatMemoryStore, composerHoldOf })
 
 export function useChatMemorySendGuard(roomId: string, store: ChatMemoryStore = chatMemoryStore) {
   const gate = useChatMemoryProtectedSendGate(store, roomId)

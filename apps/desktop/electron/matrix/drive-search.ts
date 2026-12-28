@@ -3,6 +3,9 @@ import { lstat, opendir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
 import { isDrivePathVisible } from './drive-visibility'
+import { raceWithTimeoutNative } from './native-timers'
+
+const DRIVE_SEARCH_IO_TIMEOUT = Symbol('drive_search_io_timeout')
 
 export interface DriveNameMatch {
   path: string
@@ -68,26 +71,34 @@ export async function searchDriveNames(root: string, start: string, query: strin
   }
 
   const io = async <T>(operation: () => Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined
     const abort = () => rejectAbort?.(new Error('matrix_drive_search_cancelled'))
     let rejectAbort: ((error: Error) => void) | undefined
 
     try {
       check()
 
-      return await Promise.race([
-        operation(),
-        new Promise<never>((_, reject) => {
-          rejectAbort = reject
-          limits.signal?.addEventListener('abort', abort, { once: true })
-          timer = setTimeout(
-            () => reject(new Error('matrix_drive_search_timeout')),
-            Math.max(0, Math.min(500, deadline - Date.now()))
-          )
-        })
-      ])
+      const pending = limits.signal
+        ? Promise.race([
+            operation(),
+            new Promise<never>((_, reject) => {
+              rejectAbort = reject
+              limits.signal?.addEventListener('abort', abort, { once: true })
+            })
+          ])
+        : operation()
+
+      const result = await raceWithTimeoutNative<T | typeof DRIVE_SEARCH_IO_TIMEOUT>(
+        pending,
+        Math.max(0, Math.min(500, deadline - Date.now())),
+        DRIVE_SEARCH_IO_TIMEOUT
+      )
+
+      if (result === DRIVE_SEARCH_IO_TIMEOUT) {
+        throw new Error('matrix_drive_search_timeout')
+      }
+
+      return result
     } finally {
-      clearTimeout(timer)
       limits.signal?.removeEventListener('abort', abort)
     }
   }

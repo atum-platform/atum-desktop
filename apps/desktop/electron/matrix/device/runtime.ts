@@ -12,8 +12,8 @@
  * answers the Settings › Device bridge with `request`.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs'
-import { rename } from 'node:fs/promises'
+import { realpathSync, rmSync } from 'node:fs'
+import { lstat, mkdir, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
@@ -399,20 +399,28 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
   // (the proxy still blocks private, loopback and metadata destinations, and audits each new host).
   const egress = new EgressProxy({ audit, active: () => service.liveGrants() })
 
-  function cleanArtifacts(): void {
+  async function cleanArtifacts(): Promise<void> {
+    // Detach the old tree before deleting it. Never resolve child names through
+    // a replacement link, or let an old removal race the next session's files.
+    const retired = path.join(deviceDir, `artifacts-${randomUUID()}`)
+
     try {
-      for (const entry of readdirSync(artifactsDir)) {
-        rmSync(path.join(artifactsDir, entry), { recursive: true, force: true })
+      if (!(await lstat(deviceDir)).isDirectory() || !(await lstat(artifactsDir)).isDirectory()) {
+        throw new Error('device_artifacts_symlink')
       }
-    } catch {
-      // Nothing staged.
+      await rename(artifactsDir, retired)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return }
+      throw error
     }
+
+    await rm(retired, { recursive: true, force: true })
   }
 
   async function startNow(): Promise<void> {
-    mkdirSync(deviceDir, { recursive: true, mode: 0o700 })
-    mkdirSync(artifactsDir, { recursive: true, mode: 0o700 })
-    cleanArtifacts()
+    await mkdir(deviceDir, { recursive: true, mode: 0o700 })
+    await cleanArtifacts()
+    await mkdir(artifactsDir, { mode: 0o700 })
 
     for (const record of ledger.load()) {
       audit.record({
@@ -444,8 +452,9 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
       retire: async copy => {
         if (pruneKey !== savedKey() || pruneGeneration !== service.workspaceGeneration()) {return}
         const archive = path.join(env.home, 'Atum Tasks Archive')
-        mkdirSync(archive, { recursive: true, mode: 0o700 })
+        await mkdir(archive, { recursive: true, mode: 0o700 })
 
+        if (pruneKey !== savedKey() || pruneGeneration !== service.workspaceGeneration()) {return}
         if (realpathSync.native(archive) !== archive) {throw Error('workspace_archive_symlink')}
         await rename(copy, path.join(archive, path.basename(copy) + '-' + randomUUID()))
         const records = savedCopies(pruneKey)
@@ -595,7 +604,7 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
           await host?.stop()
           egress.closeAll()
           await egress.stop()
-          cleanArtifacts()
+          await cleanArtifacts().catch(() => env.log('[Device] artifact cleanup failed'))
         } finally {
           await audit.flush?.()
         }

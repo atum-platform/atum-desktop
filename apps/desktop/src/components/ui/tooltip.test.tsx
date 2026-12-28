@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $appViewOverlayCount, resetAppViewOverlayForTests, setAppViewRect } from '@/store/app-view-overlay'
@@ -67,6 +67,24 @@ describe('TipNative', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+  })
+
+  it('keeps the same focused button and its ref when the first keyboard tip loads', async () => {
+    const ref = { current: null as HTMLButtonElement | null }
+    const focus = vi.fn()
+    const click = vi.fn()
+    render(<Tip label="Hint"><button onClick={click} onFocus={focus} ref={ref} type="button">Go</button></Tip>)
+    const button = ref.current!
+    vi.spyOn(button, 'matches').mockImplementation(selector => selector === ':focus-visible')
+    act(() => button.focus())
+    const tip = await screen.findByRole('tooltip')
+    expect(document.activeElement).toBe(button)
+    expect(ref.current).toBe(button)
+    expect(button.getAttribute('aria-describedby')).toBe(tip.id)
+    expect(focus).toHaveBeenCalledOnce()
+    fireEvent.click(button)
+    expect(click).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('draws the Kit chip on hover and sets no system tooltip by default', async () => {

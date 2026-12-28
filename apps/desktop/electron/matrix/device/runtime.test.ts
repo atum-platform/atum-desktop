@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign as nodeSign, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -79,6 +79,20 @@ function environment(over: Partial<DeviceRuntimeEnvironment> = {}) {
 }
 
 describe('the device runtime', () => {
+  it('never sweeps through a redirected artifact directory on start or stop', async () => {
+    const { env } = environment()
+    const device = path.join(env.userData, 'device')
+    const other = path.join(env.userData, 'other')
+    mkdirSync(device)
+    mkdirSync(other)
+    writeFileSync(path.join(other, 'keep'), 'keep')
+    symlinkSync(other, path.join(device, 'artifacts'))
+    const runtime = createDeviceRuntime(env)
+    await expect(runtime.start()).rejects.toThrow('device_artifacts_symlink')
+    await runtime.stop()
+    expect(existsSync(path.join(other, 'keep'))).toBe(true)
+  })
+
   it('says plainly when this Mac cannot run device commands, and offers nothing in its Hello', async () => {
     const { env } = environment()
     const runtime = createDeviceRuntime(env)

@@ -28,10 +28,7 @@ import {
  * run grants, bearer tokens, or raw local filesystem paths).
  */
 
-export const MATRIX_COMPANY_WORK_IPC = {
-  request: 'matrix:company-work:request',
-  changed: 'matrix:company-work:changed'
-} as const
+export { MATRIX_COMPANY_WORK_IPC } from './ipc-channels'
 
 export type CompanyWorkHostMode =
   | 'not_designated'

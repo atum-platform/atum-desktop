@@ -1,38 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixMessage, MatrixSnapshot } from '../../shared/matrix'
 import type {
   MatrixRoomSharedItem,
   MatrixRoomSharedPage,
   MatrixRoomSharedSection
 } from '../../shared/matrix-room-shared'
 
-import { personalChatActions } from './roster-model'
+import { registerMatrixRoomSharedLifecycle } from './person-info-lifecycle'
 
-/**
- * Which side panel a chat's header toggle opens. A chat with people (a one-to-one chat with a
- * person, or a personal group) gets the conversation info panel: who they are, what was shared,
- * what you can do to the chat. Assistant, agent, app, Team Space and typed rooms are not personal
- * chats here and keep the workbench.
- */
-export type MatrixConversationInfo = { kind: 'person'; userId?: string } | { kind: 'group' }
-
-export function matrixConversationInfo(
-  room: MatrixRoom | undefined,
-  snapshot: MatrixSnapshot
-): MatrixConversationInfo | null {
-  if (!room) {
-    return null
-  }
-
-  const actions = personalChatActions(room, snapshot)
-
-  if (actions.end === 'delete') {
-    return { kind: 'person', ...(actions.person ? { userId: actions.person } : {}) }
-  }
-
-  return actions.end === 'leave' ? { kind: 'group' } : null
-}
+export { matrixConversationInfo, type MatrixConversationInfo } from './person-info-lifecycle'
 
 /**
  * The Team Spaces you share with a person, as the rooms this device has synced say it: a company
@@ -206,6 +183,11 @@ export function reconcileMatrixRoomShared(previous: MatrixSnapshot, next: Matrix
     }
   }
 }
+
+registerMatrixRoomSharedLifecycle({
+  reconcile: reconcileMatrixRoomShared,
+  forget: forgetMatrixRoomShared
+})
 
 function loadingPage(key: string): SharedValue {
   return { key, items: [], state: 'loading', unreadable: 0, headUnreadable: 0, loadingMore: false }

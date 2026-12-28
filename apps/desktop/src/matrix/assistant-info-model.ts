@@ -2,7 +2,7 @@ import { rosterConversationRoom } from '../../shared/agent-conversation'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { isAssistantRoom } from '../../shared/matrix-assistant-room'
 
-import { matrixAgentDeskAgent } from './agent-desk-model'
+import { matrixAgentDeskAgent } from './agent-desk-predicate'
 import { resolveProjectedConversation } from './conversation-marker'
 
 /**

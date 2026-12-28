@@ -3,7 +3,7 @@ import { useLayoutEffect, useReducer, useRef } from 'react'
 import type { MatrixMessage } from '../../shared/matrix'
 
 import { matrixCloudStopSettled } from './cloud-stop'
-import { matrixAgentReplyKind } from './no-reply-banner'
+import { matrixAgentReplyKind } from './no-reply-predicate'
 
 /** Longest gap to bridge before an agent begins or resumes its turn. */
 export const MATRIX_COMPOSER_TURN_HOLD_MS = 12_000

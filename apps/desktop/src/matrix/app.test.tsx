@@ -9817,7 +9817,7 @@ describe('isolated Matrix composition', () => {
         expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!app:test', body: 'Ambient hello', transactionId: TXN })
       )
       expect(send).not.toHaveBeenCalled()
-      fireEvent.click(within(screen.getByRole('group', { name: 'Send to' })).getByRole('button', { name: 'River' }))
+      fireEvent.click(within(await screen.findByRole('group', { name: 'Send to' })).getByRole('button', { name: 'River' }))
       expect(screen.getByText('Saved personal context: off · Agent instructions remain on')).toBeTruthy()
       fireEvent.change(composer, { target: { value: 'Addressed hello' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -9910,8 +9910,8 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: [notes] } })
     expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(1)
 
-    const recipients = () => within(screen.getByRole('group', { name: 'Send to' }))
-    fireEvent.click(recipients().getByRole('button', { name: 'River' }))
+    const recipients = within(await screen.findByRole('group', { name: 'Send to' }))
+    fireEvent.click(recipients.getByRole('button', { name: 'River' }))
     // Addressed to the app: the staged file is out of sight and never posted to the room on the way.
     expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
     fireEvent.change(composer, { target: { value: 'Addressed hello' } })
@@ -9920,7 +9920,7 @@ describe('isolated Matrix composition', () => {
     expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'attach' }))
 
     // Back to the conversation: the file is still staged and goes as it would have.
-    fireEvent.click(recipients().getAllByRole('button')[0]!)
+    fireEvent.click(recipients.getAllByRole('button')[0]!)
     await waitFor(() => expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(1))
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
@@ -14205,7 +14205,7 @@ describe("Home's chat (launch night, second wave)", () => {
     const box = () => screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
     fireEvent.change(box(), { target: { value: 'a draft' } })
     openAnswerMenu(view.container)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Retry' }))
 
     expect(await screen.findByText(/too long to send in one go/)).toBeTruthy()
     expect(box().value).toBe('a draft')
@@ -14273,6 +14273,8 @@ describe("Home's chat (launch night, second wave)", () => {
     const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
     expect(send.disabled).toBe(false)
     fireEvent.click(send)
+    // The module import has not yielded yet. Key repeat must not dispatch a second upload.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: COMPOSER }), { key: 'Enter' })
     await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'attach' })))
 
     fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: [notes] } })
