@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process'
 
+import { fetchDomainJson } from './domain-http'
+
 interface Scope { accountKey: string; generation: number }
 interface CustodyResult { state: string; access_token?: string; refresh_token?: string }
 function record(value: unknown): value is Record<string, unknown> {
@@ -97,15 +99,25 @@ export async function requestChatGptCarry(resource: string, accessToken: string,
   body: Record<string, string>, signal: AbortSignal): Promise<string> {
   const url = new URL('/api/connections/openai-codex/carry', resource)
   if (url.protocol !== 'https:') {throw new Error('carry_unavailable')}
-  const response = await fetch(url, { method: 'POST', signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
-    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json',
-      'X-Atum-Host-Bridge-Contract': 'atum.s2.host-bridge/1.0.0' }, body: JSON.stringify(body) })
-  if (response.status === 401) { await response.body?.cancel(); throw new Error('matrix_s1_authentication') }
-  if (!response.ok) {
-    await response.body?.cancel()
-    if ([400, 403, 413, 415].includes(response.status)) {throw new CarryRejected('carry_rejected')}
+  const fetched = await fetchDomainJson({
+    url,
+    method: 'POST',
+    token: accessToken,
+    headers: { 'X-Atum-Host-Bridge-Contract': 'atum.s2.host-bridge/1.0.0' },
+    body,
+    signal,
+    credentials: 'omit',
+    cache: 'no-store',
+    maxBytes: 16_384,
+    readStatuses: 'ok',
+    swallowJsonError: true
+  })
+  if (fetched.status === 401) { throw new Error('matrix_s1_authentication') }
+  if (!fetched.response.ok) {
+    if ([400, 403, 413, 415].includes(fetched.status)) {throw new CarryRejected('carry_rejected')}
     throw new Error('carry_unavailable')
   }
-  const value: unknown = await response.json()
-  return record(value) && typeof value.state === 'string' ? value.state : 'unavailable'
+  return fetched.okJson && record(fetched.value) && typeof fetched.value.state === 'string'
+    ? fetched.value.state
+    : 'unavailable'
 }

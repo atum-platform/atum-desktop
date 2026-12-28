@@ -21,7 +21,7 @@ import { storeEntitlement, storeUuid } from '../../shared/matrix-store-contract'
 import { DESKTOP_VERSION_HEADER, desktopVersionHeaderValue } from '../desktop-version-header'
 import { writeFileDurably } from '../work/session/files'
 
-import { readDomainJson } from './domain'
+import { fetchDomainJson } from './domain-http'
 import { definiteStoreRefusal, MatrixStoreResponseError } from './store'
 import type { StoreScope } from './store'
 
@@ -108,49 +108,39 @@ export async function requestMatrixCompanyStore(
   const write = Boolean(purchase) || endpoint.endsWith('/cancel')
   const version = desktopVersionHeaderValue(desktopVersion)
 
-  const response = await fetch(
-    `${resource}/companies/${companyId}/${endpoint === 'agents' ? 'agents' : `store/${endpoint}`}`,
-    {
-      method: write ? 'POST' : 'GET',
-      redirect: 'error',
-      signal,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        [COMPANY_STORE_HEADER]: COMPANY_STORE_VERSION,
-        'Atum-Store-Capabilities': 'agents.schedules.1,skills.hub.1,skills.prefix.1,store.ownership.1',
-        ...(write ? { 'Content-Type': 'application/json' } : {}),
-        ...(purchase ? { 'Idempotency-Key': purchase.idempotencyKey } : {}),
-        ...(version ? { [DESKTOP_VERSION_HEADER]: version } : {})
-      },
-      ...(write ? { body: JSON.stringify(purchase ?? {}) } : {})
-    }
-  )
+  const fetched = await fetchDomainJson({
+    url: `${resource}/companies/${companyId}/${endpoint === 'agents' ? 'agents' : `store/${endpoint}`}`,
+    method: write ? 'POST' : 'GET',
+    token,
+    signal,
+    headers: {
+      [COMPANY_STORE_HEADER]: COMPANY_STORE_VERSION,
+      'Atum-Store-Capabilities': 'agents.schedules.1,skills.hub.1,skills.prefix.1,store.ownership.1',
+      ...(purchase ? { 'Idempotency-Key': purchase.idempotencyKey } : {}),
+      ...(version ? { [DESKTOP_VERSION_HEADER]: version } : {})
+    },
+    ...(write ? { body: purchase ?? {} } : {}),
+    maxBytes: 1024 * 1024,
+    readStatuses: [200]
+  })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (fetched.status === 401) {
     throw new Error('matrix_s1_authentication')
   }
 
-  if (response.status !== 200) {
-    await response.body?.cancel()
-
-    if (definiteStoreRefusal(response.status)) {
-      throw new MatrixStoreResponseError(response.status)
+  if (fetched.status !== 200) {
+    if (definiteStoreRefusal(fetched.status)) {
+      throw new MatrixStoreResponseError(fetched.status)
     }
 
     throw new Error('company_store_unavailable')
   }
 
-  if (
-    !response.headers.get('content-type')?.startsWith('application/json') ||
-    response.headers.get(COMPANY_STORE_HEADER) !== COMPANY_STORE_VERSION
-  ) {
-    await response.body?.cancel()
+  if (!fetched.okJson || fetched.response.headers.get(COMPANY_STORE_HEADER) !== COMPANY_STORE_VERSION) {
     throw new Error('company_store_invalid')
   }
 
-  return readDomainJson(response, 1024 * 1024)
+  return fetched.value
 }
 
 const empty = (companyId: string): MatrixCompanyStoreSnapshot => ({

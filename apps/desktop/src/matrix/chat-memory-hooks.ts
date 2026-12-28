@@ -118,15 +118,18 @@ export function useChatMemorySendGuard(roomId: string, store: ChatMemoryStore = 
 
     return true
   }
-  const requiresCheck = () => Boolean(currentHold.current || gate.needsGate || store.needsProtectedSendGate(roomId))
+  const hasActiveHold = () =>
+    Boolean(currentHold.current && currentHold.current.roomId === roomId && currentHold.current.accountKey === accountKey)
+  const requiresCheck = () => Boolean(hasActiveHold() || gate.needsGate || store.needsProtectedSendGate(roomId))
 
   const check = async (chosen?: ChatMemorySendIntent): Promise<ChatMemoryCheckOutcome> => {
     if (!gate.isCurrent()) { return 'stale' }
-    if (currentHold.current || heldNow()) { return 'hold' }
+    if (hasActiveHold() || heldNow()) { return 'hold' }
     if (chosen?.kind === 'unprotected' || (!chosen && !requiresCheck())) { return 'release' }
     const room = gate.room.room
     const intendedGeneration = chosen?.intendedGeneration ?? (room?.state === 'excluded' ? room.generation : undefined)
     const decision = await gate.authorize({ intendedGeneration })
+    if (!gate.isCurrent()) { return 'stale' }
     if (decision.decision === 'release') { setHeld(null); return 'release' }
     if (decision.reason === 'account_changed' || decision.reason === 'invalid_room') { return 'stale' }
     const reason = decision.reason === 'missing_intended_generation'

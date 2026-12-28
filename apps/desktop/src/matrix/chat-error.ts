@@ -2,12 +2,12 @@ import { DEFAULT_DESKTOP_LOCALE, isDesktopLocale } from '../../shared/desktop-lo
 import type { MatrixReadiness } from '../../shared/matrix'
 import { type AppBotFailure, appBotFailure, appBotFailureCopy } from '../../shared/matrix-app-bot-failure'
 import { matrixDeviceIsolationCopy } from '../../shared/matrix-device-isolation-copy'
-import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 
 import type { MatrixChatCopy } from './chat-copy'
 import { conversationCopy } from './conversation-copy'
 import { founderCopy } from './founder/founder-copy'
 import { messageLinkCopy } from './team-space/message-link-copy'
+import { teamSpacePersonalChatCopy } from './team-space/personal-chat-copy'
 
 /** What a failed action says, by what the person can do about it. */
 export type MatrixChatFailure =
@@ -222,7 +222,7 @@ export function matrixChatFailureCopy(
   }
 
   if (failure === 'channel_archived') {
-    return matrixTeamSpaceCopy(locale).archivedBanner
+    return teamSpacePersonalChatCopy(locale).archivedBanner
   }
 
   if (failure === 'message_link_membership' || failure === 'message_link_unavailable') {

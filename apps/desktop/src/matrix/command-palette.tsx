@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { HUD_ITEM } from '@/app/floating-hud'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
@@ -14,6 +14,9 @@ import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 
 import { useChatCopy } from './chat-copy'
 import { normalizeMatrixRosterQuery } from './roster-model'
+import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
+import { settingsIndexCopy } from './settings-index-copy'
+import type { MatrixSettingsPane } from './settings-sheet'
 
 /** Where an entry is listed: what you can do, then who and what you can open. */
 export type MatrixPaletteGroup = 'actions' | 'assistants' | 'channels' | 'chats' | 'people'
@@ -37,6 +40,7 @@ export interface MatrixCommandPaletteProps {
   open: boolean
   onOpenChange(open: boolean): void
   actions: MatrixPaletteAction[]
+  onOpenSettings?: (pane: MatrixSettingsPane) => void
   onCloseAutoFocus?: React.ComponentProps<typeof DialogPrimitive.Content>['onCloseAutoFocus']
 }
 
@@ -77,11 +81,29 @@ function matrixPaletteFilter(value: string, search: string, keywords: string[] =
  * assistants, chats and people you can open, on the product's own glass (the popover
  * recipe, so Atum's tokens and focus contract apply), never the legacy cream HUD.
  */
-export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, open }: MatrixCommandPaletteProps) {
+export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, onOpenSettings, open }: MatrixCommandPaletteProps) {
   const { locale, t } = useI18n()
   const chat = useChatCopy()
   const bindings = useStore($bindings)
-  const actionsRef = useRef(actions)
+  const allActions = useMemo<MatrixPaletteAction[]>(() => {
+    if (!onOpenSettings) {
+      return actions
+    }
+
+    const settingsIndex = settingsIndexCopy(locale)
+
+    return [
+      ...actions,
+      ...(Object.entries(SETTINGS_SEARCH_ALIASES) as [SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }][]).map(([section, alias]) => ({
+        id: `settings.${section}`,
+        label: `${settingsIndex.title} › ${settingsIndex.sections[section]}`,
+        keywords: [settingsIndex.sections[section], ...alias.keywords],
+        searchOnly: true,
+        run: () => onOpenSettings(alias.pane)
+      }))
+    ]
+  }, [actions, locale, onOpenSettings])
+  const actionsRef = useRef(allActions)
   const openRef = useRef(open)
   const previousOpenPropRef = useRef(open)
   const selectingRef = useRef(false)
@@ -102,7 +124,7 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
     }
   }, [open])
 
-  actionsRef.current = actions
+  actionsRef.current = allActions
   previousOpenPropRef.current = open
   openRef.current = open
 
@@ -167,7 +189,7 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
     )
   }
 
-  const shown = search.trim() ? actions : actions.filter(action => !action.searchOnly)
+  const shown = search.trim() ? allActions : allActions.filter(action => !action.searchOnly)
   // One group, as before, when the caller lists only actions.
   const grouped = shown.some(action => action.group && action.group !== 'actions')
 

@@ -23,7 +23,7 @@ import {
 } from '../../shared/matrix-contacts'
 
 import type { NativeGrant } from './authorization'
-import { parseRetryAfter, readJsonSafely } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult, parseRetryAfter } from './domain-http'
 
 export type MatrixContactsAction =
   | { op: 'list' }
@@ -48,28 +48,26 @@ function contactsBaseUrl(resource: string): string {
   return `${resource.replace(/\/+$/u, '')}/contacts`
 }
 
-async function mapCommonErrorStatus(response: Response): Promise<PersonalContactCommonErrorResult> {
-  const retryAfterSeconds = response.status === 429 ? parseRetryAfter(response.headers) : undefined
+function mapCommonErrorStatus(fetched: FetchDomainJsonResult): PersonalContactCommonErrorResult {
+  const retryAfterSeconds = fetched.status === 429 ? parseRetryAfter(fetched.response.headers) : undefined
 
-  await response.body?.cancel()
-
-  if (response.status === 400) {
+  if (fetched.status === 400) {
     return { outcome: 'invalid' }
   }
 
-  if (response.status === 401) {
+  if (fetched.status === 401) {
     return { outcome: 'unauthenticated' }
   }
 
-  if (response.status === 403) {
+  if (fetched.status === 403) {
     return { outcome: 'denied' }
   }
 
-  if (response.status === 413) {
+  if (fetched.status === 413) {
     return { outcome: 'too_large' }
   }
 
-  if (response.status === 429) {
+  if (fetched.status === 429) {
     return {
       outcome: 'rate_limited',
       ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {})
@@ -79,12 +77,11 @@ async function mapCommonErrorStatus(response: Response): Promise<PersonalContact
   return { outcome: 'unavailable' }
 }
 
-async function mapNotFoundStatus(
-  response: Response,
+function mapNotFoundStatus(
+  fetched: FetchDomainJsonResult,
   allowSubjectUnavailable: boolean
-): Promise<{ outcome: 'not_found' } | { outcome: 'subject_unavailable' } | { outcome: 'unavailable' }> {
-  const body = await readJsonSafely(response, MAX_ERROR_BYTES)
-  const parsed = parsePersonalContactErrorResponse(body)
+): { outcome: 'not_found' } | { outcome: 'subject_unavailable' } | { outcome: 'unavailable' } {
+  const parsed = parsePersonalContactErrorResponse(fetched.okJson ? fetched.value : undefined)
 
   if (!parsed) {
     return { outcome: 'unavailable' }
@@ -101,14 +98,13 @@ async function mapNotFoundStatus(
   return { outcome: 'unavailable' }
 }
 
-async function mapConflictStatus(
-  response: Response,
+function mapConflictStatus(
+  fetched: FetchDomainJsonResult,
   allowLimitReached: boolean
-): Promise<
+):
   | Extract<PersonalContactSaveResult, { outcome: 'conflict' | 'limit_reached' }>
-  | { outcome: 'unavailable' }
-> {
-  const body = await readJsonSafely(response, MAX_ERROR_BYTES)
+  | { outcome: 'unavailable' } {
+  const body = fetched.okJson ? fetched.value : undefined
   const conflict = parsePersonalContactConflictResponse(body)
 
   if (conflict) {
@@ -135,34 +131,34 @@ async function mapConflictStatus(
   return { outcome: 'unavailable' }
 }
 
-async function sendContactsFetch(
+async function sendContactsJson(
   url: string,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   grant: Pick<NativeGrant, 'accessToken'>,
   signal: AbortSignal,
-  body?: string
-): Promise<Response | null> {
+  successStatus: 200 | 201,
+  maxSuccessBytes: number,
+  readStatuses: readonly number[],
+  body?: unknown
+): Promise<FetchDomainJsonResult | null> {
   if (signal.aborted) {
     return null
   }
 
   // Native domain admission: MAS human bearer only; never send cookies, origin,
   // or x-atum-{principal,controller,runtime-credential,executor} headers.
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${grant.accessToken}`,
-    Accept: 'application/json',
-    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
-  }
-
   try {
-    return await fetch(url, {
+    return await fetchDomainJson({
+      url,
       method,
-      headers,
+      token: grant.accessToken,
       ...(body !== undefined ? { body } : {}),
-      redirect: 'error',
       credentials: 'omit',
       cache: 'no-store',
-      signal
+      signal,
+      readStatuses,
+      swallowJsonError: true,
+      maxBytes: status => (status === successStatus ? maxSuccessBytes : MAX_ERROR_BYTES)
     })
   } catch {
     return null
@@ -175,33 +171,35 @@ export async function requestPersonalContactList(
   grant: Pick<NativeGrant, 'accessToken'>,
   signal: AbortSignal
 ): Promise<PersonalContactListResult> {
-  const response = await sendContactsFetch(contactsBaseUrl(resource), 'GET', grant, signal)
+  const fetched = await sendContactsJson(
+    contactsBaseUrl(resource),
+    'GET',
+    grant,
+    signal,
+    200,
+    MAX_LIST_BYTES,
+    [200, 404]
+  )
 
-  if (!response) {
+  if (!fetched) {
     return { outcome: 'unavailable' }
   }
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_LIST_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const parsed = parsePersonalContactListResponse(data)
+  if (fetched.status === 200) {
+    const parsed = parsePersonalContactListResponse(fetched.okJson ? fetched.value : undefined)
 
     return parsed
       ? { outcome: 'ok', bookRevision: parsed.bookRevision, contacts: parsed.contacts }
       : { outcome: 'unavailable' }
   }
 
-  if (response.status === 404) {
-    const mapped = await mapNotFoundStatus(response, false)
+  if (fetched.status === 404) {
+    const mapped = mapNotFoundStatus(fetched, false)
 
     return mapped.outcome === 'not_found' ? mapped : { outcome: 'unavailable' }
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /** `GET /api/matrix/v1/contacts/{contactId}` */
@@ -216,33 +214,27 @@ export async function requestPersonalContactRead(
   }
 
   const url = `${contactsBaseUrl(resource)}/${encodeURIComponent(contactId)}`
-  const response = await sendContactsFetch(url, 'GET', grant, signal)
+  const fetched = await sendContactsJson(url, 'GET', grant, signal, 200, MAX_ITEM_BYTES, [200, 404])
 
-  if (!response) {
+  if (!fetched) {
     return { outcome: 'unavailable' }
   }
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_ITEM_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const parsed = parsePersonalContactReadResponse(data)
+  if (fetched.status === 200) {
+    const parsed = parsePersonalContactReadResponse(fetched.okJson ? fetched.value : undefined)
 
     return parsed && parsed.contact.contactId === contactId
       ? { outcome: 'ok', bookRevision: parsed.bookRevision, contact: parsed.contact }
       : { outcome: 'unavailable' }
   }
 
-  if (response.status === 404) {
-    const mapped = await mapNotFoundStatus(response, false)
+  if (fetched.status === 404) {
+    const mapped = mapNotFoundStatus(fetched, false)
 
     return mapped.outcome === 'not_found' ? mapped : { outcome: 'unavailable' }
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /** `POST /api/matrix/v1/contacts` */
@@ -258,41 +250,38 @@ export async function requestPersonalContactSave(
     return { outcome: 'invalid' }
   }
 
-  const response = await sendContactsFetch(
+  const fetched = await sendContactsJson(
     contactsBaseUrl(resource),
     'POST',
     grant,
     signal,
-    JSON.stringify(input)
+    201,
+    MAX_ITEM_BYTES,
+    [201, 404, 409],
+    input
   )
 
-  if (!response) {
+  if (!fetched) {
     return { outcome: 'unavailable' }
   }
 
-  if (response.status === 201) {
-    const data = await readJsonSafely(response, MAX_ITEM_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const parsed = parsePersonalContactSaveResponse(data)
+  if (fetched.status === 201) {
+    const parsed = parsePersonalContactSaveResponse(fetched.okJson ? fetched.value : undefined)
 
     return parsed
       ? { outcome: 'ok', bookRevision: parsed.bookRevision, contact: parsed.contact }
       : { outcome: 'unavailable' }
   }
 
-  if (response.status === 409) {
-    return mapConflictStatus(response, true)
+  if (fetched.status === 409) {
+    return mapConflictStatus(fetched, true)
   }
 
-  if (response.status === 404) {
-    return mapNotFoundStatus(response, true)
+  if (fetched.status === 404) {
+    return mapNotFoundStatus(fetched, true)
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /** `PATCH /api/matrix/v1/contacts/{contactId}` */
@@ -314,39 +303,33 @@ export async function requestPersonalContactUpdate(
   }
 
   const url = `${contactsBaseUrl(resource)}/${encodeURIComponent(contactId)}`
-  const response = await sendContactsFetch(url, 'PATCH', grant, signal, JSON.stringify(input))
+  const fetched = await sendContactsJson(url, 'PATCH', grant, signal, 200, MAX_ITEM_BYTES, [200, 404, 409], input)
 
-  if (!response) {
+  if (!fetched) {
     return { outcome: 'unavailable' }
   }
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_ITEM_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const parsed = parsePersonalContactUpdateResponse(data)
+  if (fetched.status === 200) {
+    const parsed = parsePersonalContactUpdateResponse(fetched.okJson ? fetched.value : undefined)
 
     return parsed && parsed.contact.contactId === contactId
       ? { outcome: 'ok', bookRevision: parsed.bookRevision, contact: parsed.contact }
       : { outcome: 'unavailable' }
   }
 
-  if (response.status === 409) {
-    const mapped = await mapConflictStatus(response, false)
+  if (fetched.status === 409) {
+    const mapped = mapConflictStatus(fetched, false)
 
     return mapped.outcome === 'conflict' ? mapped : { outcome: 'unavailable' }
   }
 
-  if (response.status === 404) {
-    const mapped = await mapNotFoundStatus(response, false)
+  if (fetched.status === 404) {
+    const mapped = mapNotFoundStatus(fetched, false)
 
     return mapped.outcome === 'not_found' ? mapped : { outcome: 'unavailable' }
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /** `DELETE /api/matrix/v1/contacts/{contactId}` */
@@ -368,39 +351,33 @@ export async function requestPersonalContactRemove(
   }
 
   const url = `${contactsBaseUrl(resource)}/${encodeURIComponent(contactId)}`
-  const response = await sendContactsFetch(url, 'DELETE', grant, signal, JSON.stringify(input))
+  const fetched = await sendContactsJson(url, 'DELETE', grant, signal, 200, MAX_ITEM_BYTES, [200, 404, 409], input)
 
-  if (!response) {
+  if (!fetched) {
     return { outcome: 'unavailable' }
   }
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_ITEM_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unavailable' }
-    }
-
-    const parsed = parsePersonalContactRemoveResponse(data)
+  if (fetched.status === 200) {
+    const parsed = parsePersonalContactRemoveResponse(fetched.okJson ? fetched.value : undefined)
 
     return parsed && parsed.contactId === contactId
       ? { outcome: 'ok', bookRevision: parsed.bookRevision, contactId: parsed.contactId, removed: true }
       : { outcome: 'unavailable' }
   }
 
-  if (response.status === 409) {
-    const mapped = await mapConflictStatus(response, false)
+  if (fetched.status === 409) {
+    const mapped = mapConflictStatus(fetched, false)
 
     return mapped.outcome === 'conflict' ? mapped : { outcome: 'unavailable' }
   }
 
-  if (response.status === 404) {
-    const mapped = await mapNotFoundStatus(response, false)
+  if (fetched.status === 404) {
+    const mapped = mapNotFoundStatus(fetched, false)
 
     return mapped.outcome === 'not_found' ? mapped : { outcome: 'unavailable' }
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /** Fixed-operation dispatcher for `atum.contacts/1`. */

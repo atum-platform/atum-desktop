@@ -369,4 +369,19 @@ describe('I18nProvider', () => {
     await waitFor(() => expect(screen.getByTestId('save').textContent).toBe('保存'))
     expect(loader.getLoadedTranslations('ja')).toBeDefined()
   })
+
+  it('lazy-loads English on demand when en is not preloaded', async () => {
+    loader.resetLoadedTranslationsForTest(['en', 'vi', 'ja', 'zh', 'zh-hant'])
+    expect(loader.getLoadedTranslations('en')).toBeUndefined()
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <LanguageProbe target="vi" />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(screen.getByTestId('label').textContent).toBe('Language'))
+    expect(loader.getLoadedTranslations('en')).toBeDefined()
+    expect(loader.getLoadedTranslations('vi')).toBeUndefined()
+  })
 })

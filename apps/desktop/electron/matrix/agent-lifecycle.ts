@@ -6,11 +6,11 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { lstat, mkdir, open, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { EncryptedStore } from '../encrypted-store'
-import { writeFileDurably } from '../work/session/files'
+import { writeFileDurably, writeFileDurablyAsync } from '../work/session/files'
 
 import type { MatrixAgentCloudPlacement } from './agent-definition'
 import type { MatrixProfileImport } from './profile-import'
@@ -550,6 +550,152 @@ function markSoulApplied(home: string, text: string) {
   } catch {
     // Without the marker a later persona is simply not applied here (the safe direction).
   }
+}
+
+async function markSoulAppliedAsync(home: string, text: string): Promise<void> {
+  try {
+    await writeFileDurablyAsync(path.join(home, SOUL_APPLIED), `${soulDigest(text)}\n`)
+  } catch {
+    // Without the marker a later persona is simply not applied here (the safe direction).
+  }
+}
+
+const SOUL_STAGE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
+
+/** Async read of SOUL.md without following links or blocking on FIFOs. */
+export async function readSoulAsync(file: string): Promise<string | undefined> {
+  try {
+    const handle = await open(file, SOUL_READ_FLAGS)
+
+    try {
+      const stats = await handle.stat()
+
+      return stats.isFile() && stats.size <= 64 * 1024 ? await handle.readFile('utf8') : undefined
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
+}
+
+// A roster refresh and an assistant-card save can overlap. Serialize the whole read,
+// comparison, rename and marker update so neither observes the other's half-committed pair.
+const soulWrites = new Map<string, Promise<unknown>>()
+
+async function withSoulWrite<T>(home: string, write: () => Promise<T>): Promise<T> {
+  const key = path.resolve(home)
+  const previous = soulWrites.get(key) ?? Promise.resolve()
+  const next = previous.then(write, write)
+  soulWrites.set(key, next)
+
+  try {
+    return await next
+  } finally {
+    if (soulWrites.get(key) === next) { soulWrites.delete(key) }
+  }
+}
+
+/** Async staged CAS write of SOUL.md: exclusive no-follow stage, fsync, re-check expected, atomic rename, durable digest marker. */
+async function commitStagedSoulAsync(home: string, file: string, expected: string, text: string): Promise<boolean> {
+  const staged = path.join(home, `.SOUL.md.${randomUUID()}`)
+  let created = false
+
+  try {
+    const handle = await open(staged, SOUL_STAGE_FLAGS, 0o600)
+    created = true
+
+    try {
+      await handle.writeFile(`${text}\n`, 'utf8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+
+    if ((await readSoulAsync(file)) !== expected) {
+      return false
+    }
+
+    await rename(staged, file)
+    created = false
+    await markSoulAppliedAsync(home, text)
+
+    return true
+  } finally {
+    if (created) {
+      await rm(staged, { force: true }).catch(() => {})
+    }
+  }
+}
+
+/** Async counterpart to `replaceMatrixAgentSoul`: CAS-replaces SOUL.md without blocking the main thread. */
+export function replaceMatrixAgentSoulAsync(home: string, expected: string, target: string): Promise<boolean> {
+  const text = target.replace(/\r\n?/gu, '\n').trim()
+
+  if (!text) {
+    return Promise.resolve(false)
+  }
+
+  return withSoulWrite(home, () => commitStagedSoulAsync(home, path.join(home, 'SOUL.md'), expected, text))
+}
+
+/** Async counterpart to `reconcileMatrixAgentSoul`: reconciles SOUL.md without synchronous main-thread fs calls. */
+export function reconcileMatrixAgentSoulAsync(
+  home: string,
+  declared: string | undefined,
+  fallback?: MatrixAgentSoulFallback,
+  isCurrent: () => boolean = () => true
+): Promise<'matches' | 'applied' | 'kept' | 'absent'> {
+  return withSoulWrite(home, async () => isCurrent() ? reconcileSoulNow(home, declared, fallback) : 'absent' as const)
+}
+
+async function reconcileSoulNow(
+  home: string,
+  declared: string | undefined,
+  fallback?: MatrixAgentSoulFallback
+): Promise<'matches' | 'applied' | 'kept' | 'absent'> {
+  const file = path.join(home, 'SOUL.md')
+
+  try {
+    await lstat(file)
+  } catch {
+    return 'absent'
+  }
+
+  const current = await readSoulAsync(file)
+  const target = declared?.trim() || fallback?.soul.trim()
+
+  if (current === undefined || !target) {
+    return 'kept'
+  }
+
+  const normalized = current
+    .replace(/^\uFEFF/u, '')
+    .replace(/\r\n?/gu, '\n')
+    .replace(ATUM_INSTRUCTIONS_MARKER, '')
+    .trim()
+
+  if (normalized === target) {
+    if (current.replace(/\r\n?/gu, '\n').trim() !== target) {
+      return (await commitStagedSoulAsync(home, file, current, target)) ? 'matches' : 'kept'
+    }
+
+    await markSoulAppliedAsync(home, target)
+
+    return 'matches'
+  }
+
+  const marker = (await readSoulAsync(path.join(home, SOUL_APPLIED)))?.trim()
+
+  const ours =
+    marker === soulDigest(current) ||
+    Boolean(fallback && (fallback.replaces(current) || normalized === fallback.soul.trim()))
+
+  if (!ours) {
+    return 'kept'
+  }
+
+  return (await commitStagedSoulAsync(home, file, current, target)) ? 'applied' : 'kept'
 }
 
 /** Stage with a random UUID filename, fsync, re-check expected content (CAS), and rename atomically. */

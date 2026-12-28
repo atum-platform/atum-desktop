@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -129,6 +129,22 @@ describe('a folder as the store', () => {
     const got = await store.get({ ...target, file: path.join(dir, 'got') }, signal())
     expect(got).toMatchObject({ ok: true, value: { bytes: 27, manifestSha256: 'a'.repeat(64) } })
     expect(readFileSync(path.join(dir, 'got'), 'utf8')).toBe('second bytes, after a retry')
+  })
+
+  it('cleans up temporary .part files when put() fails mid-staging', async () => {
+    const archiveRoot = path.join(scratch(), 'archives')
+    const store = new DirectoryArchiveStore(archiveRoot)
+    const dir = scratch()
+    const target = { agent: randomUUID(), homeId: HOME, generation: 3 }
+    const homeDir = path.join(archiveRoot, HOME)
+
+    // Pre-create a directory at the object path so rename(temporary, object) fails after copyFile succeeds.
+    mkdirSync(path.join(homeDir, '3.sealed'), { recursive: true })
+    writeFileSync(path.join(dir, 'payload'), 'sealed bytes')
+
+    const failed = await store.put({ ...target, file: path.join(dir, 'payload') }, signal())
+    expect(failed).toEqual({ ok: false, kind: 'unavailable' })
+    expect(readdirSync(homeDir).filter(name => name.endsWith('.part'))).toEqual([])
   })
 })
 

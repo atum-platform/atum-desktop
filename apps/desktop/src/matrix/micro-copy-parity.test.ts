@@ -1,92 +1,143 @@
 import { describe, expect, it } from 'vitest'
 
-import type { Locale } from '@/i18n'
+import type { MatrixExecutionPolicyView } from '../../shared/execution-policy'
+import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
+import { isAssistantNameLocked as fullIsAssistantNameLocked, PRIMARY_ASSISTANT_KEEPS_NAME as fullKeepsName } from '../../shared/matrix-assistant-name'
+import { isAssistantNameLocked, PRIMARY_ASSISTANT_KEEPS_NAME } from '../../shared/matrix-assistant-name-lock'
+import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
+import { matrixCompanyBotCopy } from '../../shared/matrix-company-bot-copy'
+import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
+import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 
-import { assistantCardCopies } from './assistant-card/copy'
-import { ASSISTANT_CARD_LABEL_COPY } from './assistant-card/label-copy'
-import { BOT_COMMS_BADGE_COPY } from './bot-comms-badge-copy'
-import { botCommsCopy } from './bot-comms-copy'
-import { contactsDiscoveryReachCopy } from './contacts-discovery-reach-copy'
-import { useContactsInviteNoticeCopy } from './contacts-invite-notice-copy'
-import { MODEL_PICKER_COPY } from './model-picker-copy'
-import { MODEL_PICKER_STATUS_COPY } from './model-picker-status-copy'
+import { agentDeskComposerSteer } from './agent-desk-prompt-copy'
+import { agentScreenPromptCopy } from './agent-screen-prompt-copy'
+import { personalContactsButtonTitle } from './contacts/button-copy'
+import { personalContactsCopy } from './contacts/copy'
+import { executionPolicyRosterLine as slimExecutionPolicyRosterLine } from './execution-policy-availability'
+import { executionPolicyRosterLine as fullExecutionPolicyRosterLine } from './execution-policy-trigger'
+import { rosterCreateButtonCopy } from './roster-create-button-copy'
+import { rosterCreateCopy } from './roster-create-copy'
+import { teamSpacePersonalChatCopy } from './team-space/personal-chat-copy'
 
-const LOCALES: readonly Locale[] = ['en', 'vi', 'ja', 'zh', 'zh-hant']
+const LOCALES = ['vi', 'en', 'ja', 'zh', 'zh-hant'] as const
 
-describe('Wave 14 micro-copy subsets stay byte-identical to canonical copy tables', () => {
-  it('matches MODEL_PICKER_COPY across all 5 locales', () => {
+describe('Wave 15 micro-copy parity against untouched mobile-export source tables', () => {
+  it('matches contacts/copy.ts title across all 5 locales', () => {
     for (const locale of LOCALES) {
-      const full = MODEL_PICKER_COPY[locale]
-      const micro = MODEL_PICKER_STATUS_COPY[locale]
-
-      expect(micro.backToAtum).toBe(full.backToAtum)
-      expect(micro.useYourPlan).toBe(full.useYourPlan)
-      expect(micro.fallbackAnswer).toBe(full.fallbackAnswer)
-      expect(micro.googleSwitched()).toBe(full.googleSwitched())
-      expect(micro.googleSwitched('GPT-6 Luna')).toBe(full.googleSwitched('GPT-6 Luna'))
-
-      for (const reason of ['consent_off', 'offline', 'limit', 'slow', 'other'] as const) {
-        expect(micro.fallbackWhy[reason]('ChatGPT')).toBe(full.fallbackWhy[reason]('ChatGPT'))
-      }
+      expect(personalContactsButtonTitle(locale)).toBe(personalContactsCopy(locale).title)
     }
   })
 
-  it('matches assistantCardCopies across all 5 locales', () => {
+  it('matches roster-create-copy.ts button/filter keys across all 5 locales', () => {
     for (const locale of LOCALES) {
-      const full = assistantCardCopies[locale]
-      const micro = ASSISTANT_CARD_LABEL_COPY[locale]
-
-      expect(micro.menuEdit).toBe(full.menuEdit)
-      expect(micro.menuRename).toBe(full.menuRename)
-      expect(micro.menuInfo).toBe(full.menuInfo)
-      expect(micro.sheetLabel('Atum')).toBe(full.sheetLabel('Atum'))
-      expect(micro.nameField).toBe(full.nameField)
-      expect(micro.nameHelper).toBe(full.nameHelper)
-
-      for (const [problem, arg] of [
-        ['empty', undefined],
-        ['tooLong', undefined],
-        ['mixedScripts', undefined],
-        ['noLetters', undefined],
-        ['checkMark', undefined],
-        ['reserved', undefined],
-        ['duplicate', undefined],
-        ['invalidChars', undefined],
-        ['invalidChars', '\u25CC\u0301'],
-        ['invalidChars', '🅰'],
-        ['invalidChars', 'Ж'],
-        ['invalidChars', '@']
-      ] as const) {
-        expect(micro.problems[problem]('Atum', arg)).toBe(full.problems[problem]('Atum', arg))
-      }
+      const full = rosterCreateCopy(locale)
+      const slim = rosterCreateButtonCopy(locale)
+      expect(slim).toEqual({
+        addFriendTitle: full.addFriendTitle,
+        assistants: full.assistants,
+        filterAll: full.filterAll,
+        filterFavourites: full.filterFavourites,
+        filterLowPriority: full.filterLowPriority,
+        filterMenu: full.filterMenu,
+        filterUnread: full.filterUnread,
+        groups: full.groups,
+        newAssistant: full.newAssistant,
+        people: full.people
+      })
     }
   })
 
-  it('matches botCommsCopy across all 5 locales', () => {
+  it('matches matrix-agent-desk-copy.ts composerSteer across all 5 locales', () => {
     for (const locale of LOCALES) {
-      const full = botCommsCopy(locale)
-      const micro = BOT_COMMS_BADGE_COPY[locale]
-
-      expect(micro.ownersAssistant('Linh')).toBe(full.ownersAssistant('Linh'))
-      expect(micro.organizationAssistant('Atum')).toBe(full.organizationAssistant('Atum'))
-      expect(micro.yourAssistant).toBe(full.yourAssistant)
-      expect(micro.verifiedAssistant).toBe(full.verifiedAssistant)
-      expect(micro.verified).toBe(full.verified)
-      expect(micro.unverifiedAssistant).toBe(full.unverifiedAssistant)
-      expect(micro.inviteFrom).toBe(full.inviteFrom)
-      expect(micro.attributionChecking).toBe(full.attributionChecking)
-      expect(micro.attributionUnverified).toBe(full.attributionUnverified)
-      expect(micro.attributionError).toBe(full.attributionError)
-      expect(micro.attributionRateLimited).toBe(full.attributionRateLimited)
-      expect(micro.retry).toBe(full.retry)
+      expect(agentDeskComposerSteer(locale, 'Luna')).toBe(matrixAgentDeskText(locale).composerSteer('Luna'))
     }
   })
 
-  it('keeps contactsDiscoveryReachCopy invite notice keys valid', () => {
-    expect(typeof useContactsInviteNoticeCopy).toBe('function')
+  it('matches matrix-agent-screen-copy.ts prompt keys across all 5 locales', () => {
+    for (const locale of LOCALES) {
+      const full = matrixAgentScreenText(locale)
+      const slim = agentScreenPromptCopy(locale)
+      expect(slim.agentWaiting('Luna')).toBe(full.agentWaiting('Luna'))
+      expect(slim.takeOver).toBe(full.takeOver)
+    }
+  })
+
+  it('matches Team Space / Company / Board / Bot copy subsets across all 5 locales', () => {
+    for (const locale of LOCALES) {
+      const ts = matrixTeamSpaceCopy(locale)
+      const co = matrixCompanyCopy(locale)
+      const board = matrixCompanyBoardCopy(locale)
+      const bot = matrixCompanyBotCopy(locale)
+      const slim = teamSpacePersonalChatCopy(locale)
+
+      expect(slim.archivedBanner).toBe(ts.archivedBanner)
+      expect(slim.channelAttachments).toBe(ts.channelAttachments)
+      expect(slim.conversationAttachments).toBe(ts.conversationAttachments)
+      expect(slim.conversationsLoading).toBe(ts.conversationsLoading)
+      expect(slim.privateAttachments).toBe(ts.privateAttachments)
+      expect(slim.mentionChannelConfirm).toBe(ts.mentionChannelConfirm)
+      expect(slim.mentionChannelConfirmTitle(1)).toBe(ts.mentionChannelConfirmTitle(1))
+      expect(slim.mentionChannelConfirmTitle(12)).toBe(ts.mentionChannelConfirmTitle(12))
+      expect(slim.mentionChannelConfirmBody).toBe(ts.mentionChannelConfirmBody)
+      expect(slim.mentionHereConfirmBody(1)).toBe(ts.mentionHereConfirmBody(1))
+      expect(slim.mentionHereConfirmBody(12)).toBe(ts.mentionHereConfirmBody(12))
+      expect(slim.personalNotes).toBe(ts.personalNotes)
+      expect(slim.you).toBe(ts.you)
+      expect(slim.railInvitations).toBe(ts.inviteSheet.railInvitations)
+      expect(slim.loadingChannels).toBe(co.loadingChannels)
+      expect(slim.turnIntoTask).toBe(board.turnIntoTask)
+      expect(slim.taskCaptureFailed).toBe(board.taskCaptureFailed)
+      expect(slim.taskAdded).toBe(board.taskAdded)
+      expect(slim.openTask).toBe(board.openTask)
+      expect(slim.composerPlaceholder('Atum Bot')).toBe(bot.composerPlaceholder('Atum Bot'))
+    }
+  })
+
+  it('matches matrix-assistant-name.ts primary rename lock flag', () => {
+    expect(PRIMARY_ASSISTANT_KEEPS_NAME).toBe(fullKeepsName)
+    expect(isAssistantNameLocked({ isDefault: true })).toBe(fullIsAssistantNameLocked({ isDefault: true }))
+    expect(isAssistantNameLocked({ isDefault: false })).toBe(fullIsAssistantNameLocked({ isDefault: false }))
+  })
+
+  it('matches execution-policy-trigger.ts executionPolicyRosterLine across all 5 locales', () => {
+    const macId = '00000000-0000-4000-8000-b454f82c5857'
+    const baseView: MatrixExecutionPolicyView = {
+      policy: {
+        profile: 'atum.execution-policy/1',
+        agentPrincipal: 'moon',
+        revision: 1,
+        order: [`mac:${macId}`, 'cloud'],
+        disabled: [],
+        source: 'saved'
+      },
+      status: {
+        profile: 'atum.execution-status/1',
+        agentPrincipal: 'moon',
+        policyRevision: 1,
+        asOf: 1_700_000_000_000,
+        order: [`mac:${macId}`, 'cloud'],
+        disabled: [],
+        state: 'idle',
+        current: `mac:${macId}`,
+        desired: `mac:${macId}`,
+        destinations: {
+          [`mac:${macId}`]: { state: 'ready', observedAt: 1_700_000_000_000 },
+          cloud: { state: 'ready', observedAt: 1_700_000_000_000 }
+        }
+      },
+      stale: false,
+      deviceNames: { [macId]: { displayName: 'Mac mini', thisMac: false } }
+    }
 
     for (const locale of LOCALES) {
-      expect(contactsDiscoveryReachCopy(locale).inviteAcceptPostBanner).toBeTruthy()
+      expect(slimExecutionPolicyRosterLine(locale, baseView, false)).toBe(fullExecutionPolicyRosterLine(locale, baseView, false))
+      expect(slimExecutionPolicyRosterLine(locale, { ...baseView, deviceNames: {} }, false)).toBe(
+        fullExecutionPolicyRosterLine(locale, { ...baseView, deviceNames: {} }, false)
+      )
+      expect(slimExecutionPolicyRosterLine(locale, { ...baseView, status: { ...baseView.status!, current: 'cloud', desired: 'cloud' } }, false)).toBe(
+        fullExecutionPolicyRosterLine(locale, { ...baseView, status: { ...baseView.status!, current: 'cloud', desired: 'cloud' } }, false)
+      )
     }
   })
 })

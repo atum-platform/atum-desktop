@@ -1,10 +1,9 @@
 import { desktopLocaleFor } from '../../shared/desktop-locale'
 
-import { en } from './en'
 import { DEFAULT_LOCALE, isSupportedLocaleValue, normalizeLocale } from './languages'
 import type { Locale, Translations } from './types'
 
-const LOADED: Partial<Record<Locale, Translations>> = { en }
+const LOADED: Partial<Record<Locale, Translations>> = {}
 const IN_FLIGHT = new Map<Locale, Promise<Translations>>()
 
 export function getLoadedTranslations(locale: Locale): Translations | undefined {
@@ -36,7 +35,7 @@ export function loadLocaleTranslations(locale: Locale): Promise<Translations> {
         return import('./vi').then(module => module.vi)
       case 'en':
       default:
-        return Promise.resolve(en)
+        return import('./en').then(module => module.en)
     }
   })()
     .then(catalog => {
@@ -109,9 +108,16 @@ export function registerTranslationsForTest(catalogs: Partial<Record<Locale, Tra
 }
 
 export function resetLoadedTranslationsForTest(locales?: readonly Locale[]): void {
-  const targets: readonly Locale[] = locales ?? (Object.keys(LOADED) as Locale[])
+  if (locales) {
+    for (const locale of locales) {
+      delete LOADED[locale]
+      IN_FLIGHT.delete(locale)
+    }
 
-  for (const locale of targets) {
+    return
+  }
+
+  for (const locale of Object.keys(LOADED) as Locale[]) {
     if (locale !== 'en') {
       delete LOADED[locale]
       IN_FLIGHT.delete(locale)

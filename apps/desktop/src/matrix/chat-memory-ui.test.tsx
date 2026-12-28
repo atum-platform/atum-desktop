@@ -803,6 +803,37 @@ describe('§9.2 held-send guard', () => {
     expect(banner()).toBeNull()
   })
 
+  it('drops a protected send when the composer unmounts during authorization', async () => {
+    const { bridge, onSend, unmount } = await primed(onRoom(2))
+    const read = deferred<ChatMemoryRoomReadResult>()
+    bridge.readRoom.mockImplementationOnce(() => read.promise)
+    await send()
+    expect(bridge.readRoom).toHaveBeenCalledOnce()
+    unmount()
+    await act(async () => read.resolve({ outcome: 'ok', room: onRoom(2) }))
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('never leaks a late hold decision from a previous room into the newly opened room', async () => {
+    const { bridge, store, onSend, rerender } = await primed(onRoom(2))
+    const read = deferred<ChatMemoryRoomReadResult>()
+    bridge.readRoom.mockImplementationOnce(() => read.promise)
+    fireEvent.click(screen.getByRole('button', { name: 'send' }))
+    await settle()
+
+    // Switch to OTHER_ROOM while ROOM's authorize() is still in flight.
+    rerender(<Composer onSend={onSend} roomId={OTHER_ROOM} store={store} />)
+    await act(async () => read.resolve({ outcome: 'unknown', reason: 'timeout' }))
+    await settle()
+
+    // The late hold from ROOM must not display or block sends in OTHER_ROOM.
+    expect(banner()).toBeNull()
+    fireEvent.change(box(), { target: { value: 'hello other room' } })
+    fireEvent.click(screen.getByRole('button', { name: 'send' }))
+    await settle()
+    expect(onSend).toHaveBeenCalledWith('hello other room')
+  })
+
   it('opens the turn-on disclosure from "Pause memory again"', async () => {
     const bridge = fakeBridge({ outcome: 'ok', room: onRoom(2) })
     installBridge(bridge)

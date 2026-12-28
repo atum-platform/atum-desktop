@@ -4,7 +4,10 @@ import { type DesktopLocale, isDesktopLocale } from '../../shared/desktop-locale
 import type { MatrixDomainIdentity } from '../../shared/matrix'
 
 import type { NativeGrant } from './authorization'
+import { fetchDomainJson, readDomainJson } from './domain-http'
 import { currentIanaTimeZone, TIME_ZONE_REQUEST_HEADER } from './time-zone'
+
+export { readDomainJson }
 
 export function ownerLanguageReport(language: unknown): Record<string, string> {
   return isDesktopLocale(language) ? { 'Atum-Language': language, 'Atum-Language-Source': 'reported' } : {}
@@ -18,24 +21,24 @@ export function ownerLanguageAck(headers: Headers): DesktopLocale | undefined {
 
 /** One named resource, no renderer-selected URL and no token-bearing redirects. */
 export async function readDomainIdentity(resource: string, grant: NativeGrant): Promise<MatrixDomainIdentity | null> {
-  const response = await fetch(`${resource}/me`, {
-    headers: { Authorization: `Bearer ${grant.accessToken}` },
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000)
+  const { status, okJson, value } = await fetchDomainJson({
+    url: `${resource}/me`,
+    token: grant.accessToken,
+    omitAccept: true,
+    signal: AbortSignal.timeout(10_000),
+    maxBytes: 16_384,
+    readStatuses: 'ok'
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
-
+  if (status === 401) {
     return null
   }
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!okJson) {
     throw new Error('matrix_domain_unavailable')
   }
 
-  const data = (await readDomainJson(response)) as Partial<MatrixDomainIdentity>
+  const data = value as Partial<MatrixDomainIdentity>
 
   if (
     data?.issuer !== grant.issuer ||
@@ -76,19 +79,20 @@ export async function readCloudDisclosureVersion(
 
 async function readCloudDisclosureVersionOnce(resource: string, grant: NativeGrant): Promise<number | undefined> {
   try {
-    const response = await fetch(`${resource}/cloud/disclosure`, {
-      headers: { Authorization: `Bearer ${grant.accessToken}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(5_000)
+    const { okJson, value } = await fetchDomainJson({
+      url: `${resource}/cloud/disclosure`,
+      token: grant.accessToken,
+      omitAccept: true,
+      signal: AbortSignal.timeout(5_000),
+      maxBytes: 2_048,
+      readStatuses: 'ok'
     })
 
-    if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-
+    if (!okJson) {
       return undefined
     }
 
-    const data = (await readDomainJson(response, 2_048)) as { kind?: unknown; version?: unknown } | null
+    const data = value as { kind?: unknown; version?: unknown } | null
 
     return data?.kind === 'cloud' &&
       Number.isSafeInteger(data.version) &&
@@ -124,41 +128,39 @@ export async function ensureDomainAssistant(
   const disclosureVersion = await readCloudDisclosureVersion(resource, grant)
   const timeZone = currentIanaTimeZone()
 
-  const post = (body: string) =>
-    fetch(`${resource}/assistant`, {
+  const post = (body: Record<string, unknown>) =>
+    fetchDomainJson({
+      url: `${resource}/assistant`,
       method: 'POST',
+      token: grant.accessToken,
+      omitAccept: true,
       headers: {
-        Authorization: `Bearer ${grant.accessToken}`,
-        'Content-Type': 'application/json',
         ...ownerLanguageReport(signupLanguage),
         ...(timeZone ? { [TIME_ZONE_REQUEST_HEADER]: timeZone } : {})
       },
       body,
-      redirect: 'error',
-      signal: AbortSignal.timeout(20_000)
+      signal: AbortSignal.timeout(20_000),
+      maxBytes: 16_384,
+      readStatuses: 'ok'
     })
 
-  let response = await post(disclosureVersion === undefined ? '{}' : JSON.stringify({ disclosureVersion }))
+  let fetched = await post(disclosureVersion === undefined ? {} : { disclosureVersion })
 
   // The current production Shell rejects the versioned body (`400`/`422`) until it ships the
   // consent-aware route. Retry exactly once with the old empty body, which it still accepts.
-  if (disclosureVersion !== undefined && (response.status === 400 || response.status === 422)) {
-    await response.body?.cancel()
-    response = await post('{}')
+  if (disclosureVersion !== undefined && (fetched.status === 400 || fetched.status === 422)) {
+    fetched = await post({})
   }
 
-  if (response.status === 401) {
-    await response.body?.cancel()
-
+  if (fetched.status === 401) {
     return null
   }
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new Error('matrix_assistant_unavailable')
   }
 
-  const data = (await readDomainJson(response)) as { agentPrincipal?: unknown; matrixUser?: unknown }
+  const data = fetched.value as { agentPrincipal?: unknown; matrixUser?: unknown }
 
   if (
     typeof data?.agentPrincipal !== 'string' ||
@@ -169,41 +171,7 @@ export async function ensureDomainAssistant(
     throw new Error('matrix_domain_invalid')
   }
 
-  const ownerLanguage = ownerLanguageAck(response.headers)
+  const ownerLanguage = ownerLanguageAck(fetched.response.headers)
 
   return { agentPrincipal: data.agentPrincipal, matrixUser: data.matrixUser, ...(ownerLanguage ? { ownerLanguage } : {}) }
-}
-
-/** Bounded response reader shared by the named domain operations. */
-export async function readDomainJson(response: Response, maximum = 16_384): Promise<unknown> {
-  const reader = response.body?.getReader()
-
-  if (!reader) {
-    throw new Error('matrix_domain_invalid')
-  }
-
-  let length = 0
-  const chunks: Uint8Array[] = []
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-
-      if (done) {
-        break
-      }
-
-      length += value.byteLength
-
-      if (length > maximum) {
-        throw new Error('matrix_domain_invalid')
-      }
-
-      chunks.push(value)
-    }
-
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  } finally {
-    await reader.cancel().catch(() => {})
-  }
 }

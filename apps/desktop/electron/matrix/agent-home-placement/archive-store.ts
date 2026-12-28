@@ -62,12 +62,14 @@
  */
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { copyFile, link, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 import { z } from 'zod'
+
+import { writeFileDurablyAsync } from '../../work/session/files'
 
 import { agentHomeSealKeyId, SEALING_ROOT_VERSION, type SealKey } from './archive-seal'
 import { type HomeOperation, isSha256, isUuid } from './contract'
@@ -170,11 +172,20 @@ export class DirectoryArchiveStore implements HomeArchiveStore {
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const temporary = `${object}.${process.pid}.${Date.now()}.part`
-      await copyFile(input.file, temporary)
-      await rename(temporary, object)
+      let renamed = false
+
+      try {
+        await copyFile(input.file, temporary)
+        await rename(temporary, object)
+        renamed = true
+      } finally {
+        if (!renamed) {
+          await rm(temporary, { force: true }).catch(() => {})
+        }
+      }
 
       if (input.manifestSha256) {
-        await writeFile(meta, JSON.stringify({ manifestSha256: input.manifestSha256 }), { mode: 0o600 })
+        await writeFileDurablyAsync(meta, JSON.stringify({ manifestSha256: input.manifestSha256 }), { mode: 0o600 })
       }
 
       return { ok: true, value: await sha256File(object) }

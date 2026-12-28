@@ -5,8 +5,8 @@ import { NotebookTabs } from '@/lib/icons'
 
 import type { MatrixSnapshot } from '../../../shared/matrix'
 
+import { usePersonalContactsButtonTitle } from './button-copy'
 import type { PersonalContactsDialogStart } from './contacts-dialog'
-import { usePersonalContactsCopy } from './copy'
 import { usePersonalContacts } from './use-personal-contacts'
 
 const LazyPersonalContactsDialog = lazy(() =>
@@ -43,7 +43,7 @@ function useContactsDialog(active = true) {
 
 /** The Chats roster's Contacts button, beside Search and New (owner parity decision §6). */
 export function PersonalContactsButton({ active = true, disabled, ...host }: DialogHostProps & { disabled?: boolean }) {
-  const copy = usePersonalContactsCopy()
+  const title = usePersonalContactsButtonTitle()
   const { contacts, setStart, start } = useContactsDialog(active)
 
   if (!contacts) {
@@ -52,9 +52,9 @@ export function PersonalContactsButton({ active = true, disabled, ...host }: Dia
 
   return (
     <>
-      <Tip label={copy.title}>
+      <Tip label={title}>
         <button
-          aria-label={copy.title}
+          aria-label={title}
           className="ak-iconbtn shrink-0 disabled:opacity-45"
           data-atum-personal-contacts=""
           data-icon-only

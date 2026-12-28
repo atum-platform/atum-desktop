@@ -51,4 +51,52 @@ describe('startVisibleInterval', () => {
     expect(tick).toHaveBeenCalledTimes(1)
     stop()
   })
+
+  it('clears the active timer while hidden (zero wakeups) and re-arms on visibility return', () => {
+    vi.useFakeTimers()
+    setDocumentHidden(false)
+    const tick = vi.fn()
+    const stop = startVisibleInterval(tick, 1_000)
+
+    expect(vi.getTimerCount()).toBe(1)
+
+    setDocumentHidden(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vi.getTimerCount()).toBe(0)
+
+    vi.advanceTimersByTime(10_000)
+    expect(tick).not.toHaveBeenCalled()
+
+    setDocumentHidden(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(tick).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    vi.advanceTimersByTime(1_000)
+    expect(tick).toHaveBeenCalledTimes(2)
+
+    stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('arms zero timers when started while already hidden', () => {
+    vi.useFakeTimers()
+    setDocumentHidden(true)
+    const tick = vi.fn()
+    const stop = startVisibleInterval(tick, 1_000, { runOnVisible: false })
+
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(5_000)
+    expect(tick).not.toHaveBeenCalled()
+
+    setDocumentHidden(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(vi.getTimerCount()).toBe(1)
+    expect(tick).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(1_000)
+    expect(tick).toHaveBeenCalledTimes(1)
+    stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

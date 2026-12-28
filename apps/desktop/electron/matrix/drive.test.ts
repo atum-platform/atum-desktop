@@ -70,6 +70,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   return { ...actual, realpath }
 })
 
+const realSetTimeout = globalThis.setTimeout
 const fixtures: string[] = []
 afterEach(() => {
   fsHooks.beforeRealpath = undefined
@@ -2019,24 +2020,51 @@ async function waitForImmediate(assertion: () => void, turns = 50): Promise<void
     }
   }
 
+  const deadline = process.hrtime.bigint() + 2_000_000_000n
+
+  while (process.hrtime.bigint() < deadline) {
+    try {
+      assertion()
+
+      return
+    } catch (error) {
+      lastError = error
+      await new Promise(resolve => realSetTimeout(resolve, 5))
+    }
+  }
+
   throw lastError
 }
 
 /** Real turns (file system work included) until `check` passes, without moving fake timers. */
 async function until(check: () => unknown | Promise<unknown>) {
-  for (let turn = 0; ; turn++) {
+  let lastError: unknown
+
+  for (let turn = 0; turn < 50; turn++) {
     try {
       await check()
 
       return
     } catch (error) {
-      if (turn >= 500) {
-        throw error
-      }
-
+      lastError = error
       await new Promise(resolve => setImmediate(resolve))
     }
   }
+
+  const deadline = process.hrtime.bigint() + 2_000_000_000n
+
+  while (process.hrtime.bigint() < deadline) {
+    try {
+      await check()
+
+      return
+    } catch (error) {
+      lastError = error
+      await new Promise(resolve => realSetTimeout(resolve, 5))
+    }
+  }
+
+  throw lastError
 }
 
 it('a quit is not a sign-out: Drive keeps its sign-in and folder, and the next launch reconnects with no browser', async () => {

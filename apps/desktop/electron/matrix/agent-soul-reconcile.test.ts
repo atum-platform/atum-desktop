@@ -9,7 +9,9 @@ import { PRIMARY_ASSISTANT_KEEPS_NAME } from '../../shared/matrix-assistant-name
 import {
   matrixAgentSoulText,
   reconcileMatrixAgentSoul,
+  reconcileMatrixAgentSoulAsync,
   replaceMatrixAgentSoul,
+  replaceMatrixAgentSoulAsync,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
 import {
@@ -203,5 +205,37 @@ describe('a persona changed on the assistant card reaches this Mac', () => {
       `# Linh\n\n${matrixPrimarySoul('Linh')}\n\n## What you do\n\nYou are Atum's planner.`
     )
     expect(renamePrimarySoul(renamePrimarySoul(stored, 'Linh'), 'Atum')).toBe(stored)
+  })
+
+  it('serializes competing persona writes and keeps the marker aligned with the winner', async () => {
+    const target = home()
+    await seedMatrixAgentSoul(target, async () => 'Initial')
+    const results = await Promise.all([
+      replaceMatrixAgentSoulAsync(target, 'Initial\n', 'First'),
+      replaceMatrixAgentSoulAsync(target, 'Initial\n', 'Stale')
+    ])
+    expect(results).toEqual([true, false])
+    expect(soulOf(target)).toBe('First\n')
+    await Promise.all([
+      reconcileMatrixAgentSoulAsync(target, 'Second'),
+      reconcileMatrixAgentSoulAsync(target, 'Latest'),
+      reconcileMatrixAgentSoulAsync(target, 'Retired', undefined, () => false)
+    ])
+    expect(soulOf(target)).toBe('Latest\n')
+    expect(await reconcileMatrixAgentSoulAsync(target, 'Next')).toBe('applied')
+  })
+
+  it('reconciles SOUL.md asynchronously without blocking or overwriting hand edits', async () => {
+    const target = home()
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nMeetings.')).toBe('absent')
+
+    await seedMatrixAgentSoul(target, async () => '# Lan\n\nMeetings.')
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nMeetings.')).toBe('matches')
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nCalendar.')).toBe('applied')
+    expect(soulOf(target)).toBe('# Lan\n\nCalendar.\n')
+
+    writeFileSync(join(target, 'SOUL.md'), '# Lan\n\nEdited locally.\n')
+    expect(await reconcileMatrixAgentSoulAsync(target, '# Lan\n\nEmail.')).toBe('kept')
+    expect(soulOf(target)).toBe('# Lan\n\nEdited locally.\n')
   })
 })

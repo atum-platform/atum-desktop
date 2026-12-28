@@ -48,5 +48,13 @@ const missing = localesToPreload().filter(locale => !getLoadedTranslations(local
 if (missing.length === 0) {
   mountMatrixApp()
 } else {
-  void Promise.all(missing.map(locale => loadLocaleTranslations(locale).catch(() => {}))).finally(mountMatrixApp)
+  void Promise.all(missing.map(locale => loadLocaleTranslations(locale).catch(() => {})))
+    .then(() => {
+      const initial = detectInitialLocale()
+
+      if (!getLoadedTranslations(initial) && !getLoadedTranslations('en')) {
+        return loadLocaleTranslations('en').catch(() => {})
+      }
+    })
+    .finally(mountMatrixApp)
 }

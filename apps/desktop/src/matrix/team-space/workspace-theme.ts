@@ -7,6 +7,7 @@ import {
   type CompanyThemeSwatch
 } from '../../../shared/matrix-company-team-space'
 
+import { onTeamSpaceAccountChange } from './account-change'
 import { teamSpaceKey } from './keys'
 import { requestTeamSpace } from './request'
 
@@ -111,6 +112,8 @@ export function bindWorkspaceThemeAccount(accountKey: string | null) {
     themeAccount = accountKey
   }
 }
+
+onTeamSpaceAccountChange(bindWorkspaceThemeAccount)
 
 export type WorkspaceThemeOutcome = 'saved' | 'forbidden' | 'conflict' | 'failed'
 export type WorkspaceThemeWrite = { action: 'reset' } | { action: 'set'; swatches: CompanyThemeSwatch[]; selection: number }

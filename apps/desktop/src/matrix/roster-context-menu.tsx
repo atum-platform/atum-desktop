@@ -5,15 +5,17 @@ import { useI18n } from '@/i18n'
 import { Info, Pencil, Trash2, UserCircle } from '@/lib/icons'
 
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
-import { isAssistantNameLocked } from '../../shared/matrix-assistant-name'
+import { isAssistantNameLocked } from '../../shared/matrix-assistant-name-lock'
 
 import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
 import { useChatCopy } from './chat-copy'
 import { MatrixRenameChat, MatrixRoomCommonMenuItems, MatrixRoomEndConfirmDialog, useRoomMenuFlags } from './conversation-menu'
-import { MatrixReportDialog } from './report-dialog'
 import { matrixRoomHasUnread } from './roster-preview'
 import { runMatrixCommand } from './text-document-actions'
 
+const LazyMatrixReportDialog = lazy(() =>
+  import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
+)
 const LazyRetireAgent = lazy(() => import('./agent-roster').then(module => ({ default: module.RetireAgent })))
 
 interface RosterMenuHostActions {
@@ -49,10 +51,12 @@ export function RosterMenuHost({ children }: { children: ReactNode }) {
       )}
       <MatrixRoomEndConfirmDialog ending={ending} onClose={() => setEnding(p => p && { ...p, open: false })} onCloseAutoFocus={refocus(ending?.returnTo)} />
       {reporting && (
-        <MatrixReportDialog body={chat.reportPersonBody} onCloseAutoFocus={refocus(reporting.returnTo)}
-          onOpenChange={open => setReporting(p => p && { ...p, open })}
-          onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: reporting.roomId, userId: reporting.userId, ...(reason ? { reason } : {}) })}
-          open={reporting.open} title={chat.reportPersonTitle} />
+        <Suspense fallback={null}>
+          <LazyMatrixReportDialog body={chat.reportPersonBody} onCloseAutoFocus={refocus(reporting.returnTo)}
+            onOpenChange={open => setReporting(p => p && { ...p, open })}
+            onReport={reason => runMatrixCommand({ kind: 'reportUser', roomId: reporting.roomId, userId: reporting.userId, ...(reason ? { reason } : {}) })}
+            open={reporting.open} title={chat.reportPersonTitle} />
+        </Suspense>
       )}
       {retiring && (
         <Suspense fallback={null}>

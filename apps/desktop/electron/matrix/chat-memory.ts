@@ -13,7 +13,7 @@ import {
 } from '../../shared/matrix-chat-memory'
 
 import type { NativeGrant } from './authorization'
-import { readJsonSafely } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonResult } from './domain-http'
 
 export type MatrixChatMemoryAction =
   | { op: 'list' }
@@ -33,51 +33,52 @@ function chatMemoryBaseUrl(resource: string): string {
   return `${resource.replace(/\/+$/u, '')}/chat-memory`
 }
 
-async function sendChatMemoryFetch(
+async function sendChatMemoryJson(
   url: string,
   method: 'GET' | 'PUT',
   grant: Pick<NativeGrant, 'accessToken'>,
   signal: AbortSignal,
-  body?: string
-): Promise<{ response: Response; failureReason?: undefined } | { response: null; failureReason: ChatMemoryUnknownReason }> {
+  maxSuccessBytes: number,
+  readStatuses: readonly number[],
+  body?: unknown
+): Promise<
+  | { fetched: FetchDomainJsonResult; failureReason?: undefined }
+  | { fetched: null; failureReason: ChatMemoryUnknownReason }
+> {
   if (signal.aborted) {
-    return { response: null, failureReason: 'timeout' }
+    return { fetched: null, failureReason: 'timeout' }
   }
 
   // Native domain admission: MAS human bearer only; never send cookies, origin,
   // or x-atum-{principal,controller,runtime-credential,executor} headers.
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${grant.accessToken}`,
-    Accept: 'application/json',
-    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
-  }
-
   try {
-    const response = await fetch(url, {
+    const fetched = await fetchDomainJson({
+      url,
       method,
-      headers,
+      token: grant.accessToken,
       ...(body !== undefined ? { body } : {}),
-      redirect: 'error',
       credentials: 'omit',
       cache: 'no-store',
-      signal
+      signal,
+      readStatuses: status => readStatuses.includes(status),
+      swallowJsonError: true,
+      maxBytes: status => (status === 200 ? maxSuccessBytes : MAX_ERROR_BYTES)
     })
 
-    return { response }
+    return { fetched }
   } catch (error) {
     const isTimeout =
       signal.aborted ||
       (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
 
-    return { response: null, failureReason: isTimeout ? 'timeout' : 'network' }
+    return { fetched: null, failureReason: isTimeout ? 'timeout' : 'network' }
   }
 }
 
-async function mapCommonErrorStatus(response: Response): Promise<ChatMemoryCommonFailure> {
-  if (response.status === 400 || response.status === 401 || response.status === 403) {
-    const data = await readJsonSafely(response, MAX_ERROR_BYTES)
-    const parsed = parseChatMemoryErrorResponse(data)
-    const outcome = response.status === 400 ? 'invalid' : response.status === 401 ? 'unauthorized' : 'not_owner_room'
+function mapCommonErrorStatus(fetched: FetchDomainJsonResult): ChatMemoryCommonFailure {
+  if (fetched.status === 400 || fetched.status === 401 || fetched.status === 403) {
+    const parsed = parseChatMemoryErrorResponse(fetched.okJson ? fetched.value : undefined)
+    const outcome = fetched.status === 400 ? 'invalid' : fetched.status === 401 ? 'unauthorized' : 'not_owner_room'
 
     if (parsed?.error !== outcome) {
       return { outcome: 'unknown', reason: 'malformed' }
@@ -86,26 +87,22 @@ async function mapCommonErrorStatus(response: Response): Promise<ChatMemoryCommo
     return { outcome, ...(parsed.message ? { message: parsed.message } : {}) }
   }
 
-  if (response.status === 503) {
-    const data = await readJsonSafely(response, MAX_ERROR_BYTES)
-    const parsed = parseChatMemoryErrorResponse(data)
+  if (fetched.status === 503) {
+    const parsed = parseChatMemoryErrorResponse(fetched.okJson ? fetched.value : undefined)
     const message = parsed?.error === 'unavailable' ? parsed.message : undefined
 
     return { outcome: 'unknown', reason: 'unavailable', ...(message ? { message } : {}) }
   }
 
-  await response.body?.cancel()
-
   // §9.2: Any 5xx or unexpected failure is classified as `unknown`, never "did not apply".
   return { outcome: 'unknown', reason: 'server_error' }
 }
 
-async function mapIneligibleStatus(
-  response: Response,
+function mapIneligibleStatus(
+  fetched: FetchDomainJsonResult,
   expectedRoomId: string
-): Promise<Extract<ChatMemoryRoomReadResult, { outcome: 'ineligible' | 'unknown' }>> {
-  const data = await readJsonSafely(response, MAX_ERROR_BYTES)
-  const parsed = parseChatMemoryErrorResponse(data)
+): Extract<ChatMemoryRoomReadResult, { outcome: 'ineligible' | 'unknown' }> {
+  const parsed = parseChatMemoryErrorResponse(fetched.okJson ? fetched.value : undefined)
 
   if (!parsed || parsed.error !== 'ineligible') {
     return { outcome: 'unknown', reason: 'malformed' }
@@ -122,12 +119,11 @@ async function mapIneligibleStatus(
   }
 }
 
-async function mapConflictStatus(
-  response: Response,
+function mapConflictStatus(
+  fetched: FetchDomainJsonResult,
   expectedRoomId: string
-): Promise<Extract<ChatMemoryPutResult, { outcome: 'generation_conflict' | 'enforcement_unavailable' | 'unknown' }>> {
-  const data = await readJsonSafely(response, MAX_ERROR_BYTES)
-  const parsed = parseChatMemoryErrorResponse(data)
+): Extract<ChatMemoryPutResult, { outcome: 'generation_conflict' | 'enforcement_unavailable' | 'unknown' }> {
+  const parsed = parseChatMemoryErrorResponse(fetched.okJson ? fetched.value : undefined)
 
   if (!parsed) {
     return { outcome: 'unknown', reason: 'malformed' }
@@ -149,35 +145,40 @@ async function mapConflictStatus(
   return { outcome: 'unknown', reason: 'malformed' }
 }
 
+const COMMON_READ_STATUSES = [200, 400, 401, 403, 503] as const
+const ROOM_READ_STATUSES = [200, 400, 401, 403, 422, 503] as const
+const SET_READ_STATUSES = [200, 400, 401, 403, 409, 422, 503] as const
+
 /** `GET /api/matrix/v1/chat-memory` */
 export async function requestChatMemoryList(
   resource: string,
   grant: Pick<NativeGrant, 'accessToken'>,
   signal: AbortSignal
 ): Promise<ChatMemoryListResult> {
-  const sent = await sendChatMemoryFetch(chatMemoryBaseUrl(resource), 'GET', grant, signal)
+  const sent = await sendChatMemoryJson(
+    chatMemoryBaseUrl(resource),
+    'GET',
+    grant,
+    signal,
+    MAX_LIST_BYTES,
+    COMMON_READ_STATUSES
+  )
 
-  if (!sent.response) {
+  if (!sent.fetched) {
     return { outcome: 'unknown', reason: sent.failureReason }
   }
 
-  const { response } = sent
+  const { fetched } = sent
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_LIST_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unknown', reason: 'timeout' }
-    }
-
-    const parsed = parseChatMemoryListResponse(data)
+  if (fetched.status === 200) {
+    const parsed = parseChatMemoryListResponse(fetched.okJson ? fetched.value : undefined)
 
     return parsed
       ? { outcome: 'ok', revision: parsed.revision, rooms: parsed.rooms }
       : { outcome: 'unknown', reason: 'malformed' }
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /**
@@ -197,33 +198,27 @@ export async function requestChatMemoryRoom(
   }
 
   const url = `${chatMemoryBaseUrl(resource)}?roomId=${encodeURIComponent(roomId)}`
-  const sent = await sendChatMemoryFetch(url, 'GET', grant, signal)
+  const sent = await sendChatMemoryJson(url, 'GET', grant, signal, MAX_ROOM_BYTES, ROOM_READ_STATUSES)
 
-  if (!sent.response) {
+  if (!sent.fetched) {
     return { outcome: 'unknown', reason: sent.failureReason }
   }
 
-  const { response } = sent
+  const { fetched } = sent
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_ROOM_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unknown', reason: 'timeout' }
-    }
-
-    const parsed = parseChatMemoryRoom(data)
+  if (fetched.status === 200) {
+    const parsed = parseChatMemoryRoom(fetched.okJson ? fetched.value : undefined)
 
     return parsed && parsed.roomId === roomId
       ? { outcome: 'ok', room: parsed }
       : { outcome: 'unknown', reason: 'malformed' }
   }
 
-  if (response.status === 422) {
-    return mapIneligibleStatus(response, roomId)
+  if (fetched.status === 422) {
+    return mapIneligibleStatus(fetched, roomId)
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /**
@@ -252,43 +247,39 @@ export async function requestChatMemorySet(
     requestId: input.requestId
   }
 
-  const sent = await sendChatMemoryFetch(
+  const sent = await sendChatMemoryJson(
     chatMemoryBaseUrl(resource),
     'PUT',
     grant,
     signal,
-    JSON.stringify(wireBody)
+    MAX_ROOM_BYTES,
+    SET_READ_STATUSES,
+    wireBody
   )
 
-  if (!sent.response) {
+  if (!sent.fetched) {
     return { outcome: 'unknown', reason: sent.failureReason }
   }
 
-  const { response } = sent
+  const { fetched } = sent
 
-  if (response.status === 200) {
-    const data = await readJsonSafely(response, MAX_ROOM_BYTES)
-
-    if (signal.aborted) {
-      return { outcome: 'unknown', reason: 'timeout' }
-    }
-
-    const parsed = parseChatMemoryRoom(data)
+  if (fetched.status === 200) {
+    const parsed = parseChatMemoryRoom(fetched.okJson ? fetched.value : undefined)
 
     return parsed && parsed.roomId === input.roomId
       ? { outcome: 'ok', room: parsed }
       : { outcome: 'unknown', reason: 'malformed' }
   }
 
-  if (response.status === 409) {
-    return mapConflictStatus(response, input.roomId)
+  if (fetched.status === 409) {
+    return mapConflictStatus(fetched, input.roomId)
   }
 
-  if (response.status === 422) {
-    return mapIneligibleStatus(response, input.roomId)
+  if (fetched.status === 422) {
+    return mapIneligibleStatus(fetched, input.roomId)
   }
 
-  return mapCommonErrorStatus(response)
+  return mapCommonErrorStatus(fetched)
 }
 
 /** Fixed-operation dispatcher for `atum.chat-memory/1`. */

@@ -16,7 +16,6 @@ import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices 
 import { $accountConnect } from '@/app/connections/store'
 import { useFirstRunAutoPick } from '@/app/connections/use-first-run-auto-pick'
 import { workCopy } from '@/app/work/copy'
-import { WorkRelayMessageLine } from '@/app/work/relay-chrome'
 import { $work, $workActive, connectWorkBridge, setWorkActive, workOnRail } from '@/app/work/store'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
 import { Button } from '@/components/ui/button'
@@ -29,7 +28,6 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Tip, TipNative } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
-import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
 import { ATUM_COMPACT_BREAKPOINT_PX, ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH, atumSidePanelPercent, fitAtumSidePanelWidth } from '@/lib/atum-shell-geometry'
 import { AlertTriangle, ArrowBackUp, ArrowLeft, ArrowUp, BookmarkFilled, Check, Clock, DeviceMobile, Files, Forward, Hash, LayoutSidebarRight, Messages, MoreHorizontal, Pencil, UserPlus, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -49,15 +47,10 @@ import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
 import { computerRoom } from '../../shared/matrix-agent-computer'
 import { computerCopy } from '../../shared/matrix-agent-computer-copy'
-import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
-import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { assistantOpeningBlocksRoom, isAssistantRoom, matrixAssistantChatUserId, usableAgentRoom, withoutPersonalAgent } from '../../shared/matrix-assistant-room'
-import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
-import { matrixCompanyBotCopy } from '../../shared/matrix-company-bot-copy'
 import { isCompanyConversationRoom, isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE, teamSpaceMentionTint, teamSpacePresentation } from '../../shared/matrix-company-channel-room'
-import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import { matrixAdmitCompanyPresentation, type MatrixCompanyPresentationBinding } from '../../shared/matrix-company-presentation'
 import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-cos'
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
@@ -72,7 +65,6 @@ import { matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 import { isMatrixVerificationPending } from '../../shared/matrix-security'
 import { matrixFoldSubscriptionFallbacks, matrixLatestAnswerFallback } from '../../shared/matrix-subscription-fallback'
-import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import { isMatrixTransientLine, matrixHideEndedTransientLines, matrixLiveWorkingLine } from '../../shared/matrix-transient-lines'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
 import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failure'
@@ -81,23 +73,26 @@ import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
 import { useCallExperience } from '../calls/context'
 
-import { MATRIX_SNAPSHOT_UNAVAILABLE, MatrixAccountUnavailable, matrixAccountUnavailable } from './account-unavailable'
+import { MATRIX_SNAPSHOT_UNAVAILABLE, matrixAccountUnavailable } from './account-unavailable-state'
 import { matrixAgentAttention, type MatrixAttentionItem, matrixAttentionItems, useMatrixAttentionNow } from './agent-attention'
 import { matrixAgentDeskAgent, matrixAgentDeskSteers } from './agent-desk-model'
+import { agentDeskComposerSteer } from './agent-desk-prompt-copy'
 import { useMatrixAgentHandleBackfill } from './agent-handle-backfill'
 import { bindAgentPlansAccount } from './agent-plans-store'
+import { agentScreenPromptCopy } from './agent-screen-prompt-copy'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
 import { agentScreenWorkingLine, useAgentScreenStatus } from './agent-screen/use-status'
 import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-title-place'
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
-import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
+import type { BotApiRichContext } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
 import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
 import { chatChipsComposerIdle, chatChipsRoomEligible, retainChatChipsAccount, starterChipsShown, useAppBotChatChips } from './app-bots/chat-chips'
-import { type ChatChipTap, launchChatChipRoute, MatrixAppBotChatChips } from './app-bots/chat-chips-strip'
+import type { ChatChipTap } from './app-bots/chat-chips-strip'
 import { directAppBot } from './app-bots/direct-app'
 import { addressedAppBotRecipients, appBotGroupMessageError, clearStoredAppBotRecipient, isEligibleAppBotQuote } from './app-bots/group-message'
+import { LazyAppSurfaceIcon } from './app-bots/lazy-surface-icon'
 import { openAppBotChat } from './app-bots/open'
 import { type AppBotOutcome, appBotOutcomeText, appBotOutcomeUnreadableLine, parseAppBotOutcome, pollAppBotOutcome } from './app-bots/outcomes'
 import { MatrixPanelContextPill } from './app-bots/panel-context-pill'
@@ -123,12 +118,11 @@ import { useChatSearchCopy } from './chat-search-copy'
 import { matrixChatTitle } from './chat-title'
 import { cloudRoomAgent, LinkedDocumentNotice, MatrixCloudAccessBand } from './cloud-status'
 import type { MatrixPaletteAction } from './command-palette'
-import { CompanyAIAnswer, companyAIAnswerProjection } from './company-ai-answer'
+import { companyAIAnswerProjection } from './company-ai-answer-projection'
 import { companyAIMentionMatch, companyAIMentionUserIds, insertCompanyAIMention } from './company-ai-mention'
-import { companyAIAvailability, companyAIAvailabilityLine, CompanyAIAvatar, useCompanyAIRecheck, useCompanyAIStatus } from './company-ai-status'
-import { companyAIPrivateCosStatus, companyAIThreadStatus, CompanyAIThreadStatusLine, companyAIThreadStatusShown } from './company-ai-thread-status'
+import { companyAIAvailability, useCompanyAIRecheck, useLazyCompanyAIStatus as useCompanyAIStatus } from './company-ai-status-lazy'
+import { companyAIPrivateCosStatus, companyAIThreadStatus, companyAIThreadStatusShown } from './company-ai-thread-status-logic'
 import { type CompanyBoardCapture, useCompanyBoardCapture } from './company-board-capture'
-import { MatrixCompanyChannelMenu, MatrixCompanyMembersButton } from './company-channel-menu'
 import { $companyChannelCompanyId, $companyChannelOrder, companyPaletteChannels, companyRoomsBadge, isCompanyRoom, neighbouringCompanyChannel } from './company-chrome'
 import { companyChannelPresentationBinding, privateCosPresentationBinding } from './company-presentation-binding'
 import { COMPANY_CHANNEL_BINDING_MAX_AGE_MS, useCompanyLineClock, useCompanyStrangerSignal } from './company-presentation-hooks'
@@ -145,7 +139,7 @@ import { ContactInviteAcceptedNotice } from './contact-invite-accepted-notice'
 import { useContactInviteAccept } from './contact-invites'
 import { PersonalContactsButton } from './contacts/entry-points'
 import { PersonalContactsProvider } from './contacts/use-personal-contacts'
-import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
+import { ConversationMembership, MatrixMembersButton } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
 import { conversationMainInstead, resolveProjectedConversation } from './conversation-marker'
 import { MatrixChatMenu } from './conversation-menu'
@@ -187,7 +181,7 @@ import { resolveConversationLook } from './look/resolve-look'
 import { MainAgentBadge } from './main-agent-badge'
 import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import { filterMatrixHumanMentions, insertMatrixMention, matrixBroadcastAudience, matrixBroadcastConfirmationKind, matrixBroadcastMentions, matrixBroadcastNeedsConfirmation, matrixHereMentionUserIds, matrixHumanMentions, matrixHumanMentionUserIds, matrixMentionMatch, matrixSendMentionsFit } from './matrix-mentions'
-import { type PreparedMediaAttachment, prepareImageAttachment, prepareVideoAttachment } from './media-prepare'
+import type { PreparedMediaAttachment } from './media-prepare'
 import { MatrixPersonAvatar } from './member-avatar'
 import { MatrixDeletedMessage, MatrixFailedSend, MatrixFileCard, MatrixFileSave, MatrixMessageContextMenu, MatrixMessageMenu, MatrixMessageMore, type MatrixMessageReactAction, type MatrixMessageSavedAction, MatrixReactionChips, MatrixSenderLine } from './message-actions'
 import { matrixMessageRenderKey, matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
@@ -199,7 +193,6 @@ import { MatrixNavArrows } from './nav-arrows'
 import { type MatrixNavEntry, type MatrixNavScreen, recordMatrixNav, resetMatrixNav, setMatrixNavHandler } from './navigation-history'
 import { NewAssistantButton } from './new-assistant-button'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
-import { MatrixNotificationLevelMenu } from './notification-level-menu'
 import { $panelContext, $panelContextDismissed, dismissPanelContext, forgetPanelContextDismissal, type MatrixPanelContext, panelContextDraft, panelContextIntent, setPanelContext, shownPanelContext } from './panel-context'
 import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
 import { directRoomWith } from './people'
@@ -228,7 +221,7 @@ import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentHermes, roomAg
 import { RoomUpgradeBand } from './room-upgrade-band'
 import { MatrixRosterConversations } from './roster-conversations'
 import { useRosterCopy } from './roster-copy'
-import { useRosterCreateCopy } from './roster-create-copy'
+import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 import { matrixCanCreateAssistant, type MatrixRosterCreation } from './roster-create-model'
 import { $matrixRosterFilterByAccount, availableMatrixRosterFilters, effectiveMatrixRosterFilter, matrixRememberedRosterFilter, rememberMatrixRosterFilter } from './roster-filter'
 import { MatrixRosterFilterButton } from './roster-filter-button'
@@ -240,49 +233,41 @@ import { roomTypingUsers } from './roster-working'
 import { matrixTeamSpaceRoomCompanyId, matrixTeamSpaceRoomToOpen, matrixTeamSpaceSelection, rememberMatrixTeamSpaceRoom } from './screen-selection'
 import { $matrixDeviceToShow } from './security-panel-atoms'
 import { MatrixSendState } from './send-state'
-import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
-import { settingsIndexCopy } from './settings-index-copy'
 import { $matrixSettingsRequest } from './settings-requests'
 import type { MatrixSettingsPane } from './settings-sheet'
-import { MatrixSignIn } from './sign-in'
 import { createMatrixSnapshotStore, type MatrixSnapshotStore, MatrixSnapshotStoreProvider, useMatrixSnapshotStore } from './snapshot-atoms'
 import { subscribeMatrixSnapshots } from './snapshot-subscription'
 import { MatrixStartChatButton } from './start-chat-button'
-import { matrixStartupBlocking, MatrixStartupScreen } from './startup-screen'
+import { matrixStartupBlocking } from './startup-blocking'
 import { $matrixStoreDraft, useMatrixStoreNavigation } from './store/store-nav-atoms'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest, matrixInAppTopUp, openMatrixTopUp } from './store/top-up'
-import { GoogleSwitchLine, ServedOnMacLine, SubscriptionFallbackLine } from './subscription-fallback-line'
 import { useMatrixSurfaces } from './surface-sources'
 import { $teamSpaceSidebarHidden, toggleTeamSpaceSidebar } from './team-space-sidebar'
 import { ArchivedChannelBanner, ChannelGlyphFor, ChannelHeaderMetaFor, ChannelTitleFor, useChannelTitle } from './team-space/channel-chrome'
-import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
-import { CompanyBotDmIntro } from './team-space/company-bot-dm-intro'
-import { CompanyBotProfileButton, CompanyBotProfileHost } from './team-space/company-bot-profile-sheet'
-import { bindCompanyBotAccount, useCompanyBotLabel, useCompanyBotName } from './team-space/company-bot-store'
+import { useLazyCompanyBotLabel as useCompanyBotLabel, useLazyCompanyBotName as useCompanyBotName } from './team-space/company-bot-lazy'
 import { ConversationFaceFor, ConversationMenu, ConversationTitleFor, ReadOnlyConversationBanner, useConversationTitle } from './team-space/conversation-chrome'
 import { $companyConversations, $companySelfRefs } from './team-space/conversations-store'
 import { useTeamSpaceDetailPane } from './team-space/detail-pane'
 import { activateTeamSpaceCacheAccount } from './team-space/directory-store'
-import { type FormattedText } from './team-space/formatting'
-import { TeamSpaceFormattingBar, TeamSpaceFormattingToggle } from './team-space/formatting-bar'
+import type { FormattedText } from './team-space/formatting'
 import { companyShortcutHandlers, requestTeamSpaceIntent } from './team-space/intents'
 import { $companyInviteInbox, pendingCompanyInvitations, setCompanyInviteInboxAccount, startCompanyInviteInboxPolling } from './team-space/invite-inbox'
 import { $matrixInviteJoinRequest, clearMatrixInviteJoinRequest, useMatrixInviteLinkBridge } from './team-space/invite-join'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { MembershipLineView } from './team-space/membership-line'
 import { TeamSpaceMentionContent } from './team-space/mention-content'
-import { TeamSpaceMentionMenu, type TeamSpaceMentionOption } from './team-space/mention-menu'
+import type { TeamSpaceMentionOption } from './team-space/mention-menu'
 import { $matrixMessageLinkRequest, useMatrixMessageLinkBridge } from './team-space/message-links'
 import { TeamSpaceDayDivider, teamSpaceFirstUnreadMessageId, teamSpaceNewDay, TeamSpaceNewMessagesDivider, TeamSpaceRepliesDivider, TeamSpaceThreadSummary, THREAD_SUMMARY_FACES_MAX } from './team-space/message-parts'
+import { teamSpacePersonalChatCopy } from './team-space/personal-chat-copy'
 import { PinnedMessageMarker, PinnedMessagesButton } from './team-space/pinned-chrome'
-import { CompanyBotNameFor, PrivateCosFaceFor, PrivateCosMenu, usePrivateCosName } from './team-space/private-cos-chrome'
 import { $companyPrivateCos, companyPrivateCosBoundRoomId, companyPrivateCosRoom } from './team-space/private-cos-store'
 import { teamSpaceReplyActions } from './team-space/reply-target'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
 import { scheduleAttempts } from './team-space/scheduled-attempt'
 import { useScheduledPostsBridge } from './team-space/scheduled-availability'
-import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
+import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions } from './team-space/slash-commands'
 import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
 import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
@@ -300,7 +285,6 @@ import { useVideoConsentAsk } from './video-consent-ask'
 import { ensureVirtualMessageMounted, MatrixVirtualTimeline } from './virtualized-transcript'
 import { useMatrixReadAloud } from './voice'
 import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
-import { MatrixVoiceTranscriptInline } from './voice-note/transcript'
 import { useMatrixWalletHistory } from './wallet-ui'
 import { reportMatrixWindowFailure } from './window-failure'
 import { useMatrixWindowMode } from './window-mode'
@@ -358,6 +342,35 @@ const LazyMatrixWebPreviewOfferCard = lazy(() => import('./web-preview-offer').t
 const LazyWorkConsentCard = lazy(() => import('./work-consent-card').then(m => ({ default: m.WorkConsentCard })))
 const LazyMatrixWorkbench = lazy(() => import('./workbench').then(m => ({ default: m.MatrixWorkbench })))
 const LazyMatrixWorkspace = lazy(() => import('./workspace').then(m => ({ default: m.MatrixWorkspace })))
+const LazyMatrixAccountUnavailable = lazy(() => import('./account-unavailable').then(m => ({ default: m.MatrixAccountUnavailable })))
+const LazyMatrixSignIn = lazy(() => import('./sign-in').then(m => ({ default: m.MatrixSignIn })))
+const LazyMatrixStartupScreen = lazy(() => import('./startup-screen').then(m => ({ default: m.MatrixStartupScreen })))
+const LazyWorkRelayMessageLine = lazy(() => import('@/app/work/relay-chrome').then(m => ({ default: m.WorkRelayMessageLine })))
+const LazyGoogleSwitchLine = lazy(() => import('./subscription-fallback-line').then(m => ({ default: m.GoogleSwitchLine })))
+const LazyServedOnMacLine = lazy(() => import('./subscription-fallback-line').then(m => ({ default: m.ServedOnMacLine })))
+const LazySubscriptionFallbackLine = lazy(() => import('./subscription-fallback-line').then(m => ({ default: m.SubscriptionFallbackLine })))
+const LazyMatrixBotApiRich = lazy(() => import('./app-bots/bot-api-rich').then(m => ({ default: m.MatrixBotApiRich })))
+const LazyMatrixAppBotChatChips = lazy(() => import('./app-bots/chat-chips-strip').then(m => ({ default: m.MatrixAppBotChatChips })))
+const LazyMatrixVoiceTranscriptInline = lazy(() => import('./voice-note/transcript').then(m => ({ default: m.MatrixVoiceTranscriptInline })))
+const LazyMatrixNotificationLevelMenu = lazy(() => import('./notification-level-menu').then(m => ({ default: m.MatrixNotificationLevelMenu })))
+const LazyMatrixMembers = lazy(() => import('./conversation-controls').then(m => ({ default: m.MatrixMembers })))
+const LazyCompanyAIAnswer = lazy(() => import('./company-ai-answer').then(m => ({ default: m.CompanyAIAnswer })))
+const LazyCompanyAIAvatar = lazy(() => import('./company-ai-status').then(m => ({ default: m.CompanyAIAvatar })))
+const LazyCompanyAIThreadStatusLine = lazy(() => import('./company-ai-thread-status').then(m => ({ default: m.CompanyAIThreadStatusLine })))
+const LazyMatrixCompanyChannelMenu = lazy(() => import('./company-channel-menu').then(m => ({ default: m.MatrixCompanyChannelMenu })))
+const LazyMatrixCompanyMembersButton = lazy(() => import('./company-channel-menu').then(m => ({ default: m.MatrixCompanyMembersButton })))
+const LazyChannelIntroFor = lazy(() => import('./team-space/channel-intro').then(m => ({ default: m.ChannelIntroFor })))
+const LazyCompanyChannelEmptyState = lazy(() => import('./team-space/channel-empty-state').then(m => ({ default: m.CompanyChannelEmptyState })))
+const LazyCompanyBotDmIntro = lazy(() => import('./team-space/company-bot-dm-intro').then(m => ({ default: m.CompanyBotDmIntro })))
+const LazyCompanyBotProfileButton = lazy(() => import('./team-space/company-bot-profile-sheet').then(m => ({ default: m.CompanyBotProfileButton })))
+const LazyCompanyBotProfileHost = lazy(() => import('./team-space/company-bot-profile-sheet').then(m => ({ default: m.CompanyBotProfileHost })))
+const LazyTeamSpaceFormattingBar = lazy(() => import('./team-space/formatting-bar').then(m => ({ default: m.TeamSpaceFormattingBar })))
+const LazyTeamSpaceFormattingToggle = lazy(() => import('./team-space/formatting-bar').then(m => ({ default: m.TeamSpaceFormattingToggle })))
+const LazyTeamSpaceMentionMenu = lazy(() => import('./team-space/mention-menu').then(m => ({ default: m.TeamSpaceMentionMenu })))
+const LazyTeamSpaceSlashMenu = lazy(() => import('./team-space/slash-menu').then(m => ({ default: m.TeamSpaceSlashMenu })))
+const LazyCompanyBotNameFor = lazy(() => import('./team-space/private-cos-chrome').then(m => ({ default: m.CompanyBotNameFor })))
+const LazyPrivateCosFaceFor = lazy(() => import('./team-space/private-cos-chrome').then(m => ({ default: m.PrivateCosFaceFor })))
+const LazyPrivateCosMenu = lazy(() => import('./team-space/private-cos-chrome').then(m => ({ default: m.PrivateCosMenu })))
 
 const EMPTY_PALETTE_ACTIONS: MatrixPaletteAction[] = []
 
@@ -543,7 +556,9 @@ function MatrixSenderFace({
   const cls = size === 'lg' ? 'size-9 shrink-0 text-sm leading-none' : 'size-7 shrink-0 text-[0.6875rem] leading-none'
 
   const face = companyAgent ? (
-    <CompanyAIAvatar className={cls} name={name} principal={companyAIPrincipal ?? senderId} />
+    <Suspense fallback={null}>
+      <LazyCompanyAIAvatar className={cls} name={name} principal={companyAIPrincipal ?? senderId} />
+    </Suspense>
   ) : botApp && size === 'sm' ? (
     <AppCatalogAvatar app={botApp} className="size-7 text-[0.6875rem] leading-none" locale={locale} tile />
   ) : (
@@ -551,9 +566,11 @@ function MatrixSenderFace({
   )
 
   return companyBotProfile ? (
-    <CompanyBotProfileButton className="block rounded-full focus-visible:outline-2 focus-visible:outline-(--atum-accent) hover:opacity-90" data-matrix-company-bot-face tabIndex={tabIndex} target={companyBotProfile}>
-      {face}
-    </CompanyBotProfileButton>
+    <Suspense fallback={face}>
+      <LazyCompanyBotProfileButton className="block rounded-full focus-visible:outline-2 focus-visible:outline-(--atum-accent) hover:opacity-90" data-matrix-company-bot-face tabIndex={tabIndex} target={companyBotProfile}>
+        {face}
+      </LazyCompanyBotProfileButton>
+    </Suspense>
   ) : face
 }
 
@@ -618,7 +635,13 @@ function renderMatrixTranscriptRow(item: MatrixTranscriptRow, index: number) {
   if ('appHistory' in row) { return <AppHistoryMessageBubble entry={row.appHistory} /> }
 
   if (row.matrix.googleSwitch && !row.matrix.redacted) {
-    return <div data-slot="aui_system-message-root"><GoogleSwitchLine switched={row.matrix.googleSwitch} timestamp={row.matrix.timestamp} /></div>
+    return (
+      <div data-slot="aui_system-message-root">
+        <Suspense fallback={null}>
+          <LazyGoogleSwitchLine switched={row.matrix.googleSwitch} timestamp={row.matrix.timestamp} />
+        </Suspense>
+      </div>
+    )
   }
 
   return <MatrixEventMessageBubble position={index + 1} row={row} />
@@ -742,7 +765,7 @@ const MatrixEventMessageBubble = memo(
     const captureCard = action?.captureCard
 
     const toCard = captureCard && stableMessageLink && text && !message.attachment && !message.companyFile && !botApi?.photo && !status
-      ? { busy: captureCard.busy, label: matrixCompanyBoardCopy(locale).turnIntoTask, onSelect: () => { setToCardFailed(false); void captureCard.capture(text, stableMessageLink).then(cardId => cardId && setToCardAdded(cardId)).catch(() => setToCardFailed(true)) } }
+      ? { busy: captureCard.busy, label: teamSpacePersonalChatCopy(locale).turnIntoTask, onSelect: () => { setToCardFailed(false); void captureCard.capture(text, stableMessageLink).then(cardId => cardId && setToCardAdded(cardId)).catch(() => setToCardFailed(true)) } }
       : undefined
 
     const nameOf = (userId: string) =>
@@ -885,7 +908,9 @@ const MatrixEventMessageBubble = memo(
                   <MatrixSenderFace companyAgent={companyAgent} companyAIPrincipal={companyAI?.agent.principal} companyBotProfile={companyBotProfile} locale={locale} name={flatName} senderAgent={senderAgent} senderId={message.sender} senderMember={senderMember} size="lg" tabIndex={-1} />
                 </span>
                 {companyBotProfile ? (
-                  <CompanyBotProfileButton className="min-w-0 truncate rounded-sm text-[0.9375rem] font-bold text-(--atum-ink) hover:underline focus-visible:outline-2 focus-visible:outline-(--atum-accent)" data-matrix-company-bot-sender target={companyBotProfile}>{flatName}</CompanyBotProfileButton>
+                  <Suspense fallback={<span className="truncate text-[0.9375rem] font-bold text-(--atum-ink)">{flatName}</span>}>
+                    <LazyCompanyBotProfileButton className="min-w-0 truncate rounded-sm text-[0.9375rem] font-bold text-(--atum-ink) hover:underline focus-visible:outline-2 focus-visible:outline-(--atum-accent)" data-matrix-company-bot-sender target={companyBotProfile}>{flatName}</LazyCompanyBotProfileButton>
+                  </Suspense>
                 ) : (
                   <span className="truncate text-[0.9375rem] font-bold text-(--atum-ink)">{flatName}</span>
                 )}
@@ -915,7 +940,11 @@ const MatrixEventMessageBubble = memo(
                 ) : botApi?.photo && botApp ? (
                   <>
                     <MatrixBotApiPhotoView appId={botApp.app_id} body={message.body} caption={botApi.photo.caption} eventId={message.id} fallbackText={botApi.fallbackText} formattedBody={botApiRich ? (botApiRich.text.kind === 'html' ? botApiRich.text.html : undefined) : botApi.formattedBody} locale={locale} photo={botApi.photo} roomId={action!.room.id} />
-                    {botApiRich && botApiRichContext ? <MatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} withText={false} /> : <MatrixBotApiKeyboard keyboard={botApi.keyboard} />}
+                    {botApiRich && botApiRichContext ? (
+                      <Suspense fallback={<MatrixBotApiKeyboard keyboard={botApi.keyboard} />}>
+                        <LazyMatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} withText={false} />
+                      </Suspense>
+                    ) : <MatrixBotApiKeyboard keyboard={botApi.keyboard} />}
                     {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
                   </>
                 ) : message.rich && settled && action ? (
@@ -926,7 +955,7 @@ const MatrixEventMessageBubble = memo(
                 ) : (message.attachment || transcript) && !message.decryptionFailed ? (
                   <MatrixFileCard
                     action={settled && message.attachment ? <MatrixFileSave name={message.body} onSave={downloadFile} /> : undefined}
-                    footer={transcript ? <MatrixVoiceTranscriptInline key={transcript.eventId} transcript={transcript} /> : undefined}
+                    footer={transcript ? <Suspense fallback={null}><LazyMatrixVoiceTranscriptInline key={transcript.eventId} transcript={transcript} /></Suspense> : undefined}
                     meta={bubbleMeta} name={message.body} size={message.attachmentSize}
                   />
                 ) : (
@@ -955,22 +984,28 @@ const MatrixEventMessageBubble = memo(
                       ) : message.own && !flat ? (
                         <p className="whitespace-pre-line">{message.body}</p>
                       ) : status ? (
-                        <p className="text-sm text-(--atum-ink-muted)" data-company-ai-status={companyStatus} data-matrix-notice>
-                          {companyStatus ? (
-                            <CompanyAIThreadStatusLine accountKey={action?.accountKey ?? ''} companyId={action?.room.companyChannel?.companyId ?? privateCosCompanyId ?? ''} status={companyStatus} />
-                          ) : authenticatedBotNotice ? (
-                            appBotOutcomeText(locale, message.appBot?.code ?? null, message.appBot?.action && 'app' in message.appBot.action ? message.appBot.action.app : undefined, botApp)
-                          ) : message.cloudStatus?.code === 'failed' ? matrixAgentStatusText('failed', locale) : message.body}
-                          {authenticatedBotNotice && message.appBot && (
-                            <AppBotOutcomeAction action={message.appBot.action} appId={message.appBot.appId} fail={action?.fail} locale={locale} onOpenBot={onOpenBot} onSelectApp={onSelectApp} />
-                          )}
-                        </p>
+                        companyStatus ? (
+                          <Suspense fallback={null}>
+                            <LazyCompanyAIThreadStatusLine accountKey={action?.accountKey ?? ''} asNotice companyId={action?.room.companyChannel?.companyId ?? privateCosCompanyId ?? ''} status={companyStatus} />
+                          </Suspense>
+                        ) : (
+                          <p className="text-sm text-(--atum-ink-muted)" data-matrix-notice>
+                            {authenticatedBotNotice ? (
+                              appBotOutcomeText(locale, message.appBot?.code ?? null, message.appBot?.action && 'app' in message.appBot.action ? message.appBot.action.app : undefined, botApp)
+                            ) : message.cloudStatus?.code === 'failed' ? matrixAgentStatusText('failed', locale) : message.body}
+                            {authenticatedBotNotice && message.appBot && (
+                              <AppBotOutcomeAction action={message.appBot.action} appId={message.appBot.appId} fail={action?.fail} locale={locale} onOpenBot={onOpenBot} onSelectApp={onSelectApp} />
+                            )}
+                          </p>
+                        )
                       ) : message.checkIn && ownAssistant ? (
                         <Suspense fallback={null}>
                           <LazyMatrixCheckInCard nudge={message.checkIn} onAct={ready ? value => action?.composer?.resend(value) : undefined} postedAt={Number.isFinite(message.timestamp) ? message.timestamp : undefined} />
                         </Suspense>
                       ) : botApiRich && botApiRichContext ? (
-                        <MatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} />
+                        <Suspense fallback={<MatrixBotApiText body={message.body} formattedBody={botApi?.formattedBody} />}>
+                          <LazyMatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} />
+                        </Suspense>
                       ) : botApi ? (
                         <>
                           <MatrixBotApiText body={message.body} formattedBody={botApi.formattedBody} />
@@ -986,11 +1021,13 @@ const MatrixEventMessageBubble = memo(
                         <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={message.body} />
                       )}
                       {companyAgent && companyAnswer && (
-                        <CompanyAIAnswer
-                          answer={companyAnswer}
-                          channelName={action?.room.companyChannel?.channelId === companyAnswer.channelId ? action?.room.name : undefined}
-                          citationContext={{ senderName: citation => (citation.kind === 'channel' ? action?.citationSenderName?.(citation.eventId) : undefined) }}
-                        />
+                        <Suspense fallback={null}>
+                          <LazyCompanyAIAnswer
+                            answer={companyAnswer}
+                            channelName={action?.room.companyChannel?.channelId === companyAnswer.channelId ? action?.room.name : undefined}
+                            citationContext={{ senderName: citation => (citation.kind === 'channel' ? action?.citationSenderName?.(citation.eventId) : undefined) }}
+                          />
+                        </Suspense>
                       )}
                       {bubbleMeta}
                     </div>
@@ -1014,13 +1051,19 @@ const MatrixEventMessageBubble = memo(
             )}
             {message.servedOn && !message.answeredByFallback && !message.redacted && reply?.own && reply.id === message.resultFor &&
               message.sender === action?.assistantUserId && isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId) && (
-                <ServedOnMacLine account={`${action.ownerUserId}:${action.ownerDeviceId}`} className={underText} deviceServiceId={message.servedOn} />
+                <Suspense fallback={null}>
+                  <LazyServedOnMacLine account={`${action.ownerUserId}:${action.ownerDeviceId}`} className={underText} deviceServiceId={message.servedOn} />
+                </Suspense>
               )}
             {message.answeredByFallback && message.relayTurn?.kind !== 'fallback' && !message.redacted && (
-              <SubscriptionFallbackLine allowConsent={message.sender === action?.assistantUserId && isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId)} className={underText} fallback={message.answeredByFallback} />
+              <Suspense fallback={null}>
+                <LazySubscriptionFallbackLine allowConsent={message.sender === action?.assistantUserId && isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId)} className={underText} fallback={message.answeredByFallback} />
+              </Suspense>
             )}
             {message.relayTurn && message.relayTurn.kind !== 'none' && !message.redacted && (
-              <WorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
+              <Suspense fallback={null}>
+                <LazyWorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
+              </Suspense>
             )}
             {action?.firstRunGreetingReplyId === message.id && !message.own && (
               <Suspense fallback={null}>
@@ -1062,11 +1105,11 @@ const MatrixEventMessageBubble = memo(
             {message.own && !message.redacted && (settled || seenSlot) && (
               <MatrixSendState agents={action?.agents} assistantChat={Boolean(action?.room.assistant)} members={action?.members} message={message} people={people} reserve={seenSlot} />
             )}
-            {toCardFailed && <p className="text-xs text-(--atum-ink-muted)" data-company-board-capture-failed role="status">{matrixCompanyBoardCopy(locale).taskCaptureFailed}</p>}
+            {toCardFailed && <p className="text-xs text-(--atum-ink-muted)" data-company-board-capture-failed role="status">{teamSpacePersonalChatCopy(locale).taskCaptureFailed}</p>}
             {toCardAdded && !toCardFailed && (
               <p className="text-xs text-(--atum-ink-muted)" data-company-board-capture-added role="status">
-                {matrixCompanyBoardCopy(locale).taskAdded}
-                {captureCard && <> · <Button className="underline decoration-current" onClick={() => captureCard.open(toCardAdded)} size="inline" variant="link">{matrixCompanyBoardCopy(locale).openTask}</Button></>}
+                {teamSpacePersonalChatCopy(locale).taskAdded}
+                {captureCard && <> · <Button className="underline decoration-current" onClick={() => captureCard.open(toCardAdded)} size="inline" variant="link">{teamSpacePersonalChatCopy(locale).openTask}</Button></>}
               </p>
             )}
             {answer && readAloudFailure && <NoticeBand role="status" tone="failure">{readAloudFailure}</NoticeBand>}
@@ -1286,7 +1329,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const accountKey = teamSpaceAccountKey(snapshot.identity)
   const companyChannel = room.roomType === MATRIX_COMPANY_CHANNEL_TYPE
   const notesSelfRoom = matrixNotesSelfRoom(snapshot.notesSelf, room.id)
-  const notesCopy = matrixTeamSpaceCopy(locale)
+  const notesCopy = teamSpacePersonalChatCopy(locale)
   const { reload: reloadCompanyAI, view: companyAI } = useCompanyAIStatus(accountKey, room.companyChannel?.companyId)
   const companyAIReady = companyAI ? companyAIAvailability(companyAI) === 'ready' : false
   const companyConversation = isCompanyConversationRoom(room)
@@ -1307,7 +1350,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const conversationTitle = useConversationTitle(accountKey, room, room.name?.trim() || copy.placeholder)
   const privateCosBotName = useCompanyBotName(accountKey, room.companyPrivateCos?.companyId)
   const composerTarget = notesSelfRoom ? notesCopy.you : privateCos ? privateCosBotName : room.assistant ? assistantName : companyChannel ? `#${channelTitle.replace(/^#/, '')}` : companyConversation ? conversationTitle : room.name?.trim()
-  const composerPrompt = threadRootId ? matrixThreadCopy(locale).reply : privateCos ? matrixCompanyBotCopy(locale).composerPlaceholder(privateCosBotName) : composerTarget ? copy.messageTo(composerTarget) : copy.placeholder
+  const composerPrompt = threadRootId ? matrixThreadCopy(locale).reply : privateCos ? notesCopy.composerPlaceholder(privateCosBotName) : composerTarget ? copy.messageTo(composerTarget) : copy.placeholder
   const composerChannel = useCompanyChannelFacts(accountKey, room)
   const attachClosed = privateCos || (teamSpaceBox && (!companyFiles || !composerChannel.attachments))
   const channelArchived = composerChannel.archived
@@ -1447,7 +1490,13 @@ const MatrixComposer = memo(function MatrixComposer({
     preparingId.current = id
 
     const settle = () => { if (preparingId.current === id) { preparingId.current = null; prepareNext.current() } }
-    void (item.media === 'image' ? prepareImageAttachment(file, { signal }) : prepareVideoAttachment(file, { signal })).then(
+    void import('./media-prepare')
+      .then(media => {
+        if (signal.aborted) { return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })) }
+
+        return item.media === 'image' ? media.prepareImageAttachment(file, { signal }) : media.prepareVideoAttachment(file, { signal })
+      })
+      .then(
       prepared => {
         if (!signal.aborted) {
           updateStaged(cur => cur.map(e => e.id !== id ? e : prepared.fallbackFile || !prepared.media ? { id, file, transactionId: e.transactionId } : { id, file, transactionId: e.transactionId, media: e.media, prepared }))
@@ -1593,7 +1642,7 @@ const MatrixComposer = memo(function MatrixComposer({
   }, [companyAI, companyAIMentionAligned, companyAIReady, companyChannel, composerChannel.mentionRoom, humanMentionCandidates, mentionMatch])
 
   const companyAINotice = companyAI && companyAIMentionAligned && !companyAIReady
-    ? { view: companyAI, line: companyAIAvailabilityLine(companyAIAvailability(companyAI), matrixCompanyBoardCopy(locale)) ?? '' }
+    ? { view: companyAI }
     : undefined
 
   useCompanyAIRecheck(Boolean(companyAINotice), reloadCompanyAI)
@@ -1844,11 +1893,13 @@ const MatrixComposer = memo(function MatrixComposer({
     : copy.attachThreadClosed
 
   const plusAppActions: ComposerPlusAppAction[] = composerApp && !cloudAssistant
-    ? appActions.map(route => {
-        const Icon = appSurfaceIcon(route.icon)
-
-        return { id: route.id, label: appLocalizedCopy(route.label, locale, route.id), icon: <Icon aria-hidden />, disabled: !onAppAction, onSelect: () => onAppAction?.(composerApp.app_id, route.id) }
-      })
+    ? appActions.map(route => ({
+        id: route.id,
+        label: appLocalizedCopy(route.label, locale, route.id),
+        icon: <LazyAppSurfaceIcon icon={route.icon} />,
+        disabled: !onAppAction,
+        onSelect: () => onAppAction?.(composerApp.app_id, route.id)
+      }))
     : []
 
   const sendableStaged = editingMessage ? NO_STAGED : filesEligible ? staged : photosOnly ? botApiSendablePhotos(staged) : NO_STAGED
@@ -2372,7 +2423,9 @@ const MatrixComposer = memo(function MatrixComposer({
 
  return }
 
-    void launchChatChipRoute(tap, { app: composerApp, menu: appId => window.atumMatrix.apps?.menu(appId) ?? Promise.reject(new Error('matrix_app_unavailable')), openAppRoute: onAppAction, openUrl: openBotApiButtonLink })
+    void import('./app-bots/chat-chips-strip').then(module =>
+      module.launchChatChipRoute(tap, { app: composerApp, menu: appId => window.atumMatrix.apps?.menu(appId) ?? Promise.reject(new Error('matrix_app_unavailable')), openAppRoute: onAppAction, openUrl: openBotApiButtonLink })
+    )
   }
 
   useEffect(() => {
@@ -2429,7 +2482,7 @@ const MatrixComposer = memo(function MatrixComposer({
   if (channelArchived && composerChannel.conversation) { return <ReadOnlyConversationBanner /> }
 
   if (channelUnknown) {
-    return <NoticeBand data-matrix-channel-loading role="status" tone="notice">{companyConversation ? notesCopy.conversationsLoading : matrixCompanyCopy(locale).loadingChannels}</NoticeBand>
+    return <NoticeBand data-matrix-channel-loading role="status" tone="notice">{companyConversation ? notesCopy.conversationsLoading : notesCopy.loadingChannels}</NoticeBand>
   }
 
   return (
@@ -2535,7 +2588,9 @@ const MatrixComposer = memo(function MatrixComposer({
           </div>
         )}
         {chipsIdle && (appChips.chips.length > 0 || chipsStarters) && (
-          <MatrixAppBotChatChips chips={appChips.chips} locale={locale} onDismiss={appChips.dismiss} onTap={tapChatChip} starters={chipsStarters} />
+          <Suspense fallback={null}>
+            <LazyMatrixAppBotChatChips chips={appChips.chips} locale={locale} onDismiss={appChips.dismiss} onTap={tapChatChip} starters={chipsStarters} />
+          </Suspense>
         )}
         {panelPage && <MatrixPanelContextPill context={panelPage} locale={locale} onDismiss={() => { dismissPanelContext(panelDraft); focusInput() }} />}
         {voiceNote.state.kind !== 'idle' && (
@@ -2657,7 +2712,7 @@ const MatrixComposer = memo(function MatrixComposer({
                 event.preventDefault(); stageFiles(files, { media: true })
               }}
               onSelect={event => setMentionCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
-              placeholder={pausedHint || ((running || (agentTyping && roomAgent?.runtime === 'hermes')) && room.assistant && !threadRootId && matrixAgentDeskSteers({ runtime: roomAgent?.runtime, running: Boolean(running) }) ? matrixAgentDeskText(locale).composerSteer(assistantName) : composerPrompt)}
+              placeholder={pausedHint || ((running || (agentTyping && roomAgent?.runtime === 'hermes')) && room.assistant && !threadRootId && matrixAgentDeskSteers({ runtime: roomAgent?.runtime, running: Boolean(running) }) ? agentDeskComposerSteer(locale, assistantName) : composerPrompt)}
               readOnly={chatMemory.composerHold === 'checking'}
               ref={input}
               submitMode={paused || chatMemory.composerHold || chatMemory.held ? 'none' : 'enter'}
@@ -2668,29 +2723,42 @@ const MatrixComposer = memo(function MatrixComposer({
               <ComposerPlusMenu appActions={plusAppActions} attachUnavailable={attachUnavailableReason} availability={plusAvailability} disabled={disabled} onAction={runComposerPlus} />
               <input accept={photosOnly ? BOT_API_PHOTO_MIME_TYPES.join(',') : 'image/*,video/*'} aria-label={copy.attachPhotos} className="sr-only" disabled={disabled || !attachEligible || editingMessage} multiple onChange={stagePhotoOrVideo} ref={photoInput} tabIndex={-1} type="file" />
               <input aria-label={copy.attach} className="sr-only" disabled={disabled || !filesEligible || editingMessage} multiple onChange={stageAttachment} ref={fileInput} tabIndex={-1} type="file" />
-              {teamSpaceBox && <TeamSpaceFormattingToggle disabled={disabled} onToggle={() => setFormattingOpen(open => !open)} open={formattingOpen} />}
+              {teamSpaceBox && (
+                <Suspense fallback={null}>
+                  <LazyTeamSpaceFormattingToggle disabled={disabled} onToggle={() => setFormattingOpen(open => !open)} open={formattingOpen} />
+                </Suspense>
+              )}
             </>
           }
           recipe="t3"
           stacked
           surfaceRef={node => void node?.setAttribute('data-pet-perch', 'composer')}
-          top={notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || hasSendableStaged || mentionOptions.length > 0 || companyAINotice ? (
+          top={notice || slashNotice || (teamSpaceBox && (formattingOpen || (!mode && draftText.startsWith('/')))) || mode || hasSendableStaged || mentionOptions.length > 0 || companyAINotice ? (
             <>
               {notice}
               {slashNotice && <p className="px-3 pt-2 text-xs text-(--atum-ink-muted)" data-team-space-slash-notice role="status">{slashNotice}</p>}
-              {teamSpaceBox && !mode && teamSpaceSlashSuggestions(draftText).length > 0 && (
-                <div aria-label={slashCommandsCopy(locale).label} className="px-1 pt-1" data-team-space-slash-menu role="listbox">
-                  {teamSpaceSlashSuggestions(draftText).map(name => (
-                    <button aria-selected={false} className="flex w-full items-baseline gap-2 rounded-(--atum-r-control) px-2 py-1.5 text-start hover:bg-(--atum-hover)" key={name} onMouseDown={e => { e.preventDefault(); composer.current?.setText(`/${name} `); updateDraftText(`/${name} `) }} role="option" type="button">
-                      <span className="text-sm font-medium text-(--atum-ink)">/{name}</span>
-                      {slashCommandsCopy(locale).args[name] && <span className="text-xs text-(--atum-ink-muted)">{slashCommandsCopy(locale).args[name]}</span>}
-                      <span className="min-w-0 truncate text-xs text-(--atum-ink-muted)">{slashCommandsCopy(locale).hint[name]}</span>
-                    </button>
-                  ))}
-                </div>
+              {teamSpaceBox && !mode && draftText.startsWith('/') && (
+                <Suspense fallback={null}>
+                  <LazyTeamSpaceSlashMenu
+                    draftText={draftText}
+                    locale={locale}
+                    onPick={next => {
+                      composer.current?.setText(next)
+                      updateDraftText(next)
+                    }}
+                  />
+                </Suspense>
               )}
-              {(mentionOptions.length > 0 || companyAINotice) && <TeamSpaceMentionMenu companyAINotice={companyAINotice} copy={notesCopy} onPick={chooseMention} options={mentionOptions} selected={Math.min(mentionIndex, mentionOptions.length - 1)} />}
-              {teamSpaceBox && formattingOpen && <TeamSpaceFormattingBar disabled={disabled} input={input} onFormat={formatText} />}
+              {(mentionOptions.length > 0 || companyAINotice) && (
+                <Suspense fallback={null}>
+                  <LazyTeamSpaceMentionMenu companyAINotice={companyAINotice} onPick={chooseMention} options={mentionOptions} selected={Math.min(mentionIndex, mentionOptions.length - 1)} />
+                </Suspense>
+              )}
+              {teamSpaceBox && formattingOpen && (
+                <Suspense fallback={null}>
+                  <LazyTeamSpaceFormattingBar disabled={disabled} input={input} onFormat={formatText} />
+                </Suspense>
+              )}
               {mode && (
                 <MatrixComposerContext
                   assistantChat={assistantChat} assistantName={assistantName} mode={mode}
@@ -3202,7 +3270,9 @@ function MatrixThreadDetail({
               <DropdownMenuTrigger asChild><button aria-label={copy.threadOptions} className="ak-iconbtn" type="button"><MoreHorizontal aria-hidden className="ak-icon" /></button></DropdownMenuTrigger>
             </Tip>
             <DropdownMenuContent align="end">
-              <MatrixNotificationLevelMenu fail={fail} roomId={room.id} rootId={rootId} snapshot={snapshot} value={snapshot.notificationPolicy?.threadOverrides[room.id]?.[rootId] ?? 'inherit'} />
+              <Suspense fallback={null}>
+                <LazyMatrixNotificationLevelMenu fail={fail} roomId={room.id} rootId={rootId} snapshot={snapshot} value={snapshot.notificationPolicy?.threadOverrides[room.id]?.[rootId] ?? 'inherit'} />
+              </Suspense>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -3324,22 +3394,6 @@ function MatrixThreadPanel({
         <Button aria-label={copy.closeThreads} className="absolute top-2 right-2" onClick={close} size="icon-sm" type="button" variant="ghost"><X aria-hidden /></Button>
       </Tip>
     </aside>
-  )
-}
-
-function CompanyChannelEmptyState({ accountKey, assistant, assistantEnabled, onAsk, room }: {
-  accountKey: string; assistant: string; assistantEnabled: boolean; onAsk(prompt: string): void; room: MatrixRoom
-}) {
-  const copy = matrixTeamSpaceCopy(useI18n().locale)
-
-  return (
-    <div className="row-start-2 min-w-0" data-matrix-company-channel-empty>
-      <ChannelIntroFor
-        accountKey={accountKey} emphasis
-        extra={assistantEnabled ? <button className="ak-btn ak-btn--sm" onClick={() => onAsk(copy.welcomePrompt(assistant))} type="button">{copy.askAssistant}</button> : undefined}
-        placeholderName={room.name.replace(/^#/, '')} room={room}
-      />
-    </div>
   )
 }
 
@@ -3781,7 +3835,7 @@ const Conversation = memo(function Conversation({
   const privateCosRecordKey = room?.companyPrivateCos ? teamSpaceKey(teamAccountKey, room.companyPrivateCos.companyId) : ''
   const privateCosRecords = useStore($companyPrivateCos, { keys: privateCosRecordKey ? [privateCosRecordKey] : [] })
   const companyPresentation = useStableCompanyBinding(privateCosPresentationBinding(privateCosRecords[privateCosRecordKey], room))
-  const privateCosName = usePrivateCosName(teamAccountKey, room?.companyPrivateCos?.companyId)
+  const privateCosName = useCompanyBotName(teamAccountKey, room?.companyPrivateCos?.companyId)
   const companyRoomView = Boolean(room?.companyChannel) || isCompanyPrivateCosClaim(room)
   const companyTurns = companyTurnMemory(teamAccountKey)
   const admittedMessages = useMemo(() => (companyRoomView ? matrixAdmitCompanyPresentation(snapshot.messages, companyPresentation) : snapshot.messages), [companyPresentation, companyRoomView, snapshot.messages])
@@ -3955,7 +4009,7 @@ const Conversation = memo(function Conversation({
   const founderRoomHere = Boolean(room && isFounderRoom(snapshot, room.id))
   const companyChannel = Boolean(room && room.roomType === MATRIX_COMPANY_CHANNEL_TYPE)
   const notesSelfKnownRoom = Boolean(room && matrixNotesSelfKnownRoom(snapshot.notesSelf, room.id))
-  const notesCopy = matrixTeamSpaceCopy(locale)
+  const notesCopy = teamSpacePersonalChatCopy(locale)
   const greetingReply = greetingInCard ? snapshot.messages.find(m => m.id === greetingReplyId) : undefined
 
   const firstRunSkippedHere = Boolean(
@@ -3979,11 +4033,13 @@ const Conversation = memo(function Conversation({
 
     if (companyChannel) {
       return (
-        <CompanyChannelEmptyState
-          accountKey={teamAccountKey} assistant={channelBotName}
-          assistantEnabled={companyAI ? companyAIAvailability(companyAI) === 'ready' : false}
-          onAsk={prompt => composer?.edit(prompt)} room={room}
-        />
+        <Suspense fallback={null}>
+          <LazyCompanyChannelEmptyState
+            accountKey={teamAccountKey} assistant={channelBotName}
+            assistantEnabled={companyAI ? companyAIAvailability(companyAI) === 'ready' : false}
+            onAsk={prompt => composer?.edit(prompt)} room={room}
+          />
+        </Suspense>
       )
     }
 
@@ -4055,11 +4111,11 @@ const Conversation = memo(function Conversation({
     }
 
     if (companyChannel && snapshot.historyStart && snapshot.roomId === room.id) {
-      return <ChannelIntroFor accountKey={teamAccountKey} room={room} />
+      return <Suspense fallback={null}><LazyChannelIntroFor accountKey={teamAccountKey} room={room} /></Suspense>
     }
 
     if (room.companyPrivateCos && isCompanyPrivateCosClaim(room) && snapshot.historyStart && snapshot.roomId === room.id) {
-      return <CompanyBotDmIntro accountKey={teamAccountKey} companyId={room.companyPrivateCos.companyId} />
+      return <Suspense fallback={null}><LazyCompanyBotDmIntro accountKey={teamAccountKey} companyId={room.companyPrivateCos.companyId} /></Suspense>
     }
 
     if (defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId && firstRunConnectionsFacts) {
@@ -4140,8 +4196,8 @@ const Conversation = memo(function Conversation({
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && screenPrompt && (
             <div className="mx-auto flex w-full max-w-(--composer-width) items-center gap-(--ak-s2) rounded-(--ak-r-lg) border border-(--ak-line) bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2)" data-matrix-agent-screen-prompt="waiting" role="status">
               <span aria-hidden className="ak-dot atum-screen-dot" data-waiting />
-              <span className="min-w-0 flex-1 truncate [font:var(--ak-t-callout)] font-medium text-(--ak-ink)">{matrixAgentScreenText(locale).agentWaiting(assistantName)}</span>
-              <button className="ak-btn ak-btn--sm ak-btn--primary shrink-0" data-matrix-agent-screen-prompt-action onClick={screenPrompt.onTakeControl} type="button">{matrixAgentScreenText(locale).takeOver}</button>
+              <span className="min-w-0 flex-1 truncate [font:var(--ak-t-callout)] font-medium text-(--ak-ink)">{agentScreenPromptCopy(locale).agentWaiting(assistantName)}</span>
+              <button className="ak-btn ak-btn--sm ak-btn--primary shrink-0" data-matrix-agent-screen-prompt-action onClick={screenPrompt.onTakeControl} type="button">{agentScreenPromptCopy(locale).takeOver}</button>
             </div>
           )}
           {defaultAssistantChat && room.membership === 'join' && Boolean(snapshot.checkIns) && (
@@ -4220,6 +4276,8 @@ function ConversationHeaderActions({
   const room = snapshot.rooms.find(v => v.id === snapshot.roomId)
   const callExperience = useCallExperience()
   const [members, setMembers] = useState(false)
+  const [membersMounted, setMembersMounted] = useState(false)
+  const openMembers = () => { setMembersMounted(true); setMembers(true) }
   const [lookPicker, setLookPicker] = useState(false)
   const [lookPickerMounted, setLookPickerMounted] = useState(false)
   const handledLookRequest = useRef(lookPickerRequest)
@@ -4236,6 +4294,10 @@ function ConversationHeaderActions({
   }, [lookPickerRequest])
 
   const accountKey = teamSpaceAccountKey(snapshot.identity)
+  useEffect(() => {
+    setMembers(false)
+    setMembersMounted(false)
+  }, [accountKey, room?.id])
   const roomChannel = useCompanyChannelFacts(accountKey, room).channel
 
   if (!room || room.membership !== 'join') { return null }
@@ -4280,19 +4342,31 @@ function ConversationHeaderActions({
           <LazyGroupRoomSettings room={room} snapshot={snapshot} />
         </Suspense>
       )}
-      {companyChannel && <MatrixCompanyMembersButton snapshot={snapshot} />}
+      {companyChannel && (
+        <Suspense fallback={null}>
+          <LazyMatrixCompanyMembersButton snapshot={snapshot} />
+        </Suspense>
+      )}
       {companyChannel && search}
-      {group && <MatrixMembersButton onOpen={() => setMembers(true)} snapshot={snapshot} />}
-      {group && <MatrixMembers onOpenChange={setMembers} open={members} room={room} snapshot={snapshot} />}
+      {group && <MatrixMembersButton onOpen={openMembers} snapshot={snapshot} />}
+      {group && (membersMounted || members) && (
+        <Suspense fallback={null}>
+          <LazyMatrixMembers onOpenChange={setMembers} open={members} room={room} snapshot={snapshot} />
+        </Suspense>
+      )}
       {companyChannel ? (
-        <MatrixCompanyChannelMenu fail={fail} onBackground={() => setLookPicker(true)} onThreads={onThreads} room={room} snapshot={snapshot} title={title} />
+        <Suspense fallback={null}>
+          <LazyMatrixCompanyChannelMenu fail={fail} onBackground={() => setLookPicker(true)} onThreads={onThreads} room={room} snapshot={snapshot} title={title} />
+        </Suspense>
       ) : companyConversation ? (
         <ConversationMenu accountKey={accountKey} fail={fail} onBackground={() => setLookPicker(true)} room={room} />
       ) : privateCos ? (
-        <PrivateCosMenu fail={fail} onBackground={() => setLookPicker(true)} room={room} />
+        <Suspense fallback={null}>
+          <LazyPrivateCosMenu fail={fail} onBackground={() => setLookPicker(true)} room={room} />
+        </Suspense>
       ) : (
         <MatrixChatMenu
-          fail={fail} onBackground={() => setLookPicker(true)} onMembers={group ? () => setMembers(true) : undefined}
+          fail={fail} onBackground={() => setLookPicker(true)} onMembers={group ? openMembers : undefined}
           room={room} snapshot={snapshot} title={title}
         />
       )}
@@ -4350,23 +4424,29 @@ function MatrixAuthGate({ error, fail, clearError, snapshot }: { error: boolean;
   const [attempted, setAttempted] = useState(false)
 
   if (matrixAccountUnavailable(snapshot)) {
-    return <MatrixAccountUnavailable onRetry={() => { clearError();
+    return (
+      <Suspense fallback={<div className="atum-shell-boot-surface" />}>
+        <LazyMatrixAccountUnavailable onRetry={() => { clearError();
 
  return window.atumMatrix.retry().catch(fail) }} onSignOut={() => window.atumMatrix.signOut().catch(fail)} snapshot={snapshot} />
+      </Suspense>
+    )
   }
 
   return (
-    <MatrixSignIn
-      attempted={attempted} browser={snapshot.signInBrowser} cleanupRequired={snapshot.agentCleanupRequired}
-      email={snapshot.signInMethods?.email} error={snapshot.error} failed={error}
-      onCancel={() => { setAttempted(false); void window.atumMatrix.cancelSignIn().catch(fail) }}
-      onSignIn={method => {
-        clearError(); setAttempted(true)
-        const language = firstSignInLanguage(locale)
-        void (language ? window.atumMatrix.signIn(method, language) : window.atumMatrix.signIn(method)).catch(fail)
-      }}
-      returned={snapshot.signInReturned} state={snapshot.state}
-    />
+    <Suspense fallback={<div className="atum-shell-boot-surface" />}>
+      <LazyMatrixSignIn
+        attempted={attempted} browser={snapshot.signInBrowser} cleanupRequired={snapshot.agentCleanupRequired}
+        email={snapshot.signInMethods?.email} error={snapshot.error} failed={error}
+        onCancel={() => { setAttempted(false); void window.atumMatrix.cancelSignIn().catch(fail) }}
+        onSignIn={method => {
+          clearError(); setAttempted(true)
+          const language = firstSignInLanguage(locale)
+          void (language ? window.atumMatrix.signIn(method, language) : window.atumMatrix.signIn(method)).catch(fail)
+        }}
+        returned={snapshot.signInReturned} state={snapshot.state}
+      />
+    </Suspense>
   )
 }
 
@@ -4397,7 +4477,7 @@ const MatrixRoster = memo(function MatrixRoster({
   const rosterFilter = effectiveMatrixRosterFilter(matrixRememberedRosterFilter(snapshot.identity?.userId, savedRosterFilters), rosterFilters)
   const knownHandles = useMatrixHandles(snapshot.identity?.userId)
   const [creating, setCreating] = useState<MatrixRosterCreation | null>(null)
-  const createCopy = useRosterCreateCopy()
+  const createCopy = useRosterCreateButtonCopy()
   const { openApp, openingApp } = useOpenApp(snapshot, locale, fail)
   const primary = snapshot.agents?.find(a => a.isDefault)
   const localSetupRequired = snapshot.agentRoster?.state === 'ready' && (!primary || matrixAgentNeedsLocalSetup(primary, cloudOnly))
@@ -4670,7 +4750,11 @@ const MatrixChatSearchHost = memo(function MatrixChatSearchHost({ openRef, roomI
 })
 
 const MatrixStartupScreenHost = memo(function MatrixStartupScreenHost({ onDone }: { onDone: () => void }) {
-  return <MatrixStartupScreen onDone={onDone} snapshot={useStore(useMatrixSnapshotStore().$snapshot)} />
+  return (
+    <Suspense fallback={<div className="atum-shell-boot-surface" />}>
+      <LazyMatrixStartupScreen onDone={onDone} snapshot={useStore(useMatrixSnapshotStore().$snapshot)} />
+    </Suspense>
+  )
 })
 
 function usePendingCompanyInvites(snapshot: MatrixSnapshot) {
@@ -4725,7 +4809,6 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
       if (next.identity || next.state === 'signed_out') {
         const key = next.identity ? teamSpaceAccountKey(next.identity) : null
         activateTeamSpaceCacheAccount(key)
-        bindCompanyBotAccount(key)
       }
 
       if (next.identity) {
@@ -5662,7 +5745,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const roomMentions = roomsBadge?.kind === 'mention' ? roomsBadge.count : 0
 
   const workplaceBadge = inviteCount > 0
-    ? { mentions: inviteCount + roomMentions, label: roomMentions > 0 ? `${matrixTeamSpaceCopy(locale).inviteSheet.railInvitations} · ${rosterCopy.mentions}` : matrixTeamSpaceCopy(locale).inviteSheet.railInvitations }
+    ? { mentions: inviteCount + roomMentions, label: roomMentions > 0 ? `${teamSpacePersonalChatCopy(locale).railInvitations} · ${rosterCopy.mentions}` : teamSpacePersonalChatCopy(locale).railInvitations }
     : roomsBadge ? { mentions: roomMentions, label: roomsBadge.kind === 'mention' ? rosterCopy.mentions : rosterCopy.newMessages } : undefined
 
   const openCompanyChannelRoom = (roomId: string) => { clearMatrixHistoryReveal(undefined, 'company'); void runMatrixCommand({ kind: 'select', roomId }).catch(fail) }
@@ -5709,8 +5792,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         }))
       : []
 
-    const settingsIndex = settingsIndexCopy(locale)
-
     return [
       ...(shellHandlers['session.new'] ? [{
         id: 'session.new',
@@ -5718,10 +5799,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         run: newMessage
       }] : []),
       { id: 'nav.settings', label: shell.settings, run: () => { paletteFocusTarget.current = () => document.querySelector<HTMLElement>('[data-matrix-settings]:not([hidden]) [aria-current="page"]')?.focus(); shellHandlers['nav.settings']() } },
-      ...(Object.entries(SETTINGS_SEARCH_ALIASES) as [SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }][]).map(([section, alias]) => ({
-        id: `settings.${section}`, keywords: [settingsIndex.sections[section], ...alias.keywords],
-        label: `${settingsIndex.title} › ${settingsIndex.sections[section]}`, run: () => openSettings(alias.pane), searchOnly: true
-      })),
       { id: 'session.focusSearch', label: t.atum.roster.search, run: () => { paletteFocusTarget.current = focusRosterSearch; focusRosterSearch() } },
       ...(chatShown ? [{ id: 'chat.find', label: chatSearch.search, run: () => { paletteFocusTarget.current = () => chatSearchOpen.current?.() } }] : []),
       { id: 'view.toggleSidebar', label: sidebarToggleLabel, run: toggle },
@@ -5956,8 +6033,8 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   )
 
   const renderRoomTitle = (activeRoom: MatrixRoom) =>
-    notesSelfBound ? matrixTeamSpaceCopy(locale).you
-      : isCompanyPrivateCosClaim(activeRoom) ? <span data-matrix-private-cos-title><CompanyBotNameFor accountKey={teamAccountKey} companyId={activeRoom.companyPrivateCos?.companyId} /></span>
+    notesSelfBound ? teamSpacePersonalChatCopy(locale).you
+      : isCompanyPrivateCosClaim(activeRoom) ? <span data-matrix-private-cos-title><Suspense fallback={null}><LazyCompanyBotNameFor accountKey={teamAccountKey} companyId={activeRoom.companyPrivateCos?.companyId} /></Suspense></span>
       : workplaceOnScreen && isCompanyConversationRoom(activeRoom) ? <ConversationTitleFor accountKey={teamAccountKey} fallback={chatTitle(activeRoom)} room={activeRoom} />
       : workplaceOnScreen && activeRoom.companyChannel ? <ChannelTitleFor accountKey={teamAccountKey} fallback={chatTitle(activeRoom)} room={activeRoom} />
       : !workplaceOnScreen && roomBot ? roomBot.bot!.display_name
@@ -5971,11 +6048,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     <>
       {teamSpaceChannelHeaded && !driveActive && !appDestination && room && (
         notesSelfBound ? (
-          <Tip label={matrixTeamSpaceCopy(locale).personalNotes}><span className="grid size-[22px] shrink-0 place-items-center"><OwnAvatar className="size-[22px] rounded-(--atum-r-avatar) text-xs" snapshot={snapshot} /></span></Tip>
+          <Tip label={teamSpacePersonalChatCopy(locale).personalNotes}><span className="grid size-[22px] shrink-0 place-items-center"><OwnAvatar className="size-[22px] rounded-(--atum-r-avatar) text-xs" snapshot={snapshot} /></span></Tip>
         ) : room.companyChannel ? (
           <span aria-hidden className="-me-1.5 grid size-[22px] shrink-0 place-items-center text-(--atum-ink)" data-matrix-channel-glyph><ChannelGlyphFor accountKey={teamAccountKey} className="size-3.5" room={room} /></span>
         ) : isCompanyPrivateCosClaim(room) ? (
-          <span aria-hidden className="grid size-[22px] shrink-0 place-items-center" data-matrix-private-cos-face><PrivateCosFaceFor accountKey={teamAccountKey} className="size-[22px] text-[0.625rem] leading-none" room={room} /></span>
+          <span aria-hidden className="grid size-[22px] shrink-0 place-items-center" data-matrix-private-cos-face><Suspense fallback={null}><LazyPrivateCosFaceFor accountKey={teamAccountKey} className="size-[22px] text-[0.625rem] leading-none" room={room} /></Suspense></span>
         ) : isCompanyConversationRoom(room) ? (
           <span aria-hidden className="grid size-[22px] shrink-0 place-items-center text-(--atum-ink-muted)" data-matrix-conversation-glyph><ConversationFaceFor accountKey={teamAccountKey} className="size-[22px] text-[0.625rem] leading-none" room={room} /></span>
         ) : roomBot ? (
@@ -6091,7 +6168,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                     {conversationShellVisible && !driveActive && !appDestination && ((room && isFounderRoom(snapshot, room.id)) || founderDraftShown) ? (
                       <FounderHeaderIdentity />
                     ) : privateCosProfile ? (
-                      <CompanyBotProfileButton className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5" data-matrix-private-cos-profile target={privateCosProfile}>{headerIdentityCore}</CompanyBotProfileButton>
+                      <Suspense fallback={headerIdentityCore}>
+                        <LazyCompanyBotProfileButton className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5" data-matrix-private-cos-profile target={privateCosProfile}>{headerIdentityCore}</LazyCompanyBotProfileButton>
+                      </Suspense>
                     ) : roomBot && conversationShellVisible && !driveActive && !appDestination ? (
                       <button aria-label={appCopy.menu + ' ' + roomBot.bot!.display_name} className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5" data-matrix-app-functions onClick={() => openWorkspace()} type="button">{headerIdentityCore}</button>
                     ) : agentHeaded && profileAgent ? (
@@ -6106,7 +6185,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                       </>
                     ) : headerIdentityCore}
                     {conversationShellVisible && !founderDraftShown && !driveActive && !appDestination && notesSelfBound && (
-                      <Tip label={matrixTeamSpaceCopy(locale).personalNotes}><span className="min-w-0 flex-1 truncate text-[0.8125rem] text-(--atum-ink-muted)" data-matrix-notes-self-subtitle>{matrixTeamSpaceCopy(locale).personalNotes}</span></Tip>
+                      <Tip label={teamSpacePersonalChatCopy(locale).personalNotes}><span className="min-w-0 flex-1 truncate text-[0.8125rem] text-(--atum-ink-muted)" data-matrix-notes-self-subtitle>{teamSpacePersonalChatCopy(locale).personalNotes}</span></Tip>
                     )}
                     {conversationShellVisible && !founderDraftShown && !driveActive && !appDestination && room?.assistant && !profileAgent?.executionPolicy && (
                       <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-(--atum-ink-muted)" data-matrix-chat-subtitle>{chatTitle(room)}</span>
@@ -6264,7 +6343,9 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
                 }
               })
             }}
-            onOpenChange={open => { if (open) { setPaletteEverOpened(true) } setPaletteOpen(open) }} open={paletteVisible}
+            onOpenChange={open => { if (open) { setPaletteEverOpened(true) } setPaletteOpen(open) }}
+            onOpenSettings={openSettings}
+            open={paletteVisible}
           />
         </Suspense>
       )}
@@ -6295,7 +6376,11 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         </Suspense>
       )}
       <AssistantCardHost compact={compact} inPanel={principal => Boolean(matrixAssistantPanelRoom(snapshot, principal))} openChat={rosterOpen.current} snapshot={snapshot} />
-      <CompanyBotProfileHost accountKey={teamAccountKey} compact={compact} roomId={snapshot.roomId ?? undefined} />
+      {(workplaceOnScreen || Boolean(room?.companyChannel || room?.companyConversation || room?.companyPrivateCos)) && (
+        <Suspense fallback={null}>
+          <LazyCompanyBotProfileHost accountKey={teamAccountKey} compact={compact} roomId={snapshot.roomId ?? undefined} />
+        </Suspense>
+      )}
       {mobileOpen && (
         <Suspense fallback={null}>
           <LazyMatrixMobileSetup onOpenChange={setMobileOpen} open={mobileOpen} snapshot={snapshot} />

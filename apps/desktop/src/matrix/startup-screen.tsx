@@ -32,7 +32,23 @@ import { MatrixOwnerDeviceRepairNotice } from './owner-device-repair-notice'
 import { matrixReadinessCopy } from './readiness-copy'
 import { useSecurityCopy } from './security-copy'
 import { MatrixSignOutConfirm } from './sign-out'
+import {
+  MATRIX_ENGINE_ERRORS,
+  matrixChatReady,
+  matrixLaunchAccountStep,
+  matrixLaunchUnreachable,
+  matrixStartupBlocking
+} from './startup-blocking'
 import { SubscriptionConnectDialog } from './subscriptions'
+
+export {
+  MATRIX_ENGINE_ERRORS,
+  matrixChatReady,
+  matrixLaunchAccountStep,
+  matrixLaunchUnreachable,
+  matrixStartupBlocking
+}
+import { startVisibleInterval } from './visible-interval'
 
 const LazyRecoveryKeyPanel = lazy(() =>
   import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
@@ -66,80 +82,6 @@ const REDUCED_HOLD_MS = 900
 const PRODUCT_WIDTH_PX = 600
 /** A window that cannot grow (a small display, a refused resize) still gets its launch. */
 const REVEAL_FALLBACK_MS = 700
-
-/**
- * The account steps a launch can stop on: the Atum account connection (`connect`) or this
- * Mac's recovery key (`recovery`). They are drawn on the launch, in the product window like
- * the rest of it (window-mode.ts). A failed check of the assistant's own device
- * (`agent_trust_failed`) is not one: it waits in the assistant's chat with Try again
- * (launch-notice.tsx).
- */
-export function matrixLaunchAccountStep(snapshot: MatrixSnapshot): 'connect' | 'recovery' | null {
-  if (!snapshot.identity) {
-    return null
-  }
-
-  const readiness = snapshot.readiness
-
-  if (readiness) {
-    if (readiness.phase !== 'blocked') {
-      return null
-    }
-
-    return readiness.code === 'action_required' ? 'connect' : readiness.code === 'recovery_required' ? 'recovery' : null
-  }
-
-  return snapshot.state === 'ready' && snapshot.startup?.state === 'action_required' ? 'connect' : null
-}
-
-/**
- * The person's own chats are usable: the readiness gate has passed its first step, which
- * waits for this account's chats (the SDK cache or its first sync, electron/matrix/main.ts
- * `createReadiness`). Everything after it is the assistant's.
- */
-export function matrixChatReady(snapshot: MatrixSnapshot): boolean {
-  const readiness = snapshot.readiness
-
-  // A session still connecting has nothing to show yet, whatever the gate last said.
-  if (!snapshot.identity || snapshot.state === 'connecting') {
-    return false
-  }
-
-  // Builds without the readiness gate: a ready account is a synced one.
-  if (!readiness) {
-    return snapshot.state === 'ready'
-  }
-
-  return (
-    readiness.phase === 'ready' || readiness.phase === 'degraded' || (readiness.step ?? 'signed_in') !== 'signed_in'
-  )
-}
-
-/** Errors that end the account's session rather than its connection; they keep their own handling. */
-const SESSION_ENDED = new Set(['matrix_signed_out', 'matrix_sign_out_pending'])
-
-/** This Mac's own chat engine did not start, or stopped (also when the disk is too full to save
- * its sign-in, `matrix_disk_full`): not a network problem. */
-export const MATRIX_ENGINE_ERRORS: ReadonlySet<string> = new Set([
-  'matrix_sdk_start_failed',
-  'matrix_sdk_stopped',
-  'matrix_disk_full'
-])
-
-/**
- * A saved account whose chats can't be reached at all: its session is in error (its chat
- * engine did not start, or stopped) before the chats were ever ready. That is not a reason
- * to sign in again, so the launch says so with Try again (a new session, `retry`) and the
- * quiet way out, in the product window. A session that was revoked keeps its own notice.
- */
-export function matrixLaunchUnreachable(snapshot: MatrixSnapshot): boolean {
-  return (
-    Boolean(snapshot.identity) &&
-    snapshot.state === 'error' &&
-    !SESSION_ENDED.has(snapshot.error ?? '') &&
-    !matrixChatReady(snapshot)
-  )
-}
 
 /**
  * What the launch reads for one agent. A cloud-only assistant never ran local setup, so its
@@ -225,36 +167,6 @@ export function matrixLaunchPreparation(snapshot: MatrixSnapshot): MatrixLaunchP
   return (
     preparations.find(({ readiness }) => readiness.phase === 'blocked' || readiness.phase === 'degraded') ??
     preparations[0]
-  )
-}
-
-/**
- * Cold start waits only for sign-in/chat sync and an account step (REQ-NEW-USER-FLOW-LEAN-01 NF-2): the window opens into the
- * live chat as soon as the chat session is ready. The assistant roster, a starting assistant and Work's AI plans hydrate inside
- * the open app (their rows, chats and model chips say so and keep retrying), never behind this screen. The brand hold
- * (`MATRIX_LAUNCH_HOLD_MS`) is the only extra moment, and a key or click skips it.
- */
-export function matrixStartupBlocking(snapshot: MatrixSnapshot): boolean {
-  if (!snapshot.identity || snapshot.state === 'signed_out' || snapshot.state === 'signing_in') {
-    return false
-  }
-
-  if (snapshot.state === 'error') {
-    return matrixLaunchUnreachable(snapshot)
-  }
-
-  if (snapshot.readiness) {
-    return !matrixChatReady(snapshot) || matrixLaunchAccountStep(snapshot) !== null
-  }
-
-  // Builds without the readiness gate: the older setup steps.
-  if (snapshot.state === 'connecting') {
-    return true
-  }
-
-  return (
-    snapshot.state === 'ready' &&
-    (matrixLaunchAccountStep(snapshot) !== null || Boolean(snapshot.domainEnabled && snapshot.startup?.state === 'working'))
   )
 }
 
@@ -522,9 +434,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
       return
     }
 
-    const id = window.setInterval(() => setNow(Date.now()), 500)
-
-    return () => window.clearInterval(id)
+    return startVisibleInterval(() => setNow(Date.now()), 500)
   }, [finale])
 
   useEffect(() => {

@@ -1,15 +1,19 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useMemo } from 'react'
+import { lazy, Suspense, useMemo } from 'react'
 
 import { useProviderUpdates } from '@/app/connections/provider-updates-store'
 import { useI18n } from '@/i18n'
 
 import { providerUpdatesPillState } from '../../shared/matrix-provider-updates'
 
+import { ATUM_LINKS } from './atum-links'
 import { $matrixDesktopServices } from './desktop-services'
 import { requestMatrixSettings } from './settings-requests'
-import { SidebarUpdatePill, UPDATE_RELEASE_HISTORY } from './updates/sidebar-pill'
+
+const LazySidebarUpdatePill = lazy(() =>
+  import('./updates/sidebar-pill').then(module => ({ default: module.SidebarUpdatePill }))
+)
 
 /** The feedback sheet: opened from the account menu or Settings, mounted once by the rail. */
 export const $matrixFeedbackOpen = atom(false)
@@ -33,20 +37,22 @@ export function MatrixUpdateFooter() {
   if (!status?.desktopUpdate || !actions) {return null}
 
   return (
-    <SidebarUpdatePill
-      bridge={actions}
-      busy={status.busy}
-      installFailureCause={status.installFailureCause}
-      interrupts={status.interruptible}
-      locale={locale}
-      openAiPlans={() => requestMatrixSettings('aiPlans')}
-      openReleaseHistory={() => void window.atumMatrix.openLink(UPDATE_RELEASE_HISTORY)}
-      openWork={status.restartOpenWork}
-      plans={plans}
-      plansQueued={plansQueued}
-      refusal={status.restartRefusal}
-      securityBusy={status.securityBusy}
-      state={status.desktopUpdate}
-    />
+    <Suspense fallback={null}>
+      <LazySidebarUpdatePill
+        bridge={actions}
+        busy={status.busy}
+        installFailureCause={status.installFailureCause}
+        interrupts={status.interruptible}
+        locale={locale}
+        openAiPlans={() => requestMatrixSettings('aiPlans')}
+        openReleaseHistory={() => void window.atumMatrix.openLink(ATUM_LINKS.download)}
+        openWork={status.restartOpenWork}
+        plans={plans}
+        plansQueued={plansQueued}
+        refusal={status.restartRefusal}
+        securityBusy={status.securityBusy}
+        state={status.desktopUpdate}
+      />
+    </Suspense>
   )
 }

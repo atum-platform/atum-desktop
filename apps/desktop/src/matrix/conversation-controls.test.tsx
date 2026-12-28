@@ -67,11 +67,11 @@ const direct = (id: string, userId: string, name: string): MatrixRoom => ({
 })
 
 /** Opens the members dialog, then the picker that adds to it. */
-function openAddMembers(count = 1) {
+async function openAddMembers(count = 1) {
   fireEvent.click(screen.getByRole('button', { name: `Members (${count})` }))
   fireEvent.click(screen.getByRole('button', { name: 'Add members' }))
 
-  return screen.getByRole('dialog', { name: 'Add members' })
+  return screen.findByRole('dialog', { name: 'Add members' })
 }
 
 /** Looks someone up by their @name in the picker. */
@@ -217,7 +217,7 @@ describe('conversation controls', () => {
     }
 
     const { command } = setup(<Members room={room} snapshot={withPeople} />)
-    const picker = openAddMembers()
+    const picker = await openAddMembers()
     const bob = within(picker).getByRole('checkbox', { name: 'Bob' }) as HTMLInputElement
     // Bob is already in: shown ticked, with why, and can't be picked again.
     expect(bob.checked).toBe(true)
@@ -239,7 +239,7 @@ describe('conversation controls', () => {
     })
 
     const { command } = setup(<Members room={room} snapshot={snapshot} />, undefined, aliases)
-    const picker = openAddMembers()
+    const picker = await openAddMembers()
     expect(screen.queryByLabelText('Matrix user ID')).toBeNull()
     findPerson(picker, '@Carol')
     await waitFor(() =>
@@ -262,7 +262,7 @@ describe('conversation controls', () => {
     )
 
     setup(<Members room={room} snapshot={withPeople} />, command)
-    let picker = openAddMembers()
+    let picker = await openAddMembers()
     fireEvent.click(within(picker).getByRole('checkbox', { name: 'Dana' }))
     fireEvent.click(within(picker).getByRole('checkbox', { name: 'Eve' }))
     fireEvent.click(within(picker).getByRole('button', { name: 'Add 2' }))
@@ -277,12 +277,12 @@ describe('conversation controls', () => {
     fireEvent.keyDown(picker, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add members' })).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Add members' }))
-    picker = screen.getByRole('dialog', { name: 'Add members' })
+    picker = await screen.findByRole('dialog', { name: 'Add members' })
     expect(within(picker).getByDisplayValue('ev')).toBeTruthy()
     expect(within(picker).getByRole('button', { name: 'Remove Eve' })).toBeTruthy()
     expect(command).toHaveBeenCalledTimes(2)
   })
-  it('never reopens Add members by itself once Members was closed from outside', () => {
+  it('never reopens Add members by itself once Members was closed from outside', async () => {
     // The chat's header closes Members when the person moves to another chat, Add members open.
     function Header() {
       const [open, setOpen] = useState(false)
@@ -299,7 +299,7 @@ describe('conversation controls', () => {
     }
 
     setup(<Header />)
-    openAddMembers()
+    await openAddMembers()
     fireEvent.click(screen.getByText('elsewhere'))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Members (1)' }))
@@ -320,7 +320,7 @@ describe('conversation controls', () => {
     const bea = assistant('Bea', '@bea:test')
     const withAgents: MatrixSnapshot = { ...snapshot, agents: [bea] }
     const { command } = setup(<Members room={room} snapshot={withAgents} />)
-    const picker = openAddMembers()
+    const picker = await openAddMembers()
     fireEvent.click(within(picker).getByRole('button', { name: /^Assistants$/ }))
     fireEvent.click(within(picker).getByRole('checkbox', { name: 'Bea' }))
     expect(within(picker).getByText(/Only you can ask your assistants here/)).toBeTruthy()
@@ -339,7 +339,7 @@ describe('conversation controls', () => {
     }
 
     setup(<Members room={room} snapshot={full} />)
-    const again = openAddMembers(5)
+    const again = await openAddMembers(5)
     fireEvent.click(within(again).getByRole('button', { name: /^Assistants$/ }))
     expect((within(again).getByRole('checkbox', { name: 'Six' }) as HTMLInputElement).disabled).toBe(true)
     expect(within(again).getByText('Up to 5 assistants in a group')).toBeTruthy()
@@ -351,7 +351,7 @@ describe('conversation controls', () => {
     })
 
     const { command } = setup(<Members room={room} snapshot={snapshot} />, undefined, aliases)
-    const picker = openAddMembers()
+    const picker = await openAddMembers()
     findPerson(picker, '@bob')
     await waitFor(() => expect(within(picker).getByText(/Already in this group/)).toBeTruthy())
     expect((within(picker).getByRole('checkbox', { name: '@bob' }) as HTMLInputElement).disabled).toBe(true)
@@ -543,10 +543,10 @@ describe('conversation controls', () => {
     expect(screen.queryByRole('button', { name: 'Decline & block' })).toBeNull()
   })
 
-  it.each([false, true])('offers Add members in a group (encrypted: %s)', encrypted => {
+  it.each([false, true])('offers Add members in a group (encrypted: %s)', async encrypted => {
     const group = { ...room, encrypted }
     setup(<Members room={group} snapshot={{ ...snapshot, rooms: [group] }} />)
-    expect(openAddMembers()).toBeTruthy()
+    expect(await openAddMembers()).toBeTruthy()
   })
 
   it('does not publish a delayed old-room failure into a new room', async () => {
@@ -561,7 +561,7 @@ describe('conversation controls', () => {
 
     const withPeople = { ...snapshot, rooms: [room, direct('!dana:test', '@dana:test', 'Dana')] }
     const { rerender } = setup(<Members key="old" room={room} snapshot={withPeople} />, command)
-    const picker = openAddMembers()
+    const picker = await openAddMembers()
     fireEvent.click(within(picker).getByRole('checkbox', { name: 'Dana' }))
     fireEvent.click(within(picker).getByRole('button', { name: 'Add 1' }))
     rerender(<Members key="new" room={{ ...room, id: '!new:test' }} snapshot={withPeople} />)

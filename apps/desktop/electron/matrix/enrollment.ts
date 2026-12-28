@@ -6,9 +6,24 @@ import type {
 } from '../../shared/matrix'
 
 import type { NativeGrant } from './authorization'
-import { readDomainJson } from './domain'
-import { isJsonContentType, parseRetryAfterMs } from './domain-http'
+import { fetchDomainJson, type FetchDomainJsonOptions, parseRetryAfterMs } from './domain-http'
 import type { MatrixAppTurn } from './invocation'
+
+function enrollmentJson(
+  url: string,
+  grant: NativeGrant,
+  options: Omit<FetchDomainJsonOptions, 'url' | 'token' | 'maxBytes'> & { maxBytes?: number } = {}
+) {
+  return fetchDomainJson({
+    url,
+    token: grant.accessToken,
+    omitAccept: true,
+    signal: AbortSignal.timeout(10_000),
+    maxBytes: 16_384,
+    readStatuses: 'ok',
+    ...options
+  })
+}
 
 /** One delivery attempt. The platform consumes the dispatch fence, strips
  * Matrix mentions and constructs the external provider envelope itself. */
@@ -26,26 +41,22 @@ export async function requestAppTurn(
   }
 
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(Math.min(90_000, remaining))])
-
-  const response = await fetch(`${resource}${matrixExecutorPath(app)}/turns`, {
+  const fetched = await enrollmentJson(`${resource}${matrixExecutorPath(app)}/turns`, grant, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+    body: {
       invocationId: input.invocationId,
       text: input.text,
       mentionedUserIds: input.mentionedUserIds
-    }),
-    redirect: 'error',
-    signal
+    },
+    signal,
+    maxBytes: 128_000
   })
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new Error('matrix_app_turn_unavailable')
   }
 
-  const value = (await readDomainJson(response, 128_000)) as { text?: unknown } | null
-  signal.throwIfAborted()
+  const value = fetched.value as { text?: unknown } | null
 
   if (typeof value?.text !== 'string' || !value.text.trim() || value.text.length > 16000) {
     throw new Error('matrix_app_turn_invalid')
@@ -101,43 +112,41 @@ export async function requestInvocation(
   input: Record<string, unknown>,
   app?: string
 ): Promise<unknown> {
-  const response = await fetch(`${resource}${matrixExecutorPath(app)}/invocations`, {
+  const fetched = await enrollmentJson(`${resource}${matrixExecutorPath(app)}/invocations`, grant, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000)
+    body: input,
+    readStatuses: status => (status >= 200 && status < 300) || status === 429,
+    swallowJsonError: true
   })
 
-  if (response.status === 429 && response.headers.get('content-type')?.startsWith('application/json')) {
-    const value = await readDomainJson(response).catch(() => null) as { details?: { reason?: unknown } } | null
+  if (fetched.status === 429) {
+    const value = fetched.okJson ? (fetched.value as { details?: { reason?: unknown } } | null) : null
     throw new Error(value?.details?.reason === 'room_cap' ? 'matrix_group_room_cap' : 'matrix_invocation_unavailable')
   }
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (fetched.jsonError) {
+    throw new Error('matrix_domain_invalid')
+  }
+
+  if (!fetched.okJson) {
     throw new Error('matrix_invocation_unavailable')
   }
 
-  return readDomainJson(response)
+  return fetched.value
 }
 
 /** Free group notice authority; unavailable routes never permit a local send. */
 export async function requestGroupNotice(resource: string, grant: NativeGrant, input: unknown): Promise<unknown> {
-  const response = await fetch(`${resource}/local-hermes/group-notice`, {
+  const fetched = await enrollmentJson(`${resource}/local-hermes/group-notice`, grant, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000)
+    body: input
   })
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new Error('matrix_group_notice_unavailable')
   }
 
-  return readDomainJson(response)
+  return fetched.value
 }
 
 /** The answering-executor lease (platform 0145), taken once per session. A missing
@@ -150,48 +159,38 @@ export async function requestLease(
   grant: NativeGrant,
   input: { operation: 'acquire' | 'release'; executorId: string; protocol?: 2; leaseToken?: string }
 ): Promise<unknown> {
-  const response = await fetch(`${resource}/local-hermes/lease`, {
+  const fetched = await enrollmentJson(`${resource}/local-hermes/lease`, grant, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000)
+    body: input
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (fetched.status === 401) {
     throw new Error('matrix_lease_authentication')
   }
 
-  if (response.status === 403) {
-    await response.body?.cancel()
+  if (fetched.status === 403) {
     throw new Error('matrix_lease_denied')
   }
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new Error('matrix_lease_unavailable')
   }
 
-  return readDomainJson(response)
+  return fetched.value
 }
 
 /** Permanent first-initializer claim. Failure is never permission to create keys. */
 export async function requestAgentIdentity(resource: string, grant: NativeGrant, executorId: string): Promise<unknown> {
-  const response = await fetch(`${resource}/local-hermes/identity`, {
+  const fetched = await enrollmentJson(`${resource}/local-hermes/identity`, grant, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ executorId }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000)
+    body: { executorId }
   })
 
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-    await response.body?.cancel()
+  if (!fetched.okJson) {
     throw new Error('matrix_agent_identity_unavailable')
   }
 
-  return readDomainJson(response)
+  return fetched.value
 }
 
 /**
@@ -202,20 +201,13 @@ export async function requestAgentIdentity(resource: string, grant: NativeGrant,
  */
 export async function requestLocalEnrollmentCapabilities(resource: string, grant: NativeGrant): Promise<boolean> {
   try {
-    const response = await fetch(`${resource}/local-hermes/capabilities`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${grant.accessToken}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000)
-    })
+    const fetched = await enrollmentJson(`${resource}/local-hermes/capabilities`, grant, { method: 'GET' })
 
-    if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
-      await response.body?.cancel()
-
+    if (!fetched.okJson) {
       return false
     }
 
-    const value = await readDomainJson(response)
+    const value = fetched.value
 
     return !!value && typeof value === 'object' && !Array.isArray(value) &&
       Object.keys(value).length === 2 && (value as { protocol?: unknown }).protocol === 2 &&
@@ -248,10 +240,9 @@ export async function requestEnrollment(
     throw new Error('matrix_enrollment_invalid')
   }
 
-  const response = await fetch(`${resource}${matrixExecutorPath(app?.slug)}`, {
+  const fetched = await enrollmentJson(`${resource}${matrixExecutorPath(app?.slug)}`, grant, {
     method,
-    headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+    body: {
       executorId,
       ...(app && method === 'POST'
         ? {
@@ -261,47 +252,36 @@ export async function requestEnrollment(
         : {}),
       ...(agentPrincipal !== undefined && method === 'POST' ? { agentPrincipal } : {}),
       ...(hostDevice !== undefined ? { hostDevice } : {})
-    }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000)
+    },
+    readStatuses: method === 'POST' ? [200] : []
   })
 
-  if (response.status === 401) {
-    await response.body?.cancel()
+  if (fetched.status === 401) {
     throw new Error('matrix_enrollment_authentication')
   }
 
   // A per-owner bound (platform 0150): nothing changed, and the same request succeeds
   // after Retry-After. Never retried sooner, and never shown as a failure.
-  if (response.status === 429) {
-    await response.body?.cancel()
-    throw new MatrixEnrollmentRateLimited(matrixRetryAfterMs(response.headers.get('retry-after')))
+  if (fetched.status === 429) {
+    throw new MatrixEnrollmentRateLimited(matrixRetryAfterMs(fetched.response.headers.get('retry-after')))
   }
 
   // Authority refused this binding. The provider redacts matrix_denied/matrix_conflict
   // alike, so this is not proof of a particular suspension or tombstone. Account custody
   // correlates only an existing agent's POST refusal; DELETE remains cleanup only.
-  if (response.status === 403) {
-    await response.body?.cancel()
+  if (fetched.status === 403) {
     throw new Error('matrix_enrollment_denied')
   }
 
-  if (method === 'DELETE' && response.status === 204) {
-    await response.body?.cancel()
-
+  if (method === 'DELETE' && fetched.status === 204) {
     return null
   }
 
-  if (
-    method !== 'POST' ||
-    response.status !== 200 ||
-    !isJsonContentType(response)
-  ) {
-    await response.body?.cancel()
+  if (method !== 'POST' || fetched.status !== 200 || !fetched.okJson) {
     throw new Error('matrix_enrollment_unavailable')
   }
 
-  return readDomainJson(response)
+  return fetched.value
 }
 
 /** An enrollment the platform refused under its per-owner bounds (0150), with how long to

@@ -1,10 +1,10 @@
 import fs from 'node:fs'
-import path from 'node:path'
 
 import { makeSession, type Session, updateSession } from '@sentry/core'
 
 import { diagnosticFrames, diagnosticKind } from './diagnostic-redaction'
 import { processExitCode } from './process-exit'
+import { writeFileDurably } from './work/session/files'
 
 export interface SafeDiagnostic {
   operation: string
@@ -21,9 +21,8 @@ export class ReportingSessionJournal {
 
   write(session: Session, crash?: SafeDiagnostic): void {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true })
-      // Synchronous and tiny: also usable from uncaughtExceptionMonitor.
-      fs.writeFileSync(this.file, JSON.stringify({
+      // Atomic, synchronous and tiny: safe even from uncaughtExceptionMonitor without tearing.
+      writeFileDurably(this.file, JSON.stringify({
         sid: session.sid, did: this.id, started: session.started, timestamp: Math.max(session.started, session.timestamp, Date.now() / 1000),
         status: session.status, errors: session.errors, release: session.release,
         environment: this.environment, crash

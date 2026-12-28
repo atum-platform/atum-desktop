@@ -3,8 +3,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ComposerSurface } from '@/app/chat/composer/composer-surface'
 import type { Locale } from '@/i18n'
-import { AlertCircle, ArrowUp, MoreHorizontal, X } from '@/lib/icons'
+import { phosphorIcon } from '@/lib/phosphor-icon'
 import { cn } from '@/lib/utils'
+
+const AlertCircle = phosphorIcon('warning-circle')
+const ArrowUp = phosphorIcon('arrow-up')
+const MoreHorizontal = phosphorIcon('dots-three')
+const X = phosphorIcon('x')
 
 import type { PetAction } from '../../../../../packages/atum-kit/pet/menu'
 import type { PetInfo } from '../../../shared/pet'

@@ -15,6 +15,7 @@ import { LAUNCH_STEPS, launchPercent, launchStepIndex } from './launch-progress'
 import { useModelPickerStatusCopy } from './model-picker-status-copy'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
 import { useSecurityCopy } from './security-copy'
+import { startVisibleInterval } from './visible-interval'
 
 const LazyRecoveryKeyPanel = lazy(() =>
   import('./security-panel').then(module => ({ default: module.RecoveryKeyPanel }))
@@ -58,9 +59,7 @@ function useStepProgress(snapshot: MatrixSnapshot, active: boolean) {
       return
     }
 
-    const id = window.setInterval(() => setNow(Date.now()), 1_000)
-
-    return () => window.clearInterval(id)
+    return startVisibleInterval(() => setNow(Date.now()), 1_000)
   }, [active])
 
   const elapsed = step.index === index ? Math.max(0, now - step.at) : 0
