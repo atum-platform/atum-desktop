@@ -13,7 +13,7 @@
  * - `ledger`: the check-ins' own bookkeeping, written only by the Mac that holds the
  *   assistant's answering lease while it claims a check or posts a nudge.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 
 /** Account data types (the owner's, synced to every device). */
 export const MATRIX_CHECK_IN_EVENTS = {

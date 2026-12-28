@@ -9,7 +9,7 @@
  *
  * The record is keyed by Matrix room id, which every client (desktop and phone) already knows.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 
 export const MATRIX_TEAM_SPACE_SIDEBAR_ACCOUNT_DATA_PREFIX = 'com.atum.team_space.sidebar.'
 export const TEAM_SPACE_SIDEBAR_VERSION = 1

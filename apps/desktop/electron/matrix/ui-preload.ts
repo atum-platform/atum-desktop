@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 
 import { APP_VIEW_IPC, type AppViewState } from '../../shared/app-view/ipc'
 import { CONSUMER_BROWSER_IPC, type ConsumerBrowserNotice, type ConsumerBrowserPopup } from '../../shared/browser/ipc'
-import { type CompanyWorkHostSnapshot, MATRIX_COMPANY_WORK_IPC } from '../../shared/company-work/ipc'
+import type { CompanyWorkHostSnapshot } from '../../shared/company-work/ipc'
+import { MATRIX_COMPANY_WORK_IPC } from '../../shared/company-work/ipc-channels'
 import {
   MATRIX_CHANNELS as channel,
   isMatrixIdentityFence,
@@ -11,14 +12,15 @@ import {
   type MatrixUiBridge
 } from '../../shared/matrix'
 import { MATRIX_AGENT_COMPUTER_IPC } from '../../shared/matrix-agent-computer'
-import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
+import type { AgentScreenStreamEvent } from '../../shared/matrix-agent-screen'
+import { MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen-ipc'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
 import { MATRIX_APPLE_MAC_IPC } from '../../shared/matrix-apple-mac'
 import {
   isValidAssistantReachAssistantId,
   parseAssistantReachUnblockInput,
   parseContactAssistantStartInput
-} from '../../shared/matrix-assistant-reach'
+} from '../../shared/matrix-assistant-reach-helpers'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import type { MatrixCompanyDesktopRequest } from '../../shared/matrix-company-desktop'
 import {
@@ -36,7 +38,7 @@ import { MATRIX_DRIVE_IPC, type MatrixDriveView } from '../../shared/matrix-driv
 import { MATRIX_FOLDER_ACCESS_IPC } from '../../shared/matrix-folder-access'
 import { MATRIX_GOOGLE_CONNECTION_IPC, MATRIX_GOOGLE_WRITE_IPC } from '../../shared/matrix-google-connections'
 import { MATRIX_INVITE_LINK_IPC } from '../../shared/matrix-invite-link'
-import { MATRIX_LINK_PREVIEW_IPC } from '../../shared/matrix-link-preview'
+import { MATRIX_LINK_PREVIEW_IPC } from '../../shared/matrix-link-preview-helpers'
 import { MATRIX_MESSAGE_LINK_IPC, type MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
@@ -60,16 +62,16 @@ import type {
 } from '../../shared/matrix-video-consent'
 import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
 import { MATRIX_WINDOW_CHANNELS, type MatrixWindowFacts } from '../../shared/matrix-window'
-import {
-  MATRIX_WORK_IPC,
-  type MatrixWorkProjection,
-  type WorkAttentionSnapshot,
-  type WorkBootstrapUpdatedEvent,
-  type WorkHostSettingsTarget,
-  type WorkSettingsTripEnded,
-  type WorkSidebarSnapshot,
-  type WorkSurfaceModeSnapshot
+import type {
+  MatrixWorkProjection,
+  WorkAttentionSnapshot,
+  WorkBootstrapUpdatedEvent,
+  WorkHostSettingsTarget,
+  WorkSettingsTripEnded,
+  WorkSidebarSnapshot,
+  WorkSurfaceModeSnapshot
 } from '../../shared/matrix-work'
+import { MATRIX_WORK_IPC } from '../../shared/matrix-work-ipc'
 
 import { exposeMatrixBrowserImport } from './browser-import-preload'
 import { createMatrixCompanyDesktopBridge } from './company-desktop-preload'

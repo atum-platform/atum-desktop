@@ -29,6 +29,84 @@ const fsAllow = [
   )
 ]
 
+const eagerStaticMemo = new WeakMap<object, Map<string, boolean>>()
+
+const EAGER_VENDOR_RE =
+  /[/\\]node_modules[/\\](?:react|react-dom|scheduler|tailwind-merge|class-variance-authority|clsx|nanostores|@nanostores[/\\]react|@tanstack[/\\]virtual-core|@tanstack[/\\]react-virtual|use-stick-to-bottom|@radix-ui[/\\]react-slot|@radix-ui[/\\]react-focus-scope|@radix-ui[/\\]react-compose-refs|@radix-ui[/\\]react-primitive|@radix-ui[/\\]react-use-callback-ref|@radix-ui[/\\]react-use-layout-effect)[/\\]/
+
+const BARREL_REEXPORTERS = [
+  /[/\\]node_modules[/\\]radix-ui[/\\]/
+]
+
+function isBarrelReexporter(id: string): boolean {
+  return BARREL_REEXPORTERS.some(re => re.test(id))
+}
+
+function isStaticallyReachableFromEntry(
+  moduleId: string,
+  ctx: { getModuleInfo(id: string): { isEntry: boolean; importers: string[] } | null }
+): boolean {
+  let memo = eagerStaticMemo.get(ctx)
+
+  if (!memo) {
+    memo = new Map<string, boolean>()
+    eagerStaticMemo.set(ctx, memo)
+  }
+
+  const cached = memo.get(moduleId)
+
+  if (cached !== undefined) {
+    return cached
+  }
+
+  // Traverse ONLY static `importers` (never `dynamicImporters`), and never walk through
+  // barrel re-exporters so unused re-exports (e.g., lazy Radix primitives or `tooltip-radix.tsx`)
+  // are never pulled into the consolidated eager chunks.
+  const visited = new Set<string>([moduleId])
+  const stack = [moduleId]
+  let reachable = false
+
+  while (stack.length > 0) {
+    const id = stack.pop()!
+    const known = memo.get(id)
+
+    if (known === true) {
+      reachable = true
+      break
+    }
+
+    if (known === false) {
+      continue
+    }
+
+    const info = ctx.getModuleInfo(id)
+
+    if (!info) {
+      continue
+    }
+
+    if (info.isEntry) {
+      reachable = true
+      break
+    }
+
+    for (const importer of info.importers) {
+      if (isBarrelReexporter(importer)) {
+        continue
+      }
+
+      if (!visited.has(importer)) {
+        visited.add(importer)
+        stack.push(importer)
+      }
+    }
+  }
+
+  memo.set(moduleId, reachable)
+
+  return reachable
+}
+
 export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
@@ -53,7 +131,38 @@ export default defineConfig({
     minify: false,
     // The chat entry includes the desktop shell and editors.
     chunkSizeWarningLimit: 25000,
-    rolldownOptions: { input: path.join(configDir, 'matrix.html'), output: { codeSplitting: true } }
+    rolldownOptions: {
+      input: path.join(configDir, 'matrix.html'),
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              debugName: 'matrix-eager-consolidation',
+              includeDependenciesRecursively: false,
+              name(moduleId, ctx) {
+                const info = ctx.getModuleInfo(moduleId)
+
+                if (!info || info.isEntry || moduleId.startsWith('\0') || moduleId.endsWith('.css')) {
+                  return null
+                }
+
+                if (moduleId.includes('/node_modules/') || moduleId.includes('\\node_modules\\')) {
+                  return EAGER_VENDOR_RE.test(moduleId) && isStaticallyReachableFromEntry(moduleId, ctx)
+                    ? 'matrix-vendor'
+                    : null
+                }
+
+                if (!isStaticallyReachableFromEntry(moduleId, ctx)) {
+                  return null
+                }
+
+                return 'matrix-eager'
+              }
+            }
+          ]
+        }
+      }
+    }
   },
   resolve: {
     alias: {

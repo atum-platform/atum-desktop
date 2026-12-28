@@ -1,7 +1,7 @@
 import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failure'
 import { matrixWindowFailureCode } from '../../shared/matrix-window-failure'
 
-import { type MatrixChatFailure, matrixChatFailure } from './chat-error'
+import { type MatrixChatFailure, matrixChatFailure } from './chat-error-codes'
 
 const RETRYABLE = new Set<MatrixChatFailure>([
   'offline',

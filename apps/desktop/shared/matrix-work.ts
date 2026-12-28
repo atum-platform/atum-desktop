@@ -35,20 +35,7 @@ export type { WorkPetCatalog, WorkPetHostState, WorkPetSnapshot, WorkPetView, Wo
  * Main projects the native Work owner view and plan usage into this read-only shape.
  */
 
-export const MATRIX_WORK_IPC = {
-  request: 'matrix:work:request',
-  changed: 'matrix:work:changed',
-  bootstrapUpdated: 'matrix:work:bootstrap-updated',
-  surfaceModeChanged: 'matrix:work:surface-mode-changed',
-  sidebarChanged: 'matrix:work:sidebar-changed',
-  attentionChanged: 'matrix:work:attention-changed',
-  /** Main → window: a Settings trip into Work's own pages ended (`WorkSettingsTripEnded`). */
-  settingsTripEnded: 'matrix:work:settings-trip-ended',
-  /** Main → window: Work's own gear (or another guest control) asked for a section of Atum's Settings (`WorkHostSettingsTarget`). */
-  hostSettingsRequested: 'matrix:work:host-settings-requested',
-  /** Main → window: background AI plan updates changed (`ProviderUpdatesSnapshot | null`, REQ-PROVIDER-AUTO-UPDATE-01). */
-  providerUpdatesChanged: 'matrix:work:provider-updates-changed'
-} as const
+export { MATRIX_WORK_IPC } from './matrix-work-ipc'
 
 /** Push invalidation from main whenever model bootstrap, plan status, or consent revisions change. */
 export interface WorkBootstrapUpdatedEvent {

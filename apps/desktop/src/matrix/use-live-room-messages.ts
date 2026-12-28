@@ -3,7 +3,7 @@ import { useMemo } from 'react'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 
-import { withoutFirstRunGreetingSeed } from './first-run-greeting'
+import { withoutFirstRunGreetingSeed } from './first-run-greeting-filter'
 import { INITIAL_MATRIX_SNAPSHOT, useMatrixSnapshotStore } from './snapshot-atoms'
 
 /** Account props skip message-only frames. Keep the transcript's scope and hidden-seed projection. */

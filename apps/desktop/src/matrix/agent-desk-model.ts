@@ -2,41 +2,13 @@ import type {
   MatrixAgentView,
   MatrixHermesPrompt,
   MatrixLocalTurnView,
-  MatrixMessage,
-  MatrixRoom,
-  MatrixSnapshot
+  MatrixMessage
 } from '../../shared/matrix'
 import type { MatrixReachMac } from '../../shared/matrix-agent-sources'
 import { matrixProgressLineText } from '../../shared/matrix-status-line-copy'
 import { matrixWorkingLine } from '../../shared/matrix-transient-lines'
 
-/**
- * The agent's desk (plan "The agent's side panel, rebuilt for cloud-only", slice P1): what the
- * side panel's own tab says about the agent of this chat, read only from what the window already
- * receives. Presentation only: nothing here is execution authority, and Now never disagrees with
- * the chat, because it reads the chat's own signals (typing, the turn's working line, its open
- * asks, the stop target).
- */
-
-/** The owner's agent whose own 1:1 chat this is; a group, a company room or an app chat has none. */
-export function matrixAgentDeskAgent(
-  snapshot: MatrixSnapshot,
-  room: MatrixRoom | undefined
-): MatrixAgentView | undefined {
-  if (
-    !room?.assistant ||
-    !room.agentPrincipal ||
-    room.companyChannel ||
-    room.companyConversation ||
-    room.companyPrivateCos ||
-    room.companyPrivateCosClaim ||
-    room.appBot
-  ) {
-    return undefined
-  }
-
-  return snapshot.agents?.find(agent => agent.principal === room.agentPrincipal)
-}
+export { matrixAgentDeskAgent } from './agent-desk-predicate'
 
 export interface MatrixProgressStep {
   done: boolean

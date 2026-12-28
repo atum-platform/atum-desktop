@@ -1,5 +1,5 @@
 import type { MatrixSnapshot } from '../../../shared/matrix'
-import { aboutAppBot } from '../chat-error'
+import { aboutAppBot } from '../chat-error-codes'
 
 /** An official bot's display name in the signed catalog, for the sentences that name it. */
 export function appBotName(snapshot: Pick<MatrixSnapshot, 'apps'>, appId: string): string | undefined {

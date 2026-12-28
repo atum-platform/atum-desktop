@@ -19,7 +19,7 @@
  *   highest `origin_server_ts`, breaking ties by `event_id` descending in
  *   Unicode code point / UTF-8 byte order.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 
 import { strictWireObject } from './strict-wire-object'
 

@@ -12,8 +12,8 @@
  * answers the Settings › Device bridge with `request`.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs'
-import { rename } from 'node:fs/promises'
+import { realpathSync, rmSync } from 'node:fs'
+import { mkdir, readdir, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 import {
@@ -399,20 +399,19 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
   // (the proxy still blocks private, loopback and metadata destinations, and audits each new host).
   const egress = new EgressProxy({ audit, active: () => service.liveGrants() })
 
-  function cleanArtifacts(): void {
+  async function cleanArtifacts(): Promise<void> {
     try {
-      for (const entry of readdirSync(artifactsDir)) {
-        rmSync(path.join(artifactsDir, entry), { recursive: true, force: true })
-      }
+      const entries = await readdir(artifactsDir)
+      await Promise.all(entries.map(entry => rm(path.join(artifactsDir, entry), { recursive: true, force: true })))
     } catch {
       // Nothing staged.
     }
   }
 
   async function startNow(): Promise<void> {
-    mkdirSync(deviceDir, { recursive: true, mode: 0o700 })
-    mkdirSync(artifactsDir, { recursive: true, mode: 0o700 })
-    cleanArtifacts()
+    await mkdir(deviceDir, { recursive: true, mode: 0o700 })
+    await mkdir(artifactsDir, { recursive: true, mode: 0o700 })
+    await cleanArtifacts()
 
     for (const record of ledger.load()) {
       audit.record({
@@ -444,7 +443,7 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
       retire: async copy => {
         if (pruneKey !== savedKey() || pruneGeneration !== service.workspaceGeneration()) {return}
         const archive = path.join(env.home, 'Atum Tasks Archive')
-        mkdirSync(archive, { recursive: true, mode: 0o700 })
+        await mkdir(archive, { recursive: true, mode: 0o700 })
 
         if (realpathSync.native(archive) !== archive) {throw Error('workspace_archive_symlink')}
         await rename(copy, path.join(archive, path.basename(copy) + '-' + randomUUID()))
@@ -595,7 +594,7 @@ export function createDeviceRuntime(env: DeviceRuntimeEnvironment): DeviceRuntim
           await host?.stop()
           egress.closeAll()
           await egress.stop()
-          cleanArtifacts()
+          await cleanArtifacts()
         } finally {
           await audit.flush?.()
         }

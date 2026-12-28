@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { type Locale, useI18n } from '@/i18n'
 import { Funnel } from '@/lib/icons-core'
 
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
@@ -9,9 +9,17 @@ import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 import type { MatrixRosterFilter } from './roster-filter'
 import type { MatrixRosterFilterMenu } from './roster-filter-menu'
-import { rosterSearchCopy } from './roster-message-results-copy'
+import type { RosterSearchCopy } from './roster-message-results-copy'
 
-const loadMatrixRosterFilterMenu = () => import('./roster-filter-menu')
+type RosterSearchCopyFn = (locale: Locale) => RosterSearchCopy
+let cachedSearchCopyFn: RosterSearchCopyFn | null = null
+
+const loadMatrixRosterFilterMenu = () =>
+  import('./roster-filter-menu').then(module => {
+    cachedSearchCopyFn = module.rosterSearchCopy
+
+    return module
+  })
 
 /**
  * The roster's filter, between its search and its plus, as Work's sidebar draws it (search, filter,
@@ -39,9 +47,10 @@ export function MatrixRosterFilterButton({
   value: MatrixRosterFilter
 }) {
   const copy = useRosterCreateButtonCopy()
-  const searchCopy = rosterSearchCopy(useI18n().locale)
+  const { locale } = useI18n()
   const [open, setOpen] = useState(false)
   const [Menu, setMenu] = useState<typeof MatrixRosterFilterMenu | null>(null)
+  const [searchCopyFn, setSearchCopyFn] = useState<RosterSearchCopyFn | null>(() => cachedSearchCopyFn)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
   const labels: Record<MatrixRosterFilter, string> = {
@@ -58,9 +67,28 @@ export function MatrixRosterFilterButton({
   const privateSearch = scoped && searchScope === 'device'
   const active = value !== 'all' || privateSearch
 
+  useEffect(() => {
+    if (!privateSearch || searchCopyFn) {
+      return
+    }
+
+    let live = true
+    void loadMatrixRosterFilterMenu().then(module => {
+      if (live) {
+        setSearchCopyFn(() => module.rosterSearchCopy)
+      }
+    })
+
+    return () => {
+      live = false
+    }
+  }, [privateSearch, searchCopyFn])
+
+  const deviceLabel = privateSearch ? (searchCopyFn ?? cachedSearchCopyFn)?.(locale).device : undefined
+
   const label = [
     copy.filterMenu,
-    [value !== 'all' ? labels[value] : undefined, privateSearch ? searchCopy.device : undefined].filter(Boolean).join(', ')
+    [value !== 'all' ? labels[value] : undefined, deviceLabel].filter(Boolean).join(', ')
   ].filter(Boolean).join(': ')
 
   const choices = available.filter(filter => filter !== 'all')
@@ -74,7 +102,10 @@ export function MatrixRosterFilterButton({
     if (next && !Menu) {
       // A Suspense reveal can outlast the plain search debounce even with a warm
       // module. Mount as soon as the scope selector is available.
-      void loadMatrixRosterFilterMenu().then(module => setMenu(() => module.MatrixRosterFilterMenu))
+      void loadMatrixRosterFilterMenu().then(module => {
+        setSearchCopyFn(() => module.rosterSearchCopy)
+        setMenu(() => module.MatrixRosterFilterMenu)
+      })
     }
 
     setOpen(next)
@@ -133,7 +164,6 @@ export function MatrixRosterFilterButton({
           onValueChange={onValueChange}
           open={open}
           scoped={scoped}
-          searchCopy={searchCopy}
           searchScope={searchScope}
           triggerRef={triggerRef}
           value={value}

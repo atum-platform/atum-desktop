@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
+import { agentConversationCopy } from '../../shared/agent-conversation/copy'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 
 import { useChatCopy } from './chat-copy'
@@ -86,14 +87,20 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
   const chat = useChatCopy()
   const bindings = useStore($bindings)
   const allActions = useMemo<MatrixPaletteAction[]>(() => {
+    const resolvedActions = actions.map(action =>
+      action.id === 'session.new' && !action.label
+        ? { ...action, label: agentConversationCopy(locale).newMessage }
+        : action
+    )
+
     if (!onOpenSettings) {
-      return actions
+      return resolvedActions
     }
 
     const settingsIndex = settingsIndexCopy(locale)
 
     return [
-      ...actions,
+      ...resolvedActions,
       ...(Object.entries(SETTINGS_SEARCH_ALIASES) as [SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }][]).map(([section, alias]) => ({
         id: `settings.${section}`,
         label: `${settingsIndex.title} › ${settingsIndex.sections[section]}`,

@@ -28,6 +28,24 @@
 
 import { z } from 'zod'
 
+import {
+  type AssistantReachUnblockInput,
+  type ContactAssistantStartInput,
+  isValidAssistantReachAssistantId,
+  isValidAssistantReachVisitorMxid,
+  parseAssistantReachUnblockInput,
+  parseContactAssistantStartInput
+} from './matrix-assistant-reach-helpers'
+
+export {
+  type AssistantReachUnblockInput,
+  type ContactAssistantStartInput,
+  isValidAssistantReachAssistantId,
+  isValidAssistantReachVisitorMxid,
+  parseAssistantReachUnblockInput,
+  parseContactAssistantStartInput
+}
+
 /** Owner decision OD-6: US$0.50 per contact, US$10 a month in total (micro-USD). */
 export const ASSISTANT_REACH_DEFAULT_CONTACT_MONTHLY_MICRO_USD = 500_000
 export const ASSISTANT_REACH_DEFAULT_MONTHLY_BUDGET_MICRO_USD = 10_000_000
@@ -39,10 +57,7 @@ export const ASSISTANT_REACH_AUDIENCE_MODES = ['only_me', 'friends', 'anyone_req
 export type AssistantReachAudienceMode = (typeof ASSISTANT_REACH_AUDIENCE_MODES)[number]
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MXID_RE = /^@[^\s,]{1,255}:[^\s,]{1,255}$/
-const BOT_MXID_RE = /^@(?:agent|app)-/i
 const ROOM_ID_RE = /^![^\s:]{1,255}:[^\s]{1,255}$/
-const utf8Encoder = new TextEncoder()
 
 /** The assistant's audience policy, normalized. `supported` is false while Shell hides the reach fields. */
 export interface AssistantReachPolicy {
@@ -89,12 +104,6 @@ export interface AssistantReachBlocksResponse {
   blocks: AssistantReachBlockEntry[]
 }
 
-export interface AssistantReachUnblockInput {
-  assistantId: string
-  visitorMxid: string
-  unblockAllAssistants?: boolean
-}
-
 export interface AssistantReachUnblockResponse {
   blocked: boolean
   unblocked: boolean
@@ -132,11 +141,6 @@ export type AssistantReachUpdateResult = { ok: true; policy: AssistantReachPolic
 export type AssistantReachBlockResult = { ok: true; receipt: AssistantReachBlockReceipt } | AssistantReachFailure
 export type AssistantReachBlocksResult = { ok: true; blocks: AssistantReachBlockEntry[] } | AssistantReachFailure
 export type AssistantReachUnblockResult = { ok: true; receipt: AssistantReachUnblockResponse } | AssistantReachFailure
-
-/** `POST /public-agents/start` input: only the contact (a person, never oneself, an assistant or an app). */
-export interface ContactAssistantStartInput {
-  ownerMxid: string
-}
 
 export interface ContactAssistantStart {
   /** The chat with that person's assistant. */
@@ -178,22 +182,13 @@ const zAudienceMode = z.enum(ASSISTANT_REACH_AUDIENCE_MODES)
 const zContactMicro = z.number().int().min(0).max(ASSISTANT_REACH_CONTACT_MONTHLY_MICRO_USD_MAX)
 const zBudgetMicro = z.number().int().min(0).max(ASSISTANT_REACH_MONTHLY_BUDGET_MICRO_USD_MAX)
 const zRoomId = z.string().regex(ROOM_ID_RE)
-const zVisitorMxid = z.string().refine(v => utf8Encoder.encode(v).length <= 255 && MXID_RE.test(v) && !BOT_MXID_RE.test(v))
+const zVisitorMxid = z.string().refine(v => isValidAssistantReachVisitorMxid(v))
 
 const visitorMxidSchema = (ownerMxid?: string) =>
   ownerMxid === undefined ? zVisitorMxid : zVisitorMxid.refine(v => v !== ownerMxid)
 
 export function isAssistantReachAudienceMode(value: unknown): value is AssistantReachAudienceMode {
   return zAudienceMode.safeParse(value).success
-}
-
-export function isValidAssistantReachAssistantId(value: unknown): value is string {
-  return zUuid.safeParse(value).success
-}
-
-/** A person's MXID (never an assistant or app, never the owner). */
-export function isValidAssistantReachVisitorMxid(value: unknown, ownerMxid?: string): value is string {
-  return visitorMxidSchema(ownerMxid).safeParse(value).success
 }
 
 const REACH_KEYS = [
@@ -403,39 +398,6 @@ export function parseAssistantReachBlockInput(value: unknown, ownerMxid?: string
     .safeParse(value)
 
   return parsed.success ? (parsed.data as AssistantReachBlockInput) : null
-}
-
-/** Platform #1229 unblock input: strict allowed keys only (`assistantId`, `visitorMxid`, optional boolean `unblockAllAssistants`). */
-export function parseAssistantReachUnblockInput(
-  value: unknown,
-  ownerMxid?: string
-): AssistantReachUnblockInput | null {
-  const parsed = z
-    .strictObject({
-      assistantId: zUuid,
-      visitorMxid: visitorMxidSchema(ownerMxid),
-      unblockAllAssistants: z.boolean().optional()
-    })
-    .safeParse(value)
-
-  if (!parsed.success) {
-    return null
-  }
-
-  return {
-    assistantId: parsed.data.assistantId,
-    visitorMxid: parsed.data.visitorMxid,
-    ...(parsed.data.unblockAllAssistants !== undefined
-      ? { unblockAllAssistants: parsed.data.unblockAllAssistants }
-      : {})
-  }
-}
-
-/** `{ownerMxid}` and nothing else; a person who is not the caller (Shell's own `isHumanMxid` plus self). */
-export function parseContactAssistantStartInput(value: unknown, callerMxid?: string): ContactAssistantStartInput | null {
-  const parsed = z.strictObject({ ownerMxid: visitorMxidSchema(callerMxid) }).safeParse(value)
-
-  return parsed.success ? (parsed.data as ContactAssistantStartInput) : null
 }
 
 function displayName(value: unknown): string | undefined {

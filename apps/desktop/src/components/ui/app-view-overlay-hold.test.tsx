@@ -17,7 +17,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from './popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './select'
 import { Sheet, SheetContent, SheetTitle } from './sheet'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip-radix'
 
 /**
  * A native app view is a `WebContentsView` that paints above every DOM node,

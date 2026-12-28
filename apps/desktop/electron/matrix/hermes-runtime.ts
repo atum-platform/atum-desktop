@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -357,7 +358,12 @@ export async function clearMatrixHermesCredentials(config: MatrixHermesRuntimeCo
 
 export async function clearMatrixAccountChatGpt(config: MatrixHermesRuntimeConfig, accountHome: string): Promise<void> {
   if (!path.isAbsolute(accountHome)) { throw new Error('matrix_subscriptions_unavailable') }
-  if (!existsSync(path.join(accountHome, 'auth.json'))) { return }
+
+  try {
+    await access(path.join(accountHome, 'auth.json'))
+  } catch {
+    return
+  }
 
   await runHermesPython(
     config,

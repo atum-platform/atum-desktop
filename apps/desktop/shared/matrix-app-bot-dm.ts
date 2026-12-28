@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 
 /**
  * What opening an official bot's chat did (Moon, Andy), as the SDK answers main: which room it
