@@ -611,7 +611,7 @@ import { MatrixGoogleFenceLog } from './google-fence-log'
 import { MatrixGoogleTools } from './google-tools'
 import { matrixGoogleWriteCopy } from './google-write-copy'
 import { requireGroupPolicyRead } from './groups/policy-read'
-import { migrateMatrixCodexAccountsAsync } from './hermes-codex-migration'
+import { startMatrixCodexMigration } from './hermes-codex-migration'
 import {
   clearMatrixAccountChatGpt,
   clearMatrixHermesCredentials,
@@ -620,8 +620,8 @@ import {
   type MatrixHermesConnection,
   matrixHermesHome,
   type MatrixHermesRuntimeConfig,
-  openMatrixHermes as openMatrixHermesRaw,
-  withMatrixHermes as withMatrixHermesRaw
+  openMatrixHermes,
+  withMatrixHermes
 } from './hermes-runtime'
 import {
   applyMatrixFullHermes,
@@ -2262,25 +2262,7 @@ async function prepareDocumentClose(updating = false): Promise<void> {
 let pdf: AtumPdfViewController
 let clearPdfSession = () => Promise.resolve(false)
 let runtime: MatrixHermesRuntimeConfig | undefined
-let codexMigrationPromise: Promise<unknown> = Promise.resolve()
-
-async function openMatrixHermes(
-  ...args: Parameters<typeof openMatrixHermesRaw>
-): ReturnType<typeof openMatrixHermesRaw> {
-  await codexMigrationPromise
-
-  return openMatrixHermesRaw(...args)
-}
-
-async function withMatrixHermes<T>(
-  selectedRuntime: MatrixHermesRuntimeConfig,
-  options: Parameters<typeof withMatrixHermesRaw<T>>[1],
-  run: Parameters<typeof withMatrixHermesRaw<T>>[2]
-): Promise<T> {
-  await codexMigrationPromise
-
-  return withMatrixHermesRaw(selectedRuntime, options, run)
-}
+let runCredentialCleanup: ReturnType<typeof startMatrixCodexMigration> = clear => clear()
 let runtimeInvalid = false
 let workspaceStartup: MatrixWorkspaceStartup | undefined
 let workspaceKnownDriveRoots: string[] = []
@@ -5170,7 +5152,13 @@ function subscriptionProvidersFor(authLifecycle?: MatrixSubscriptionAuthLifecycl
         exit: exit => launchLifecycle?.hermesExit(exit)
       }
     })
-    connection = await opening
+    const current = opening
+    try {
+      connection = await current
+    } catch (error) {
+      if (opening === current) { opening = undefined }
+      throw error
+    }
   }
 
   const transport = new MatrixPagesManagementTransport({
@@ -10959,7 +10947,7 @@ async function reconcileAgentHome(
     return settled(retained.home)
   }
 
-  void clearMatrixHermesCredentials(selectedRuntime, retained.home).catch(() =>
+  void runCredentialCleanup(() => clearMatrixHermesCredentials(selectedRuntime, retained.home)).catch(() =>
     console.warn(`[Matrix] agent ${principal.slice(0, 8)} earlier home key not cleared`)
   )
 
@@ -13302,7 +13290,8 @@ async function start() {
         throw new Error('matrix_local_cleanup_pending')
       }
 
-      await clearMatrixHermesCredentials(runtime, home)
+      const selectedRuntime = runtime
+      await runCredentialCleanup(() => clearMatrixHermesCredentials(selectedRuntime, home))
     },
     async (slug, identity) => {
       await stopAppHosts(slug)
@@ -13637,7 +13626,7 @@ async function start() {
       accountKey = undefined
     }
 
-    codexMigrationPromise = migrateMatrixCodexAccountsAsync(runtime, { userData: app.getPath('userData'), accountKey })
+    runCredentialCleanup = startMatrixCodexMigration(runtime, { userData: app.getPath('userData'), accountKey })
   }
 
   let driveEngine: MatrixDriveEngine | undefined
@@ -18624,9 +18613,9 @@ async function start() {
               // rows): once before the assistants stop, so a restart cannot borrow it, and once after,
               // so a refresh a stopping assistant was finishing cannot write it back.
               const accountHome = matrixSubscriptionHostHome(runtime!, owner, accountKey)
-              await clearMatrixAccountChatGpt(runtime!, accountHome).catch(() => undefined)
+              await runCredentialCleanup(() => clearMatrixAccountChatGpt(runtime!, accountHome)).catch(() => undefined)
               await refreshSubscriptionAgents(true)
-              await clearMatrixAccountChatGpt(runtime!, accountHome)
+              await runCredentialCleanup(() => clearMatrixAccountChatGpt(runtime!, accountHome))
             }
           })
         } finally {

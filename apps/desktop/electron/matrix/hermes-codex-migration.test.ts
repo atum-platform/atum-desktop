@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -9,9 +9,10 @@ import {
   MATRIX_CODEX_MIGRATION_MARKER,
   matrixLegacyCodexStore,
   migrateMatrixCodexAccounts,
-  migrateMatrixCodexAccountsAsync
+  migrateMatrixCodexAccountsAsync,
+  startMatrixCodexMigration
 } from './hermes-codex-migration'
-import { matrixAccountCodexScope, matrixHermesHome } from './hermes-runtime'
+import { matrixAccountCodexScope, matrixHermesHome, type MatrixHermesRuntimeConfig } from './hermes-runtime'
 
 const roots: string[] = []
 
@@ -308,4 +309,57 @@ it('migrateMatrixCodexAccountsAsync matches sync migration semantics without blo
     migrateMatrixCodexAccountsAsync(single.config, { userData: single.userData, env: {}, homeDir: single.person })
   ).resolves.toBe('single')
   expect(readFileSync(path.join(single.mine, 'auth.json'), 'utf8')).toBe(singleBefore)
+})
+
+it('does not erase a single sign-in when account enumeration fails', async () => {
+  const m = mac({ accounts: 1, pinned: false })
+  const accounts = path.join(m.userData, 'accounts')
+  const before = readFileSync(path.join(m.mine, 'auth.json'))
+  renameSync(accounts, `${accounts}.saved`)
+  write(accounts, 'unreadable as a directory')
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  await expect(migrateMatrixCodexAccountsAsync(m.config, {
+    userData: m.userData, env: {}, homeDir: m.person
+  })).resolves.toBe('pending')
+  expect(readFileSync(path.join(m.mine, 'auth.json'))).toEqual(before)
+  expect(existsSync(m.legacy)).toBe(true)
+  expect(existsSync(path.join(m.userData, MATRIX_CODEX_MIGRATION_MARKER))).toBe(false)
+})
+
+it('protects the current account store even if an override names it as the legacy store', async () => {
+  const m = mac()
+  const before = readFileSync(m.own)
+  await expect(migrateMatrixCodexAccountsAsync(m.config, {
+    userData: m.userData, env: { HERMES_CODEX_SHARED_AUTH_DIR: path.dirname(m.own) }, homeDir: m.person
+  })).resolves.toBe('migrated')
+  expect(readFileSync(m.own)).toEqual(before)
+})
+
+it('fences concurrent launches on partial failure, then retries after credential cleanup', async () => {
+  const m = mac({ accounts: 1, pinned: false })
+  const workspace = vi.fn(async () => {})
+  const runtime: MatrixHermesRuntimeConfig = { ...m.config, beforeOpen: workspace }
+  const file = path.join(m.theirs, 'auth.json')
+  renameSync(file, `${file}.saved`)
+  mkdirSync(file)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const cleanup = startMatrixCodexMigration(runtime, {
+    userData: m.userData, accountKey: 'b'.repeat(64), env: {}, homeDir: m.person
+  })
+  const marker = path.join(m.userData, MATRIX_CODEX_MIGRATION_MARKER)
+  const open = runtime.beforeOpen!
+  const both = await Promise.allSettled([open(), open()])
+  expect(both.map(result => result.status)).toEqual(['rejected', 'rejected'])
+  expect(existsSync(marker)).toBe(false)
+  expect(existsSync(m.legacy)).toBe(false)
+
+  const clear = cleanup(async () => {
+    renameSync(file, `${file}.bad`)
+    renameSync(`${file}.saved`, file)
+  })
+  await Promise.all([open(), open(), clear])
+  expect(workspace).toHaveBeenCalledTimes(4)
+  expect(json(file).providers).toEqual({ nous: { access_token: 'synthetic-nous' } })
+  expect(existsSync(marker)).toBe(true)
 })

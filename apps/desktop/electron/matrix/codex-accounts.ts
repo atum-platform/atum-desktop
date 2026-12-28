@@ -91,18 +91,16 @@ export async function matrixAccountsOnThisMacAsync(userData: string): Promise<st
 }
 
 export async function matrixCodexStoreModeAsync(userData: string, accountKey?: string): Promise<MatrixCodexStoreMode> {
-  try {
-    const known = new Set(await matrixAccountsOnThisMacAsync(userData))
+  // A launch may default to isolated storage on I/O failure. Destructive migration
+  // needs positive evidence of two accounts; let its caller defer on failure.
+  const known = new Set(await matrixAccountsOnThisMacAsync(userData))
 
-    if (accountKey && ACCOUNT_KEY.test(accountKey)) {
-      known.add(accountKey)
-      await mkdir(path.join(userData, MATRIX_ACCOUNTS_FOLDER, accountKey), { recursive: true, mode: 0o700 })
-    }
-
-    return known.size >= 2 ? 'account' : 'shared'
-  } catch {
-    return 'account'
+  if (accountKey && ACCOUNT_KEY.test(accountKey)) {
+    known.add(accountKey)
+    await mkdir(path.join(userData, MATRIX_ACCOUNTS_FOLDER, accountKey), { recursive: true, mode: 0o700 })
   }
+
+  return known.size >= 2 ? 'account' : 'shared'
 }
 
 /**

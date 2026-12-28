@@ -631,7 +631,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     if (bound) {
       closeConnector()
-      await removeLegacyMcpManifestAsync(bound.root)
       const lifetime = new AbortController()
       connectorLifetime = lifetime
       const connectorSignal = AbortSignal.any([signal, lifetime.signal])
@@ -639,6 +638,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const matches = (active: WorkAccount | undefined) =>
         !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
       const current = () => matches(account())
+
+      // Revocation during disk I/O must cancel this candidate before it syncs grants.
+      await removeLegacyMcpManifestAsync(bound.root)
+      if (!matches(runtimeAccount())) { throw new Error('work_account_changed') }
 
       let grants: ForwardGrantsStore | undefined
       let grantsEnv: Record<string, string> = {}
