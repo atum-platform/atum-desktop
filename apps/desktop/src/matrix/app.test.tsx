@@ -80,6 +80,7 @@ import { $matrixLastTeamSpaceRoom } from './screen-selection'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
 import { endWorkSettingsTrip, requestMatrixSettings } from './settings-requests'
 import { normalizeMatrixSettingsPane } from './settings-revamp'
+import { matrixSignInCopy } from './sign-in-copy'
 import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
@@ -11348,7 +11349,7 @@ describe('isolated Matrix composition', () => {
       emit({ ...signedOut, error: 'matrix_login_timed_out' })
       const notice = screen.getByRole('status')
       expect(notice.textContent).not.toMatch(/matrix_login_timed_out/)
-      expect(notice.textContent!.length).toBeGreaterThan(20)
+      expect(notice.textContent).toBe(matrixSignInCopy(locale).timedOut)
 
       const label = {
         en: 'Continue with Google',

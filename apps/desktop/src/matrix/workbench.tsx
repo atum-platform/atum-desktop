@@ -309,17 +309,17 @@ export function MatrixWorkbench({
       ? candidateScreenBinding
       : undefined
 
-  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const snapshotStore = useOptionalMatrixSnapshotStore(snapshot.identity)
   const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
   const liveAgentSnapshot = useMemo(() => {
-    if (!ephemeral) {
+    if (!ephemeral || ephemeral.roomId !== room?.id) {
       return liveSnapshot
     }
 
     return {
       ...liveSnapshot,
       hermesActivity: ephemeral.rawHermesActivity,
-      typing: ephemeral.roomId === room?.id ? [...ephemeral.typing] : liveSnapshot.typing
+      typing: [...ephemeral.typing]
     }
   }, [ephemeral, liveSnapshot, room?.id])
 

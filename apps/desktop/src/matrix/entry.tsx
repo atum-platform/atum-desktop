@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 
 import { ErrorBoundary } from '@/components/error-boundary'
 import { I18nProvider } from '@/i18n'
-import { getLoadedTranslations, loadLocaleTranslations, localesToPreload } from '@/i18n/loader'
+import { detectInitialLocale, getLoadedTranslations, loadLocaleTranslations, localesToPreload } from '@/i18n/loader'
 
 import { MatrixApp } from './app'
 import { applyMatrixMaterial } from './appearance'
@@ -19,7 +19,7 @@ const LazyMatrixLoginStartupMention = lazy(() =>
 function mountMatrixApp() {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <I18nProvider configClient={null}>
+      <I18nProvider configClient={null} initialLocale={detectInitialLocale()}>
         <ErrorBoundary
           fallback={({ reset }) => <MatrixCrashFallback reset={reset} />}
           label="matrix"

@@ -277,6 +277,7 @@ interface MetadataResult {
   size?: number
 }
 interface PendingMetadata {
+  validating?: boolean
   resolve: (result: MetadataResult) => void
   reject: () => void
   timer: ReturnType<typeof setTimeout>
@@ -357,6 +358,7 @@ export class MatrixDrive {
   private process?: ChildProcessWithoutNullStreams
   private taskFiles = false
   private metadataPending = new Map<string, PendingMetadata>()
+  private metadataPreparing = new Map<() => void, ChildProcessWithoutNullStreams>()
   private view: MatrixDriveView = { state: 'disconnected', revision: 0, rows: [], canGoBack: false, truncated: false }
   private busy = false
   private listing = 0
@@ -1737,6 +1739,10 @@ export class MatrixDrive {
   }
 
   private cancelMetadata(process?: ChildProcessWithoutNullStreams): void {
+    for (const [cancel, child] of this.metadataPreparing) {
+      if (!process || child === process) { cancel() }
+    }
+
     for (const [requestId, pending] of this.metadataPending) {
       if (process && pending.process !== process) {
         continue
@@ -1757,7 +1763,7 @@ export class MatrixDrive {
 
     const pending = this.metadataPending.get(requestId)
 
-    if (!pending || pending.process !== process) {
+    if (!pending || pending.process !== process || pending.validating) {
       return false
     }
 
@@ -1782,30 +1788,35 @@ export class MatrixDrive {
       return false
     }
 
-    this.metadataPending.delete(requestId)
-    clearTimeout(pending.timer)
-
     if (unavailable) {
+      this.metadataPending.delete(requestId)
+      clearTimeout(pending.timer)
       pending.reject()
 
       return true
     }
 
-    void this.settleMetadata(process, pending, message)
+    // A reply still owns its slot and deadline while the filesystem is being checked.
+    pending.validating = true
+    void this.settleMetadata(requestId, pending, message)
 
     return true
   }
 
   private async settleMetadata(
-    process: ChildProcessWithoutNullStreams,
+    requestId: string,
     pending: PendingMetadata,
     message: Record<string, unknown>
   ): Promise<void> {
+    const process = pending.process
+    const stillPending = () =>
+      this.metadataPending.get(requestId) === pending && this.current(pending.revision) &&
+      this.process === process && this.state === 'ready' && this.taskFiles && !this.disconnecting &&
+      this.options.owner()?.generation === this.owner?.generation
+
     try {
       if (
-        !this.current(pending.revision) ||
-        this.process !== process ||
-        this.state !== 'ready' ||
+        !stillPending() ||
         !this.binding ||
         !this.owner
       ) {
@@ -1815,9 +1826,7 @@ export class MatrixDrive {
       const root = await this.requiredLocalBrowseRootAsync()
 
       if (
-        !this.current(pending.revision) ||
-        this.process !== process ||
-        this.state !== 'ready' ||
+        !stillPending() ||
         !this.binding ||
         !this.owner ||
         this.binding.root !== pending.root.root ||
@@ -1828,9 +1837,11 @@ export class MatrixDrive {
         throw new Error()
       }
 
+      if (!stillPending()) { throw new Error() }
       const row = pending.id === null ? await this.recheckAsync(pending.row, root) : await this.resolveAsync(pending.id)
 
       if (
+        !stillPending() ||
         row.path !== pending.row.path ||
         row.kind !== pending.row.kind ||
         row.dev !== pending.row.dev ||
@@ -1884,7 +1895,8 @@ export class MatrixDrive {
 
         const stat = await lstat(row.path)
 
-        if (!this.current(pending.revision) || !stat.isFile() || stat.isSymbolicLink() || stat.size !== size) {
+        if (!stillPending() || !stat.isFile() || stat.isSymbolicLink() || stat.size !== size ||
+            stat.dev !== row.dev || stat.ino !== row.ino) {
           throw new Error()
         }
 
@@ -1896,6 +1908,9 @@ export class MatrixDrive {
       }
     } catch {
       pending.reject()
+    } finally {
+      clearTimeout(pending.timer)
+      this.metadataPending.delete(requestId)
     }
   }
 
@@ -3296,14 +3311,22 @@ export class MatrixDrive {
     await this.endFirstConnectAsync(true)
   }
 
-  private resolveAsync(id: string): Promise<Row> {
-    return this.requiredLocalBrowseRootAsync().then(root =>
-      this.recheckAsync(this.rows.get(id) ?? this.searchRows.get(id), root)
-    )
+  private async resolveAsync(id: string): Promise<Row> {
+    const revision = this.revision
+    const root = await this.requiredLocalBrowseRootAsync()
+    const row = await this.recheckAsync(this.rows.get(id) ?? this.searchRows.get(id), root)
+
+    // A refresh may rebuild the same handle. The opaque id survives only for the same path and inode.
+    if (!this.current(revision) || (!this.rows.has(id) && !this.searchRows.has(id))) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    return row
   }
 
   /** Async containment and inode verification for IPC hot paths. */
   private async recheckAsync(row: Row | undefined, verifiedRoot?: string): Promise<Row> {
+    const { revision, binding } = this
     if (!row) {
       throw new Error('matrix_drive_file_unavailable')
     }
@@ -3317,6 +3340,7 @@ export class MatrixDrive {
         stat.dev !== row.dev ||
         stat.ino !== row.ino ||
         (await realpath(row.path)) !== row.path ||
+        !this.current(revision) || this.binding !== binding || this.options.owner()?.generation !== this.owner?.generation ||
         !row.path.startsWith(root + path.sep)
       ) {
         throw new Error('matrix_drive_file_unavailable')
@@ -3377,8 +3401,6 @@ export class MatrixDrive {
     }
   }
 
-  private metadataPreparing = 0
-
   metadata(id: string, mode: MetadataMode, expectedRevision: number): Promise<MetadataResult> {
     this.activate()
 
@@ -3388,7 +3410,7 @@ export class MatrixDrive {
       this.state !== 'ready' ||
       !this.process ||
       !this.taskFiles ||
-      this.metadataPending.size + this.metadataPreparing >= 4 ||
+      this.metadataPending.size + this.metadataPreparing.size >= 4 ||
       this.disconnecting ||
       !this.binding ||
       !this.owner
@@ -3396,25 +3418,20 @@ export class MatrixDrive {
       return Promise.reject(new Error('matrix_drive_file_unavailable'))
     }
 
-    this.metadataPreparing += 1
+    const process = this.process
+    const deadline = Date.now() + 10_000
 
     return new Promise<MetadataResult>((resolve, reject) => {
       let settled = false
-      let prepared = true
-      const releasePreparing = () => {
-        if (prepared) {
-          prepared = false
-          this.metadataPreparing = Math.max(0, this.metadataPreparing - 1)
-        }
-      }
       const finishReject = () => {
         if (settled) { return }
         settled = true
         clearTimeout(preTimer)
-        releasePreparing()
+        this.metadataPreparing.delete(finishReject)
         reject(new Error('matrix_drive_file_unavailable'))
       }
       const preTimer = setTimeout(finishReject, 10_000).unref()
+      this.metadataPreparing.set(finishReject, process)
 
       void (async () => {
         let row: Row
@@ -3456,6 +3473,7 @@ export class MatrixDrive {
             this.state !== 'ready' ||
             !this.process ||
             !this.taskFiles ||
+            this.process !== process || !this.current(expectedRevision) || Date.now() >= deadline ||
             this.metadataPending.size >= 4 ||
             this.disconnecting
           ) {
@@ -3468,8 +3486,8 @@ export class MatrixDrive {
         }
 
         clearTimeout(preTimer)
-        releasePreparing()
-        this.request(id, row, mode, relativePath, personalSpace).then(
+        this.metadataPreparing.delete(finishReject)
+        this.request(id, row, mode, relativePath, personalSpace, deadline - Date.now()).then(
           value => {
             if (!settled) {
               settled = true
@@ -3561,18 +3579,18 @@ export class MatrixDrive {
     }
 
     // The queue wait and the request both spend the caller's budget, so the list ends at it.
-    for (let waited = 0; this.metadataPending.size >= 4 && waited < 10_000 && Date.now() < deadline; waited += 50) {
+    for (let waited = 0; this.metadataPending.size + this.metadataPreparing.size >= 4 && waited < 10_000 && Date.now() < deadline; waited += 50) {
       await new Promise(resolve => setTimeout(resolve, 50))
     }
 
-    if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size >= 4 || this.disconnecting || !this.binding || !this.owner) {
+    if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size + this.metadataPreparing.size >= 4 || this.disconnecting || !this.binding || !this.owner) {
       return null
     }
 
     try {
       const personalSpace = await this.bindingSpaceAsync(this.binding, this.owner)
 
-      if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size >= 4 || this.disconnecting) {
+      if (Date.now() >= deadline || !this.taskFilesReady(revision) || this.metadataPending.size + this.metadataPreparing.size >= 4 || this.disconnecting) {
         return null
       }
 
@@ -3585,7 +3603,7 @@ export class MatrixDrive {
     }
   }
 
-  private request(id: string | null, row: Row, mode: MetadataMode, relativePath: string, personalSpace: string): Promise<MetadataResult> {
+  private request(id: string | null, row: Row, mode: MetadataMode, relativePath: string, personalSpace: string, timeoutMs = 10_000): Promise<MetadataResult> {
     const process = this.process
     const requestId = randomUUID()
     const revision = this.revision
@@ -3604,7 +3622,7 @@ export class MatrixDrive {
         }
       }
 
-      const timer = setTimeout(abortPending, 10_000).unref()
+      const timer = setTimeout(abortPending, timeoutMs).unref()
       this.metadataPending.set(requestId, {
         resolve, reject: rejectUnavailable, timer, revision, process, id, mode, row: rowBinding, root: binding, personalSpace
       })
@@ -3621,6 +3639,8 @@ export class MatrixDrive {
 
   async enter(id: string): Promise<MatrixDriveView> {
     this.activate()
+    const revision = this.revision
+    const folderToken = this.folderToken
     const row = await this.resolveAsync(id)
 
     if (row.kind !== 'folder') {
@@ -3629,7 +3649,7 @@ export class MatrixDrive {
 
     const folder = path.relative(await this.requiredLocalBrowseRootAsync(), row.path)
 
-    if (!isDrivePathVisible(folder, true)) {
+    if (!this.current(revision) || folderToken !== this.folderToken || !isDrivePathVisible(folder, true)) {
       throw new Error('matrix_drive_file_unavailable')
     }
 
@@ -3678,9 +3698,9 @@ export class MatrixDrive {
   async preview(id: string): Promise<MatrixDrivePreview> {
     this.activate()
     const binding = this.binding
-    const row = await this.resolveAsync(id)
+    const row = this.rows.get(id) ?? this.searchRows.get(id)
 
-    if (row.kind !== 'file') {
+    if (row?.kind !== 'file') {
       throw new Error('matrix_drive_file_unavailable')
     }
 
@@ -3692,6 +3712,11 @@ export class MatrixDrive {
     this.previews.set(token, { row: { ...row }, kind: 'unsupported' })
 
     try {
+      await this.resolveAsync(id)
+      if (this.binding !== binding || !this.previews.has(token)) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+
       const result = await this.readPreview(row, token, binding)
 
       // Includes the final await of close(), for PDF and unsupported files as well as bytes.

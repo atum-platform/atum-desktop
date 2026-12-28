@@ -691,6 +691,47 @@ it('cancels pending metadata across owner, root, row, process, and timeout fence
   }
 })
 
+it('keeps the metadata deadline through the final asynchronous folder check after a ready reply', async () => {
+  const f = fixture()
+  const folder = path.join(f.root, 'outputs')
+  mkdirSync(folder)
+  const view = await f.enrolled(true)
+  drainCommands(f.child)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+  try {
+    const pending = f.drive.metadata(view.rows[0].id, 'create', view.revision)
+    const request = await metadataCommand(f.child)
+    let expired = false
+    fsHooks.beforeRealpath = target => {
+      if (target === folder) {
+        expired = true
+        vi.advanceTimersByTime(10_001)
+      }
+    }
+    f.send({
+      kind: 'file_metadata', requestId: request.requestId, state: 'ready',
+      resource: { storage: 'storage', space: 'personal', opaque: 'parent-id' }
+    })
+    await expect(pending).rejects.toThrow('matrix_drive_file_unavailable')
+    expect(expired).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('does not open a file after a sign-in generation changes during the final path check', async () => {
+  const f = fixture()
+  const file = path.join(f.root, 'notes.txt')
+  writeFileSync(file, 'owner text')
+  const view = await f.enrolled()
+  fsHooks.beforeRealpath = target => {
+    if (target === file) { f.newGeneration() }
+  }
+  await expect(f.drive.open(view.rows[0].id)).rejects.toThrow('matrix_drive_file_unavailable')
+  expect(f.options.openPath).not.toHaveBeenCalled()
+})
+
 it('bounds metadata requests to four in flight', async () => {
   const f = fixture()
   writeFileSync(path.join(f.root, 'notes.txt'), 'owner text')

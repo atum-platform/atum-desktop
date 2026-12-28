@@ -162,7 +162,7 @@ export function SavedMessagesView({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountKey, admissionKey, recordsKey])
 
-  useEffect(() => startVisibleInterval(() => void loadRef.current(true), recheckMs, { runOnVisible: false }), [recheckMs])
+  useEffect(() => startVisibleInterval(() => void loadRef.current(true), recheckMs), [recheckMs])
 
   const remove = async (message: MatrixSavedMessageView) => {
     const key = keyOf(message)

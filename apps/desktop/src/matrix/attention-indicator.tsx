@@ -20,7 +20,7 @@ import { matrixSecurityCopy } from './security-copy'
 import { useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
 
 function useSnapshotWithLiveListening(snapshot: MatrixSnapshot): MatrixSnapshot {
-  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const snapshotStore = useOptionalMatrixSnapshotStore(snapshot.identity)
   const listening = useOptionalStore(snapshotStore?.$listening, snapshot.hermesListening)
 
   return useMemo(

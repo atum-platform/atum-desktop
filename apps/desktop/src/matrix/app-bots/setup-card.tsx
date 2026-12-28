@@ -815,7 +815,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
     let pending = false
 
     const recheck = () => {
-      if (pending || document.visibilityState === 'hidden') {
+      if (pending || document.hidden || document.visibilityState === 'hidden') {
         return
       }
 
@@ -827,7 +827,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       }, () => {}).finally(() => { pending = false })
     }
 
-    const stopTimer = startVisibleInterval(recheck, 20_000, { runOnVisible: false })
+    const stopTimer = startVisibleInterval(recheck, 20_000)
     window.addEventListener('focus', recheck)
 
     return () => {

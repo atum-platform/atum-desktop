@@ -26,6 +26,7 @@ import {
   matrixAgentDeskSteers
 } from './agent-desk-model'
 import { $matrixSettingsRequest } from './settings-requests'
+import { createMatrixSnapshotStore, MatrixSnapshotStoreProvider } from './snapshot-atoms'
 import { MatrixAgentWorking } from './typing-indicator'
 import { MatrixWorkbench } from './workbench'
 
@@ -282,6 +283,24 @@ function reachMacs(macs: MatrixReachMac[]) {
 }
 
 describe('the agent tab', () => {
+  it('updates Stop on the mounted desk without an account render and ignores a different device in the same room', () => {
+    const initial = { ...base(), agents: [{ ...luna, answering: undefined }] }
+    const running = { ...initial, hermesActivity: { roomId: ROOM, invocationId: 'inv', state: 'running' as const, text: '', tools: [] } }
+    const store = createMatrixSnapshotStore(initial)
+    render(<MatrixSnapshotStoreProvider value={store}>{panel(initial)}</MatrixSnapshotStoreProvider>)
+    const desk = within(screen.getByRole('region', { name: en.desk('Luna') }))
+    const stop = () => desk.queryByRole('button', { name: en.stop })
+
+    expect(stop()).toBeNull()
+    act(() => { store.publish(running) })
+    expect(store.$account.get()).toBe(initial)
+    expect(stop()).toBeTruthy()
+    act(() => { store.publish(initial) })
+    expect(stop()).toBeNull()
+    act(() => { store.publish({ ...running, identity: { userId: OWNER, deviceId: 'OTHER' } }) })
+    expect(stop()).toBeNull()
+  })
+
   it('opens on the agent’s own pinned tab, first, with its name; a plain chat keeps the new tab', () => {
     const { unmount } = render(panel(base()))
     const tabs = screen.getAllByRole('tab')

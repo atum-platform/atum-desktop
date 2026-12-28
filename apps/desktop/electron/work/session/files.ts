@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { type FileHandle, mkdir, open, rename, rm } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export interface DurableWriteOptions {
   mode?: number
@@ -90,7 +90,8 @@ export async function writeFileDurablyAsync(
     await mkdir(directory, { recursive: true, mode: dirMode })
   }
 
-  const temporary = join(directory, `.${basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  // The destination itself may already use the filesystem's full name limit.
+  const temporary = join(directory, `.atum-save-${randomBytes(16).toString('hex')}.tmp`)
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
   let handle: FileHandle | null = null
   let ownsTemporary = false

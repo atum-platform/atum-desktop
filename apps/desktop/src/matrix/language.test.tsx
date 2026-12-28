@@ -3,7 +3,7 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider, useI18n } from '@/i18n'
-import { localesToPreload } from '@/i18n/loader'
+import { getLoadedTranslations, loadLocaleTranslations, localesToPreload, resetLoadedTranslationsForTest } from '@/i18n/loader'
 
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 
@@ -169,6 +169,24 @@ const account = (overrides: Partial<MatrixSnapshot> = {}): MatrixSnapshot => ({
     language: { value: 'en', writable: true }
   },
   ...overrides
+})
+
+it.each(['vi', 'ja', 'zh', 'zh-hant'] as const)('uses the preloaded %s catalog on the very first signed-out render', async locale => {
+  localStorage.setItem('io.atum.desktop.language', locale)
+  localStorage.setItem('io.atum.desktop.language.first', 'en')
+  resetLoadedTranslationsForTest([locale])
+  await Promise.all(localesToPreload().map(loadLocaleTranslations))
+  const frames: unknown[] = []
+  function Capture() {
+    const { locale: current, t } = useI18n()
+    frames.push([current, t])
+    return null
+  }
+
+  await act(async () => {
+    render(<MatrixLanguageProvider snapshot={account({ identity: null, state: 'signed_out' })}><Capture /></MatrixLanguageProvider>)
+  })
+  expect(frames[0]).toEqual([locale, getLoadedTranslations(locale)])
 })
 
 function VisibleLanguage() {

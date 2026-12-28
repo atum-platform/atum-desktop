@@ -741,7 +741,7 @@ function buildEphemeralSlice(snapshot: MatrixSnapshot): MatrixEphemeralSlice {
   for (let i = 0; i < snapshot.rooms.length; i++) {
     const room = snapshot.rooms[i]!
 
-    if (room.typing && room.typing.length > 0) {
+    if (room.typing !== undefined) {
       roomTyping[room.id] = room.typing
     }
   }
@@ -896,8 +896,11 @@ export function useMatrixSnapshotStore(): MatrixSnapshotStore {
   return useContext(MatrixSnapshotStoreContext)
 }
 
-export function useOptionalMatrixSnapshotStore(): MatrixSnapshotStore | null {
-  return useContext(MatrixSnapshotStoreProviderContext)
+export function useOptionalMatrixSnapshotStore(identity: MatrixSnapshot['identity']): MatrixSnapshotStore | null {
+  const store = useContext(MatrixSnapshotStoreProviderContext)
+  const owner = useOptionalStore(store?.$shell, undefined)?.identity
+
+  return owner?.userId === identity?.userId && owner?.deviceId === identity?.deviceId ? store : null
 }
 
 /** Subscribes to `storeAtom` when mounted under a store provider, else returns `fallback` (for standalone component tests). */

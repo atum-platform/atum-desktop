@@ -48,6 +48,26 @@ const general = { id: CHANNEL_IDS.general, name: 'general', systemKey: 'default'
 const launch = { id: CHANNEL_IDS.ops, name: 'launch', visibility: 'private' as const }
 
 describe('Team Space Saved messages', () => {
+  it('withdraws stale saved content on visibility restore without waiting another minute', async () => {
+    const command = vi.fn().mockResolvedValueOnce(resolved).mockResolvedValue([])
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    const view = render(<SavedMessagesView accountKey="a" companies={[{ id: COMPANY_ID, displayName: 'Atum' }]} onOpen={async () => {}} saved={{ records, writable: true }} />)
+    expect(await screen.findByText('Ship the launch plan')).toBeTruthy()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      fireEvent(document, new Event('visibilitychange'))
+      expect(command).toHaveBeenCalledTimes(1)
+      visibility.mockReturnValue('visible')
+      fireEvent(document, new Event('visibilitychange'))
+      await waitFor(() => expect(screen.queryByText('Ship the launch plan')).toBeNull())
+      view.unmount()
+      fireEvent(document, new Event('visibilitychange'))
+      expect(command).toHaveBeenCalledTimes(2)
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
   it('scrolls through a long saved list even when first mounted without layout', async () => {
     const rows = Array.from({ length: 100 }, (_, index) => ({
       ...records[0]!, event_id: `$saved-${index}`, available: false

@@ -2152,8 +2152,10 @@ function MatrixCompanyWorkspaceInner({
     if (pendingLoading || activeMutation) { return }
     const scope = scopeRef.current
     if (reconnectPendingRef.current) { reconnectPendingRef.current = false; void quietRefreshRef.current(scope, { restart: true }) }
-    const quiet = () => { void quietRefreshRef.current(scope) }
-    const stopTimer = startVisibleInterval(quiet, directoryError || channelsState?.stale ? 15_000 : 60_000, { runOnVisible: false })
+    const quiet = () => {
+      if (!document.hidden && document.visibilityState !== 'hidden') { void quietRefreshRef.current(scopeRef.current) }
+    }
+    const stopTimer = startVisibleInterval(quiet, directoryError || channelsState?.stale ? 15_000 : 60_000)
     window.addEventListener('focus', quiet)
     return () => { stopTimer(); window.removeEventListener('focus', quiet) }
   }, [activeMutation, pendingLoading, directoryError, channelsState?.stale])

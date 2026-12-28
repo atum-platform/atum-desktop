@@ -5,7 +5,7 @@ import { PageLoader } from '@/components/page-loader'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
 
-import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread } from '../../shared/matrix'
+import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread, type MatrixSnapshot } from '../../shared/matrix'
 import { type MatrixCompanyActivityItem, type MatrixCompanyMentionsPage, parseMatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import type { MatrixCompanyMessageSearchResult } from '../../shared/matrix-company-search'
@@ -26,7 +26,7 @@ import {
 import { OwnAvatar } from './rail-account'
 import { roomTypingUsers } from './roster-working'
 import { matrixTeamSpaceRoomToOpen } from './screen-selection'
-import { useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
+import { type MatrixEphemeralSlice, useOptionalMatrixSnapshotStore, useOptionalStore } from './snapshot-atoms'
 import { teamSpaceAccountKey } from './team-space/keys'
 import {
   $matrixMessageLinkRequest,
@@ -39,6 +39,27 @@ import { MatrixWorkplace } from './workplace'
 const MatrixCompanyWorkspace = lazy(() =>
   import('./company-workspace').then(module => ({ default: module.MatrixCompanyWorkspace }))
 )
+
+// Account props can still contain the previous typists. Only the live projection
+// can tell an explicit empty list from a missing list with an active-room fallback.
+export function projectWorkspaceTyping(snapshot: MatrixSnapshot, ephemeral: MatrixEphemeralSlice) {
+  let changed = false
+  const active = { identity: snapshot.identity, roomId: ephemeral.roomId, typing: [...ephemeral.typing] }
+  const rooms = snapshot.rooms.map(room => {
+    const live = ephemeral.roomTyping[room.id]
+    if (!live && !room.typing && room.id !== active.roomId) { return room }
+    const typing = roomTypingUsers({ ...room, typing: live ? [...live] : undefined }, active)
+
+    if ((room.typing?.length ?? 0) === typing.length && !room.typing?.some((user, index) => user !== typing[index])) {
+      return room
+    }
+
+    changed = true
+    return { ...room, typing: [...typing] }
+  })
+
+  return changed ? rooms : snapshot.rooms
+}
 
 export interface MatrixWorkspaceConversationTarget {
   roomId: string
@@ -251,7 +272,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     onOpenConversation?.({ roomId: thread.roomId, threadRootId: thread.root.id })
   }, [currentCompanyThreadRoom, onOpenConversation, selectCompanyRoom])
 
-  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const snapshotStore = useOptionalMatrixSnapshotStore(identity)
   const liveDrafts = useOptionalStore(snapshotStore?.$drafts, props.snapshot.drafts)
   const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
 
@@ -423,11 +444,8 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   }, [accountKey, onOpenConversation])
 
   const roomsWithTyping = useMemo(() => {
-    const activeRoomId = ephemeral ? ephemeral.roomId : props.snapshot.roomId
-    const activeTyping = ephemeral ? ephemeral.typing : props.snapshot.typing
-    const roomTypingMap = ephemeral?.roomTyping
-
-    if (!roomTypingMap) {
+    if (!ephemeral) {
+      const { roomId: activeRoomId, typing: activeTyping } = props.snapshot
       if (!activeRoomId || !activeTyping?.length) {
         return props.snapshot.rooms
       }
@@ -447,45 +465,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
     }
 
-    let changed = false
-    const nextRooms = props.snapshot.rooms.map(room => {
-      if (Object.prototype.hasOwnProperty.call(roomTypingMap, room.id)) {
-        const live = roomTypingMap[room.id]!
-
-        if (!room.typing || room.typing.length !== live.length || room.typing.some((user, index) => user !== live[index])) {
-          changed = true
-
-          return { ...room, typing: [...live] }
-        }
-
-        return room
-      }
-
-      if (room.id === activeRoomId && activeTyping?.length && room.membership === 'join') {
-        const typing = roomTypingUsers(room, { ...props.snapshot, roomId: activeRoomId, typing: [...activeTyping] })
-
-        if (
-          typing.length > 0 &&
-          (!room.typing || room.typing.length !== typing.length || room.typing.some((user, index) => user !== typing[index]))
-        ) {
-          changed = true
-
-          return { ...room, typing: [...typing] }
-        }
-
-        return room
-      }
-
-      if (room.typing?.length) {
-        changed = true
-
-        return { ...room, typing: [] }
-      }
-
-      return room
-    })
-
-    return changed ? nextRooms : props.snapshot.rooms
+    return projectWorkspaceTyping(props.snapshot, ephemeral)
   }, [ephemeral, props.snapshot])
 
   // Settings may still open a specific assistant-management page. The Team Space

@@ -57,10 +57,7 @@ export function detectInitialLocale(): Locale {
   let stored: string | null = null
 
   try {
-    stored =
-      globalThis.localStorage?.getItem('io.atum.desktop.language.first') ??
-      globalThis.localStorage?.getItem('io.atum.desktop.language') ??
-      null
+    stored = globalThis.localStorage?.getItem('io.atum.desktop.language') ?? null
   } catch {
     stored = null
   }
@@ -93,10 +90,12 @@ export function localesToPreload(): Locale[] {
   const locales = [detectInitialLocale()]
 
   try {
-    const spoken = globalThis.localStorage?.getItem(LAST_SPOKEN_KEY)
-
-    if (isSupportedLocaleValue(spoken) && !locales.includes(normalizeLocale(spoken))) {
-      locales.push(normalizeLocale(spoken))
+    // A pending first sign-in belongs to the account, not the signed-out picker.
+    for (const key of ['io.atum.desktop.language.first', LAST_SPOKEN_KEY]) {
+      const spoken = globalThis.localStorage?.getItem(key)
+      if (isSupportedLocaleValue(spoken) && !locales.includes(normalizeLocale(spoken))) {
+        locales.push(normalizeLocale(spoken))
+      }
     }
   } catch {
     // Storage is unavailable.

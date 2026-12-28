@@ -982,19 +982,17 @@ export interface MatrixAgentDeskInput {
 /** What the desk knows of its agent right now: one read, for the desk tab and the agent's panel. */
 export function useMatrixAgentDesk({ active, agent, cloudStop, room, snapshot }: MatrixAgentDeskInput) {
   const { locale } = useI18n()
-  const snapshotStore = useOptionalMatrixSnapshotStore()
+  const snapshotStore = useOptionalMatrixSnapshotStore(snapshot.identity)
   const ephemeral = useOptionalStore(snapshotStore?.$ephemeral, undefined)
   const effectiveSnapshot = useMemo(() => {
-    if (!ephemeral) {
+    if (!ephemeral || ephemeral.roomId !== room.id) {
       return snapshot
     }
 
-    const typing = ephemeral.roomId === room.id ? [...ephemeral.typing] : snapshot.typing
-
     return {
       ...snapshot,
-      hermesActivity: ephemeral.rawHermesActivity,
-      typing
+      hermesActivity: ephemeral.hermesActivity,
+      typing: [...ephemeral.typing]
     }
   }, [ephemeral, room.id, snapshot])
   const name = useMatrixAgentDeskName(agent)
