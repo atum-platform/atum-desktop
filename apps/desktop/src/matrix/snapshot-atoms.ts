@@ -2,9 +2,9 @@ import { useStore } from '@nanostores/react'
 import { atom, type ReadableAtom } from 'nanostores'
 import { createContext, createElement, type ReactNode, useContext } from 'react'
 
+import { isBotApiRoomForApp } from '../../shared/bot-api-room'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
-import { isBotApiRoom } from './app-bots/bot-api'
 import { roomAgentActivity } from './room-agent'
 import { matrixWorkingRooms } from './roster-working'
 
@@ -552,10 +552,8 @@ function composerMessageSummary(snapshot: MatrixSnapshot, room: MatrixRoom | und
   let latestBotMessageId = ''
 
   if (room) {
-    botApiDetected = isBotApiRoom(messages, snapshot.apps?.apps, room.encrypted, {
-      room,
-      ownUserId: snapshot.identity?.userId
-    })
+    const botContext = { room, ownUserId: snapshot.identity?.userId }
+    botApiDetected = Boolean(snapshot.apps?.apps.some(app => isBotApiRoomForApp(messages, app, room.encrypted, botContext)))
     const botUserId = room.appBot?.botUserId
 
     if (botUserId) {

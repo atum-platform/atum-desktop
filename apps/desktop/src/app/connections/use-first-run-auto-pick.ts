@@ -5,8 +5,9 @@ import { $work } from '@/app/work/store'
 
 import type { MatrixSnapshot } from '../../../shared/matrix'
 
-import { $firstRunAutoEnabled, $firstRunRepick, bindFirstRunAccount, type FirstRunAgent, runFirstRunAutoPick } from './first-run-store'
-import { $accountConnectProgress, loadAccountConnections } from './store'
+import { $accountConnectProgress, $firstRunAutoEnabled, $firstRunRepick, bindFirstRunAccountSync } from './atoms'
+import type * as FirstRunStoreModule from './first-run-store'
+import type { FirstRunAgent } from './first-run-store'
 
 /** At most one quiet re-check per this interval when the window regains focus (a sign-in done outside Atum). */
 export const FIRST_RUN_FOCUS_RECHECK_MS = 5 * 60_000
@@ -18,6 +19,12 @@ export function firstRunAgents(snapshot: Pick<MatrixSnapshot, 'agents'>): FirstR
     cloud: agent.answering === 'cloud',
     ...(agent.cloudModel ? { cloudModel: agent.cloudModel } : {})
   }))
+}
+
+let firstRunStoreModule: Promise<typeof FirstRunStoreModule> | undefined
+
+function loadFirstRunStore() {
+  return (firstRunStoreModule ??= import('./first-run-store'))
 }
 
 /**
@@ -35,13 +42,40 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
   const agents = firstRunAgents(snapshot)
   const rosterKey = agents.map(agent => `${agent.principal}:${agent.isDefault ? 1 : 0}:${agent.cloud ? 1 : 0}`).join(',')
   const latest = useRef(agents)
+  const latestUserId = useRef<string | null>(userId)
   const lastFocus = useRef(0)
   latest.current = agents
+  latestUserId.current = userId
 
-  // Bound before the pass below (effects run in order), so each account reads its own record.
   useLayoutEffect(() => {
+    let cancelled = false
     lastFocus.current = 0
-    bindFirstRunAccount(userId)
+    bindFirstRunAccountSync(userId)
+    const targetUserId = userId
+
+    if (!targetUserId) {
+      if (firstRunStoreModule) {
+        void firstRunStoreModule.then(({ bindFirstRunAccount }) => {
+          if (!cancelled && latestUserId.current === targetUserId) {
+            bindFirstRunAccount(null)
+          }
+        })
+      }
+
+      return () => {
+        cancelled = true
+      }
+    }
+
+    void loadFirstRunStore().then(({ bindFirstRunAccount }) => {
+      if (!cancelled && latestUserId.current === targetUserId) {
+        bindFirstRunAccount(targetUserId)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [userId])
 
   const connectDone = progress?.phase === 'done'
@@ -54,17 +88,41 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
       return
     }
 
+    let cancelled = false
     const bridge = typeof window === 'undefined' ? undefined : window.atumMatrix
-    void runFirstRunAutoPick({
-      work: bridge?.work,
-      subscriptions: bridge?.subscriptions,
-      writeSubscription: bridge?.modelDestinations?.writeSubscription,
-      agents: latest.current
-    }).catch(() => undefined)
+
+    void loadFirstRunStore()
+      .then(({ bindFirstRunAccount, runFirstRunAutoPick }) => {
+        if (cancelled || latestUserId.current !== userId) {
+          return
+        }
+
+        bindFirstRunAccount(userId)
+
+        return runFirstRunAutoPick({
+          work: bridge?.work,
+          subscriptions: bridge?.subscriptions,
+          writeSubscription: bridge?.modelDestinations?.writeSubscription,
+          agents: latest.current
+        })
+      })
+      .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+    }
   }, [userId, rosterKey, workView, workPlansReady, planStatusRevision, repick, enabled, connectDone])
 
   useEffect(() => {
-    if (userId && connectDone) {void loadAccountConnections()}
+    if (!userId || !connectDone) {
+      return
+    }
+
+    void import('./store').then(({ loadAccountConnections }) => {
+      if (latestUserId.current === userId) {
+        void loadAccountConnections()
+      }
+    })
   }, [userId, connectDone])
 
   useEffect(() => {
@@ -79,12 +137,22 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
 
       lastFocus.current = Date.now()
       const bridge = window.atumMatrix
-      void runFirstRunAutoPick({
-        work: bridge?.work,
-        subscriptions: bridge?.subscriptions,
-        writeSubscription: bridge?.modelDestinations?.writeSubscription,
-        agents: latest.current
-      }).catch(() => undefined)
+      void loadFirstRunStore()
+        .then(({ bindFirstRunAccount, runFirstRunAutoPick }) => {
+          if (latestUserId.current !== userId) {
+            return
+          }
+
+          bindFirstRunAccount(userId)
+
+          return runFirstRunAutoPick({
+            work: bridge?.work,
+            subscriptions: bridge?.subscriptions,
+            writeSubscription: bridge?.modelDestinations?.writeSubscription,
+            agents: latest.current
+          })
+        })
+        .catch(() => undefined)
     }
 
     window.addEventListener('focus', onFocus)

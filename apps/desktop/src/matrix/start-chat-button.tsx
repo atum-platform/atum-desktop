@@ -8,7 +8,7 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { MessageCircle, Plus, UserPlus, Users } from '@/lib/icons'
 
-import { useRosterCreateCopy } from './roster-create-copy'
+import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 
 /**
  * New, the plus to the right of the roster's search (layout r2 §4, owner 2026-11-24): a menu of what
@@ -25,7 +25,7 @@ export function MatrixStartChatButton({
   disabled?: boolean
   onCreate(kind: 'start' | 'group' | 'friend'): void
 }) {
-  const copy = useRosterCreateCopy()
+  const copy = useRosterCreateButtonCopy()
 
   return (
     <DropdownMenu modal={false}>

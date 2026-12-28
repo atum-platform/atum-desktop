@@ -2,9 +2,11 @@ import {
   type ComponentType,
   createContext,
   type KeyboardEvent,
+  lazy,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
+  Suspense,
   useContext,
   useEffect,
   useRef,
@@ -61,13 +63,32 @@ import type { MatrixReaction } from '../../shared/matrix'
 import { useChatCopy } from './chat-copy'
 import { type MatrixChatFailure, matrixChatFailureCopy } from './chat-error'
 import { useMatrixCopy } from './copy'
-import { MatrixEmojiPicker } from './emoji-picker'
-import { useEmojiPickerCopy } from './emoji-picker-copy'
-import { MatrixReportDialog } from './report-dialog'
 import { useMessageLinkCopy } from './team-space/message-link-copy'
 import { usePinnedMessagesCopy } from './team-space/pinned-copy'
-import { matrixThreadCopy } from './thread-copy'
 import { reportMatrixWindowFailure } from './window-failure'
+
+const LazyMatrixEmojiPicker = lazy(() =>
+  import('./emoji-picker').then(module => ({ default: module.MatrixEmojiPicker }))
+)
+const LazyMatrixReportDialog = lazy(() =>
+  import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
+)
+
+const MORE_REACTIONS_LABEL: Record<string, string> = {
+  en: 'More reactions',
+  vi: 'Thêm biểu cảm',
+  ja: 'その他のリアクション',
+  zh: '更多回应',
+  'zh-hant': '更多回應'
+}
+
+const REPLY_IN_THREAD_LABEL: Record<string, string> = {
+  en: 'Reply in thread',
+  vi: 'Trả lời trong chuỗi',
+  ja: 'スレッドで返信',
+  zh: '在线程中回复',
+  'zh-hant': '在討論串中回覆'
+}
 
 /**
  * The quiet controls around a message: one "…" beside every message (React, Reply, Reply in
@@ -98,7 +119,8 @@ function MatrixReactRow({
 }: MatrixMessageReactAction & { onMore(): void; surface: MatrixMessageMenuSurface }) {
   const { Item } = MENU_SURFACES[surface]
   const copy = useChatCopy()
-  const emojiCopy = useEmojiPickerCopy()
+  const { locale } = useI18n()
+  const moreReactions = MORE_REACTIONS_LABEL[locale.toLowerCase()] ?? MORE_REACTIONS_LABEL.en!
   const mine = new Set(reactions.filter(reaction => reaction.own).map(reaction => reaction.key))
   const cell = 'grid size-8 place-items-center rounded-(--atum-r-control) hover:bg-(--atum-hover)'
 
@@ -124,7 +146,7 @@ function MatrixReactRow({
         </Item>
       ))}
       <Item
-        aria-label={emojiCopy.moreReactions}
+        aria-label={moreReactions}
         className={`${cell} text-(--atum-ink-muted) hover:text-(--atum-ink)`}
         data-matrix-more-reactions
         onSelect={onMore}
@@ -335,7 +357,7 @@ function MatrixMessageMenuItems({
       {onThread && (
         <Item data-matrix-thread-reply-item onSelect={onThread}>
           <Messages aria-hidden />
-          {matrixThreadCopy(locale).replyInThread}
+          {REPLY_IN_THREAD_LABEL[locale] ?? REPLY_IN_THREAD_LABEL.en}
         </Item>
       )}
       {text && <CopyButton appearance={copyAppearance} haptic={false} text={text} />}
@@ -546,13 +568,17 @@ export function MatrixMessageMenu({
             }}
             side="top"
           >
-            <MatrixEmojiPicker
-              chosen={mine}
-              onPick={key => {
-                setPicking(false)
-                react.onReact(key, !mine.has(key))
-              }}
-            />
+            {picking ? (
+              <Suspense fallback={null}>
+                <LazyMatrixEmojiPicker
+                  chosen={mine}
+                  onPick={key => {
+                    setPicking(false)
+                    react.onReact(key, !mine.has(key))
+                  }}
+                />
+              </Suspense>
+            ) : null}
           </PopoverContent>
         )}
       </Popover>
@@ -580,13 +606,15 @@ export function MatrixMessageMenu({
         />
       )}
       {onReport && confirming !== undefined && (
-        <MatrixReportDialog
-          body={copy.reportBody}
-          onOpenChange={value => !value && setConfirming('closed')}
-          onReport={onReport}
-          open={confirming === 'report'}
-          title={copy.reportTitle}
-        />
+        <Suspense fallback={null}>
+          <LazyMatrixReportDialog
+            body={copy.reportBody}
+            onOpenChange={value => !value && setConfirming('closed')}
+            onReport={onReport}
+            open={confirming === 'report'}
+            title={copy.reportTitle}
+          />
+        </Suspense>
       )}
     </>
   )

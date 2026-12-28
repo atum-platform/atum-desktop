@@ -859,42 +859,88 @@ const bridge: MatrixUiBridge = {
     relaunch: fwd0(MATRIX_PERMISSIONS_IPC.relaunch),
     watch: listener => {
       let stopped = false
+      let inFlight = false
+      let latestSeq = 0
+      let timer: ReturnType<typeof setInterval> | undefined
+
+      const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
+      const stopTimer = () => {
+        if (timer !== undefined) {
+          clearInterval(timer)
+          timer = undefined
+        }
+      }
 
       const poll = () => {
+        if (stopped || inFlight) {
+          return
+        }
+
+        inFlight = true
+        const seq = ++latestSeq
+
         void ipcRenderer
           .invoke(MATRIX_PERMISSIONS_IPC.status)
           .then(snapshot => {
-            if (!stopped) {
+            if (!stopped && seq === latestSeq) {
               listener(snapshot)
             }
           })
           .catch(() => {})
+          .finally(() => {
+            inFlight = false
+          })
       }
 
       const pollIfVisible = () => {
-        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        if (!stopped && !isHidden()) {
           poll()
         }
       }
 
-      const timer = setInterval(pollIfVisible, PERMISSIONS_POLL_INTERVAL_MS)
+      const startTimer = () => {
+        if (stopped || timer !== undefined) {
+          return
+        }
+
+        timer = setInterval(pollIfVisible, PERMISSIONS_POLL_INTERVAL_MS)
+      }
+
+      const onVisibilityChange = () => {
+        if (stopped) {
+          return
+        }
+
+        if (isHidden()) {
+          stopTimer()
+
+          return
+        }
+
+        startTimer()
+        poll()
+      }
 
       if (typeof document !== 'undefined') {
-        document.addEventListener('visibilitychange', pollIfVisible)
+        document.addEventListener('visibilitychange', onVisibilityChange)
       }
 
       if (typeof window !== 'undefined') {
         window.addEventListener('focus', pollIfVisible)
       }
 
-      poll()
+      if (!isHidden()) {
+        startTimer()
+        poll()
+      }
 
       return () => {
         stopped = true
-        clearInterval(timer)
+        stopTimer()
 
         if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', pollIfVisible)
+          document.removeEventListener('visibilitychange', onVisibilityChange)
         }
 
         if (typeof window !== 'undefined') {

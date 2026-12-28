@@ -9,6 +9,12 @@ import { parseAccountConnectionsView } from '../../../shared/account-connections
 import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
+import {
+  $accountConnect,
+  $accountConnectProgress,
+  type AccountConnectProgress,
+  type AccountConnectRequest
+} from './atoms'
 import { accountPlanRow } from './view'
 import {
   $workAccountConsent,
@@ -59,36 +65,7 @@ export {
 /** The account's connections, one read for every feature. `undefined`: not read yet; `null`: nothing could answer here. */
 export const $accountConnections = atom<AccountConnectionsView | null | undefined>(undefined)
 
-/**
- * The one connect sheet, open for one plan. `allow`: the plan is connected already and only the account's consent is missing (the
- * same sheet, its one sentence is the whole step).
- */
-export interface AccountConnectRequest {
-  plan: AccountPlan
-  mode?: 'connect' | 'allow'
-  /** The plan was connected before and its sign-in expired: the sheet says "Sign in again with {Plan}". The steps are the same. */
-  reconnect?: true
-  /**
-   * True when signing in should NOT grant or modify account-level Work consent (e.g., an already-on
-   * skipped sheet or an undisclosed onboarding plan row).
-   */
-  skipConsentGrant?: boolean
-  /**
-   * Where Back returns once T3's provider page closes (REQ-SETTINGS-STREAMLINE-01 S3), captured by the opener before the sheet is
-   * dismissed or Work is shown. Absent (onboarding, Work's own title bar): no trip starts and nothing is restored.
-   */
-  origin?: WorkSettingsOrigin
-}
-
-export const $accountConnect = atom<AccountConnectRequest | null>(null)
-/** After Continue: what the Work title band says until the plan is connected on this Mac. */
-export interface AccountConnectProgress {
-  plan: AccountPlan
-  phase: 'signing_in' | 'done' | 'failed'
-  reconnect?: true
-}
-
-export const $accountConnectProgress = atom<AccountConnectProgress | null>(null)
+export { $accountConnect, $accountConnectProgress, type AccountConnectProgress, type AccountConnectRequest }
 
 export type ConnectionsBridge = Pick<MatrixWorkBridge, 'openPlanConnect' | 'readPlanConsent' | 'setPlanConsent'> &
   Partial<Pick<MatrixWorkBridge, 'readConnections'>> &

@@ -732,8 +732,12 @@ describe('Team Space threads', () => {
     roomComposer.focus()
     fireEvent.keyDown(conversationOptions, { key: 'Enter' })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
-    const panel = view.container.querySelector<HTMLElement>('[data-matrix-thread-panel]')!
-    expect(panel).toBeTruthy()
+    const panel = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-matrix-thread-panel]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
     expect(within(panel).getByText('Launch plan?')).toBeTruthy()
     expect(within(panel).getByText('Office lunch?')).toBeTruthy()
 
@@ -1116,7 +1120,12 @@ describe('Team Space channel membership lines', () => {
 
   it("draw who joined and who is no longer in between the channel's messages, named as the chat names people", async () => {
     const view = await open(snapshotWith(confirmed))
-    const lines = [...view.container.querySelectorAll<HTMLElement>('[data-matrix-membership-line]')]
+    const lines = await waitFor(() => {
+      const found = [...view.container.querySelectorAll<HTMLElement>('[data-matrix-membership-line]')]
+      expect(found).toHaveLength(3)
+
+      return found
+    })
 
     expect(lines.map(value => value.textContent)).toEqual([
       'You joined the channel',
@@ -7983,7 +7992,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.keyDown(trigger!, { key: 'Enter' })
     expect(bridge.command).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report' }))
-    const confirm = screen.getByRole('dialog', { name: 'Report this message?' })
+    const confirm = await screen.findByRole('dialog', { name: 'Report this message?' })
     expect(within(confirm).getByText(/doesn’t include the message text/)).toBeTruthy()
     expect(bridge.command).not.toHaveBeenCalled()
     fireEvent.click(within(confirm).getByRole('button', { name: 'Report' }))
@@ -8049,7 +8058,7 @@ describe('isolated Matrix composition', () => {
       key: 'Enter'
     })
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report' }))
-    const confirm = screen.getByRole('dialog', { name: 'Report this message?' })
+    const confirm = await screen.findByRole('dialog', { name: 'Report this message?' })
     fireEvent.click(within(confirm).getByRole('button', { name: 'Report' }))
     await waitFor(() => expect(command).toHaveBeenCalledTimes(1))
     expect(await within(confirm).findByText('That didn’t work. Try again.')).toBeTruthy()
@@ -8076,7 +8085,7 @@ describe('isolated Matrix composition', () => {
       key: 'Enter'
     })
     fireEvent.click(screen.getByRole('menuitem', { name: report }))
-    fireEvent.click(within(screen.getByRole('dialog', { name: title })).getByRole('button', { name: report }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: title })).getByRole('button', { name: report }))
     expect(await screen.findByText(sent)).toBeTruthy()
   })
 
@@ -8720,7 +8729,7 @@ describe('isolated Matrix composition', () => {
     )
     await screen.findByRole('button', { name: 'Morgan' })
     openChatMenu('Morgan')
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin' }))
     expect(bridge.command).toHaveBeenCalledExactlyOnceWith({
       kind: 'favourite',
       roomId: '!human:test',
@@ -8728,11 +8737,11 @@ describe('isolated Matrix composition', () => {
     })
     openChatMenu('Morgan')
     // Shown at once, and not offered again until sync says so.
-    expect(screen.getByRole('menuitem', { name: 'Unpin' }).getAttribute('aria-disabled')).toBe('true')
+    expect((await screen.findByRole('menuitem', { name: 'Unpin' })).getAttribute('aria-disabled')).toBe('true')
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     await act(async () => reject(new Error('raw server data')))
     openChatMenu('Morgan')
-    expect(screen.getByRole('menuitem', { name: 'Pin' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Pin' })).toBeTruthy()
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     expect(await screen.findByText('That didn’t work. Try again.')).toBeTruthy()
     expect(screen.queryByText(/raw server data/)).toBeNull()
@@ -8757,10 +8766,12 @@ describe('isolated Matrix composition', () => {
 
     emit(state)
     await screen.findByRole('button', { name: 'Morgan' })
+    openChatMenu('Morgan')
+    const pinItem = await screen.findByRole('menuitem', { name: 'Pin' })
     vi.useFakeTimers()
+    await act(async () => fireEvent.click(pinItem))
     openChatMenu('Morgan')
-    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' })))
-    openChatMenu('Morgan')
+    await act(async () => {})
     expect(screen.getByRole('menuitem', { name: 'Unpin' }).getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
     expect(bridge.command).toHaveBeenCalledTimes(1)
@@ -9233,7 +9244,7 @@ describe('isolated Matrix composition', () => {
     const ready = { ...controlsState, agents: [lan] }
     emit(ready)
     fireEvent.contextMenu(await screen.findByRole('button', { name: 'Lan' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit assistant… Lan' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit assistant… Lan' }))
     await screen.findByRole('dialog', { name: 'Lan info' })
     await waitFor(() => expect(assistants.read).toHaveBeenCalledWith(principal))
     // About shows what it helps with as prose; the raw field opens from Edit (revamp 2026-11-28).

@@ -1,34 +1,17 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 
 import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
 
+import { CompanyAIAvatar } from './company-ai-avatar'
 import { type CompanyAIView, companyDesktopAdapter } from './company-desktop-adapter'
 import { $companyAIStatuses, companySpaceScope, publishCompanyAIStatus } from './company-space-store'
 import { startVisibleInterval } from './visible-interval'
 
-export function CompanyAIAvatar({
-  className,
-  name,
-  principal
-}: {
-  className: string
-  name: string
-  principal: string
-}) {
-  return (
-    <AtumAssistantAvatar
-      className={className}
-      id={principal}
-      name={name}
-      rosterAvatar
-    />
-  )
-}
+export { CompanyAIAvatar }
 
 export interface CompanyAIStatusProps {
   accountKey: string

@@ -30,8 +30,7 @@ import {
   teamSpaceDayLabel,
   teamSpaceFirstUnreadMessageId,
   teamSpaceNewDay,
-  TeamSpaceNewMessagesDivider,
-  TeamSpaceThreadSummary
+  TeamSpaceNewMessagesDivider
 } from './message-parts'
 import {
   CHANNEL_IDS,
@@ -44,6 +43,7 @@ import {
   type ScriptedConversation,
   TestResizeObserver
 } from './test-support'
+import { TeamSpaceThreadSummary } from './thread-summary'
 
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
 
@@ -501,7 +501,7 @@ describe('Team Space’s Slack layout reaches the bot DM and the company “You�
     const container = ownRow.closest<HTMLElement>('[data-team-space-layout]')
     expect(container).toBeTruthy()
     // The box is the container's, so slack-layout.css sizes it to the pane less Slack's 20px gutters.
-    expect(container!.querySelector('[data-slot="composer-root"]')).toBeTruthy()
+    await waitFor(() => expect(container!.querySelector('[data-slot="composer-root"]')).toBeTruthy())
 
     // Own = others: one flat column, 60px start gutter and 20px end gutter, header and body on the same edge.
     for (const row of [ownRow, await rendered.row(other)]) {

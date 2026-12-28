@@ -8,7 +8,6 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import {
   type ComponentProps,
   forwardRef,
@@ -25,16 +24,9 @@ import { ATUM_PANEL_GAP, ATUM_ROSTER_WIDTH } from '@/lib/atum-shell-geometry'
 import { ChevronDown, Plus } from '@/lib/icons'
 
 import styles from './team-space-sidebar.module.css'
+import { $teamSpaceSidebarHidden, toggleTeamSpaceSidebar } from './team-space/sidebar-state'
 
-/**
- * The title bar's hide-left-panel button for Team Space, as Chat's hides its roster. Window-wide,
- * not per company: switching companies keeps the panel as the person left it.
- */
-export const $teamSpaceSidebarHidden = atom(false)
-
-export function toggleTeamSpaceSidebar(): void {
-  $teamSpaceSidebarHidden.set(!$teamSpaceSidebarHidden.get())
-}
+export { $teamSpaceSidebarHidden, toggleTeamSpaceSidebar }
 
 /**
  * The left card's default width matches the Chats roster card's (the roster slot's 268 px less the gap it keeps

@@ -2,6 +2,7 @@ import {
   ICON_APP_WINDOW,
   ICON_ARCHIVE,
   ICON_ARROW_CIRCLE_DOWN,
+  ICON_ARROW_CIRCLE_DOWN_FILL,
   ICON_ARROW_CLOCKWISE,
   ICON_ARROW_COUNTER_CLOCKWISE,
   ICON_ARROW_DOWN,
@@ -26,10 +27,12 @@ import {
   ICON_BOOK,
   ICON_BOOK_OPEN,
   ICON_BOOKMARK_SIMPLE,
+  ICON_BOOKMARK_SIMPLE_FILL,
   ICON_BOX_ARROW_UP,
   ICON_BRACKETS_CURLY,
   ICON_BRAIN,
   ICON_BRIEFCASE,
+  ICON_BRIEFCASE_FILL,
   ICON_BROADCAST,
   ICON_BROOM,
   ICON_BUG,
@@ -46,6 +49,7 @@ import {
   ICON_CHART_LINE,
   ICON_CHAT_CIRCLE,
   ICON_CHAT_CIRCLE_DOTS,
+  ICON_CHAT_CIRCLE_FILL,
   ICON_CHAT_TEXT,
   ICON_CHATS_CIRCLE,
   ICON_CHECK,
@@ -64,6 +68,7 @@ import {
   ICON_COLUMNS,
   ICON_COMMAND,
   ICON_COMPASS,
+  ICON_COMPASS_FILL,
   ICON_COPY,
   ICON_CPU,
   ICON_CREDIT_CARD,
@@ -96,14 +101,17 @@ import {
   ICON_FILM_STRIP,
   ICON_FIRE,
   ICON_FLAG,
+  ICON_FLAG_FILL,
   ICON_FLASK,
   ICON_FLOPPY_DISK,
   ICON_FOLDER_OPEN,
   ICON_FOLDER_SIMPLE,
+  ICON_FOLDER_SIMPLE_FILL,
   ICON_FOLDER_SIMPLE_PLUS,
   ICON_FOLDER_SIMPLE_USER,
   ICON_FOLDERS,
   ICON_FUNNEL_SIMPLE,
+  ICON_FUNNEL_SIMPLE_FILL,
   ICON_GEAR,
   ICON_GEAR_SIX,
   ICON_GIFT,
@@ -119,15 +127,18 @@ import {
   ICON_HASH,
   ICON_HEART,
   ICON_HOUSE,
+  ICON_HOUSE_FILL,
   ICON_IMAGE,
   ICON_INFO,
   ICON_INTERSECT,
   ICON_KEY,
   ICON_KEYBOARD,
   ICON_LAPTOP,
+  ICON_LAPTOP_FILL,
   ICON_LAYOUT,
   ICON_LIGHTBULB,
   ICON_LIGHTNING,
+  ICON_LIGHTNING_FILL,
   ICON_LINK,
   ICON_LIST,
   ICON_LIST_CHECKS,
@@ -156,6 +167,7 @@ import {
   ICON_PENCIL_SIMPLE,
   ICON_PENCIL_SIMPLE_LINE,
   ICON_PLAY,
+  ICON_PLAY_FILL,
   ICON_PLUG,
   ICON_PLUS,
   ICON_PLUS_SQUARE,
@@ -163,6 +175,7 @@ import {
   ICON_PROHIBIT,
   ICON_PULSE,
   ICON_PUSH_PIN,
+  ICON_PUSH_PIN_FILL,
   ICON_PUSH_PIN_SLASH,
   ICON_PUZZLE_PIECE,
   ICON_QUESTION,
@@ -171,6 +184,7 @@ import {
   ICON_ROCKET,
   ICON_ROWS,
   ICON_SEAL_CHECK,
+  ICON_SEAL_CHECK_FILL,
   ICON_SHARE_FAT,
   ICON_SHARE_NETWORK,
   ICON_SHIELD,
@@ -189,8 +203,9 @@ import {
   ICON_SQUARES_FOUR,
   ICON_STACK,
   ICON_STAR,
+  ICON_STAR_FILL,
   ICON_STEERING_WHEEL,
-  ICON_STOP,
+  ICON_STOP_FILL,
   ICON_SUN,
   ICON_TABLE,
   ICON_TAG,
@@ -253,10 +268,10 @@ const Bold = /*#__PURE__*/ phosphorIconFromPaths('text-b', ICON_TEXT_B)
 const Bolt = /*#__PURE__*/ phosphorIconFromPaths('lightning', ICON_LIGHTNING)
 const Book = /*#__PURE__*/ phosphorIconFromPaths('book', ICON_BOOK)
 const Bookmark = /*#__PURE__*/ phosphorIconFromPaths('bookmark-simple', ICON_BOOKMARK_SIMPLE)
-const BookmarkFilled = /*#__PURE__*/ phosphorIconFromPaths('bookmark-simple', ICON_BOOKMARK_SIMPLE, { weight: 'fill' })
+const BookmarkFilled = /*#__PURE__*/ phosphorIconFromPaths('bookmark-simple', ICON_BOOKMARK_SIMPLE_FILL, { weight: 'fill' })
 const Box = /*#__PURE__*/ phosphorIconFromPaths('package', ICON_PACKAGE)
 const Brain = /*#__PURE__*/ phosphorIconFromPaths('brain', ICON_BRAIN)
-const Briefcase = /*#__PURE__*/ phosphorIconFromPaths('briefcase', ICON_BRIEFCASE)
+const Briefcase = /*#__PURE__*/ phosphorIconFromPaths('briefcase', ICON_BRIEFCASE, { fill: ICON_BRIEFCASE_FILL })
 const Broadcast = /*#__PURE__*/ phosphorIconFromPaths('broadcast', ICON_BROADCAST)
 const Brush = /*#__PURE__*/ phosphorIconFromPaths('paint-brush', ICON_PAINT_BRUSH)
 const Bug = /*#__PURE__*/ phosphorIconFromPaths('bug', ICON_BUG)
@@ -281,7 +296,7 @@ const ChevronRight = /*#__PURE__*/ phosphorIconFromPaths('caret-right', ICON_CAR
 const ChevronRightIcon = /*#__PURE__*/ phosphorIconFromPaths('caret-right', ICON_CARET_RIGHT)
 const ChevronUp = /*#__PURE__*/ phosphorIconFromPaths('caret-up', ICON_CARET_UP)
 const CircleArrowDown = /*#__PURE__*/ phosphorIconFromPaths('arrow-circle-down', ICON_ARROW_CIRCLE_DOWN)
-const CircleArrowDownFilled = /*#__PURE__*/ phosphorIconFromPaths('arrow-circle-down', ICON_ARROW_CIRCLE_DOWN, { weight: 'fill' })
+const CircleArrowDownFilled = /*#__PURE__*/ phosphorIconFromPaths('arrow-circle-down', ICON_ARROW_CIRCLE_DOWN_FILL, { weight: 'fill' })
 const CircleIcon = /*#__PURE__*/ phosphorIconFromPaths('circle', ICON_CIRCLE)
 const CircleLetterA = /*#__PURE__*/ phosphorIconFromPaths('text-aa', ICON_TEXT_AA)
 const CircleX = /*#__PURE__*/ phosphorIconFromPaths('x-circle', ICON_X_CIRCLE)
@@ -294,8 +309,8 @@ const CloudDownload = /*#__PURE__*/ phosphorIconFromPaths('cloud-arrow-down', IC
 const CloudOff = /*#__PURE__*/ phosphorIconFromPaths('cloud-slash', ICON_CLOUD_SLASH)
 const Code = /*#__PURE__*/ phosphorIconFromPaths('code', ICON_CODE)
 const Command = /*#__PURE__*/ phosphorIconFromPaths('command', ICON_COMMAND)
-const Compass = /*#__PURE__*/ phosphorIconFromPaths('compass', ICON_COMPASS)
-const CompassFilled = /*#__PURE__*/ phosphorIconFromPaths('compass', ICON_COMPASS, { weight: 'fill' })
+const Compass = /*#__PURE__*/ phosphorIconFromPaths('compass', ICON_COMPASS, { fill: ICON_COMPASS_FILL })
+const CompassFilled = /*#__PURE__*/ phosphorIconFromPaths('compass', ICON_COMPASS_FILL, { weight: 'fill' })
 const ComposePencil = /*#__PURE__*/ phosphorIconFromPaths('pencil-simple-line', ICON_PENCIL_SIMPLE_LINE)
 const Copy = /*#__PURE__*/ phosphorIconFromPaths('copy', ICON_COPY)
 const CopyIcon = /*#__PURE__*/ phosphorIconFromPaths('copy', ICON_COPY)
@@ -325,19 +340,19 @@ const FileTypePpt = /*#__PURE__*/ phosphorIconFromPaths('file-ppt', ICON_FILE_PP
 const FileTypeXls = /*#__PURE__*/ phosphorIconFromPaths('file-xls', ICON_FILE_XLS)
 const FileUnknown = /*#__PURE__*/ phosphorIconFromPaths('file-dashed', ICON_FILE_DASHED)
 const FileZip = /*#__PURE__*/ phosphorIconFromPaths('file-zip', ICON_FILE_ZIP)
-const Flag = /*#__PURE__*/ phosphorIconFromPaths('flag', ICON_FLAG)
+const Flag = /*#__PURE__*/ phosphorIconFromPaths('flag', ICON_FLAG, { fill: ICON_FLAG_FILL })
 const Flame = /*#__PURE__*/ phosphorIconFromPaths('fire', ICON_FIRE)
 const Flask = /*#__PURE__*/ phosphorIconFromPaths('flask', ICON_FLASK)
 const Fold = /*#__PURE__*/ phosphorIconFromPaths('arrows-in-line-vertical', ICON_ARROWS_IN_LINE_VERTICAL)
-const Folder = /*#__PURE__*/ phosphorIconFromPaths('folder-simple', ICON_FOLDER_SIMPLE)
-const FolderFilled = /*#__PURE__*/ phosphorIconFromPaths('folder-simple', ICON_FOLDER_SIMPLE, { weight: 'fill' })
+const Folder = /*#__PURE__*/ phosphorIconFromPaths('folder-simple', ICON_FOLDER_SIMPLE, { fill: ICON_FOLDER_SIMPLE_FILL })
+const FolderFilled = /*#__PURE__*/ phosphorIconFromPaths('folder-simple', ICON_FOLDER_SIMPLE_FILL, { weight: 'fill' })
 const FolderOpen = /*#__PURE__*/ phosphorIconFromPaths('folder-open', ICON_FOLDER_OPEN)
 const FolderPlus = /*#__PURE__*/ phosphorIconFromPaths('folder-simple-plus', ICON_FOLDER_SIMPLE_PLUS)
 const Folders = /*#__PURE__*/ phosphorIconFromPaths('folders', ICON_FOLDERS)
 const FolderShare = /*#__PURE__*/ phosphorIconFromPaths('folder-simple-user', ICON_FOLDER_SIMPLE_USER)
 // The forward arrow every chat app uses.
 const Forward = /*#__PURE__*/ phosphorIconFromPaths('share-fat', ICON_SHARE_FAT)
-const Funnel = /*#__PURE__*/ phosphorIconFromPaths('funnel-simple', ICON_FUNNEL_SIMPLE)
+const Funnel = /*#__PURE__*/ phosphorIconFromPaths('funnel-simple', ICON_FUNNEL_SIMPLE, { fill: ICON_FUNNEL_SIMPLE_FILL })
 const Gift = /*#__PURE__*/ phosphorIconFromPaths('gift', ICON_GIFT)
 const GitBranch = /*#__PURE__*/ phosphorIconFromPaths('git-branch', ICON_GIT_BRANCH)
 const GitBranchIcon = /*#__PURE__*/ phosphorIconFromPaths('git-branch', ICON_GIT_BRANCH)
@@ -352,7 +367,7 @@ const Heart = /*#__PURE__*/ phosphorIconFromPaths('heart', ICON_HEART)
 const HelpCircle = /*#__PURE__*/ phosphorIconFromPaths('question', ICON_QUESTION)
 const History = /*#__PURE__*/ phosphorIconFromPaths('clock-counter-clockwise', ICON_CLOCK_COUNTER_CLOCKWISE)
 const Home = /*#__PURE__*/ phosphorIconFromPaths('house', ICON_HOUSE)
-const HomeFilled = /*#__PURE__*/ phosphorIconFromPaths('house', ICON_HOUSE, { weight: 'fill' })
+const HomeFilled = /*#__PURE__*/ phosphorIconFromPaths('house', ICON_HOUSE_FILL, { weight: 'fill' })
 const ImageIcon = /*#__PURE__*/ phosphorIconFromPaths('image', ICON_IMAGE)
 const Inbox = /*#__PURE__*/ phosphorIconFromPaths('tray', ICON_TRAY)
 const Info = /*#__PURE__*/ phosphorIconFromPaths('info', ICON_INFO)
@@ -382,7 +397,7 @@ const Mail = /*#__PURE__*/ phosphorIconFromPaths('envelope-simple', ICON_ENVELOP
 const MailOpened = /*#__PURE__*/ phosphorIconFromPaths('envelope-simple-open', ICON_ENVELOPE_SIMPLE_OPEN)
 const Markdown = /*#__PURE__*/ phosphorIconFromPaths('markdown-logo', ICON_MARKDOWN_LOGO)
 const Maximize = /*#__PURE__*/ phosphorIconFromPaths('arrows-out', ICON_ARROWS_OUT)
-const MessageCircle = /*#__PURE__*/ phosphorIconFromPaths('chat-circle', ICON_CHAT_CIRCLE)
+const MessageCircle = /*#__PURE__*/ phosphorIconFromPaths('chat-circle', ICON_CHAT_CIRCLE, { fill: ICON_CHAT_CIRCLE_FILL })
 const MessagePlus = /*#__PURE__*/ phosphorIconFromPaths('note-pencil', ICON_NOTE_PENCIL)
 const MessageQuestion = /*#__PURE__*/ phosphorIconFromPaths('chat-circle-dots', ICON_CHAT_CIRCLE_DOTS)
 const Messages = /*#__PURE__*/ phosphorIconFromPaths('chats-circle', ICON_CHATS_CIRCLE)
@@ -413,9 +428,9 @@ const PencilIcon = /*#__PURE__*/ phosphorIconFromPaths('pencil-simple', ICON_PEN
 const PencilLine = /*#__PURE__*/ phosphorIconFromPaths('pencil-simple', ICON_PENCIL_SIMPLE)
 const Photo = /*#__PURE__*/ phosphorIconFromPaths('image', ICON_IMAGE)
 const Pin = /*#__PURE__*/ phosphorIconFromPaths('push-pin', ICON_PUSH_PIN)
-const PinFilled = /*#__PURE__*/ phosphorIconFromPaths('push-pin', ICON_PUSH_PIN, { weight: 'fill' })
+const PinFilled = /*#__PURE__*/ phosphorIconFromPaths('push-pin', ICON_PUSH_PIN_FILL, { weight: 'fill' })
 const PinOff = /*#__PURE__*/ phosphorIconFromPaths('push-pin-slash', ICON_PUSH_PIN_SLASH)
-const Play = /*#__PURE__*/ phosphorIconFromPaths('play', ICON_PLAY)
+const Play = /*#__PURE__*/ phosphorIconFromPaths('play', ICON_PLAY, { fill: ICON_PLAY_FILL })
 const Plug = /*#__PURE__*/ phosphorIconFromPaths('plug', ICON_PLUG)
 const Plus = /*#__PURE__*/ phosphorIconFromPaths('plus', ICON_PLUS)
 const Presentation = /*#__PURE__*/ phosphorIconFromPaths('presentation', ICON_PRESENTATION)
@@ -427,7 +442,7 @@ const Repo = /*#__PURE__*/ phosphorIconFromPaths('book-open', ICON_BOOK_OPEN)
 const Robot = /*#__PURE__*/ phosphorIconFromPaths('robot', ICON_ROBOT)
 const Rocket = /*#__PURE__*/ phosphorIconFromPaths('rocket', ICON_ROCKET)
 const RosetteCheck = /*#__PURE__*/ phosphorIconFromPaths('seal-check', ICON_SEAL_CHECK)
-const RosetteCheckFilled = /*#__PURE__*/ phosphorIconFromPaths('seal-check', ICON_SEAL_CHECK, { weight: 'fill' })
+const RosetteCheckFilled = /*#__PURE__*/ phosphorIconFromPaths('seal-check', ICON_SEAL_CHECK_FILL, { weight: 'fill' })
 const Rotate = /*#__PURE__*/ phosphorIconFromPaths('arrow-counter-clockwise', ICON_ARROW_COUNTER_CLOCKWISE)
 const Save = /*#__PURE__*/ phosphorIconFromPaths('floppy-disk', ICON_FLOPPY_DISK)
 const Search = /*#__PURE__*/ phosphorIconFromPaths('magnifying-glass', ICON_MAGNIFYING_GLASS)
@@ -448,10 +463,10 @@ const SquareDot = /*#__PURE__*/ phosphorIconFromPaths('dot-outline', ICON_DOT_OU
 const SquareMinus = /*#__PURE__*/ phosphorIconFromPaths('minus-square', ICON_MINUS_SQUARE)
 const SquarePlus = /*#__PURE__*/ phosphorIconFromPaths('plus-square', ICON_PLUS_SQUARE)
 const Stack2 = /*#__PURE__*/ phosphorIconFromPaths('stack', ICON_STACK)
-const Star = /*#__PURE__*/ phosphorIconFromPaths('star', ICON_STAR)
+const Star = /*#__PURE__*/ phosphorIconFromPaths('star', ICON_STAR, { fill: ICON_STAR_FILL })
 const Starmap = /*#__PURE__*/ phosphorIconFromPaths('graph', ICON_GRAPH)
 const SteeringWheel = /*#__PURE__*/ phosphorIconFromPaths('steering-wheel', ICON_STEERING_WHEEL)
-const StopFilled = /*#__PURE__*/ phosphorIconFromPaths('stop', ICON_STOP, { weight: 'fill' })
+const StopFilled = /*#__PURE__*/ phosphorIconFromPaths('stop', ICON_STOP_FILL, { weight: 'fill' })
 const Strikethrough = /*#__PURE__*/ phosphorIconFromPaths('text-strikethrough', ICON_TEXT_STRIKETHROUGH)
 const Sun = /*#__PURE__*/ phosphorIconFromPaths('sun', ICON_SUN)
 const Table = /*#__PURE__*/ phosphorIconFromPaths('table', ICON_TABLE)
@@ -460,7 +475,7 @@ const Target = /*#__PURE__*/ phosphorIconFromPaths('target', ICON_TARGET)
 const Telescope = /*#__PURE__*/ phosphorIconFromPaths('binoculars', ICON_BINOCULARS)
 const Terminal = /*#__PURE__*/ phosphorIconFromPaths('terminal-window', ICON_TERMINAL_WINDOW)
 /** Work's rail glyph: a pen reads as "make something" (design spec §9.3). */
-const Laptop = /*#__PURE__*/ phosphorIconFromPaths('laptop', ICON_LAPTOP)
+const Laptop = /*#__PURE__*/ phosphorIconFromPaths('laptop', ICON_LAPTOP, { fill: ICON_LAPTOP_FILL })
 const PenNib = /*#__PURE__*/ phosphorIconFromPaths('pen-nib', ICON_PEN_NIB)
 const TextSize = /*#__PURE__*/ phosphorIconFromPaths('text-aa', ICON_TEXT_AA)
 const ThumbsDown = /*#__PURE__*/ phosphorIconFromPaths('thumbs-down', ICON_THUMBS_DOWN)
@@ -483,7 +498,7 @@ const Wrench = /*#__PURE__*/ phosphorIconFromPaths('wrench', ICON_WRENCH)
 const X = /*#__PURE__*/ phosphorIconFromPaths('x', ICON_X)
 const XIcon = /*#__PURE__*/ phosphorIconFromPaths('x', ICON_X)
 const Zap = /*#__PURE__*/ phosphorIconFromPaths('lightning', ICON_LIGHTNING)
-const ZapFilled = /*#__PURE__*/ phosphorIconFromPaths('lightning', ICON_LIGHTNING, { weight: 'fill' })
+const ZapFilled = /*#__PURE__*/ phosphorIconFromPaths('lightning', ICON_LIGHTNING_FILL, { weight: 'fill' })
 const ZoomIn = /*#__PURE__*/ phosphorIconFromPaths('magnifying-glass-plus', ICON_MAGNIFYING_GLASS_PLUS)
 const ZoomOut = /*#__PURE__*/ phosphorIconFromPaths('magnifying-glass-minus', ICON_MAGNIFYING_GLASS_MINUS)
 

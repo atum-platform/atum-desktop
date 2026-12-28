@@ -1,15 +1,14 @@
-import { map } from 'nanostores'
-
-import type { MatrixCompanyDirectory, MatrixCompanyDirectory11 } from '../../../shared/matrix-company'
+import type { MatrixCompanyDirectory } from '../../../shared/matrix-company'
 import { readJson, writeJson } from '../../lib/storage'
 
 import { notifyTeamSpaceAccountChange } from './account-change'
 import { clearCompanyChannels, discardStoredCompanyChannels } from './channels-store'
+import { $companyDirectories, type TeamSpaceDirectory as Directory } from './directory-atom'
 
-type Directory = MatrixCompanyDirectory | MatrixCompanyDirectory11
+export { $companyDirectories }
+
 const storageKey = (accountKey: string) => `atum.team-space.directory.v1:${accountKey}`
 const accountStorageKey = 'atum.team-space.cache-account.v1'
-export const $companyDirectories = map<Record<string, Directory>>({})
 /** When each account's company list last answered live in this window. A restored list has no time: it admits nothing. */
 const checkedAt = new Map<string, number>()
 

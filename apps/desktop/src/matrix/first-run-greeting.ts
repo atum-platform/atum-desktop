@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import { $firstRunAccountVersion, captureFirstRunAccount } from '@/app/connections/first-run-controller'
+import { $firstRunAccountVersion, captureFirstRunAccount } from '@/app/connections/atoms'
 
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixPrimaryAgent } from '../../shared/matrix-assistant-room'

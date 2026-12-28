@@ -54,7 +54,7 @@ function renderVoiceBubble(voiceTranscript?: MatrixVoiceTranscript, options?: { 
 }
 
 describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
-  it('renders short ready transcripts immediately inside the voice bubble with accessible collapse/expand', () => {
+  it('renders short ready transcripts immediately inside the voice bubble with accessible collapse/expand', async () => {
     const { container } = renderVoiceBubble({
       status: 'ready',
       text: 'Meeting moved to 3pm.',
@@ -65,7 +65,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
     const bubble = container.querySelector('[data-matrix-voice-bubble]')
     expect(bubble?.className).toContain('composer-human-message')
 
-    const toggle = screen.getByRole('button', { name: 'Hide transcript' })
+    const toggle = await screen.findByRole('button', { name: 'Hide transcript' })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     const controlsId = toggle.getAttribute('aria-controls')
     expect(controlsId).toBeTruthy()
@@ -81,7 +81,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
     expect(screen.getByText('Meeting moved to 3pm.')).toBeTruthy()
   })
 
-  it('renders long ready transcripts clamped initially and expands/collapses cleanly', () => {
+  it('renders long ready transcripts clamped initially and expands/collapses cleanly', async () => {
     const longText =
       'First line of a longer voice note explaining the release checklist for Friday afternoon, ' +
       'including verifying the staging build, updating the release notes, confirming the rollout window, ' +
@@ -97,7 +97,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
       { own: false }
     )
 
-    const textEl = screen.getByText(longText)
+    const textEl = await screen.findByText(longText)
     expect(textEl.getAttribute('data-clamped')).toBe('true')
     expect(textEl.className).toContain('line-clamp-3')
 
@@ -114,7 +114,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
     expect(textEl.getAttribute('data-clamped')).toBe('true')
   })
 
-  it('renders literal plain text only (no Markdown or HTML interpretation)', () => {
+  it('renders literal plain text only (no Markdown or HTML interpretation)', async () => {
     const rawText = '**bold** [click](https://evil.test) <img src=x onerror=alert(1)>'
     const { container } = renderVoiceBubble({
       status: 'ready',
@@ -123,6 +123,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
       originServerTs: 1_797_228_003_000
     })
 
+    await screen.findByText(rawText)
     const textEl = container.querySelector('[data-matrix-voice-transcript-text]')
     expect(textEl?.textContent).toBe(rawText)
     expect(textEl?.querySelector('strong')).toBeNull()
@@ -141,13 +142,14 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
     expect(container.querySelector('[data-matrix-voice-transcript]')).toBeNull()
   })
 
-  it('renders a quiet localized muted caption for status="failed" with no raw JSON or error codes', () => {
+  it('renders a quiet localized muted caption for status="failed" with no raw JSON or error codes', async () => {
     const { container } = renderVoiceBubble({
       status: 'failed',
       eventId: '$vt-failed',
       originServerTs: 1_797_228_005_000
     })
 
+    await screen.findByText('Transcript unavailable')
     const caption = container.querySelector('[data-matrix-voice-transcript="failed"]')
     expect(caption?.textContent).toBe('Transcript unavailable')
     expect(caption?.textContent).not.toContain('{')
@@ -156,7 +158,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
 
   it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
     'renders localized labels and failure caption in %s',
-    locale => {
+    async locale => {
       const copy = matrixVoiceTranscriptCopy(locale)
 
       const first = renderVoiceBubble(
@@ -169,7 +171,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
         { locale }
       )
 
-      expect(screen.getByText(copy.label)).toBeTruthy()
+      expect(await screen.findByText(copy.label)).toBeTruthy()
       expect(screen.getByRole('button', { name: copy.showMore })).toBeTruthy()
       first.unmount()
 
@@ -182,7 +184,7 @@ describe('inline voice-bubble transcript UI (atum.voice-transcript/1)', () => {
         { locale }
       )
 
-      expect(screen.getByText(copy.unavailable)).toBeTruthy()
+      expect(await screen.findByText(copy.unavailable)).toBeTruthy()
 
       if (locale !== 'en') {
         const english = matrixVoiceTranscriptCopy('en')

@@ -1,5 +1,7 @@
-import { type AppDescriptor, appLocalizedCopy } from '../../../shared/app-catalog'
+import type { AppDescriptor } from '../../../shared/app-catalog'
 import { appChatCopy } from '../../../shared/matrix-app-chat-copy'
+
+import { appLocalizedCopy } from './catalog-helpers'
 
 export type AppBotOutcomeState = 'none' | 'pending' | 'answered' | 'undeliverable' | 'notice'
 export interface AppBotOutcome {

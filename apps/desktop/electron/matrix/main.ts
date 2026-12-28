@@ -559,7 +559,7 @@ import { createDeviceRuntime, type DeviceRuntime } from './device/runtime'
 import { servedAgentUsers } from './device/served-agents'
 import { cloudTrialConfirmCopy } from './device/trial-copy'
 import { ConflictCopyRelay, DriveWorkspaceCopies } from './device/workspace'
-import { type MatrixDiskHealth, matrixFreeBytes, watchMatrixDisk } from './disk-health'
+import { type MatrixDiskHealth, matrixFreeBytesAsync, watchMatrixDisk } from './disk-health'
 import { matrixDiskReserve } from './disk-reserve'
 import { MatrixDisplayPortBroker } from './display-port-broker'
 import { applyMatrixDisplayZoom, requireMatrixDisplayIdentity } from './display-preferences'
@@ -1176,6 +1176,7 @@ let deviceLedger: MatrixDeviceLedger | undefined
 let ownDeviceDamaged: string | undefined
 /** This Mac's disk filling up (disk-health.ts), for the window's notice. */
 let diskHealth: MatrixDiskHealth | undefined
+let diskWatch: { check(): void; stop(): void } | undefined
 /** This Mac's device-trust bookkeeping (device-trust.json): replacements, the device ledger, and
  * whether the key is kept in iCloud Keychain. */
 let deviceTrustStore: EncryptedStore | undefined
@@ -15632,8 +15633,8 @@ async function start() {
     }
   })
   // Preserve state, recovery and failure handling across interrupted operations.
-  watchMatrixDisk({
-    read: () => matrixFreeBytes(app.getPath('userData')),
+  diskWatch = watchMatrixDisk({
+    read: () => matrixFreeBytesAsync(app.getPath('userData')),
     changed: health => {
       diskHealth = health
       publish(state)
@@ -18131,7 +18132,9 @@ async function start() {
         const roomId = state.roomId
 
         const drivePdf =
-          request.kind === 'pdfShow' && typeof request.token === 'string' ? drive?.resolvePreview(request.token) : null
+          request.kind === 'pdfShow' && typeof request.token === 'string'
+            ? await drive?.resolvePreviewAsync(request.token)
+            : null
 
         const roomCanPreview = Boolean(
           roomId && state.rooms.some(room => room.id === roomId && usableAgentRoom(room))
@@ -20724,6 +20727,7 @@ if (stagedRecovery === 'exiting') {
         resetOwnerUnlockRetry()
         stopRosterRefresh()
         migrationTickTimer?.stop()
+        diskWatch?.stop()
         healthScheduler?.stop()
         stopHealthWake?.()
         eventLoopWatchdog?.stop()

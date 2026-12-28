@@ -8,7 +8,7 @@ import type { MatrixAgentView, MatrixMessage } from '../../shared/matrix'
 import { matrixProgressLineText } from '../../shared/matrix-status-line-copy'
 
 import type { MatrixChatCopy } from './chat-copy'
-import { CompanyAIAvatar } from './company-ai-status'
+import { CompanyAIAvatar } from './company-ai-avatar'
 import { MatrixPersonAvatar } from './member-avatar'
 
 export interface MatrixTypingParticipant {

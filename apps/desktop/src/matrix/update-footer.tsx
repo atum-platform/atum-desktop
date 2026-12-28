@@ -2,10 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { lazy, Suspense, useMemo } from 'react'
 
-import { useProviderUpdates } from '@/app/connections/provider-updates-store'
 import { useI18n } from '@/i18n'
-
-import { providerUpdatesPillState } from '../../shared/matrix-provider-updates'
 
 import { ATUM_LINKS } from './atum-links'
 import { $matrixDesktopServices } from './desktop-services'
@@ -28,11 +25,6 @@ export function MatrixUpdateFooter() {
     checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart,
     cancelRestart: bridge.cancelRestart
   } : null, [bridge])
-  // Background AI plan updates fold into this same pill; there is no second update control (REQ-PROVIDER-AUTO-UPDATE-01).
-  const providerUpdates = useProviderUpdates(window.atumMatrix?.work)
-  const plans = providerUpdatesPillState(providerUpdates)
-  const plansQueued = Boolean(providerUpdates?.plans.some(each =>
-    each.state === 'available' || each.state === 'failed' || each.state === 'updating' || each.state === 'waiting_for_turn'))
 
   if (!status?.desktopUpdate || !actions) {return null}
 
@@ -47,11 +39,10 @@ export function MatrixUpdateFooter() {
         openAiPlans={() => requestMatrixSettings('aiPlans')}
         openReleaseHistory={() => void window.atumMatrix.openLink(ATUM_LINKS.download)}
         openWork={status.restartOpenWork}
-        plans={plans}
-        plansQueued={plansQueued}
         refusal={status.restartRefusal}
         securityBusy={status.securityBusy}
         state={status.desktopUpdate}
+        workBridge={window.atumMatrix?.work}
       />
     </Suspense>
   )

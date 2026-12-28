@@ -10,9 +10,11 @@
  */
 
 import { appBotGuestState, type AppBotStatus } from '../../../shared/app-bot-status'
-import { appBotDisclosureVersion, type AppDescriptor } from '../../../shared/app-catalog'
+import type { AppDescriptor } from '../../../shared/app-catalog'
 import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup, type AppBotIntakeTarget } from '../../../shared/app-intake'
 import type { MatrixSnapshot } from '../../../shared/matrix'
+
+import { appBotDisclosureVersion } from './catalog-helpers'
 
 type SetupApp = Pick<AppDescriptor, 'app' | 'bot' | 'has_history' | 'intake_profile' | 'link'>
 

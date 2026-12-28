@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 
-import { requiresPlatformConnection } from '../../../shared/app-view/protocol'
 import type { MatrixAppMenu, MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
+import { requiresPlatformConnection } from './connection-check'
 import { directAppBotForRoom } from './direct-app'
 
 // Gaps before the "+" menu is asked for again after the platform could not build it (a timeout or

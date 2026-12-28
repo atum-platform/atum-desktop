@@ -66,7 +66,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
   it('closes a confirmation, sending nothing, when another chat takes its place', async () => {
     const { command, show } = setup(team)
     choose('Leave group')
-    expect(screen.getByRole('dialog', { name: 'Leave this chat?' })).toBeTruthy()
+    expect(await screen.findByRole('dialog', { name: 'Leave this chat?' })).toBeTruthy()
 
     show(linh)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -75,7 +75,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
     // The new chat's own menu works on the new chat.
     choose('Delete chat')
     fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete' })
+      within(await screen.findByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete' })
     )
     await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'forget', roomId: linh.id }))
   })
@@ -83,6 +83,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
   it('leaves the chat it asked about, through a sync that changes that chat', async () => {
     const { command, show } = setup(team)
     choose('Leave group')
+    await screen.findByRole('dialog', { name: 'Leave this chat?' })
     // The same chat, renamed by sync while the question is open.
     show({ ...team, name: 'Team (renamed)' })
 

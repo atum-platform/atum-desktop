@@ -10,6 +10,9 @@ export interface RosterCreateButtonCopy {
   filterUnread: string
   groups: string
   newAssistant: string
+  newChat: string
+  newGroup: string
+  newMenu: string
   people: string
 }
 
@@ -24,6 +27,9 @@ const COPY: Record<Locale, RosterCreateButtonCopy> = {
     filterUnread: 'Chưa đọc',
     groups: 'Nhóm',
     newAssistant: 'Trợ lý mới',
+    newChat: 'Cuộc trò chuyện mới',
+    newGroup: 'Nhóm mới',
+    newMenu: 'Tạo mới…',
     people: 'Mọi người'
   },
   en: {
@@ -36,6 +42,9 @@ const COPY: Record<Locale, RosterCreateButtonCopy> = {
     filterUnread: 'Unread',
     groups: 'Groups',
     newAssistant: 'New assistant',
+    newChat: 'New chat',
+    newGroup: 'New group',
+    newMenu: 'New…',
     people: 'People'
   },
   ja: {
@@ -48,6 +57,9 @@ const COPY: Record<Locale, RosterCreateButtonCopy> = {
     filterUnread: '未読',
     groups: 'グループ',
     newAssistant: '新しいアシスタント',
+    newChat: '新しいチャット',
+    newGroup: '新しいグループ',
+    newMenu: '新規作成…',
     people: '人'
   },
   zh: {
@@ -60,6 +72,9 @@ const COPY: Record<Locale, RosterCreateButtonCopy> = {
     filterUnread: '未读',
     groups: '群组',
     newAssistant: '新建助手',
+    newChat: '新建聊天',
+    newGroup: '新建群组',
+    newMenu: '新建…',
     people: '联系人'
   },
   'zh-hant': {
@@ -72,6 +87,9 @@ const COPY: Record<Locale, RosterCreateButtonCopy> = {
     filterUnread: '未讀',
     groups: '群組',
     newAssistant: '新增助理',
+    newChat: '新增聊天',
+    newGroup: '新增群組',
+    newMenu: '新增…',
     people: '聯絡人'
   }
 }

@@ -72,9 +72,13 @@ export function parseRetryAfter(
     : undefined
 }
 
+export async function cancelResponseBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => {})
+}
+
 export async function readJsonSafely(response: Response, maxBytes: number): Promise<unknown | undefined> {
   if (!isJsonContentType(response.headers)) {
-    await response.body?.cancel().catch(() => {})
+    await cancelResponseBody(response)
 
     return undefined
   }
@@ -128,6 +132,8 @@ export interface FetchDomainJsonOptions {
   token?: string
   headers?: Record<string, string>
   body?: unknown
+  /** Pre-serialized JSON request body (used when callers already encoded the wire string). */
+  rawBody?: BodyInit | null
   signal?: AbortSignal
   maxBytes: number | ((status: number) => number)
   cache?: RequestCache
@@ -190,17 +196,19 @@ export async function readDomainJson(response: Response, maximum = 16_384): Prom
  */
 export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<FetchDomainJsonResult> {
   const requestFetch = options.fetch ?? fetch
+  const hasRawBody = options.rawBody !== undefined
+  const hasJsonBody = !hasRawBody && options.body !== undefined
   const headers: Record<string, string> = {
     ...(options.omitAccept ? {} : { Accept: 'application/json' }),
     ...(options.token !== undefined ? { Authorization: `Bearer ${options.token}` } : {}),
-    ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    ...(hasRawBody || hasJsonBody ? { 'Content-Type': 'application/json' } : {}),
     ...options.headers
   }
 
   const response = await requestFetch(options.url, {
     ...(options.method ? { method: options.method } : {}),
     headers,
-    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    ...(hasRawBody ? { body: options.rawBody } : hasJsonBody ? { body: JSON.stringify(options.body) } : {}),
     ...(options.cache ? { cache: options.cache } : {}),
     ...(options.credentials ? { credentials: options.credentials } : {}),
     redirect: 'error',
@@ -219,7 +227,7 @@ export async function fetchDomainJson(options: FetchDomainJsonOptions): Promise<
               : (options.readStatuses ?? [200]).includes(response.status)))
 
   if (!accepted || !isJsonContentType(response)) {
-    await response.body?.cancel().catch(() => {})
+    await cancelResponseBody(response)
 
     return { status: response.status, response, okJson: false }
   }

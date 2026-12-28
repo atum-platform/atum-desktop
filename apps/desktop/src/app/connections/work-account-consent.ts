@@ -1,5 +1,3 @@
-import { atom } from 'nanostores'
-
 import {
   type MatrixWorkBridge,
   parseWorkAccountConsentRecord,
@@ -10,26 +8,14 @@ import {
 import { workConsentReceiptSatisfies } from '../../../shared/matrix-work-consent-ask'
 import type { WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-export type WorkAccountConsentStatus = 'idle' | 'loading' | 'ready' | 'error'
+import {
+  $workAccountConsent,
+  INITIAL_WORK_ACCOUNT_CONSENT,
+  type WorkAccountConsentState,
+  type WorkAccountConsentStatus
+} from './atoms'
 
-export interface WorkAccountConsentState {
-  status: WorkAccountConsentStatus
-  record: WorkAccountConsentRecord | null
-  error: string | null
-}
-
-const INITIAL_WORK_ACCOUNT_CONSENT: WorkAccountConsentState = {
-  status: 'idle',
-  record: null,
-  error: null
-}
-
-/**
- * Account-level once-and-done Work subscription consent state.
- * Strict error-as-empty invariant: load or write errors NEVER fabricate `state: 'off'`;
- * they keep `status: 'error'` and preserve any last confirmed record for the current account.
- */
-export const $workAccountConsent = atom<WorkAccountConsentState>(INITIAL_WORK_ACCOUNT_CONSENT)
+export { $workAccountConsent, type WorkAccountConsentState, type WorkAccountConsentStatus }
 
 export type WorkAccountConsentBridge = Partial<
   Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent' | 'revokeAccountConsent'>

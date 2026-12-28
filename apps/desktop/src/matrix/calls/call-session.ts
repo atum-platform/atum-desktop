@@ -52,6 +52,7 @@ export async function startCallSession(raw: CallRawClient, room: CallRoom, optio
   let keyChannel: CallSessionOptions['keyChannel'] | undefined = options.keyChannel
   let deadline: ReturnType<typeof setTimeout> | undefined
   let ending: Promise<boolean> | undefined
+  const tokenAbort = new AbortController()
 
   const adapter = createCallKeyAdapter(raw, {
     roomId: room.roomId,
@@ -165,6 +166,7 @@ export async function startCallSession(raw: CallRawClient, room: CallRoom, optio
     })
 
     try {
+      tokenAbort.abort()
       adapter.dispose() // T1 (and T3's ledger, held keys and echo marks)
       detach.forEach(off => off()) // T2
       clearTimeout(deadline) // T3
@@ -201,7 +203,9 @@ export async function startCallSession(raw: CallRawClient, room: CallRoom, optio
       throw new CallTokenError('no_membership')
     }
 
-    return requestCallToken({ ...request, roomId: room.roomId, ...me, identity: own.rtcBackendIdentity })
+    const signal = request.signal ? AbortSignal.any([tokenAbort.signal, request.signal]) : tokenAbort.signal
+
+    return requestCallToken({ ...request, signal, roomId: room.roomId, ...me, identity: own.rtcBackendIdentity })
   }
 
   session.joinRTCSession({ ...me, memberId: `${me.userId}:${me.deviceId}` }, options.transports, undefined, {

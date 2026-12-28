@@ -1,11 +1,13 @@
 import { useEffect, useRef } from 'react'
 
-import { $firstRunAutoEnabled, $firstRunPlanSettled } from '@/app/connections/first-run-store'
+import { $firstRunAutoEnabled } from '@/app/connections/atoms'
+import { $firstRunPlanSettled } from '@/app/connections/first-run-plan-settled'
 import { $work } from '@/app/work/store'
 
-import { WORK_STARTUP_PLAN_READY_WAIT_MS, WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
-
 import { sendFirstRunGreeting } from './first-run-greeting'
+
+const WORK_STARTUP_PLAN_WAIT_MS = 15_000
+const WORK_STARTUP_PLAN_READY_WAIT_MS = 30_000
 
 /** Maximum wait when there is no active Work catalog to wait for. */
 export const FIRST_RUN_GREETING_WAIT_MS = 6_000

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { type ProviderUpdatesBridge, useProviderUpdates } from '@/app/connections/provider-updates-store'
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -15,7 +16,11 @@ import {
   parseDiskSpaceUpdateError
 } from '../../../shared/atum-update-flow'
 import type { MatrixDesktopServicesBridge, MatrixRestartOpenWork } from '../../../shared/matrix-desktop-services'
-import type { ProviderUpdatesPillState } from '../../../shared/matrix-provider-updates'
+import {
+  type ProviderUpdatesPillState,
+  providerUpdatesPillState,
+  type ProviderUpdatesSnapshot
+} from '../../../shared/matrix-provider-updates'
 import { matrixProviderUpdatesText } from '../../../shared/matrix-provider-updates-copy'
 import { installFailureText, restartOpenWorkText, restartWarningsCopy } from '../../../shared/restart-warnings-copy'
 import { resolveDesktopUpdateButtonAction } from '../../../vendor/t3-updates/apps/web/src/components/desktopUpdate.logic'
@@ -52,6 +57,10 @@ interface Props {
    * Background AI plan updates folded into this one pill (REQ-PROVIDER-AUTO-UPDATE-01). Shown only while no Atum
    * update is pending; Atum's own update always wins. There is never a second update control in the rail.
    */
+  /** Raw provider-updates status; computed inside this lazy chunk when `plans` / `plansQueued` are omitted. */
+  providerUpdates?: ProviderUpdatesSnapshot | null
+  /** Work bridge used to subscribe to provider updates when neither `providerUpdates` nor `plans` is passed directly. */
+  workBridge?: Partial<ProviderUpdatesBridge>
   plans?: ProviderUpdatesPillState | null
   /** Plan updates are queued behind an Atum restart: they apply with it, and the dialog says so in one line. */
   plansQueued?: boolean
@@ -73,9 +82,19 @@ const PLAN_PILL_LABEL = {
  * runs resume across it, as in T3 Code; a refusal says its cause (docs/restart-refusal-honest-1212.md).
  */
 export function SidebarUpdatePill({
-  state, locale, refusal, interrupts, openWork, busy, securityBusy, installFailureCause, bridge, openReleaseHistory, plans,
-  plansQueued, openAiPlans
+  state, locale, refusal, interrupts, openWork, busy, securityBusy, installFailureCause, bridge, openReleaseHistory,
+  providerUpdates: providerUpdatesProp, workBridge, plans: plansProp, plansQueued: plansQueuedProp, openAiPlans
 }: Props) {
+  // Background AI plan updates fold into this same pill; there is no second update control (REQ-PROVIDER-AUTO-UPDATE-01).
+  const liveProviderUpdates = useProviderUpdates(
+    providerUpdatesProp === undefined && plansProp === undefined ? workBridge : undefined
+  )
+  const providerUpdates = providerUpdatesProp !== undefined ? providerUpdatesProp : liveProviderUpdates
+  const plans = plansProp !== undefined ? plansProp : providerUpdatesPillState(providerUpdates ?? null)
+  const plansQueued = plansQueuedProp !== undefined
+    ? plansQueuedProp
+    : Boolean(providerUpdates?.plans.some(each =>
+        each.state === 'available' || each.state === 'failed' || each.state === 'updating' || each.state === 'waiting_for_turn'))
   const copy = updateCopy(locale)
   const warnings = restartWarningsCopy(locale)
   const action = resolveDesktopUpdateButtonAction(state)

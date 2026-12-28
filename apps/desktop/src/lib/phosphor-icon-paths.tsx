@@ -2,22 +2,26 @@ import { forwardRef } from 'react'
 
 import { cn } from '@/lib/utils'
 
-import type { AkIconPathsTuple } from '../../../../packages/atum-kit/dist/phosphor-icons.mjs'
+import type { AkIconPaths } from '../../../../packages/atum-kit/dist/phosphor-icons.mjs'
 
 import type { IconComponent, IconProps, PhosphorIconOptions } from './phosphor-icon'
 
+export interface PhosphorIconPathOptions extends PhosphorIconOptions {
+  /** Optional Phosphor Fill SVG paths, supplied only for icons that can render solid (`fill-current` / `weight: 'fill'`). */
+  fill?: AkIconPaths
+}
+
 /**
- * Tree-shakable Phosphor icon factory backed by a per-glyph `[light, fill]` path tuple.
- * Does not import the monolithic `phosphor-icons.json` catalog, so Vite/Rolldown only
- * bundles glyphs actually referenced in each chunk.
+ * Tree-shakable Phosphor icon factory backed by per-glyph light (and optional fill) path arrays.
+ * Does not import the monolithic `phosphor-icons.json` catalog, so Vite/Rolldown drops both unused
+ * glyphs and unused fill path strings natively.
  */
 export function phosphorIconFromPaths(
   name: string,
-  pathsTuple: AkIconPathsTuple,
-  { weight = 'light', mirror = false }: PhosphorIconOptions = {}
+  resting: AkIconPaths,
+  { fill, weight = 'light', mirror = false }: PhosphorIconPathOptions = {}
 ): IconComponent {
-  const resting = weight === 'fill' ? pathsTuple[1] : pathsTuple[0]
-  const filled = pathsTuple[1]
+  const filled = fill ?? resting
 
   const Icon = forwardRef<SVGSVGElement, IconProps>(function PhosphorIcon(
     { className, size = 24, stroke: _stroke, title, style, ...props },

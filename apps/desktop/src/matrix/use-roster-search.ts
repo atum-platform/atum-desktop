@@ -10,7 +10,7 @@ import { bindMatrixHandleOwner, rememberMatrixHandle } from './person-handles'
 import { matrixRosterGlobalSearchPending, useMatrixRosterGlobalSearch } from './roster-global-search'
 import { type MatrixRosterHit, useRosterSearchCopy } from './roster-message-results'
 import { normalizeMatrixRosterQuery } from './roster-model'
-import { $companyDirectories } from './team-space/directory-store'
+import { $companyDirectories } from './team-space/directory-atom'
 import { teamSpaceAccountKey } from './team-space/keys'
 import { runMatrixCommand } from './text-document-actions'
 

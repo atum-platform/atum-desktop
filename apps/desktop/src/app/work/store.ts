@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
-import { $firstRunAccountVersion } from '@/app/connections/first-run-controller'
+import { $firstRunAccountVersion } from '@/app/connections/atoms'
 import { invalidateAgentPlansFreshness, markAgentPlansAvailabilitySettled } from '@/matrix/agent-plans-store'
 import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 

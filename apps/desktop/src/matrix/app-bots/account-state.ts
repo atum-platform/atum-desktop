@@ -14,9 +14,10 @@
  */
 
 import { appBotGuestReady, type AppBotStatus } from '../../../shared/app-bot-status'
-import { appBotDisclosureVersion, type AppDescriptor } from '../../../shared/app-catalog'
+import type { AppDescriptor } from '../../../shared/app-catalog'
 import type { MatrixAppConnection, MatrixAppDisconnectResult } from '../../../shared/matrix-apps'
 
+import { appBotDisclosureVersion } from './catalog-helpers'
 import type { AppBotSetupReach } from './setup-reach'
 
 /**

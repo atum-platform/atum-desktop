@@ -720,8 +720,8 @@ describe('MatrixRosterConversations', () => {
 
     const moon = screen.getByRole('button', { name: 'Moon' })
     rightClick(moon)
+    expect(await screen.findByRole('menuitem', { name: 'Delete Moon' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'New chat: Moon' })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: 'Delete Moon' })).toBeTruthy()
     // What an assistant has on this Mac lives in its edit sheet now, not this menu.
     expect(screen.queryByRole('menuitem', { name: /Content on this Mac/ })).toBeNull()
     expect(command).not.toHaveBeenCalled()
@@ -729,10 +729,10 @@ describe('MatrixRosterConversations', () => {
     expect(openAgentChat).not.toHaveBeenCalled()
 
     rightClick(moon)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit assistant… Moon' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit assistant… Moon' }))
     expect(onEditAgent).toHaveBeenCalledExactlyOnceWith(snapshot.agents![1])
     rightClick(moon)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename… Moon' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename… Moon' }))
     expect(onEditAgent).toHaveBeenLastCalledWith(snapshot.agents![1], 'name')
     // ⌘I on the row is Get Info: the same card.
     fireEvent.keyDown(moon, { key: 'i', metaKey: true })
@@ -744,10 +744,10 @@ describe('MatrixRosterConversations', () => {
     const atum = screen.getByRole('button', { name: 'Atum' })
     atum.focus()
     fireEvent.keyDown(atum, { key: 'F10', shiftKey: true })
+    // The primary's card opens; it is renamed like any assistant unless owner decision D1 locks it.
+    expect(await screen.findByRole('menuitem', { name: 'Edit assistant… Atum' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Start a new Atum chat' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /Delete/ })).toBeNull()
-    // The primary's card opens; it is renamed like any assistant unless owner decision D1 locks it.
-    expect(screen.getByRole('menuitem', { name: 'Edit assistant… Atum' })).toBeTruthy()
 
     if (PRIMARY_ASSISTANT_KEEPS_NAME) {
       expect(screen.queryByRole('menuitem', { name: /Rename…/ })).toBeNull()
@@ -760,17 +760,17 @@ describe('MatrixRosterConversations', () => {
     await waitFor(() => expect(window.document.activeElement).toBe(atum))
   })
 
-  it('opens the context menu with the context-menu key too, and never navigates by opening it', () => {
+  it('opens the context menu with the context-menu key too, and never navigates by opening it', async () => {
     const { command, onOpen } = setup()
     const eve = rowButton('!people:test')
 
     fireEvent.keyDown(eve, { key: 'ContextMenu' })
-    expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeTruthy()
+    expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeTruthy()
     expect(command).not.toHaveBeenCalled()
     expect(onOpen).not.toHaveBeenCalled()
   })
 
-  it('opens a row’s menu on a long press, and the tap that ends the press does not open the chat', () => {
+  it('opens a row’s menu on a long press, and the tap that ends the press does not open the chat', async () => {
     vi.useFakeTimers()
 
     try {
@@ -778,10 +778,11 @@ describe('MatrixRosterConversations', () => {
       const eve = rowButton('!people:test')
 
       fireEvent.pointerDown(eve, { pointerType: 'touch', clientX: 20, clientY: 20 })
-      act(() => {
-        vi.advanceTimersByTime(800)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(800)
       })
-      expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeTruthy()
+      vi.useRealTimers()
+      expect(await screen.findByRole('menuitem', { name: 'Rename' })).toBeTruthy()
       fireEvent.pointerUp(eve, { pointerType: 'touch' })
       fireEvent.click(eve)
       expect(command).not.toHaveBeenCalled()
@@ -1169,7 +1170,7 @@ describe('MatrixRosterConversations', () => {
     expect(screen.queryByText('No results found')).toBeNull()
   })
 
-  it('keeps the account-wide pin limit while only matching conversations are visible', () => {
+  it('keeps the account-wide pin limit while only matching conversations are visible', async () => {
     const snapshot = readySnapshot()
     snapshot.rooms = [
       ...snapshot.rooms,
@@ -1183,7 +1184,7 @@ describe('MatrixRosterConversations', () => {
     ]
     const { command, search } = setup(snapshot, 'eve')
     rightClick(rowButton('!people:test'))
-    const pin = screen.getByRole('menuitem', { name: 'Pin up to 5 chats' })
+    const pin = await screen.findByRole('menuitem', { name: 'Pin up to 5 chats' })
 
     expect(pin.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(pin)
@@ -1706,7 +1707,7 @@ describe('MatrixRosterConversations', () => {
     const row = () => rowButton('!people:test')
 
     rightClick(row())
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }))
     const field = await screen.findByRole('textbox', { name: 'Name' })
     expect((field as HTMLInputElement).value).toBe('@eve:matrix.test')
     expect(screen.getByText('Only you see this name.')).toBeTruthy()
@@ -1718,14 +1719,15 @@ describe('MatrixRosterConversations', () => {
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull())
 
     rightClick(row())
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Mute notifications' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Mute notifications' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'mute', roomId: '!people:test', muted: true }))
 
     rightClick(row())
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Leave group' }))
     expect(command).not.toHaveBeenCalledWith({ kind: 'forget', roomId: '!people:test' })
-    expect(screen.getByRole('dialog', { name: 'Leave this chat?' })).toBeTruthy()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Leave group' }))
+    const leaveDialog = await screen.findByRole('dialog', { name: 'Leave this chat?' })
+    expect(leaveDialog).toBeTruthy()
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Leave group' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'forget', roomId: '!people:test' }))
   })
 
@@ -1739,19 +1741,19 @@ describe('MatrixRosterConversations', () => {
     const { command } = setup(snapshot)
 
     rightClick(rowButton('!eve:test'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete chat' }))
     expect(screen.queryByRole('menuitem', { name: 'Leave group' })).toBeNull()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete chat' }))
     fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete' })
+      within(await screen.findByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete' })
     )
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'forget', roomId: '!eve:test' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     rightClick(rowButton('!team:test'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Leave group' }))
     expect(screen.queryByRole('menuitem', { name: 'Delete chat' })).toBeNull()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
     fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Leave this chat?' })).getByRole('button', { name: 'Leave group' })
+      within(await screen.findByRole('dialog', { name: 'Leave this chat?' })).getByRole('button', { name: 'Leave group' })
     )
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'forget', roomId: '!team:test' }))
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'leave' }))
@@ -1767,8 +1769,8 @@ describe('MatrixRosterConversations', () => {
     const row = () => roomRow('!eve:test')
 
     rightClick(rowButton('!eve:test'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Mark as unread' }))
     expect(screen.queryByRole('menuitem', { name: 'Mark as read' })).toBeNull()
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as unread' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'markUnread', roomId: '!eve:test', unread: true }))
 
     // Sync brings the mark back: the row reads as unread, with a dot where a count would be.
@@ -1846,7 +1848,7 @@ describe('MatrixRosterConversations', () => {
     expect(openAssistant).toHaveBeenCalledExactlyOnceWith(false, '!atum-old:test')
   })
 
-  it('never offers Mark as unread on the chat you are reading', () => {
+  it('never offers Mark as unread on the chat you are reading', async () => {
     const snapshot = readySnapshot()
     snapshot.rooms = [
       ...snapshot.rooms,
@@ -1855,9 +1857,9 @@ describe('MatrixRosterConversations', () => {
     snapshot.roomId = '!eve:test'
     setup(snapshot)
     rightClick(rowButton('!eve:test'))
+    expect(await screen.findByRole('menuitem', { name: 'Delete chat' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Mark as unread' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Mark as read' })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: 'Delete chat' })).toBeTruthy()
   })
 
   it('starts a chat with a named assistant that has none yet, rather than a row that does nothing', () => {
@@ -2394,7 +2396,7 @@ describe('the Founder row', () => {
     expect(roster.command).toHaveBeenCalledWith({ kind: 'select', roomId: '!founder:test' })
 
     const menu = rightClick(rowButton('!founder:test'))
-    const items = within(menu).getAllByRole('menuitem')
+    const items = await within(menu).findAllByRole('menuitem')
     expect(items[0]?.textContent).toContain('View profile')
     fireEvent.click(items[0]!)
 

@@ -11,8 +11,10 @@ import {
   type ComponentProps,
   type ComponentType,
   createContext,
+  lazy,
   type MouseEvent,
   type ReactNode,
+  Suspense,
   useContext,
   useEffect,
   useMemo,
@@ -29,7 +31,17 @@ import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { markdownMayContainMath, preprocessMarkdown } from '@/lib/markdown-preprocess'
 import { cn } from '@/lib/utils'
 
-import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
+import { detectEmbed, extractAlert, isRichFenceLanguage } from './embeds/detect'
+
+const LazyMarkdownAlert = lazy(() =>
+  import('./embeds/alert').then(module => ({ default: module.MarkdownAlert }))
+)
+const LazyRichCodeBlock = lazy(() =>
+  import('./embeds/registry').then(module => ({ default: module.RichCodeBlock }))
+)
+const LazyUrlEmbed = lazy(() =>
+  import('./embeds/url-embed').then(module => ({ default: module.UrlEmbed }))
+)
 
 /**
  * The assistant markdown renderer, without any tie to the desktop app's workspace:
@@ -221,7 +233,11 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
     const embed = detectEmbed(target)
 
     if (embed) {
-      return <UrlEmbed descriptor={embed} />
+      return (
+        <Suspense fallback={<PrettyLink className={cn('wrap-anywhere', className)} href={target} {...props} />}>
+          <LazyUrlEmbed descriptor={embed} />
+        </Suspense>
+      )
     }
   }
 
@@ -376,7 +392,21 @@ export function MarkdownTextSurface({ containerClassName, containerProps, defer,
           const alert = extractAlert(children)
 
           if (alert) {
-            return <MarkdownAlert type={alert.type}>{alert.body}</MarkdownAlert>
+            return (
+              <Suspense
+                fallback={
+                  <blockquote
+                    className={cn('border-s-2 border-border ps-3 text-muted-foreground italic', className)}
+                    dir="auto"
+                    {...props}
+                  >
+                    {alert.body}
+                  </blockquote>
+                }
+              >
+                <LazyMarkdownAlert type={alert.type}>{alert.body}</LazyMarkdownAlert>
+              </Suspense>
+            )
           }
 
           return (
@@ -427,14 +457,24 @@ export function MarkdownTextSurface({ containerClassName, containerProps, defer,
         img: host?.Image ?? MarkdownImageLink,
         // ```mermaid / ```svg fences route to their lazy renderers; every other
         // language falls back to the Shiki-highlighted code block.
-        SyntaxHighlighter: (props: SyntaxHighlighterProps) => (
-          <RichCodeBlock
-            code={props.code}
-            fallback={<SyntaxHighlighter {...props} defer={isStreaming} />}
-            language={props.language}
-            streaming={isStreaming}
-          />
-        )
+        SyntaxHighlighter: (props: SyntaxHighlighterProps) => {
+          const fallback = <SyntaxHighlighter {...props} defer={isStreaming} />
+
+          if (!isRichFenceLanguage(props.language)) {
+            return fallback
+          }
+
+          return (
+            <Suspense fallback={fallback}>
+              <LazyRichCodeBlock
+                code={props.code}
+                fallback={fallback}
+                language={props.language}
+                streaming={isStreaming}
+              />
+            </Suspense>
+          )
+        }
       }) as StreamdownTextComponents,
     [host, isStreaming]
   )

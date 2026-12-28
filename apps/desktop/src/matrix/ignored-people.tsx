@@ -3,8 +3,8 @@ import { NoticeBand } from '@/components/ui/error-state'
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 
-import { useConversationAction } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
+import { useConversationAction } from './conversation-membership'
 import { useModerationCopy } from './moderation-copy'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { personHandleText } from './person-handle-line'

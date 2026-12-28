@@ -8,7 +8,15 @@ import {
   type BotApiNativeChatChip,
   effectiveChatChips
 } from '../../../shared/bot-api-chips'
-import type { MatrixRoom } from '../../../shared/matrix'
+
+import {
+  type ChatChipsComposerGate,
+  chatChipsComposerIdle,
+  chatChipsRoomEligible,
+  type ChatChipsRoomGate
+} from './chat-chips-gate'
+
+export { type ChatChipsComposerGate, chatChipsComposerIdle, chatChipsRoomEligible, type ChatChipsRoomGate }
 
 export const CHAT_CHIPS_MESSAGE_DEBOUNCE_MS = 800
 export const CHAT_CHIPS_MESSAGE_BACKOFF_MS: readonly number[] = [CHAT_CHIPS_MESSAGE_DEBOUNCE_MS, 2_000, 5_000, 10_000]
@@ -22,21 +30,6 @@ export interface ChatChipsBridge {
   botChips(appId: string, roomId: string): Promise<AppBotChatChipsResponse>
   botChipsDismiss(appId: string, input: { roomId: string; instanceId: string; expectedRevision: number }): Promise<AppBotChatChipsDismissResult>
 }
-
-export interface ChatChipsRoomGate {
-  app: AppDescriptor | undefined
-  room: Pick<MatrixRoom, 'encrypted' | 'encryptionPending' | 'assistant' | 'membership' | 'direct'>
-  thread: boolean
-  accountReady: boolean
-}
-
-export const chatChipsRoomEligible = ({ accountReady, app, room, thread }: ChatChipsRoomGate) => Boolean(
-  accountReady && app?.bot && app.availability === 'available' && app.bot.state === 'active' &&
-  room.direct && room.membership === 'join' && room.encrypted === false && !room.encryptionPending && !room.assistant && !thread
-)
-
-export interface ChatChipsComposerGate { composerReady: boolean; mode: boolean; voice: boolean; draft: string; staged: boolean }
-export const chatChipsComposerIdle = (g: ChatChipsComposerGate) => g.composerReady && !g.mode && !g.voice && g.draft.length === 0 && !g.staged
 
 export const starterChipsShown = (
   state: Pick<AppBotChatChipsResponse, 'revision' | 'cleared'> | null,

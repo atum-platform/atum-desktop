@@ -5,15 +5,15 @@ import { DialogClose, DialogDescription, DialogTitle } from '@/components/ui/dia
 import { NoticeBand } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Tip } from '@/components/ui/tooltip'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { Pencil, X } from '@/lib/icons'
 
-import { MATRIX_CHAT_TITLE_MAX, MATRIX_GROUP_TOPIC_MAX, type MatrixRoom, type MatrixSnapshot } from '../../shared/matrix'
+import { MATRIX_CHAT_TITLE_MAX, MATRIX_GROUP_TOPIC_MAX, type MatrixRoom } from '../../shared/matrix'
 
 import { useChatCopy } from './chat-copy'
-import { personalGroupDetails } from './roster-model'
 import { runMatrixCommand } from './text-document-actions'
+
+export { MatrixGroupHeaderTopic } from './group-header-topic'
 
 export type MatrixGroupDetailField = 'name' | 'topic'
 
@@ -214,30 +214,5 @@ function GroupDetailEditor({
         </Button>
       </div>
     </form>
-  )
-}
-
-/**
- * A personal group's topic beside its name in the chat's header, as a Team Space channel's is:
- * one quiet line after a hairline, cut to fit, the whole topic in its tip. Nothing on a narrow
- * window, for a group with no topic, or for any other chat.
- */
-export function MatrixGroupHeaderTopic({ room, snapshot }: { room: MatrixRoom; snapshot: MatrixSnapshot }) {
-  const compact = useMediaQuery('(max-width: 780px)')
-  const topic = room.topic?.trim()
-
-  if (!topic || compact || !personalGroupDetails(room, snapshot)) {
-    return null
-  }
-
-  return (
-    <>
-      <span aria-hidden className="h-4 w-px shrink-0 bg-(--atum-line)" />
-      <Tip label={topic}>
-        <span className="min-w-0 truncate text-[0.8125rem] text-(--atum-ink-muted)" data-matrix-group-header-topic>
-          {topic}
-        </span>
-      </Tip>
-    </>
   )
 }

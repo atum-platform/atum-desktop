@@ -42,7 +42,7 @@ function formatRemaining(expiresAt: number): string {
   return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
 }
 
-function mountSecuritySheet(): void {
+export function mountSecuritySheet(): void {
   const root = document.getElementById('root')
   const bridge = window.atumSecuritySheet
 
@@ -54,19 +54,64 @@ function mountSecuritySheet(): void {
   let checked = false
   let restoreInput = ''
   let countdownTimer: ReturnType<typeof setInterval> | undefined
+  let countdownVisibilityHandler: (() => void) | undefined
 
-  const clearCountdown = () => {
+  const pauseCountdown = () => {
     if (countdownTimer !== undefined) {
       clearInterval(countdownTimer)
       countdownTimer = undefined
     }
   }
 
+  const clearCountdown = () => {
+    pauseCountdown()
+
+    if (countdownVisibilityHandler) {
+      document.removeEventListener('visibilitychange', countdownVisibilityHandler)
+      countdownVisibilityHandler = undefined
+    }
+  }
+
   const startCountdown = (element: HTMLElement, expiresAt: number) => {
     clearCountdown()
-    countdownTimer = setInterval(() => {
+
+    const tick = (): boolean => {
+      const remaining = expiresAt - Date.now()
       element.textContent = `Hidden in ${formatRemaining(expiresAt)}`
-    }, 1_000)
+
+      if (remaining <= 0) {
+        clearCountdown()
+
+        return false
+      }
+
+      return true
+    }
+
+    const arm = () => {
+      if (!document.hidden && countdownTimer === undefined) {
+        countdownTimer = setInterval(tick, 1_000)
+      }
+    }
+
+    if (!tick()) {
+      return
+    }
+
+    countdownVisibilityHandler = () => {
+      if (document.hidden) {
+        pauseCountdown()
+
+        return
+      }
+
+      if (tick()) {
+        arm()
+      }
+    }
+
+    document.addEventListener('visibilitychange', countdownVisibilityHandler)
+    arm()
   }
 
   window.addEventListener('beforeunload', clearCountdown, { once: true })

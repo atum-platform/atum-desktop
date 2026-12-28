@@ -118,7 +118,7 @@ describe('report menu', () => {
 
     fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report' }))
-    const first = screen.getByRole('dialog', { name: 'Report this message?' })
+    const first = await screen.findByRole('dialog', { name: 'Report this message?' })
     fireEvent.change(within(first).getByRole('textbox'), { target: { value: 'discarded reason' } })
     fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -126,7 +126,7 @@ describe('report menu', () => {
 
     fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
     fireEvent.click(screen.getByRole('menuitem', { name: 'Report' }))
-    const dialog = screen.getByRole('dialog', { name: 'Report this message?' })
+    const dialog = await screen.findByRole('dialog', { name: 'Report this message?' })
     expect((within(dialog).getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Reason (optional)' }), {
       target: { value: 'threats' }

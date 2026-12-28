@@ -4,11 +4,7 @@ import { createContext, type ReactNode, useContext, useEffect, useLayoutEffect, 
 
 import type { PersonalContact } from '../../../shared/matrix-contacts'
 
-import {
-  createPersonalContactsStore,
-  type PersonalContactsState,
-  type PersonalContactsStore
-} from './store'
+import type { PersonalContactsState, PersonalContactsStore } from './store'
 
 /**
  * One Personal Contacts store per window, bound to the signed-in Matrix account `(userId, deviceId)`.
@@ -47,16 +43,38 @@ export function PersonalContactsProvider({
 }: {
   children: ReactNode
   identity: { userId: string; deviceId: string } | null | undefined
-  /** Tests hand in a store over a fake bridge; the window makes its own. */
+  /** Tests hand in a store over a fake bridge; the window makes its own lazily post-mount. */
   store?: PersonalContactsStore
 }) {
-  const [store] = useState(() => provided ?? createPersonalContactsStore())
+  const [store, setStore] = useState<PersonalContactsStore | null>(() => provided ?? null)
   const userId = identity?.userId ?? ''
   const deviceId = identity?.deviceId ?? ''
   const [deniedLatch, setDeniedLatch] = useState<DeniedLatch | null>(null)
   const deniedLatchRef = useRef<DeniedLatch | null>(null)
 
+  useEffect(() => {
+    if (store || !userId || !deviceId) {
+      return
+    }
+
+    let cancelled = false
+
+    void import('./store').then(({ createPersonalContactsStore }) => {
+      if (!cancelled) {
+        setStore(current => current ?? createPersonalContactsStore())
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [deviceId, store, userId])
+
   useLayoutEffect(() => {
+    if (!store) {
+      return
+    }
+
     const sync = (next: PersonalContactsState) => {
       const prev = deniedLatchRef.current
       let updated: DeniedLatch | null = prev
@@ -99,6 +117,10 @@ export function PersonalContactsProvider({
 
   // Bound in the commit itself, before any child effect can read or write the book.
   useLayoutEffect(() => {
+    if (!store) {
+      return
+    }
+
     if (!userId || !deviceId) {
       store.bindAccount(null)
 
@@ -116,7 +138,7 @@ export function PersonalContactsProvider({
   // A book that never answered (unreachable, denied, or the flag still OFF) is asked again when the
   // window comes back, at most once a minute; a confirmed book refreshes only on request.
   useEffect(() => {
-    if (!userId || !deviceId || typeof window === 'undefined') {
+    if (!store || !userId || !deviceId || typeof window === 'undefined') {
       return
     }
 
@@ -144,7 +166,7 @@ export function PersonalContactsProvider({
 
   const deniedGeneration = deniedLatch?.generation ?? null
   const value = useMemo(
-    () => ({ store, userId, deviceId, deniedGeneration }),
+    () => (store ? { store, userId, deviceId, deniedGeneration } : null),
     [deniedGeneration, deviceId, store, userId]
   )
 

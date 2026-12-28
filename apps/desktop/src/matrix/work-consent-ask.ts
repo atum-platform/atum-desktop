@@ -1,15 +1,9 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import {
-  $workAccountConsent,
-  beginWorkAccountConsentRead,
-  captureWorkAccountConsentEpoch,
-  recordWorkAccountConsentError,
-  syncWorkAccountConsentRecord
-} from '@/app/connections/store'
+import { $workAccountConsent } from '@/app/connections/atoms'
 
-import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../shared/matrix-work'
+import type { MatrixWorkBridge } from '../../shared/matrix-work'
 import {
   isOwnerPrivateAssistantRoom,
   presentationPlanToWorkRelayPlan,
@@ -249,11 +243,28 @@ export function useWorkConsentAsk({
     }
 
     const attempt = ++attemptRef.current
-    const epoch = captureWorkAccountConsentEpoch()
     setPhase('submitting')
     setError(null)
 
     try {
+      const [
+        {
+          beginWorkAccountConsentRead,
+          captureWorkAccountConsentEpoch,
+          recordWorkAccountConsentError,
+          syncWorkAccountConsentRecord
+        },
+        { parseWorkAccountConsentRecord }
+      ] = await Promise.all([
+        import('@/app/connections/store'),
+        import('../../shared/matrix-work')
+      ])
+
+      if (!mountedRef.current || attemptRef.current !== attempt || activeRef.current?.signal !== current.signal) {
+        return false
+      }
+
+      const epoch = captureWorkAccountConsentEpoch()
       let payload = workConsentRequiredSetInput(current.ask, $workAccountConsent.get().record)
 
       if (current.ask.scope === 'plan_paused') {
