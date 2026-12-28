@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import type { MatrixRoom } from '../../shared/matrix'
 import { type MatrixMessageLinkTarget, parseMatrixMessageLink } from '../../shared/matrix-message-link'
@@ -126,8 +126,12 @@ export function useCompanyBoardCapture(accountKey: string, room: MatrixRoom | nu
   const { channel } = useCompanyChannelFacts(accountKey, room)
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
-  const latest = useRef({ channel, room })
-  latest.current = { channel, room }
+  const latest = useRef<{ accountKey: string; channel?: CompanyChannelView; room: typeof room } | null>(null)
+  useLayoutEffect(() => {
+    latest.current = { accountKey, channel, room }
+
+    return () => { latest.current = null }
+  }, [accountKey, channel, room])
 
   const capture = useCallback(
     async (body: string, link: string) => {
@@ -142,17 +146,7 @@ export function useCompanyBoardCapture(accountKey: string, room: MatrixRoom | nu
         const adapter = companyDesktopAdapter()
         const draft = companyBoardCaptureDraft(body, link)
         const target = parseMatrixMessageLink(link)
-        const live = latest.current
-        const liveBinding = live.room?.companyChannel
-
-        const stored = liveBinding
-          ? channelViewForRoom($companyChannels.get()[teamSpaceKey(accountKey, liveBinding.companyId)], live.room)
-          : undefined
-
-        // Fail closed: the room, its binding, the link and both readings of the directory must still agree.
-        if (!adapter || !companyId || !draft || !target || !liveBinding || liveBinding.companyId !== companyId ||
-          target.companyId !== companyId || target.roomId !== live.room?.id || !captureAllowed(live.channel) ||
-          !captureAllowed(stored) || stored.id !== live.channel.id || stored.id !== liveBinding.channelId) {
+        if (!adapter || !companyId || !draft || !target || target.companyId !== companyId) {
           throw new Error('company_board_capture_unavailable')
         }
 
@@ -167,6 +161,19 @@ export function useCompanyBoardCapture(accountKey: string, room: MatrixRoom | nu
           cardId: await captureId('card', parts),
           title: draft.title,
           description: draft.description
+        }
+
+        // The account or channel may change while the two stable IDs are being computed.
+        const live = latest.current
+        const liveBinding = live?.room?.companyChannel
+        const stored = liveBinding && live
+          ? channelViewForRoom($companyChannels.get()[teamSpaceKey(accountKey, liveBinding.companyId)], live.room)
+          : undefined
+
+        if (live?.accountKey !== accountKey || !liveBinding || liveBinding.companyId !== companyId ||
+          target.roomId !== live.room?.id || !captureAllowed(live.channel) ||
+          !captureAllowed(stored) || stored.id !== live.channel.id || stored.id !== liveBinding.channelId) {
+          throw new Error('company_board_capture_unavailable')
         }
 
         const result = await adapter.commandBoard(companyId, command, '1.1')

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import type { ChatMemoryBridgeIdentity, ChatMemoryIneligibleReason, ChatMemoryRoom } from '../../shared/matrix-chat-memory'
 
-import { registerChatMemoryHooksRuntime } from './chat-memory-lazy'
 import {
   type ChatMemoryRoomView,
   type ChatMemoryStore,
@@ -164,9 +163,3 @@ export function useChatMemorySendGuard(roomId: string, store: ChatMemoryStore = 
 }
 
 export type ChatMemorySendGuard = ReturnType<typeof useChatMemorySendGuard>
-
-registerChatMemoryHooksRuntime({
-  store: chatMemoryStore,
-  useAccount: useChatMemoryAccount,
-  useSendGuard: useChatMemorySendGuard
-})

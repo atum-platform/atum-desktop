@@ -11057,9 +11057,12 @@ function refreshAgentSoul(agentRuntime: MatrixAgentRuntime, soul: string | undef
 
   const home = agentHermesHome(agentRuntime, identity, runtime)
 
-  void reconcileMatrixAgentSoulAsync(home, soul, primary)
+  const current = () => !closing && !agentRuntime.closed && agentRuntime.agentPrincipal === principal &&
+    (reconciledSouls.get(principal) ?? -1) < revision && matrixEnrollmentAuthority(enrollmentOf(agentRuntime)).ok
+
+  void reconcileMatrixAgentSoulAsync(home, soul, primary, current)
     .then(result => {
-      if (agentRuntime.closed) {
+      if (!current()) {
         return
       }
 

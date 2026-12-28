@@ -579,8 +579,25 @@ export async function readSoulAsync(file: string): Promise<string | undefined> {
   }
 }
 
+// A roster refresh and an assistant-card save can overlap. Serialize the whole read,
+// comparison, rename and marker update so neither observes the other's half-committed pair.
+const soulWrites = new Map<string, Promise<unknown>>()
+
+async function withSoulWrite<T>(home: string, write: () => Promise<T>): Promise<T> {
+  const key = path.resolve(home)
+  const previous = soulWrites.get(key) ?? Promise.resolve()
+  const next = previous.then(write, write)
+  soulWrites.set(key, next)
+
+  try {
+    return await next
+  } finally {
+    if (soulWrites.get(key) === next) { soulWrites.delete(key) }
+  }
+}
+
 /** Async staged CAS write of SOUL.md: exclusive no-follow stage, fsync, re-check expected, atomic rename, durable digest marker. */
-export async function commitStagedSoulAsync(home: string, file: string, expected: string, text: string): Promise<boolean> {
+async function commitStagedSoulAsync(home: string, file: string, expected: string, text: string): Promise<boolean> {
   const staged = path.join(home, `.SOUL.md.${randomUUID()}`)
   let created = false
 
@@ -612,25 +629,27 @@ export async function commitStagedSoulAsync(home: string, file: string, expected
 }
 
 /** Async counterpart to `replaceMatrixAgentSoul`: CAS-replaces SOUL.md without blocking the main thread. */
-export async function replaceMatrixAgentSoulAsync(home: string, expected: string, target: string): Promise<boolean> {
-  const file = path.join(home, 'SOUL.md')
-  const current = await readSoulAsync(file)
-
-  if (current !== expected) {
-    return false
-  }
-
+export function replaceMatrixAgentSoulAsync(home: string, expected: string, target: string): Promise<boolean> {
   const text = target.replace(/\r\n?/gu, '\n').trim()
 
   if (!text) {
-    return false
+    return Promise.resolve(false)
   }
 
-  return commitStagedSoulAsync(home, file, expected, text)
+  return withSoulWrite(home, () => commitStagedSoulAsync(home, path.join(home, 'SOUL.md'), expected, text))
 }
 
 /** Async counterpart to `reconcileMatrixAgentSoul`: reconciles SOUL.md without synchronous main-thread fs calls. */
-export async function reconcileMatrixAgentSoulAsync(
+export function reconcileMatrixAgentSoulAsync(
+  home: string,
+  declared: string | undefined,
+  fallback?: MatrixAgentSoulFallback,
+  isCurrent: () => boolean = () => true
+): Promise<'matches' | 'applied' | 'kept' | 'absent'> {
+  return withSoulWrite(home, async () => isCurrent() ? reconcileSoulNow(home, declared, fallback) : 'absent' as const)
+}
+
+async function reconcileSoulNow(
   home: string,
   declared: string | undefined,
   fallback?: MatrixAgentSoulFallback
@@ -658,7 +677,7 @@ export async function reconcileMatrixAgentSoulAsync(
 
   if (normalized === target) {
     if (current.replace(/\r\n?/gu, '\n').trim() !== target) {
-      await replaceMatrixAgentSoulAsync(home, current, target)
+      return (await commitStagedSoulAsync(home, file, current, target)) ? 'matches' : 'kept'
     }
 
     await markSoulAppliedAsync(home, target)

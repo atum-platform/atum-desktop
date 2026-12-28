@@ -87,6 +87,7 @@ import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-title
 import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom, safeBotApiButtonUrl } from './app-bots/bot-api'
 import type { BotApiRichContext } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText, openBotApiButtonLink } from './app-bots/bot-api-text'
+import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
 import { chatChipsComposerIdle, chatChipsRoomEligible, retainChatChipsAccount, starterChipsShown, useAppBotChatChips } from './app-bots/chat-chips'
 import type { ChatChipTap } from './app-bots/chat-chips-strip'
 import { directAppBot } from './app-bots/direct-app'
@@ -112,7 +113,7 @@ import { $matrixAppFaceUsers, bindMatrixAppFacesFromSnapshot, matrixAvatarFace, 
 import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import { aboutAppBot, isMatrixFounderRefusal, MATRIX_ASSISTANT_NOT_READY, MATRIX_CHANNEL_ARCHIVED, MATRIX_TOO_MANY_MENTIONS, type MatrixChatFailure, matrixChatFailure, matrixChatFailureCopy, matrixFailureRetry, matrixFailureSubject, MatrixSendFailure, matrixSendFailure, matrixSendFailureRetryable, matrixSendHasPendingEvent, matrixSendTimedOut } from './chat-error'
-import { chatMemoryBridgeAvailable, type ChatMemorySendIntent, useChatMemoryAccount, useChatMemorySendGuard } from './chat-memory-lazy'
+import { chatMemoryBridgeAvailable, type ChatMemorySendIntent, useChatMemoryAccount, useChatMemorySendGuard } from './chat-memory-hooks'
 import { useChatSearchCopy } from './chat-search-copy'
 import { matrixChatTitle } from './chat-title'
 import { cloudRoomAgent, LinkedDocumentNotice, MatrixCloudAccessBand } from './cloud-status'
@@ -121,7 +122,7 @@ import { companyAIAnswerProjection } from './company-ai-answer-projection'
 import { companyAIMentionMatch, companyAIMentionUserIds, insertCompanyAIMention } from './company-ai-mention'
 import { companyAIAvailability, useCompanyAIRecheck, useLazyCompanyAIStatus as useCompanyAIStatus } from './company-ai-status-lazy'
 import { companyAIPrivateCosStatus, companyAIThreadStatus, companyAIThreadStatusShown } from './company-ai-thread-status-logic'
-import { type CompanyBoardCapture, useLazyCompanyBoardCapture as useCompanyBoardCapture } from './company-board-capture-lazy'
+import { type CompanyBoardCapture, useCompanyBoardCapture } from './company-board-capture'
 import { $companyChannelCompanyId, $companyChannelOrder, companyPaletteChannels, companyRoomsBadge, isCompanyRoom, neighbouringCompanyChannel } from './company-chrome'
 import { companyChannelPresentationBinding, privateCosPresentationBinding } from './company-presentation-binding'
 import { COMPANY_CHANNEL_BINDING_MAX_AGE_MS, useCompanyLineClock, useCompanyStrangerSignal } from './company-presentation-hooks'
@@ -187,7 +188,7 @@ import { matrixMessageRenderKey, matrixRoomShowsSenders, matrixRunBreak } from '
 import { matrixDateTime, matrixNewDay, matrixTranscriptFormats } from './message-time'
 import { matrixChatMicroCopy, useMobileCopy } from './mobile-setup-copy'
 import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
-import { matrixNativeApproval } from './native-approval-predicate'
+import { matrixNativeApproval, MatrixNativeApprovalCard } from './native-command-approval'
 import { MatrixNavArrows } from './nav-arrows'
 import { type MatrixNavEntry, type MatrixNavScreen, recordMatrixNav, resetMatrixNav, setMatrixNavHandler } from './navigation-history'
 import { NewAssistantButton } from './new-assistant-button'
@@ -266,6 +267,8 @@ import { teamSpaceReplyActions } from './team-space/reply-target'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
 import { scheduleAttempts } from './team-space/scheduled-attempt'
 import { useScheduledPostsBridge } from './team-space/scheduled-availability'
+import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions } from './team-space/slash-commands'
+import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
 import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
 import { matrixThreadCopy } from './thread-copy'
@@ -346,9 +349,7 @@ const LazyWorkRelayMessageLine = lazy(() => import('@/app/work/relay-chrome').th
 const LazyGoogleSwitchLine = lazy(() => import('./subscription-fallback-line').then(m => ({ default: m.GoogleSwitchLine })))
 const LazyServedOnMacLine = lazy(() => import('./subscription-fallback-line').then(m => ({ default: m.ServedOnMacLine })))
 const LazySubscriptionFallbackLine = lazy(() => import('./subscription-fallback-line').then(m => ({ default: m.SubscriptionFallbackLine })))
-const LazyMatrixNativeApprovalCard = lazy(() => import('./native-command-approval').then(m => ({ default: m.MatrixNativeApprovalCard })))
 const LazyMatrixBotApiRich = lazy(() => import('./app-bots/bot-api-rich').then(m => ({ default: m.MatrixBotApiRich })))
-const LazyMatrixBotApiPhotoView = lazy(() => import('./app-bots/bot-photo').then(m => ({ default: m.MatrixBotApiPhotoView })))
 const LazyMatrixAppBotChatChips = lazy(() => import('./app-bots/chat-chips-strip').then(m => ({ default: m.MatrixAppBotChatChips })))
 const LazyMatrixVoiceTranscriptInline = lazy(() => import('./voice-note/transcript').then(m => ({ default: m.MatrixVoiceTranscriptInline })))
 const LazyMatrixNotificationLevelMenu = lazy(() => import('./notification-level-menu').then(m => ({ default: m.MatrixNotificationLevelMenu })))
@@ -935,14 +936,10 @@ const MatrixEventMessageBubble = memo(
                     {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
                   </>
                 ) : nativeApproval && action ? (
-                  <Suspense fallback={null}>
-                    <LazyMatrixNativeApprovalCard approval={nativeApproval} eventId={message.id} roomId={action.room.id} />
-                  </Suspense>
+                  <MatrixNativeApprovalCard approval={nativeApproval} eventId={message.id} roomId={action.room.id} />
                 ) : botApi?.photo && botApp ? (
                   <>
-                    <Suspense fallback={null}>
-                      <LazyMatrixBotApiPhotoView appId={botApp.app_id} body={message.body} caption={botApi.photo.caption} eventId={message.id} fallbackText={botApi.fallbackText} formattedBody={botApiRich ? (botApiRich.text.kind === 'html' ? botApiRich.text.html : undefined) : botApi.formattedBody} locale={locale} photo={botApi.photo} roomId={action!.room.id} />
-                    </Suspense>
+                    <MatrixBotApiPhotoView appId={botApp.app_id} body={message.body} caption={botApi.photo.caption} eventId={message.id} fallbackText={botApi.fallbackText} formattedBody={botApiRich ? (botApiRich.text.kind === 'html' ? botApiRich.text.html : undefined) : botApi.formattedBody} locale={locale} photo={botApi.photo} roomId={action!.room.id} />
                     {botApiRich && botApiRichContext ? (
                       <Suspense fallback={<MatrixBotApiKeyboard keyboard={botApi.keyboard} />}>
                         <LazyMatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} withText={false} />
@@ -2295,56 +2292,42 @@ const MatrixComposer = memo(function MatrixComposer({
 
   const submitBox = async (typed: string, intent?: ChatMemorySendIntent, retry = false) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
-    const trimmedTyped = typed.trim()
-    const maybeSlash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged && trimmedTyped.startsWith('/')
+    const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged ? parseTeamSpaceSlash(typed.trim()) : null
     setSlashNotice(null)
 
-    let body = typed
+    if (slash?.kind === 'unknown') {
+      composer.current?.setText(typed); updateDraftText(typed); setSlashNotice(slashCommandsCopy(locale).unknown(slash.name));
 
-    if (maybeSlash) {
-      const [{ parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions }, { slashCommandsCopy }] = await Promise.all([
-        import('./team-space/slash-commands'),
-        import('./team-space/slash-commands-copy')
-      ])
-      const slash = parseTeamSpaceSlash(trimmedTyped)
-
-      if (slash?.kind === 'unknown') {
-        composer.current?.setText(typed); updateDraftText(typed); setSlashNotice(slashCommandsCopy(locale).unknown(slash.name));
-
-        return
-      }
-
-      if (slash?.kind === 'command') {
-        composer.current?.setText(typed); updateDraftText(typed)
-        const isMsg = slash.name === 'msg'
-        const lines = slashCommandsCopy(locale)
-
-        if (isMsg && messageInFlight.current) { setSlashNotice(lines.busy);
-
-          return }
-
-        if (isMsg) { messageInFlight.current = true }
-
-        const outcome = await runTeamSpaceSlash(slash, {
-          roomId: room.id, muted: Boolean(room.muted),
-          ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
-          ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
-        }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent)).finally(() => { if (isMsg) { messageInFlight.current = false } })
-
-        if (outcome === 'done') {
-          if (composer.current?.getState().text === typed) { composer.current.setText(''); clearDraftText() }
-        } else {
-          setSlashNotice({ automatic: lines.automatic, not_taken: lines.notTaken, busy: lines.busy, not_here: lines.notHere(slash.name) }[outcome])
-        }
-
-        return
-      }
-
-      if (slash?.kind === 'text') {
-        body = slash.body
-      }
+ return
     }
 
+    if (slash?.kind === 'command') {
+      composer.current?.setText(typed); updateDraftText(typed)
+      const isMsg = slash.name === 'msg'
+      const lines = slashCommandsCopy(locale)
+
+      if (isMsg && messageInFlight.current) { setSlashNotice(lines.busy);
+
+ return }
+
+      if (isMsg) { messageInFlight.current = true }
+
+      const outcome = await runTeamSpaceSlash(slash, {
+        roomId: room.id, muted: Boolean(room.muted),
+        ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
+        ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
+      }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent)).finally(() => { if (isMsg) { messageInFlight.current = false } })
+
+      if (outcome === 'done') {
+        if (composer.current?.getState().text === typed) { composer.current.setText(''); clearDraftText() }
+      } else {
+        setSlashNotice({ automatic: lines.automatic, not_taken: lines.notTaken, busy: lines.busy, not_here: lines.notHere(slash.name) }[outcome])
+      }
+
+      return
+    }
+
+    const body = slash?.kind === 'text' ? slash.body : typed
     const page = retry || intent || replying ? undefined : (panelPage ?? undefined)
 
     if (await sendMatrixMessage(body, staged, { reply: replying, intent, page })) {

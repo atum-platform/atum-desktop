@@ -74,7 +74,7 @@ export function useLazyCompanyAIStatus(
     const request = ++generation.current
     const asked = [accountKey, companyId ?? '', attempt, refreshKey].join('\u0000')
 
-    if (!companyId || typeof window === 'undefined' || !window.atumMatrix?.companies) {
+    if (!companyId || typeof window === 'undefined' || !window.atumMatrix?.companyDesktop) {
       setLoading(false)
       setFailed(false)
 
@@ -88,7 +88,7 @@ export function useLazyCompanyAIStatus(
       .then(module => {
         const adapter = module.companyDesktopAdapter()
 
-        if (!adapter) {
+        if (generation.current !== request || !adapter) {
           return undefined
         }
 

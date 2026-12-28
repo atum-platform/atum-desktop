@@ -803,6 +803,17 @@ describe('§9.2 held-send guard', () => {
     expect(banner()).toBeNull()
   })
 
+  it('drops a protected send when the composer unmounts during authorization', async () => {
+    const { bridge, onSend, unmount } = await primed(onRoom(2))
+    const read = deferred<ChatMemoryRoomReadResult>()
+    bridge.readRoom.mockImplementationOnce(() => read.promise)
+    await send()
+    expect(bridge.readRoom).toHaveBeenCalledOnce()
+    unmount()
+    await act(async () => read.resolve({ outcome: 'ok', room: onRoom(2) }))
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
   it('never leaks a late hold decision from a previous room into the newly opened room', async () => {
     const { bridge, store, onSend, rerender } = await primed(onRoom(2))
     const read = deferred<ChatMemoryRoomReadResult>()

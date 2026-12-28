@@ -11,6 +11,7 @@ import {
   reconcileMatrixAgentSoul,
   reconcileMatrixAgentSoulAsync,
   replaceMatrixAgentSoul,
+  replaceMatrixAgentSoulAsync,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
 import {
@@ -204,6 +205,24 @@ describe('a persona changed on the assistant card reaches this Mac', () => {
       `# Linh\n\n${matrixPrimarySoul('Linh')}\n\n## What you do\n\nYou are Atum's planner.`
     )
     expect(renamePrimarySoul(renamePrimarySoul(stored, 'Linh'), 'Atum')).toBe(stored)
+  })
+
+  it('serializes competing persona writes and keeps the marker aligned with the winner', async () => {
+    const target = home()
+    await seedMatrixAgentSoul(target, async () => 'Initial')
+    const results = await Promise.all([
+      replaceMatrixAgentSoulAsync(target, 'Initial\n', 'First'),
+      replaceMatrixAgentSoulAsync(target, 'Initial\n', 'Stale')
+    ])
+    expect(results).toEqual([true, false])
+    expect(soulOf(target)).toBe('First\n')
+    await Promise.all([
+      reconcileMatrixAgentSoulAsync(target, 'Second'),
+      reconcileMatrixAgentSoulAsync(target, 'Latest'),
+      reconcileMatrixAgentSoulAsync(target, 'Retired', undefined, () => false)
+    ])
+    expect(soulOf(target)).toBe('Latest\n')
+    expect(await reconcileMatrixAgentSoulAsync(target, 'Next')).toBe('applied')
   })
 
   it('reconciles SOUL.md asynchronously without blocking or overwriting hand edits', async () => {
