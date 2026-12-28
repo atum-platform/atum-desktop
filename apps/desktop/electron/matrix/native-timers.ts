@@ -1,26 +1,58 @@
-import { setTimeout as delay } from 'node:timers/promises'
-
 /**
- * Unref'd async sleep backed by Node 22 native `timers/promises` so it never holds the
- * event loop open on shutdown and honours an optional AbortSignal without timer leaks.
+ * Unref'd async sleep using the global timer scheduler so it never holds the event loop
+ * open on shutdown, cleans up listeners on abort without leaks, and remains compatible
+ * with Vitest fake timers.
  */
-export async function sleepUnref(ms: number, signal?: AbortSignal): Promise<void> {
-  await delay(Math.max(0, ms), undefined, { ref: false, ...(signal ? { signal } : {}) })
+export function sleepUnref(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(abortError(signal.reason))
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortError(signal?.reason))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, Math.max(0, ms))
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
- * Races `pending` against a native `timers/promises` deadline backed by an `AbortController`
- * so the timeout timer is cancelled immediately when `pending` settles early (zero timer leaks).
+ * Races `pending` against an unref'd deadline timer that is cleared in `finally`
+ * immediately when `pending` settles early (zero timer leaks, fake-timer compatible).
  */
 export async function raceWithTimeoutNative<T>(pending: Promise<T>, ms: number, fallback: T): Promise<T> {
-  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
     return await Promise.race([
       pending,
-      delay(Math.max(0, ms), fallback, { ref: false, signal: controller.signal }).catch(() => fallback)
+      new Promise<T>(resolve => {
+        timer = setTimeout(() => {
+          timer = undefined
+          resolve(fallback)
+        }, Math.max(0, ms))
+        timer.unref?.()
+      })
     ])
   } finally {
-    controller.abort()
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
   }
+}
+
+function abortError(reason: unknown): Error {
+  if (reason instanceof Error) {
+    return reason
+  }
+  const error = new Error('The operation was aborted')
+  error.name = 'AbortError'
+  return error
 }
