@@ -25,6 +25,7 @@ import path from 'node:path'
 
 import { ownedBackgroundChildren } from '../../owned-background-children'
 import { matrixJustInTimeFolderDenied } from '../just-in-time-folders'
+import { raceWithTimeoutNative } from '../native-timers'
 
 import type { DeviceArtifact, DeviceExecutor, DeviceExecutorContext, DeviceGrant, ProgressOrReceipt, VerifiedExecute } from './contracts'
 import { DriveLinkScanner } from './guard/drive-links'
@@ -227,7 +228,11 @@ export class DeviceHostSupervisor {
     }
 
     try {
-      await Promise.race([this.call('device.shutdown', {}, HOST_CONTROL_TIMEOUT_MS), new Promise(resolve => setTimeout(resolve, 2000))])
+      await raceWithTimeoutNative(
+        this.call('device.shutdown', {}, HOST_CONTROL_TIMEOUT_MS).catch(() => undefined),
+        2000,
+        undefined
+      )
     } catch {
       // Already down.
     }

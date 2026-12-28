@@ -150,7 +150,7 @@ const histories = (section: HTMLElement) =>
 function rightClick(element: HTMLElement) {
   fireEvent.contextMenu(element)
 
-  return screen.getByRole('menu')
+  return screen.findByRole('menu')
 }
 
 describe('MatrixRosterConversations', () => {
@@ -871,7 +871,7 @@ describe('MatrixRosterConversations', () => {
     expect(screen.queryByRole('menuitem', { name: 'Main conversation' })).toBeNull()
   })
 
-  it('never asks which of an assistant’s conversations is its main: no menu item and no dialog', () => {
+  it('never asks which of an assistant’s conversations is its main: no menu item and no dialog', async () => {
     const snapshot = readySnapshot()
     snapshot.rooms = [
       ...snapshot.rooms,
@@ -890,14 +890,14 @@ describe('MatrixRosterConversations', () => {
     }
     const { command } = setup(snapshot)
 
-    const menu = rightClick(screen.getByRole('button', { name: 'Moon' }))
+    const menu = await rightClick(screen.getByRole('button', { name: 'Moon' }))
     expect(within(menu).queryByRole('menuitem', { name: 'Main conversation' })).toBeNull()
     expect(within(menu).queryByRole('menuitem', { name: /conversation/i })).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(command).not.toHaveBeenCalled()
   })
 
-  it('says nothing in the roster when an automatic move stopped after its retries', () => {
+  it('says nothing in the roster when an automatic move stopped after its retries', async () => {
     const snapshot = readySnapshot()
     snapshot.agents![1] = {
       ...snapshot.agents![1]!,
@@ -913,16 +913,16 @@ describe('MatrixRosterConversations', () => {
     }
     setup(snapshot)
 
-    const menu = rightClick(screen.getByRole('button', { name: 'Moon' }))
+    const menu = await rightClick(screen.getByRole('button', { name: 'Moon' }))
     expect(within(menu).queryByRole('menuitem', { name: 'Main conversation' })).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('opens the current default conversation and never offers a fresh-chat menu action', () => {
+  it('opens the current default conversation and never offers a fresh-chat menu action', async () => {
     const { openAssistant, onOpen } = setup()
 
     fireEvent.click(screen.getByRole('button', { name: 'Atum' }))
-    rightClick(screen.getByRole('button', { name: 'Atum' }))
+    await rightClick(screen.getByRole('button', { name: 'Atum' }))
     expect(screen.queryByRole('menuitem', { name: 'Start a new Atum chat' })).toBeNull()
 
     expect(openAssistant).toHaveBeenNthCalledWith(1, false, '!atum-new:test')
@@ -2395,7 +2395,7 @@ describe('the Founder row', () => {
     expect(roster.onOpen).toHaveBeenCalled()
     expect(roster.command).toHaveBeenCalledWith({ kind: 'select', roomId: '!founder:test' })
 
-    const menu = rightClick(rowButton('!founder:test'))
+    const menu = await rightClick(rowButton('!founder:test'))
     const items = await within(menu).findAllByRole('menuitem')
     expect(items[0]?.textContent).toContain('View profile')
     fireEvent.click(items[0]!)

@@ -20,12 +20,12 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 
+import { ThreadScrollToBottomButton } from '@/components/assistant-ui/thread/scroll-to-bottom'
 import {
   LIVE_TAIL_GROUPS,
   TranscriptViewportShell,
   useTranscriptViewport
-} from '@/components/assistant-ui/thread/list'
-import { ThreadScrollToBottomButton } from '@/components/assistant-ui/thread/scroll-to-bottom'
+} from '@/components/assistant-ui/thread/viewport'
 
 /**
  * Timelines up to this many messages render in plain flex flow so short chats

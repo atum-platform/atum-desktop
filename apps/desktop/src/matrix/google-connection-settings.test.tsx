@@ -253,7 +253,7 @@ describe('MatrixGoogleConnectionSettings', () => {
     await screen.findAllByTestId('matrix-google-group')
     fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect' })[0])
     // The dialog names the account and says plainly what stops and what stays.
-    expect(screen.getByText(`Disconnect ${connected().sources[0]!.label}?`)).toBeTruthy()
+    expect(await screen.findByText(`Disconnect ${connected().sources[0]!.label}?`)).toBeTruthy()
     expect(
       screen.getByText(
         'Your assistants stop accessing Gmail, Calendar and Google Drive right away, and Atum removes its searchable copy of your Google Drive files. Your files in Google, your Atum Drive, your notes and your past chats stay untouched.'
@@ -288,7 +288,7 @@ describe('MatrixGoogleConnectionSettings', () => {
     renderSettings({ bridge: google })
     await screen.findAllByTestId('matrix-google-group')
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
-    expect(screen.getByText('Disconnect Google?')).toBeTruthy()
+    expect(await screen.findByText('Disconnect Google?')).toBeTruthy()
     expect(screen.queryByText('Disconnect Team calendar?')).toBeNull()
   })
 

@@ -47,9 +47,9 @@ function setup(room: MatrixRoom) {
   return { command, onBackground, show: (next: MatrixRoom) => view.rerender(content(next)) }
 }
 
-function choose(item: string) {
+async function choose(item: string) {
   fireEvent.keyDown(screen.getByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
-  fireEvent.click(screen.getByRole('menuitem', { name: item }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: item }))
 }
 
 afterEach(() => {
@@ -58,14 +58,14 @@ afterEach(() => {
 })
 
 describe("a chat's menu acts on the chat it opened for", () => {
-  it('opens the personal background sheet from every ordinary chat menu', () => {
+  it('opens the personal background sheet from every ordinary chat menu', async () => {
     const { onBackground } = setup(linh)
-    choose('Background')
+    await choose('Background')
     expect(onBackground).toHaveBeenCalledOnce()
   })
   it('closes a confirmation, sending nothing, when another chat takes its place', async () => {
     const { command, show } = setup(team)
-    choose('Leave group')
+    await choose('Leave group')
     expect(await screen.findByRole('dialog', { name: 'Leave this chat?' })).toBeTruthy()
 
     show(linh)
@@ -73,7 +73,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
     expect(command).not.toHaveBeenCalled()
 
     // The new chat's own menu works on the new chat.
-    choose('Delete chat')
+    await choose('Delete chat')
     fireEvent.click(
       within(await screen.findByRole('dialog', { name: 'Delete this chat?' })).getByRole('button', { name: 'Delete' })
     )
@@ -82,7 +82,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
 
   it('leaves the chat it asked about, through a sync that changes that chat', async () => {
     const { command, show } = setup(team)
-    choose('Leave group')
+    await choose('Leave group')
     await screen.findByRole('dialog', { name: 'Leave this chat?' })
     // The same chat, renamed by sync while the question is open.
     show({ ...team, name: 'Team (renamed)' })
@@ -95,7 +95,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
 
   it('renames the chat it opened for, keeping what you typed through a sync', async () => {
     const { command, show } = setup(team)
-    choose('Rename')
+    await choose('Rename')
     const field = await screen.findByRole('textbox', { name: 'Name' })
     expect((field as HTMLInputElement).value).toBe('Team')
     fireEvent.change(field, { target: { value: 'Launch crew' } })
@@ -111,7 +111,7 @@ describe("a chat's menu acts on the chat it opened for", () => {
 
   it('closes the rename, saving nothing, when another chat takes its place', async () => {
     const { command, show } = setup(team)
-    choose('Rename')
+    await choose('Rename')
     fireEvent.change(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Launch crew' } })
 
     show(linh)
@@ -152,20 +152,21 @@ describe('Delete chat on an official bot’s chat', () => {
     return command
   }
 
-  it('does not offer Delete chat for an app bot', () => {
+  it('does not offer Delete chat for an app bot', async () => {
     const copy = matrixChatCopy('vi')
     const command = renderIn('vi', moonChat)
     fireEvent.keyDown(screen.getByRole('button', { name: copy.conversationOptions }), { key: 'Enter' })
+    await screen.findByRole('menu')
     expect(screen.queryByRole('menuitem', { name: copy.deleteChat })).toBeNull()
     expect(command).not.toHaveBeenCalled()
   })
 
-  it('keeps the ordinary sentence for a chat with a person', () => {
+  it('keeps the ordinary sentence for a chat with a person', async () => {
     const en = matrixChatCopy('en')
     renderIn('en', linh)
-    choose(en.deleteChat)
+    await choose(en.deleteChat)
 
-    const dialog = screen.getByRole('dialog', { name: en.deleteChatTitle })
+    const dialog = await screen.findByRole('dialog', { name: en.deleteChatTitle })
     expect(dialog.textContent).toContain(en.deleteChatBody)
     expect(dialog.textContent).not.toContain(en.deleteBotChatBody('Moon'))
   })
@@ -204,10 +205,11 @@ describe('the room awareness disclosure', () => {
     return awareness
   }
 
-  function open(locale: 'en' | 'vi' = 'en') {
+  async function open(locale: 'en' | 'vi' = 'en') {
     fireEvent.keyDown(screen.getByRole('button', { name: matrixChatCopy(locale).conversationOptions }), {
       key: 'Enter'
     })
+    await screen.findByRole('menu')
   }
 
   it.each([
@@ -215,9 +217,9 @@ describe('the room awareness disclosure', () => {
     ['group', plainGroup],
     ['assistant', assistantRoom],
     ['app', appRoom]
-  ] as const)('uses the same readable-message disclosure for a plain %s room', (_kind, room) => {
+  ] as const)('uses the same readable-message disclosure for a plain %s room', async (_kind, room) => {
     const awareness = renderWith(room)
-    open()
+    await open()
 
     expect(screen.getByText(en.atum.awareness.roomInfo.title)).toBeTruthy()
     expect(screen.getByText(en.atum.awareness.roomInfo.plain)).toBeTruthy()
@@ -226,17 +228,17 @@ describe('the room awareness disclosure', () => {
     expect(awareness.change).not.toHaveBeenCalled()
   })
 
-  it('shows metadata-only access for an encrypted room', () => {
+  it('shows metadata-only access for an encrypted room', async () => {
     renderWith({ ...plainGroup, encrypted: true })
-    open()
+    await open()
 
     expect(screen.getByText(en.atum.awareness.roomInfo.encrypted)).toBeTruthy()
     expect(screen.queryByText(en.atum.awareness.roomInfo.plain)).toBeNull()
   })
 
-  it('uses the approved Vietnamese room-info line and points to encryption', () => {
+  it('uses the approved Vietnamese room-info line and points to encryption', async () => {
     renderWith(plainGroup, 'vi')
-    open('vi')
+    await open('vi')
 
     expect(screen.getByText(viLocale.atum.awareness.roomInfo.title)).toBeTruthy()
     expect(screen.getByText(viLocale.atum.awareness.roomInfo.plain).textContent).toContain('Bật mã hóa')

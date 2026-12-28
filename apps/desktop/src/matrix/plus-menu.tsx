@@ -1,17 +1,13 @@
 import { atom } from 'nanostores'
-import { Fragment, type ReactNode, useEffect, useRef } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from 'react'
 
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
 import { Plus } from '@/lib/icons-core'
+
+const loadMatrixPlusMenuDropdown = () =>
+  import('./plus-menu-dropdown').then(module => ({ default: module.MatrixPlusMenuDropdown }))
+const LazyMatrixPlusMenuDropdown = lazy(loadMatrixPlusMenuDropdown)
 
 export interface MatrixPlusMenuItem {
   id: string
@@ -48,6 +44,9 @@ export function MatrixPlusMenu({
   /** The screen's name for its markers (`data-atum-create-menu=<screen>`). */
   screen: string
 }) {
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   // ⌘N runs the named item, else the first; a menu without its named item (Team Space with no
   // conversations) leaves ⌘N to Chat's New message rather than run something else.
   const runs = primary ? items.find(item => item.id === primary)?.onSelect : items[0]?.onSelect
@@ -74,34 +73,74 @@ export function MatrixPlusMenu({
     return null
   }
 
+  const openMenu = (next: boolean) => {
+    if (disabled && next) {
+      return
+    }
+
+    if (next) {
+      void loadMatrixPlusMenuDropdown()
+      setMounted(true)
+    }
+
+    setOpen(next)
+  }
+
   return (
-    <DropdownMenu modal={false}>
+    <span className="relative inline-flex shrink-0">
       <Tip label={label}>
-        <DropdownMenuTrigger asChild disabled={disabled}>
-          <button
-            aria-label={label}
-            className="ak-iconbtn shrink-0 disabled:opacity-45"
-            data-atum-create-menu={screen}
-            data-icon-only
-            type="button"
-          >
-            <Plus aria-hidden className="ak-icon" />
-          </button>
-        </DropdownMenuTrigger>
+        <button
+          aria-expanded={open}
+          aria-haspopup="menu"
+          aria-label={label}
+          className="ak-iconbtn shrink-0 disabled:opacity-45"
+          data-atum-create-menu={screen}
+          data-icon-only
+          disabled={disabled}
+          onFocus={() => void loadMatrixPlusMenuDropdown()}
+          onKeyDown={event => {
+            if (disabled) {
+              return
+            }
+
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openMenu(!open)
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              openMenu(true)
+            }
+          }}
+          onPointerDown={event => {
+            if (disabled || event.button !== 0 || event.ctrlKey) {
+              return
+            }
+
+            if (!open) {
+              event.preventDefault()
+            }
+
+            openMenu(!open)
+          }}
+          onPointerEnter={() => void loadMatrixPlusMenuDropdown()}
+          ref={triggerRef}
+          type="button"
+        >
+          <Plus aria-hidden className="ak-icon" />
+        </button>
       </Tip>
-      <DropdownMenuContent align="end" className="min-w-52" data-atum-create-menu-content={screen}>
-        {items.map(item => (
-          <Fragment key={item.id}>
-            {item.separated && <DropdownMenuSeparator />}
-            <DropdownMenuItem data-atum-create-item={item.id} onSelect={item.onSelect}>
-              {item.icon}
-              {item.label}
-              {item.shortcut && <DropdownMenuShortcut>{item.shortcut}</DropdownMenuShortcut>}
-            </DropdownMenuItem>
-          </Fragment>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      {(open || mounted) && (
+        <Suspense fallback={null}>
+          <LazyMatrixPlusMenuDropdown
+            items={items}
+            onOpenChange={setOpen}
+            open={open}
+            screen={screen}
+            triggerRef={triggerRef}
+          />
+        </Suspense>
+      )}
+    </span>
   )
 }
 

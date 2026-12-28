@@ -1,31 +1,18 @@
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+import { lazy, Suspense, useRef, useState } from 'react'
+
 import { Tip } from '@/components/ui/tooltip'
-import { ArrowDown, Funnel, Lock, Mail, MessageCircle, Sparkles, Star, User, Users } from '@/lib/icons-core'
-import type { IconComponent } from '@/lib/phosphor-icon'
+import { useI18n } from '@/i18n'
+import { Funnel } from '@/lib/icons-core'
 
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 
 import { useRosterCreateButtonCopy } from './roster-create-button-copy'
 import type { MatrixRosterFilter } from './roster-filter'
-import { useRosterSearchCopy } from './roster-message-results'
+import { rosterSearchCopy } from './roster-message-results-copy'
 
-const ICONS: Record<MatrixRosterFilter, IconComponent> = {
-  all: MessageCircle,
-  unread: Mail,
-  people: User,
-  groups: Users,
-  assistants: Sparkles,
-  favourites: Star,
-  lowPriority: ArrowDown
-}
+const loadMatrixRosterFilterMenu = () =>
+  import('./roster-filter-menu').then(module => ({ default: module.MatrixRosterFilterMenu }))
+const LazyMatrixRosterFilterMenu = lazy(loadMatrixRosterFilterMenu)
 
 /**
  * The roster's filter, between its search and its plus, as Work's sidebar draws it (search, filter,
@@ -53,7 +40,10 @@ export function MatrixRosterFilterButton({
   value: MatrixRosterFilter
 }) {
   const copy = useRosterCreateButtonCopy()
-  const searchCopy = useRosterSearchCopy()
+  const searchCopy = rosterSearchCopy(useI18n().locale)
+  const [open, setOpen] = useState(false)
+  const [mounted, setMounted] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   const labels: Record<MatrixRosterFilter, string> = {
     all: copy.filterAll,
@@ -75,62 +65,82 @@ export function MatrixRosterFilterButton({
   ].filter(Boolean).join(': ')
 
   const choices = available.filter(filter => filter !== 'all')
+  const isDisabled = Boolean(disabled || (choices.length === 0 && !scoped))
+
+  const openMenu = (next: boolean) => {
+    if (isDisabled && next) {
+      return
+    }
+
+    if (next) {
+      void loadMatrixRosterFilterMenu()
+      setMounted(true)
+    }
+
+    setOpen(next)
+  }
 
   return (
-    <DropdownMenu modal={false}>
+    <span className="relative inline-flex shrink-0">
       <Tip label={label}>
-        <DropdownMenuTrigger asChild disabled={disabled || (choices.length === 0 && !scoped)}>
-          <button
-            aria-label={label}
-            className="ak-iconbtn shrink-0 disabled:opacity-45 data-[active]:text-(--atum-ink)"
-            data-active={active || undefined}
-            data-atum-roster-filter
-            data-icon-only
-            type="button"
-          >
-            <Funnel aria-hidden className={active ? 'ak-icon fill-current' : 'ak-icon'} />
-          </button>
-        </DropdownMenuTrigger>
-      </Tip>
-      <DropdownMenuContent align="end" className="min-w-44" data-atum-roster-filter-content>
-        <DropdownMenuRadioGroup onValueChange={next => onValueChange(next as MatrixRosterFilter)} value={value}>
-          <DropdownMenuRadioItem value="all">
-            <MessageCircle aria-hidden className="text-(--ui-text-tertiary)" />
-            {labels.all}
-          </DropdownMenuRadioItem>
-          {choices.length > 0 && <DropdownMenuSeparator />}
-          {choices.map(filter => {
-            const Icon = ICONS[filter]
+        <button
+          aria-expanded={open}
+          aria-haspopup="menu"
+          aria-label={label}
+          className="ak-iconbtn shrink-0 disabled:opacity-45 data-[active]:text-(--atum-ink)"
+          data-active={active || undefined}
+          data-atum-roster-filter
+          data-icon-only
+          disabled={isDisabled}
+          onFocus={() => void loadMatrixRosterFilterMenu()}
+          onKeyDown={event => {
+            if (isDisabled) {
+              return
+            }
 
-            return (
-              <DropdownMenuRadioItem key={filter} value={filter}>
-                <Icon aria-hidden className="text-(--ui-text-tertiary)" />
-                {labels[filter]}
-              </DropdownMenuRadioItem>
-            )
-          })}
-        </DropdownMenuRadioGroup>
-        {scoped && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-xs font-normal text-(--ui-text-tertiary)">{searchCopy.searchIn}</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              data-atum-roster-search-scope
-              onValueChange={next => onSearchScopeChange?.(next as MatrixRosterSearchScope)}
-              value={searchScope}
-            >
-              <DropdownMenuRadioItem value="plain">
-                <MessageCircle aria-hidden className="text-(--ui-text-tertiary)" />
-                {searchCopy.plain}
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="device">
-                <Lock aria-hidden className="text-(--ui-text-tertiary)" />
-                {searchCopy.device}
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openMenu(!open)
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              openMenu(true)
+            }
+          }}
+          onPointerDown={event => {
+            if (isDisabled || event.button !== 0 || event.ctrlKey) {
+              return
+            }
+
+            if (!open) {
+              event.preventDefault()
+            }
+
+            openMenu(!open)
+          }}
+          onPointerEnter={() => void loadMatrixRosterFilterMenu()}
+          ref={triggerRef}
+          type="button"
+        >
+          <Funnel aria-hidden className={active ? 'ak-icon fill-current' : 'ak-icon'} />
+        </button>
+      </Tip>
+      {(open || mounted) && (
+        <Suspense fallback={null}>
+          <LazyMatrixRosterFilterMenu
+            choices={choices}
+            labels={labels}
+            onOpenChange={setOpen}
+            onSearchScopeChange={onSearchScopeChange}
+            onValueChange={onValueChange}
+            open={open}
+            scoped={scoped}
+            searchCopy={searchCopy}
+            searchScope={searchScope}
+            triggerRef={triggerRef}
+            value={value}
+          />
+        </Suspense>
+      )}
+    </span>
   )
 }

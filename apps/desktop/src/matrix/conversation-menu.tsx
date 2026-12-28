@@ -1,47 +1,14 @@
-import { lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
-import { ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
-import {
-  ArrowDown,
-  ArrowUp,
-  Bell,
-  BellOff,
-  Eye,
-  Flag,
-  LogOut,
-  Mail,
-  MailOpened,
-  MoreHorizontal,
-  Palette,
-  Pencil,
-  Pin,
-  PinOff,
-  SlidersHorizontal,
-  Trash2,
-  UserCircle,
-  Users
-} from '@/lib/icons-core'
+import { MoreHorizontal } from '@/lib/icons-core'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
 import { useChatCopy } from './chat-copy'
-import { MATRIX_PIN_LIMIT } from './room-navigation'
-import { lowPriorityEligible, personalChatActions, personalGroupDetails, reportablePerson } from './roster-model'
+import { lowPriorityEligible, personalChatActions, reportablePerson } from './roster-model'
 import { runMatrixCommand } from './text-document-actions'
 
-const LazyMatrixRoomNotificationMenu = lazy(() =>
-  import('./notification-level-menu').then(module => ({ default: module.MatrixRoomNotificationMenu }))
-)
 const LazyMatrixReportDialog = lazy(() =>
   import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
 )
@@ -51,6 +18,9 @@ const LazyMatrixRenameChat = lazy(() =>
 const LazyMatrixRoomEndConfirmDialog = lazy(() =>
   import('./conversation-dialogs').then(module => ({ default: module.MatrixRoomEndConfirmDialog }))
 )
+const loadMatrixChatMenuDropdown = () =>
+  import('./conversation-menu-content').then(module => ({ default: module.MatrixChatMenuDropdown }))
+const LazyMatrixChatMenuDropdown = lazy(loadMatrixChatMenuDropdown)
 
 export function useRoomFlag(synced: boolean) {
   const [pending, setPending] = useState<{ value: boolean; saved: boolean } | null>(null)
@@ -70,26 +40,6 @@ export function useRoomFlag(synced: boolean) {
   }
 }
 
-export function MatrixChatAwarenessDisclosure({ encrypted }: { encrypted: boolean }) {
-  const { t } = useI18n()
-  const copy = t.atum.awareness.roomInfo
-  return (
-    <DropdownMenuLabel className="max-w-80 whitespace-normal px-2 py-1.5 font-normal" data-matrix-chat-awareness={encrypted ? 'metadata-only' : 'messages-readable'}>
-      <span className="flex items-center gap-2 font-medium text-foreground">
-        <Eye aria-hidden className="size-3.5 shrink-0 text-(--ui-text-tertiary)" />{copy.title}
-      </span>
-      <span className="mt-1 block pl-[1.375rem] text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">
-        {encrypted ? copy.encrypted : copy.plain}
-      </span>
-    </DropdownMenuLabel>
-  )
-}
-
-const ROOM_MENU_SURFACES = {
-  dropdown: { Item: DropdownMenuItem, Separator: DropdownMenuSeparator },
-  context: { Item: ContextMenuItem, Separator: ContextMenuSeparator }
-} as const
-
 export function useRoomMenuFlags(room: MatrixRoom, unreadSynced: boolean) {
   return {
     low: useRoomFlag(Boolean(room.lowPriority)),
@@ -97,92 +47,6 @@ export function useRoomMenuFlags(room: MatrixRoom, unreadSynced: boolean) {
     pin: useRoomFlag(Boolean(room.favourite)),
     unread: useRoomFlag(unreadSynced)
   }
-}
-
-export function MatrixRoomCommonMenuItems({
-  fail,
-  flags,
-  markable,
-  notifications,
-  onBackground,
-  onEnd,
-  onRename,
-  onReport,
-  room,
-  snapshot,
-  surface
-}: {
-  fail(cause?: unknown): void
-  flags: ReturnType<typeof useRoomMenuFlags>
-  markable: boolean
-  notifications?: ReactNode
-  onBackground?: () => void
-  onEnd(kind: 'delete' | 'leave' | 'block', userId?: string): void
-  onRename(shared: boolean): void
-  onReport(userId: string): void
-  room: MatrixRoom
-  snapshot: MatrixSnapshot
-  surface: keyof typeof ROOM_MENU_SURFACES
-}) {
-  const chat = useChatCopy()
-  const { t } = useI18n()
-  const { Item, Separator } = ROOM_MENU_SURFACES[surface]
-  const { low, mute, pin, unread } = flags
-  const ready = snapshot.state === 'ready'
-  const pinLimited = !pin.value && snapshot.rooms.filter(v => v.membership === 'join' && v.favourite).length >= MATRIX_PIN_LIMIT
-  const actions = personalChatActions(room, snapshot)
-  const blocked = Boolean(actions.person && snapshot.ignoredUsers?.includes(actions.person))
-  const reportable = reportablePerson(room, snapshot, actions.person)
-  const lowable = lowPriorityEligible(room, snapshot)
-  const sharedName = Boolean(personalGroupDetails(room, snapshot)?.name)
-  const PersonIcon = surface === 'context' ? UserCircle : Users
-
-  return (
-    <>
-      {markable && (
-        <Item data-matrix-mark-unread={unread.value ? 'read' : 'unread'} disabled={!ready || unread.busy}
-          onSelect={() => unread.change(!unread.value, () => runMatrixCommand({ kind: 'markUnread', roomId: room.id, unread: !unread.value }), fail)}>
-          {unread.value ? <MailOpened aria-hidden /> : <Mail aria-hidden />}{unread.value ? chat.markRead : chat.markUnread}
-        </Item>
-      )}
-      <Item disabled={!ready} onSelect={() => onRename(sharedName)}>
-        <Pencil aria-hidden />{chat.rename}
-      </Item>
-      <Item disabled={!ready || pin.busy || pinLimited}
-        onSelect={() => pin.change(!pin.value, () => runMatrixCommand({ kind: 'favourite', roomId: room.id, favourite: !pin.value }), fail)}>
-        {pin.value ? <PinOff aria-hidden /> : <Pin aria-hidden />}{pinLimited ? t.atum.roster.pinLimit : pin.value ? chat.unpin : chat.pin}
-      </Item>
-      {lowable && (
-        <Item data-matrix-low-priority={low.value ? 'remove' : 'mark'} disabled={!ready || low.busy}
-          onSelect={() => low.change(!low.value, () => runMatrixCommand({ kind: 'lowPriority', roomId: room.id, lowPriority: !low.value }), fail)}>
-          {low.value ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />}{low.value ? chat.removeLowPriority : chat.lowPriority}
-        </Item>
-      )}
-      {notifications ?? (
-        <Item disabled={!ready || mute.busy}
-          onSelect={() => mute.change(!mute.value, () => runMatrixCommand({ kind: 'mute', roomId: room.id, muted: !mute.value }), fail)}>
-          {mute.value ? <Bell aria-hidden /> : <BellOff aria-hidden />}{mute.value ? chat.unmute : chat.mute}
-        </Item>
-      )}
-      {onBackground && <Item onSelect={onBackground}><Palette aria-hidden />{chat.background}</Item>}
-      {reportable && actions.person && (
-        <Item data-matrix-report-person disabled={!ready} onSelect={() => onReport(actions.person!)}>
-          <Flag aria-hidden />{chat.reportPerson}
-        </Item>
-      )}
-      {actions.person && (
-        <Item disabled={!ready} onSelect={() => {
-          if (blocked) { void runMatrixCommand({ kind: 'ignore', userId: actions.person!, ignored: false }).catch(fail) }
-          else { onEnd('block', actions.person) }
-        }} variant="destructive">
-          <PersonIcon aria-hidden />{blocked ? chat.unblockPerson : chat.blockPerson}
-        </Item>
-      )}
-      {actions.end && <Separator />}
-      {actions.end === 'leave' && <Item disabled={!ready} onSelect={() => onEnd('leave')} variant="destructive"><LogOut aria-hidden />{chat.leave}</Item>}
-      {actions.end === 'delete' && <Item disabled={!ready} onSelect={() => onEnd('delete')} variant="destructive"><Trash2 aria-hidden />{chat.deleteChat}</Item>}
-    </>
-  )
 }
 
 export function useMatrixChatActions(room: MatrixRoom, snapshot: MatrixSnapshot, fail: (cause?: unknown) => void) {
@@ -241,8 +105,7 @@ export function MatrixChatMenu(props: MatrixChatMenuProps) {
 
 function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, room, snapshot, title, variant = 'header' }: MatrixChatMenuProps) {
   const chat = useChatCopy()
-  const [open, setOpen] = useState(false)
-  const [openedOnce, setOpenedOnce] = useState(false)
+  const [activated, setActivated] = useState(false)
   const [renaming, setRenaming] = useState<{ open: boolean; roomId: string; current: string; shared: boolean } | null>(null)
   const { confirm, dialogs, report } = useMatrixChatActions(room, snapshot, fail)
   const flags = useRoomMenuFlags(room, (room.unreadNotifications ?? 0) > 0 || Boolean(room.markedUnread))
@@ -251,47 +114,64 @@ function MatrixChatMenuFor({ fail, onBackground, onMembers, onReplySettings, roo
 
   if (room.membership !== 'join') { return null }
 
-  const handleOpenChange = (next: boolean) => {
-    if (next) { setOpenedOnce(true) }
-    setOpen(next)
-  }
+  const triggerFallback = (
+    <Tip label={label}>
+      <button
+        aria-expanded={false}
+        aria-haspopup="menu"
+        aria-label={label}
+        className="atum-icon-btn size-7 shrink-0"
+        data-matrix-chat-menu={variant}
+        onClick={() => {
+          void loadMatrixChatMenuDropdown()
+          setActivated(true)
+        }}
+        onFocus={() => void loadMatrixChatMenuDropdown()}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+            event.preventDefault()
+            void loadMatrixChatMenuDropdown()
+            setActivated(true)
+          }
+        }}
+        onPointerDown={event => {
+          if (event.button !== 0 || event.ctrlKey) { return }
+          event.preventDefault()
+          void loadMatrixChatMenuDropdown()
+          setActivated(true)
+        }}
+        onPointerEnter={() => void loadMatrixChatMenuDropdown()}
+        type="button"
+      >
+        <MoreHorizontal aria-hidden className="size-4" />
+      </button>
+    </Tip>
+  )
 
   return (
     <>
-      <DropdownMenu onOpenChange={handleOpenChange} open={open}>
-        <Tip label={label}>
-          <DropdownMenuTrigger asChild>
-            <button aria-label={label} className="atum-icon-btn size-7 shrink-0" data-matrix-chat-menu={variant} type="button">
-              <MoreHorizontal aria-hidden className="size-4" />
-            </button>
-          </DropdownMenuTrigger>
-        </Tip>
-        <DropdownMenuContent align="end" className="min-w-52">
-          {onReplySettings && <DropdownMenuItem onSelect={onReplySettings}><SlidersHorizontal aria-hidden />{chat.replySettings}</DropdownMenuItem>}
-          {onMembers && <DropdownMenuItem onSelect={onMembers}><Users aria-hidden />{chat.members}</DropdownMenuItem>}
-          <MatrixChatAwarenessDisclosure encrypted={room.encrypted} />
-          <DropdownMenuSeparator />
-          <MatrixRoomCommonMenuItems
+      {activated ? (
+        <Suspense fallback={triggerFallback}>
+          <LazyMatrixChatMenuDropdown
+            confirm={confirm}
             fail={fail}
             flags={flags}
+            initialOpen
+            label={label}
             markable={markable}
-            notifications={
-              openedOnce || open ? (
-                <Suspense fallback={null}>
-                  <LazyMatrixRoomNotificationMenu fail={fail} room={room} snapshot={snapshot} />
-                </Suspense>
-              ) : null
-            }
             onBackground={onBackground}
-            onEnd={kind => confirm(kind)}
+            onMembers={onMembers}
             onRename={shared => setRenaming({ open: true, roomId: room.id, current: room.title ?? title, shared })}
-            onReport={report}
+            onReplySettings={onReplySettings}
+            report={report}
             room={room}
             snapshot={snapshot}
-            surface="dropdown"
+            variant={variant}
           />
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </Suspense>
+      ) : (
+        triggerFallback
+      )}
       {renaming && (
         <Suspense fallback={null}>
           <LazyMatrixRenameChat current={renaming.current} onOpenChange={v => setRenaming(p => p && { ...p, open: v })} open={renaming.open} roomId={renaming.roomId} shared={renaming.shared} />

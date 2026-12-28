@@ -6,11 +6,30 @@ import { NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { AudioLines, Loader2, VolumeX } from '@/lib/icons-core'
-import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback-engine'
+import type * as VoicePlaybackEngineModule from '@/lib/voice-playback-engine'
 import { $voicePlayback } from '@/store/voice-playback'
 
 // The separate dictation mic (MatrixVoiceDictation) was retired on 2026-12-12: the composer's one mic is the voice
 // note (voice-note/composer.tsx), and speech to text is the OS keyboard's own dictation in the box.
+
+type VoicePlaybackEngine = typeof VoicePlaybackEngineModule
+
+let playbackEngine: VoicePlaybackEngine | null = null
+let playbackEnginePromise: Promise<VoicePlaybackEngine> | null = null
+
+function loadVoicePlaybackEngine(): Promise<VoicePlaybackEngine> {
+  if (playbackEngine) {
+    return Promise.resolve(playbackEngine)
+  }
+
+  playbackEnginePromise ??= import('@/lib/voice-playback-engine').then(module => {
+    playbackEngine = module
+
+    return module
+  })
+
+  return playbackEnginePromise
+}
 
 export interface MatrixReadAloudProps {
   roomId: string
@@ -29,6 +48,8 @@ export function useMatrixReadAloud({ roomId, messageId, text, fail }: MatrixRead
   const playback = useStore($voicePlayback)
   const [failed, setFailed] = useState(false)
   const mounted = useRef(true)
+  const requestSeq = useRef(0)
+  const starting = useRef(false)
   const playbackId = `${roomId}:${messageId}`
   const owned = playback.source === 'read-aloud' && playback.messageId === playbackId && playback.status !== 'idle'
   const preparing = owned && playback.status === 'preparing'
@@ -40,30 +61,43 @@ export function useMatrixReadAloud({ roomId, messageId, text, fail }: MatrixRead
 
     return () => {
       mounted.current = false
+      requestSeq.current += 1
+      starting.current = false
 
       if ($voicePlayback.get().messageId === playbackId) {
-        stopVoicePlayback()
+        playbackEngine?.stopVoicePlayback()
       }
     }
   }, [playbackId])
 
   const read = async () => {
     if (owned) {
-      stopVoicePlayback()
+      requestSeq.current += 1
+      starting.current = false
+      playbackEngine?.stopVoicePlayback()
 
       return
     }
 
     const bridge = window.atumMatrix.voice
 
-    if (!bridge || $voicePlayback.get().status !== 'idle') {
+    if (!bridge || starting.current || $voicePlayback.get().status !== 'idle') {
       return
     }
 
+    const seq = ++requestSeq.current
+    starting.current = true
     setFailed(false)
 
     try {
-      await playSpeechText(
+      const engine = await loadVoicePlaybackEngine()
+
+      if (!mounted.current || requestSeq.current !== seq || $voicePlayback.get().status !== 'idle') {
+        return
+      }
+
+      starting.current = false
+      await engine.playSpeechText(
         text,
         { messageId: playbackId, source: 'read-aloud' },
         {
@@ -74,6 +108,10 @@ export function useMatrixReadAloud({ roomId, messageId, text, fail }: MatrixRead
       if (mounted.current) {
         setFailed(true)
         fail()
+      }
+    } finally {
+      if (requestSeq.current === seq) {
+        starting.current = false
       }
     }
   }

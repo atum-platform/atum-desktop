@@ -1,12 +1,11 @@
-import { createContext, lazy, type ReactElement, type ReactNode, Suspense, useContext, useRef, useState } from 'react'
-
-import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { createContext, lazy, type ReactElement, type ReactNode, Suspense, useContext, useEffect, useRef, useState } from 'react'
 
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
 import { useChatCopy } from './chat-copy'
 import { useRoomMenuFlags } from './conversation-menu'
 import type { RosterMenuAction, RosterMenuHostActions } from './roster-context-menu-content'
+import type { ContextMenuOpenRequest } from './roster-context-menu-shell'
 import { matrixRoomHasUnread } from './roster-preview'
 import { runMatrixCommand } from './text-document-actions'
 
@@ -20,15 +19,24 @@ const LazyMatrixReportDialog = lazy(() =>
   import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
 )
 const LazyRetireAgent = lazy(() => import('./agent-roster').then(module => ({ default: module.RetireAgent })))
+const loadRosterContextMenuContent = () => import('./roster-context-menu-content')
+const loadRosterContextMenuShell = () =>
+  import('./roster-context-menu-shell').then(module => ({ default: module.RosterContextMenuOverlay }))
+const LazyRosterContextMenuOverlay = lazy(loadRosterContextMenuShell)
 const LazyRosterRoomMenuItems = lazy(() =>
-  import('./roster-context-menu-content').then(module => ({ default: module.RosterRoomMenuItems }))
+  loadRosterContextMenuContent().then(module => ({ default: module.RosterRoomMenuItems }))
 )
 const LazyRosterAgentMenuItems = lazy(() =>
-  import('./roster-context-menu-content').then(module => ({ default: module.RosterAgentMenuItems }))
+  loadRosterContextMenuContent().then(module => ({ default: module.RosterAgentMenuItems }))
 )
 const LazyRosterAppMenuItems = lazy(() =>
-  import('./roster-context-menu-content').then(module => ({ default: module.RosterAppMenuItems }))
+  loadRosterContextMenuContent().then(module => ({ default: module.RosterAppMenuItems }))
 )
+
+function preloadRosterContextMenu() {
+  void loadRosterContextMenuShell()
+  void loadRosterContextMenuContent()
+}
 
 const RosterMenuContext = createContext<RosterMenuHostActions | null>(null)
 const refocus = (el: HTMLElement | null | undefined) => (e: Event) => { if (el?.isConnected) { e.preventDefault(); el.focus() } }
@@ -86,41 +94,82 @@ function useRosterMenuHost(): RosterMenuHostActions {
 }
 
 function RosterContextMenu({ children, items }: { children: ReactElement; items(action: RosterMenuAction): ReactNode }) {
-  const row = useRef<HTMLSpanElement>(null)
+  const row = useRef<HTMLDivElement>(null)
   const keyboard = useRef(false)
-  const openingByKeyboard = useRef(false)
   const dialog = useRef(false)
   const touch = useRef(false)
   const swallowClick = useRef(false)
-  const [openedOnce, setOpenedOnce] = useState(false)
+  const longPressTimer = useRef(0)
+  const seqRef = useRef(0)
+  const [openRequest, setOpenRequest] = useState<ContextMenuOpenRequest | null>(null)
+
+  const clearLongPress = () => window.clearTimeout(longPressTimer.current)
+
+  useEffect(() => clearLongPress, [])
+
+  const openAt = (x: number, y: number) => {
+    preloadRosterContextMenu()
+    setOpenRequest({ x, y, seq: ++seqRef.current })
+  }
+
   const action: RosterMenuAction = {
     returnTo: () => (keyboard.current ? (row.current?.querySelector<HTMLElement>('[data-roster-row]') ?? null) : null),
     opensDialog: () => { dialog.current = true }
   }
 
   return (
-    <ContextMenu onOpenChange={open => { if (open) { setOpenedOnce(true) } swallowClick.current = open && touch.current }}>
-      <ContextMenuTrigger asChild onClickCapture={e => { if (swallowClick.current) { swallowClick.current = false; e.preventDefault(); e.stopPropagation() } }}
-        onContextMenu={() => { keyboard.current = openingByKeyboard.current; openingByKeyboard.current = false }}
+    <>
+      <div
+        className="contents"
+        onClickCapture={e => { if (swallowClick.current) { swallowClick.current = false; e.preventDefault(); e.stopPropagation() } }}
+        onContextMenu={e => {
+          if (e.target instanceof Element && e.target.closest('[data-matrix-synthetic-context-trigger]')) { return }
+          clearLongPress()
+          keyboard.current = false
+          e.preventDefault()
+          openAt(e.clientX, e.clientY)
+        }}
         onKeyDown={e => {
           if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) { return }
           e.preventDefault()
-          const rect = e.currentTarget.getBoundingClientRect()
-          openingByKeyboard.current = true
-          e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', {
-            bubbles: true, cancelable: true, button: 2,
-            clientX: rect.left + Math.min(48, rect.width / 2), clientY: rect.bottom - 4
-          }))
+          const target = (e.target instanceof HTMLElement ? e.target : row.current?.firstElementChild) as HTMLElement | null
+          const rect = target?.getBoundingClientRect() ?? { left: 0, width: 0, bottom: 0 }
+          keyboard.current = true
+          openAt(rect.left + Math.min(48, rect.width / 2), rect.bottom - 4)
         }}
-        onPointerDown={e => { touch.current = e.pointerType === 'touch' || e.pointerType === 'pen'; swallowClick.current = false }}
-        ref={row}>
+        onPointerCancel={clearLongPress}
+        onPointerDown={e => {
+          touch.current = e.pointerType === 'touch' || e.pointerType === 'pen'
+          swallowClick.current = false
+          clearLongPress()
+          if (touch.current) {
+            const x = e.clientX
+            const y = e.clientY
+            longPressTimer.current = window.setTimeout(() => {
+              keyboard.current = false
+              openAt(x, y)
+            }, 700)
+          }
+        }}
+        onPointerEnter={preloadRosterContextMenu}
+        onPointerMove={e => { if (e.pointerType === 'touch' || e.pointerType === 'pen') { clearLongPress() } }}
+        onPointerUp={clearLongPress}
+        ref={row}
+      >
         {children}
-      </ContextMenuTrigger>
-      <ContextMenuContent className="min-w-52" data-matrix-roster-menu
-        onCloseAutoFocus={e => { if (dialog.current || !keyboard.current) { e.preventDefault() } dialog.current = false }}>
-        {openedOnce ? <Suspense fallback={null}>{items(action)}</Suspense> : null}
-      </ContextMenuContent>
-    </ContextMenu>
+      </div>
+      {openRequest && (
+        <Suspense fallback={null}>
+          <LazyRosterContextMenuOverlay
+            onCloseAutoFocus={e => { if (dialog.current || !keyboard.current) { e.preventDefault() } dialog.current = false }}
+            onOpenChange={open => { swallowClick.current = open && touch.current }}
+            openRequest={openRequest}
+          >
+            {items(action)}
+          </LazyRosterContextMenuOverlay>
+        </Suspense>
+      )}
+    </>
   )
 }
 

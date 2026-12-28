@@ -19,7 +19,7 @@ import {
   isValidChatMemoryRoomId,
   type MatrixChatMemoryBridge,
   shouldShowMemoryPausedBadge
-} from '../../shared/matrix-chat-memory'
+} from '../../shared/matrix-chat-memory-helpers'
 
 export type ChatMemoryStoreErrorCode = ChatMemoryErrorCode | 'network_unknown'
 export interface ChatMemoryStoreError { code: ChatMemoryStoreErrorCode; ineligibleReason?: ChatMemoryIneligibleReason; message?: string }

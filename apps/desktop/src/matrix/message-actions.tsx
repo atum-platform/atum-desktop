@@ -1,9 +1,12 @@
 import {
+  cloneElement,
   type ComponentType,
   createContext,
+  type HTMLAttributes,
   type KeyboardEvent,
   lazy,
   type MouseEvent,
+  type PointerEvent,
   type ReactElement,
   type ReactNode,
   Suspense,
@@ -15,47 +18,10 @@ import {
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
-import { CopyButton } from '@/components/ui/copy-button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { formatFileUnit } from '@/lib/format'
-import {
-  ArrowBackUp,
-  Bookmark,
-  BookmarkFilled,
-  Checklist,
-  Download,
-  File,
-  Flag,
-  Forward,
-  Info,
-  Mail,
-  Messages,
-  MoodSmile,
-  MoreHorizontal,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  Refresh,
-  Search,
-  Trash2
-} from '@/lib/icons-core'
+import { Download, File, Info, MoreHorizontal, Trash2 } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import type { MatrixReaction } from '../../shared/matrix'
@@ -63,32 +29,21 @@ import type { MatrixReaction } from '../../shared/matrix'
 import { useChatCopy } from './chat-copy'
 import { type MatrixChatFailure, matrixChatFailureCopy } from './chat-error'
 import { useMatrixCopy } from './copy'
-import { useMessageLinkCopy } from './team-space/message-link-copy'
-import { usePinnedMessagesCopy } from './team-space/pinned-copy'
 import { reportMatrixWindowFailure } from './window-failure'
 
-const LazyMatrixEmojiPicker = lazy(() =>
-  import('./emoji-picker').then(module => ({ default: module.MatrixEmojiPicker }))
+const loadMessageActionsMenus = () => import('./message-actions-menus')
+const LazyMatrixMessageDropdownOverlay = lazy(() =>
+  loadMessageActionsMenus().then(module => ({ default: module.MatrixMessageDropdownOverlay }))
+)
+const LazyMatrixMessageContextMenuOverlay = lazy(() =>
+  loadMessageActionsMenus().then(module => ({ default: module.MatrixMessageContextMenuOverlay }))
+)
+const LazyMatrixMessageReactionPicker = lazy(() =>
+  loadMessageActionsMenus().then(module => ({ default: module.MatrixMessageReactionPicker }))
 )
 const LazyMatrixReportDialog = lazy(() =>
   import('./report-dialog').then(module => ({ default: module.MatrixReportDialog }))
 )
-
-const MORE_REACTIONS_LABEL: Record<string, string> = {
-  en: 'More reactions',
-  vi: 'Thêm biểu cảm',
-  ja: 'その他のリアクション',
-  zh: '更多回应',
-  'zh-hant': '更多回應'
-}
-
-const REPLY_IN_THREAD_LABEL: Record<string, string> = {
-  en: 'Reply in thread',
-  vi: 'Trả lời trong chuỗi',
-  ja: 'スレッドで返信',
-  zh: '在线程中回复',
-  'zh-hant': '在討論串中回覆'
-}
 
 /**
  * The quiet controls around a message: one "…" beside every message (React, Reply, Reply in
@@ -105,61 +60,6 @@ export const MATRIX_QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢',
 export interface MatrixMessageReactAction {
   reactions: readonly MatrixReaction[]
   onReact(key: string, reacted: boolean): void
-}
-
-/**
- * The quick reactions as one row inside a message's options (the "…" menu and the right-click
- * menu alike), ending in Slack's "add reaction", which opens the full picker at the "…".
- */
-function MatrixReactRow({
-  onMore,
-  onReact,
-  reactions,
-  surface
-}: MatrixMessageReactAction & { onMore(): void; surface: MatrixMessageMenuSurface }) {
-  const { Item } = MENU_SURFACES[surface]
-  const copy = useChatCopy()
-  const { locale } = useI18n()
-  const moreReactions = MORE_REACTIONS_LABEL[locale.toLowerCase()] ?? MORE_REACTIONS_LABEL.en!
-  const mine = new Set(reactions.filter(reaction => reaction.own).map(reaction => reaction.key))
-  const cell = 'grid size-8 place-items-center rounded-(--atum-r-control) hover:bg-(--atum-hover)'
-
-  return (
-    <div
-      aria-label={copy.react}
-      className="flex items-center gap-0.5 px-1 py-1"
-      data-matrix-message-reactions
-      role="group"
-    >
-      {MATRIX_QUICK_REACTIONS.map(key => (
-        <Item
-          aria-checked={mine.has(key)}
-          aria-label={copy.reactWith(key)}
-          className={`${cell} text-lg leading-none transition-transform duration-100 hover:scale-110 aria-checked:bg-(--atum-pressed) disabled:cursor-default disabled:opacity-45 disabled:hover:scale-100 motion-reduce:transition-none motion-reduce:hover:scale-100`}
-          data-matrix-menu-reaction={key}
-          key={key}
-          onSelect={() => onReact(key, !mine.has(key))}
-          role="menuitemcheckbox"
-          textValue=""
-        >
-          <span aria-hidden>{key}</span>
-        </Item>
-      ))}
-      <Item
-        aria-label={moreReactions}
-        className={`${cell} text-(--atum-ink-muted) hover:text-(--atum-ink)`}
-        data-matrix-more-reactions
-        onSelect={onMore}
-        textValue=""
-      >
-        {/* Slack's "add reaction": a smile with a small plus. */}
-        <span aria-hidden className="relative inline-grid">
-          <MoodSmile className="size-4" />
-          <Plus className="absolute -end-1 -bottom-1 size-2.5 rounded-full bg-(--ak-surface)" />
-        </span>
-      </Item>
-    </div>
-  )
 }
 
 /**
@@ -206,17 +106,20 @@ export interface MatrixMessageToCardAction {
   onSelect(): void
 }
 
-/** The two surfaces a message's options open on: the "…" dropdown, and the context menu at the
- * pointer. Both draw the one item list below, so they never drift apart. */
-const MENU_SURFACES = {
-  dropdown: { copy: 'menu-item', Item: DropdownMenuItem, Separator: DropdownMenuSeparator },
-  context: { copy: 'context-menu-item', Item: ContextMenuItem, Separator: ContextMenuSeparator }
-} as const
+export interface MessageContextMenuOpenRequest {
+  keyboard: boolean
+  x: number
+  y: number
+  seq: number
+}
 
-type MatrixMessageMenuSurface = keyof typeof MENU_SURFACES
+interface MessageContextMenuBridge {
+  enabled: boolean
+  openRequest: MessageContextMenuOpenRequest | null
+}
 
 /** Set by `MatrixMessageContextMenu`: a menu inside it also answers a right-click there. */
-const ContextMenuScope = createContext(false)
+const ContextMenuScope = createContext<MessageContextMenuBridge>({ enabled: false, openRequest: null })
 
 /** Keys that open a context menu from the keyboard (macOS has no menu key, and Chromium does
  * not turn Shift+F10 into a contextmenu event there). */
@@ -230,53 +133,73 @@ function contextMenuKey(event: KeyboardEvent<HTMLElement>): boolean {
  * text selection, a link or a field keeps the browser's own menu. The items come from the
  * `MatrixMessageMenu` the message already renders inside `children`.
  */
-export function MatrixMessageContextMenu({ children, disabled }: { children: ReactElement; disabled?: boolean }) {
+export function MatrixMessageContextMenu({ children, disabled }: { children: ReactElement<HTMLAttributes<HTMLElement>>; disabled?: boolean }) {
+  const [openRequest, setOpenRequest] = useState<MessageContextMenuOpenRequest | null>(null)
+  const seqRef = useRef(0)
+
+  const openAt = (x: number, y: number, keyboard: boolean) => {
+    void loadMessageActionsMenus()
+    setOpenRequest({ keyboard, x, y, seq: ++seqRef.current })
+  }
+
   // Something drawn in a portal (an open menu, a dialog) is not the message: its right-click
   // must not reopen the menu at a new point.
-  const keepNative = (event: MouseEvent<HTMLElement>) => {
+  const handleContextMenu = (event: MouseEvent<HTMLElement>) => {
+    children.props.onContextMenu?.(event)
+
+    if (disabled || event.defaultPrevented) {
+      return
+    }
+
     const target = event.target instanceof Element ? event.target : null
 
     if (
       !target ||
       !event.currentTarget.contains(target) ||
+      target.closest('[data-matrix-synthetic-context-trigger]') ||
       !window.getSelection()?.isCollapsed ||
       target.closest('a, input, textarea, [contenteditable="true"]')
     ) {
-      event.stopPropagation()
+      return
     }
+
+    event.preventDefault()
+    openAt(event.clientX, event.clientY, false)
   }
 
   // From the keyboard the menu opens at the focused control, inside the message.
   const openFromKeyboard = (event: KeyboardEvent<HTMLElement>) => {
-    if (!contextMenuKey(event) || !(event.target instanceof HTMLElement)) {
+    children.props.onKeyDown?.(event)
+
+    if (disabled || event.defaultPrevented || !contextMenuKey(event) || !(event.target instanceof HTMLElement)) {
       return
     }
 
     event.preventDefault()
     const rect = event.target.getBoundingClientRect()
+    openAt(rect.left, rect.bottom, true)
+  }
 
-    event.target.dispatchEvent(
-      new window.MouseEvent('contextmenu', {
-        bubbles: true,
-        cancelable: true,
-        clientX: rect.left,
-        clientY: rect.bottom
-      })
-    )
+  const handlePointerEnter = (event: PointerEvent<HTMLElement>) => {
+    children.props.onPointerEnter?.(event)
+
+    if (!disabled) {
+      void loadMessageActionsMenus()
+    }
   }
 
   return (
-    <ContextMenu>
-      <ContextMenuScope.Provider value={!disabled}>
-        <ContextMenuTrigger asChild disabled={disabled} onContextMenuCapture={keepNative} onKeyDown={openFromKeyboard}>
-          {children}
-        </ContextMenuTrigger>
-      </ContextMenuScope.Provider>
-    </ContextMenu>
+    <ContextMenuScope.Provider value={{ enabled: !disabled, openRequest }}>
+      {cloneElement(children, {
+        onContextMenu: handleContextMenu,
+        onKeyDown: openFromKeyboard,
+        onPointerEnter: handlePointerEnter
+      })}
+    </ContextMenuScope.Provider>
   )
 }
 
-interface MatrixMessageMenuItemsProps {
+export interface MatrixMessageMenuItemsProps {
   link?: string
   findDisabled?: boolean
   onEdit?: () => void
@@ -302,137 +225,6 @@ interface MatrixMessageMenuItemsProps {
   toCard?: MatrixMessageToCardAction
   confirmDelete?: () => void
   confirmReport?: () => void
-}
-
-function MatrixMessageMenuItems({
-  chooseReaction,
-  confirmDelete,
-  confirmReport,
-  findDisabled,
-  link,
-  onEdit,
-  onFindAnswer,
-  onForward,
-  onMarkUnread,
-  onPin,
-  onReply,
-  onRetry,
-  onThread,
-  pinned,
-  pinning,
-  react,
-  readAloud,
-  reported,
-  retryDisabled,
-  saved,
-  surface,
-  text,
-  toCard
-}: MatrixMessageMenuItemsProps & { chooseReaction(): void; surface: MatrixMessageMenuSurface }) {
-  const copy = useChatCopy()
-  const { locale } = useI18n()
-  const messageLink = useMessageLinkCopy()
-  const pinnedCopy = usePinnedMessagesCopy()
-  const { copy: copyAppearance, Item, Separator } = MENU_SURFACES[surface]
-
-  return (
-    <>
-      {react && (
-        <>
-          <MatrixReactRow
-            onMore={chooseReaction}
-            onReact={react.onReact}
-            reactions={react.reactions}
-            surface={surface}
-          />
-          <Separator />
-        </>
-      )}
-      {onReply && (
-        <Item data-matrix-reply-item onSelect={onReply}>
-          <ArrowBackUp aria-hidden />
-          {copy.reply}
-        </Item>
-      )}
-      {onThread && (
-        <Item data-matrix-thread-reply-item onSelect={onThread}>
-          <Messages aria-hidden />
-          {REPLY_IN_THREAD_LABEL[locale] ?? REPLY_IN_THREAD_LABEL.en}
-        </Item>
-      )}
-      {text && <CopyButton appearance={copyAppearance} haptic={false} text={text} />}
-      {onForward && (
-        <Item data-matrix-forward-item onSelect={onForward}>
-          <Forward aria-hidden />
-          {copy.forward}
-        </Item>
-      )}
-      {link && <CopyButton appearance={copyAppearance} haptic={false} label={messageLink.copyLink} text={link} />}
-      {onMarkUnread && (
-        <Item data-matrix-mark-unread-from onSelect={onMarkUnread}>
-          <Mail aria-hidden />
-          {copy.markUnread}
-        </Item>
-      )}
-      {saved && (
-        <Item disabled={saved.busy} onSelect={saved.onSelect}>
-          {saved.active ? <BookmarkFilled aria-hidden /> : <Bookmark aria-hidden />}
-          {saved.label}
-        </Item>
-      )}
-      {toCard && (
-        <Item data-matrix-turn-into-task disabled={toCard.busy} onSelect={toCard.onSelect}>
-          <Checklist aria-hidden />
-          {toCard.label}
-        </Item>
-      )}
-      {onPin && (
-        <Item disabled={pinning} onSelect={onPin}>
-          {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-          {pinned ? pinnedCopy.unpinMessage : pinnedCopy.pinMessage}
-        </Item>
-      )}
-      {readAloud && (
-        <Item disabled={readAloud.busy} onSelect={readAloud.onSelect}>
-          <readAloud.Icon aria-hidden className={readAloud.preparing ? 'animate-spin' : undefined} />
-          {readAloud.label}
-        </Item>
-      )}
-      {onEdit && (
-        <Item onSelect={onEdit}>
-          <Pencil aria-hidden />
-          {copy.edit}
-        </Item>
-      )}
-      {onRetry && (
-        <Item disabled={retryDisabled} onSelect={onRetry}>
-          <Refresh aria-hidden />
-          {copy.retry}
-        </Item>
-      )}
-      {onFindAnswer && (
-        <Item disabled={findDisabled} onSelect={onFindAnswer}>
-          <Search aria-hidden />
-          {copy.findAnswer}
-        </Item>
-      )}
-      {confirmReport && (
-        <Item disabled={reported} onSelect={confirmReport}>
-          <Flag aria-hidden />
-          {copy.report}
-        </Item>
-      )}
-      {confirmDelete && (
-        <>
-          <Separator />
-          <Item onSelect={confirmDelete} variant="destructive">
-            <Trash2 aria-hidden />
-            {copy.delete}
-          </Item>
-        </>
-      )}
-    </>
-  )
 }
 
 /**
@@ -465,15 +257,26 @@ export function MatrixMessageMenu({
   open?: boolean
 }) {
   const copy = useChatCopy()
-  const inContextMenu = useContext(ContextMenuScope)
+  const contextMenu = useContext(ContextMenuScope)
+  const isControlled = open !== undefined
+  const [internalOpen, setInternalOpen] = useState(Boolean(open))
+  const [dropdownMounted, setDropdownMounted] = useState(Boolean(open))
   // Mount a row's dialog on its first request, then let Radix own closing and focus restoration.
   const [confirming, setConfirming] = useState<'delete' | 'report' | 'closed'>()
   // The full reaction picker, opened from the reaction row once its menu has closed.
   const [picking, setPicking] = useState(false)
+  const [pickerMounted, setPickerMounted] = useState(false)
   const focusTarget = useRef<'composer' | 'picker' | null>(null)
+  const openedByKeyboardRef = useRef(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onReply, onRetry, onThread } = items
   const { react, readAloud, saved, text, toCard } = items
+
+  useEffect(() => {
+    if (open) {
+      setDropdownMounted(true)
+    }
+  }, [open])
 
   if (
     !text &&
@@ -494,6 +297,21 @@ export function MatrixMessageMenu({
     !react
   ) {
     return null
+  }
+
+  const currentOpen = isControlled ? open : internalOpen
+
+  const setOpen = (next: boolean) => {
+    if (next) {
+      void loadMessageActionsMenus()
+      setDropdownMounted(true)
+    }
+
+    if (!isControlled) {
+      setInternalOpen(next)
+    }
+
+    onOpenChange?.(next)
   }
 
   // Reply, thread and edit focus their composer on the next frame. Radix can finish
@@ -525,67 +343,85 @@ export function MatrixMessageMenu({
 
     // Let the menu release its focus scope before mounting the search input.
     if (target === 'picker') {
+      setPickerMounted(true)
       setPicking(true)
     }
   }
 
-  const mine = new Set((react?.reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
-
   return (
     <>
-      <Popover onOpenChange={setPicking} open={picking && Boolean(react)}>
-        <DropdownMenu onOpenChange={onOpenChange} open={open}>
-          <Tip label={copy.messageOptions}>
-            <PopoverAnchor asChild>
-              <DropdownMenuTrigger asChild>
-                <button
-                  aria-label={label}
-                  className="atum-icon-btn size-7"
-                  data-matrix-answer-menu={kind === 'answer' || undefined}
-                  data-matrix-message-actions={kind === 'own' || undefined}
-                  data-matrix-report-message={kind === 'report' || undefined}
-                  ref={triggerRef}
-                  type="button"
-                >
-                  <MoreHorizontal aria-hidden className="size-4" />
-                </button>
-              </DropdownMenuTrigger>
-            </PopoverAnchor>
-          </Tip>
-          <DropdownMenuContent align="end" className="min-w-44" onCloseAutoFocus={onCloseAutoFocus}>
-            <MatrixMessageMenuItems {...menuItems} surface="dropdown" />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {react && (
-          <PopoverContent
-            align="end"
-            className="w-auto p-1"
-            data-matrix-reaction-picker
-            // The picker has no trigger of its own: closing it returns focus to the "…".
-            onCloseAutoFocus={event => {
-              event.preventDefault()
-              triggerRef.current?.focus()
+      <span className="relative inline-flex">
+        <Tip label={copy.messageOptions}>
+          <button
+            aria-expanded={currentOpen}
+            aria-haspopup="menu"
+            aria-label={label}
+            className="atum-icon-btn size-7"
+            data-matrix-answer-menu={kind === 'answer' || undefined}
+            data-matrix-message-actions={kind === 'own' || undefined}
+            data-matrix-report-message={kind === 'report' || undefined}
+            onFocus={() => void loadMessageActionsMenus()}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                openedByKeyboardRef.current = !currentOpen
+                setOpen(!currentOpen)
+              } else if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                openedByKeyboardRef.current = true
+                setOpen(true)
+              }
             }}
-            side="top"
+            onPointerDown={event => {
+              if (event.button !== 0 || event.ctrlKey) {
+                return
+              }
+
+              if (!currentOpen) {
+                event.preventDefault()
+              }
+
+              openedByKeyboardRef.current = false
+              setOpen(!currentOpen)
+            }}
+            onPointerEnter={() => void loadMessageActionsMenus()}
+            ref={triggerRef}
+            type="button"
           >
-            {picking ? (
-              <Suspense fallback={null}>
-                <LazyMatrixEmojiPicker
-                  chosen={mine}
-                  onPick={key => {
-                    setPicking(false)
-                    react.onReact(key, !mine.has(key))
-                  }}
-                />
-              </Suspense>
-            ) : null}
-          </PopoverContent>
+            <MoreHorizontal aria-hidden className="size-4" />
+          </button>
+        </Tip>
+        {(currentOpen || dropdownMounted) && (
+          <Suspense fallback={null}>
+            <LazyMatrixMessageDropdownOverlay
+              menuItems={menuItems}
+              onCloseAutoFocus={onCloseAutoFocus}
+              onOpenChange={setOpen}
+              open={currentOpen}
+              openedByKeyboardRef={openedByKeyboardRef}
+              triggerRef={triggerRef}
+            />
+          </Suspense>
         )}
-      </Popover>
-      {inContextMenu && (
-        <ContextMenuContent className="min-w-44" data-matrix-message-context-menu onCloseAutoFocus={onCloseAutoFocus}>
-          <MatrixMessageMenuItems {...menuItems} surface="context" />
-        </ContextMenuContent>
+      </span>
+      {react && (picking || pickerMounted) && (
+        <Suspense fallback={null}>
+          <LazyMatrixMessageReactionPicker
+            onOpenChange={setPicking}
+            open={picking}
+            react={react}
+            triggerRef={triggerRef}
+          />
+        </Suspense>
+      )}
+      {contextMenu.enabled && contextMenu.openRequest && (
+        <Suspense fallback={null}>
+          <LazyMatrixMessageContextMenuOverlay
+            menuItems={menuItems}
+            onCloseAutoFocus={onCloseAutoFocus}
+            openRequest={contextMenu.openRequest}
+          />
+        </Suspense>
       )}
       {onDelete && confirming !== undefined && (
         <ConfirmDialog

@@ -14,6 +14,8 @@ import {
   type MatrixVerification
 } from '../../shared/matrix-security'
 
+import { sleepUnref } from './native-timers'
+
 /**
  * One tap on another of the person's devices approves a new one
  * ( WS-C).
@@ -381,7 +383,7 @@ export class MatrixDeviceApproval {
   }
 
   private wait(milliseconds: number): Promise<void> {
-    return this.port.wait?.(milliseconds) ?? new Promise(resolve => setTimeout(resolve, milliseconds))
+    return this.port.wait?.(milliseconds) ?? sleepUnref(milliseconds)
   }
 
   private random(n: number): number {

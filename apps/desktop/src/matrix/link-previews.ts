@@ -6,7 +6,7 @@ import {
   matrixFirstPreviewLink,
   type MatrixLinkPreview,
   type MatrixLinkPreviewBridge
-} from '../../shared/matrix-link-preview'
+} from '../../shared/matrix-link-preview-helpers'
 
 /**
  * Link preview cards the window has asked about, by link and day (`matrixLinkPreviewKey`): a

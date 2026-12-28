@@ -7,7 +7,7 @@
  * profile (`protected-paths.ts`). The log is the owner's record of what T did on this Mac and the
  * evidence for the §10 injection tests.
  */
-import { appendFileSync, chmodSync, existsSync, mkdirSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync } from 'node:fs'
 import { appendFile, chmod, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -182,9 +182,7 @@ export class FileAuditWriter implements AuditWriter {
       return
     }
 
-    if (!existsSync(this.directory)) {
-      mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-    }
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 })
 
     try {
       chmodSync(this.directory, 0o700)

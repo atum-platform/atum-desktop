@@ -1,7 +1,6 @@
 import './look/look.css'
 import './team-space/slack-layout.css'
 
-import { AssistantRuntimeProvider, ComposerPrimitive, type ComposerRuntime, type ThreadMessage, useAssistantRuntime, useAuiState, useExternalStoreRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { type ChangeEvent, type ComponentProps, createContext, lazy, memo, type MutableRefObject, type ReactNode, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
@@ -25,7 +24,7 @@ import { Tip, TipNative } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { ATUM_COMPACT_BREAKPOINT_PX, ATUM_DESTINATION_RAIL_WIDTH, ATUM_ROSTER_WIDTH, ATUM_SIDE_PANEL_DEFAULT_WIDTH, atumSidePanelPercent, fitAtumSidePanelWidth } from '@/lib/atum-shell-geometry'
-import { AlertTriangle, ArrowBackUp, ArrowUp, BookmarkFilled, Check, Clock, DeviceMobile, Files, Forward, Hash, LayoutSidebarRight, Messages, Pencil, UserPlus, X } from '@/lib/icons-core'
+import { ArrowBackUp, ArrowUp, BookmarkFilled, Check, Clock, DeviceMobile, Forward, Hash, LayoutSidebarRight, Messages, Pencil, UserPlus, X } from '@/lib/icons-core'
 import { cn } from '@/lib/utils'
 
 import { attentionConversationRoom, rosterConversationRoom } from '../../shared/agent-conversation'
@@ -34,7 +33,7 @@ import { AGENT_ONE_CONVERSATION } from '../../shared/agent-conversation/enabled'
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import type { AppDescriptor } from '../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../shared/app-history'
-import { isPanelContextStart } from '../../shared/app-panel-context'
+import { isPanelContextStart } from '../../shared/app-panel-context-helpers'
 import { BOT_API_MAX_PHOTOS, BOT_API_PHOTO_MIME_TYPES } from '../../shared/bot-api-protocol'
 import { isDirectAppBotRoom } from '../../shared/bot-api-room'
 import type { LookRoomAccountData } from '../../shared/look-pack'
@@ -104,7 +103,7 @@ import { useAssistantCardLabelCopy } from './assistant-card/label-copy'
 import { matrixAssistantPanelRoom } from './assistant-info-model'
 import { matrixComposerHint, useAttentionCopy } from './attention-copy'
 import { MatrixAttentionAnnouncer, MatrixAttentionSection, useMatrixApprovalSheet, useMatrixAttentionSummary } from './attention-indicator'
-import { $matrixAppFaceUsers, bindMatrixAppFacesFromSnapshot, matrixAvatarFace, matrixRoomAvatarFace } from './avatar-face'
+import { $matrixAppFaceUsers, bindMatrixAppFacesFromSnapshot, matrixRoomAvatarFace } from './avatar-face'
 import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import { aboutAppBot, isMatrixFounderRefusal, MATRIX_ASSISTANT_NOT_READY, MATRIX_CHANNEL_ARCHIVED, MATRIX_TOO_MANY_MENTIONS, type MatrixChatFailure, matrixChatFailure, matrixChatFailureCopy, matrixFailureRetry, matrixFailureSubject, MatrixSendFailure, matrixSendFailure, matrixSendFailureRetryable, matrixSendHasPendingEvent, matrixSendTimedOut } from './chat-error'
@@ -126,6 +125,7 @@ import { clearLocalMatrixDraftsForIdentity, localMatrixDraft, reconcileLocalMatr
 import { ComposerDropOverlay, useComposerFileDrop } from './composer-drop-zone'
 import { focusMatrixComposer } from './composer-focus'
 import { type ComposerPlusAppAction, type ComposerPlusAvailability, type ComposerPlusKind, ComposerPlusMenu } from './composer-plus'
+import { type MatrixComposerController, MatrixComposerForm, MatrixComposerInput, MatrixComposerProvider, useMatrixComposerHasText, useMatrixComposerText } from './composer-runtime'
 import { type MatrixComposerSend, useMatrixComposerTurnHold } from './composer-turn-hold'
 import { $matrixContactInviteAccepted } from './contact-invite-accepted-state'
 import { useContactInviteAccept } from './contact-invites'
@@ -138,7 +138,6 @@ import { MatrixChatMenu } from './conversation-menu'
 import { ConversationRetryLine } from './conversation-recovery'
 import { useMatrixCopy } from './copy'
 import { $matrixComposerAsk, $matrixDestinationRequests } from './destination-requests'
-import { diskFullCopy } from './disk-full-copy'
 import type { MatrixDriveDestination } from './drive'
 import { matrixDriveComposerCopy } from './drive-composer-copy'
 import { $matrixDriveLocation, currentDrivePlace, requestMatrixDriveIntent } from './drive-location-state'
@@ -185,10 +184,8 @@ import type { MatrixNoReplyBannerProps } from './no-reply-banner'
 import { matrixUnansweredOwnerMessage } from './no-reply-predicate'
 import { $panelContext, $panelContextDismissed, dismissPanelContext, forgetPanelContextDismissal, type MatrixPanelContext, panelContextDraft, panelContextIntent, setPanelContext, shownPanelContext } from './panel-context'
 import { MatrixPanelSearch, MatrixPanelSearchRow, MatrixScreenPreferencesButton } from './panel-search'
-import { directRoomWith } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
-import { PersonHandleLine } from './person-handle-line'
-import { bindMatrixHandleOwnerFromSnapshot, useMatrixChatPeople, useMatrixHandles, useMatrixPeople } from './person-handles'
+import { bindMatrixHandleOwnerFromSnapshot, useMatrixChatPeople, useMatrixPeople } from './person-handles'
 import { forgetMatrixRoomShared, matrixConversationInfo, reconcileMatrixRoomShared } from './person-info-model'
 import { matrixPersonInfoShowLabel } from './person-info-toggle-copy'
 import { matrixPersonLine, matrixTypingPersonName } from './person-name'
@@ -214,7 +211,6 @@ import { matrixCanCreateAssistant, type MatrixRosterCreation } from './roster-cr
 import { $matrixRosterFilterByAccount, availableMatrixRosterFilters, effectiveMatrixRosterFilter, matrixRememberedRosterFilter, rememberMatrixRosterFilter } from './roster-filter'
 import { MatrixRosterFilterButton } from './roster-filter-button'
 import { DiscoverRosterButton } from './roster-foot-button'
-import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
 import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProjection, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
 import { roomTypingUsers } from './roster-working'
@@ -274,14 +270,12 @@ import { followTranscriptEnd } from './transcript-follow'
 import { formatMatrixTypingLabel, MatrixTypingIndicator, type MatrixTypingParticipant } from './typing-indicator'
 import { MatrixUpdateFooter } from './update-footer'
 import { useMatrixCloudStop } from './use-cloud-stop'
-import { useRosterSearch } from './use-roster-search'
 import { useShellShortcuts } from './use-shell-shortcuts'
 import { MatrixDirectAssistantAttribution } from './verified-assistant'
 import { useVideoConsentAsk } from './video-consent-ask'
 import { ensureVirtualMessageMounted, MatrixVirtualTimeline } from './virtualized-transcript'
 import { useMatrixReadAloud } from './voice'
 import { LazyMatrixVoiceLedgeHost, type MatrixVoiceSessionActions, MatrixVoiceStartButton } from './voice-note/trigger'
-import { useMatrixWalletHistory } from './wallet-ui'
 import { reportMatrixWindowFailure } from './window-failure'
 import { useMatrixWindowMode } from './window-mode'
 import { useWorkConsentAsk } from './work-consent-ask'
@@ -327,7 +321,11 @@ const LazyMatrixProfileEditor = lazy(() => import('./profile-editor').then(m => 
 const LazyMatrixRichContentDialog = lazy(() => import('./rich-content-dialog').then(m => ({ default: m.MatrixRichContentDialog })))
 const LazyMatrixRosterCreate = lazy(() => import('./roster-create').then(m => ({ default: m.MatrixRosterCreate })))
 const LazyVerificationPrompt = lazy(() => import('./security-panel').then(m => ({ default: m.VerificationPrompt })))
-const LazyMatrixSettingsSheet = lazy(() => import('./settings-sheet').then(m => ({ default: m.MatrixSettingsSheet })))
+const LazyMatrixSettingsSheetHost = lazy(() => import('./settings-sheet-host').then(m => ({ default: m.MatrixSettingsSheetHost })))
+const LazyMatrixDiskFullComposerNotice = lazy(() => import('./disk-full-notice').then(m => ({ default: m.MatrixDiskFullComposerNotice })))
+const LazyMatrixDiskFullHelp = lazy(() => import('./disk-full-notice').then(m => ({ default: m.MatrixDiskFullHelp })))
+const LazyMatrixHistoryFocusedLatestButton = lazy(() => import('./roster-search-panel').then(m => ({ default: m.MatrixHistoryFocusedLatestButton })))
+const LazyMatrixRosterGlobalSearchPanel = lazy(() => import('./roster-search-panel').then(m => ({ default: m.MatrixRosterGlobalSearchPanel })))
 const LazyMatrixStoreSidebar = lazy(() => import('./store/store-sidebar').then(m => ({ default: m.MatrixStoreSidebar })))
 const LazyMatrixStoreDraftSeed = lazy(() => import('./store/store-try').then(m => ({ default: m.MatrixStoreDraftSeed })))
 const LazyPinnedMessagesPanel = lazy(() => import('./team-space/pinned-panel').then(m => ({ default: m.PinnedMessagesPanel })))
@@ -401,7 +399,14 @@ declare global {
 
 const initial: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], roomId: null, messages: [], error: null }
 const initialWindowFacts: MatrixWindowFacts = { platform: '', isFullscreen: false, windowButtonPosition: null, overlayWidth: 0 }
-const EMPTY_COMPOSER_MESSAGES: readonly ThreadMessage[] = []
+
+const ROSTER_PRIVATE_PLACEHOLDER: Record<string, string> = {
+  en: 'Search loaded private messages',
+  vi: 'Tìm tin nhắn riêng tư đã tải',
+  ja: '読み込み済みのプライベートメッセージを検索',
+  zh: '搜索已加载的私密消息',
+  'zh-hant': '搜尋已載入的私密訊息'
+}
 
 const sidePanelPercentFor = (splitWidth: number): number =>
   atumSidePanelPercent(fitAtumSidePanelWidth(ATUM_SIDE_PANEL_DEFAULT_WIDTH, splitWidth), splitWidth)
@@ -1263,17 +1268,6 @@ function MatrixStoreDraftSeedHost({ roomId }: { roomId: string }) {
   ) : null
 }
 
-function MatrixComposerRuntimeRef({ target }: { target: MutableRefObject<ComposerRuntime | null> }) {
-  const runtime = useAssistantRuntime()
-  useLayoutEffect(() => {
-    target.current = runtime.thread.composer
-
-    return () => { target.current = null }
-  }, [runtime, target])
-
-  return null
-}
-
 interface MatrixComposerActions {
   ready: boolean
   replies: boolean
@@ -1293,7 +1287,7 @@ const MATRIX_TYPING_RENEW_MS = 20_000
 const MATRIX_TYPING_PAUSE_MS = 6_000
 
 function MatrixTypingSignal({ enabled, roomId }: { enabled: boolean; roomId: string }) {
-  const text = useAuiState(state => state.composer.text)
+  const text = useMatrixComposerText()
   const typing = useRef<number | null>(null)
   const signal = useCallback((value: boolean) => void window.atumMatrix.typing?.(roomId, value)?.catch(() => {}), [roomId])
   useEffect(() => {
@@ -1343,15 +1337,13 @@ function MatrixComposerContext({ assistantChat, assistantName, mode, name, onCan
 function MatrixSendButton({ disabled, editing = false, file, label, onSendFile }: {
   disabled: boolean; editing?: boolean; file: boolean; label: string; onSendFile(): void
 }) {
-  const hasText = useAuiState(state => state.composer.text.trim().length > 0)
+  const hasText = useMatrixComposerHasText()
   const Icon = editing ? Check : ArrowUp
 
   return !hasText && file ? (
     <button aria-label={label} className="atum-composer-send" disabled={disabled} onClick={onSendFile} type="button"><Icon aria-hidden className="size-4" /></button>
   ) : (
-    <ComposerPrimitive.Send asChild>
-      <button aria-label={label} className="atum-composer-send" disabled={disabled || !hasText} type="submit"><Icon aria-hidden className="size-4" /></button>
-    </ComposerPrimitive.Send>
+    <button aria-label={label} className="atum-composer-send" disabled={disabled || !hasText} type="submit"><Icon aria-hidden className="size-4" /></button>
   )
 }
 
@@ -1385,7 +1377,6 @@ const MatrixComposer = memo(function MatrixComposer({
   const copy = useMatrixCopy()
   const chat = useChatCopy()
   const { locale, t } = useI18n()
-  const deviceHealth = diskFullCopy[locale]
   const people = useMatrixPeople(snapshot.members, snapshot.identity?.userId)
   const chatPeople = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
   const accountKey = teamSpaceAccountKey(snapshot.identity)
@@ -1470,7 +1461,7 @@ const MatrixComposer = memo(function MatrixComposer({
   const [botSetupReady, setBotSetupReady] = useState<{ appId: string; scope: string; ready: boolean } | null>(null)
   const [taskStatus, setTaskStatus] = useState<'checking' | 'idle' | 'ready' | 'unavailable'>('idle')
   const [taskNotice, setTaskNotice] = useState<'files_unavailable' | 'delivery_unknown' | null>(null)
-  const composer = useRef<ComposerRuntime | null>(null)
+  const composer = useRef<MatrixComposerController | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const photoInput = useRef<HTMLInputElement>(null)
   const roomMentionConfirmed = useRef(false)
@@ -2337,18 +2328,10 @@ const MatrixComposer = memo(function MatrixComposer({
     }
   }
 
-  const runtime = useExternalStoreRuntime({
-    messages: EMPTY_COMPOSER_MESSAGES, isDisabled: disabled, isRunning: sending,
-    onNew: async message => {
-      const body = message.content.filter(p => p.type === 'text').map(p => p.text).join('\n')
-
-      if (mode?.kind === 'edit') { return saveEdit(body, mode) }
-      await submitBox(body)
-    }
-  })
-
-  // The draft is in the box from its first render. Set in an effect, a chat with a draft shows an empty box first.
-  useState(() => { if (initialDraft) { runtime.thread.composer.setText(initialDraft) } })
+  const handleComposerSubmit = async (body: string) => {
+    if (mode?.kind === 'edit') { return saveEdit(body, mode) }
+    await submitBox(body)
+  }
 
   const submitBox = async (typed: string, intent?: ChatMemorySendIntent, retry = false) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
@@ -2586,9 +2569,8 @@ const MatrixComposer = memo(function MatrixComposer({
   }
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
+    <MatrixComposerProvider controllerRef={composer} initialText={initialDraft} isDisabled={disabled} isRunning={sending} onSubmit={handleComposerSubmit}>
       {composerTeamBridge}
-      <MatrixComposerRuntimeRef target={composer} />
       <MatrixStoreDraftSeedHost roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
       {recipientApp?.bot && appBotSetupMounted({ hasBot: true, botApiRoom, directIntake: directIntakeApp?.app_id === recipient }) && (
         <Suspense fallback={null}>
@@ -2640,7 +2622,7 @@ const MatrixComposer = memo(function MatrixComposer({
           <LazyMatrixRichContentDialog close={() => setRichDialog(undefined)} kind={richDialog} roomId={room.id} sent={onSent} />
         </Suspense>
       )}
-      <ComposerPrimitive.Root className="group/composer relative z-30 mx-auto w-[min(var(--composer-width),calc(100%-2rem))] max-w-full shrink-0 rounded-[1rem] pt-2 pb-[var(--composer-shell-pad-block-end)]" data-composer-recipe="t3" data-matrix-kit-composer data-slot="composer-root">
+      <MatrixComposerForm className="group/composer relative z-30 mx-auto w-[min(var(--composer-width),calc(100%-2rem))] max-w-full shrink-0 rounded-[1rem] pt-2 pb-[var(--composer-shell-pad-block-end)]" data-composer-recipe="t3" data-matrix-kit-composer data-slot="composer-root">
         {threadRootId && chatMemoryBridgeAvailable() && (
           <Suspense fallback={null}>
             <LazyChatMemoryThreadStatus roomId={room.id} />
@@ -2657,20 +2639,9 @@ const MatrixComposer = memo(function MatrixComposer({
           </Suspense>
         )}
         {snapshot.error === 'matrix_disk_full' && !threadRootId && (
-          <div className="ak-notice ak-notice--warn mb-(--ak-s2) rounded-(--ak-r-xl)" data-matrix-composer-notice="disk-full" role="status">
-            <AlertTriangle aria-hidden className="ak-icon" />
-            <span className="ak-notice-main">
-              <span className="flex items-center gap-(--ak-s2)">
-                <span className="ak-notice-title min-w-0 flex-1">{deviceHealth.diskFullTitle}</span>
-                {window.atumMatrix.openStorageSettings && (
-                  <span className="ak-notice-actions">
-                    <button className="ak-btn ak-btn--sm" onClick={() => void window.atumMatrix.openStorageSettings?.().catch(() => {})} type="button">{deviceHealth.openStorage}</button>
-                  </span>
-                )}
-              </span>
-              <span className="ak-notice-body">{deviceHealth.diskFullBody}</span>
-            </span>
-          </div>
+          <Suspense fallback={null}>
+            <LazyMatrixDiskFullComposerNotice locale={locale} />
+          </Suspense>
         )}
         {!directBotId && (selectableAppRecipients.length > 0 || (recipient && !recipientBot)) && (
           <div aria-label={appCopy.recipient} className="mb-2 px-2" data-matrix-recipients role="group">
@@ -2788,8 +2759,7 @@ const MatrixComposer = memo(function MatrixComposer({
             </Suspense>
           ) : undefined}
           input={
-            <ComposerPrimitive.Input
-              addAttachmentOnPaste={false}
+            <MatrixComposerInput
               aria-describedby={fileTooLarge ? `matrix-file-too-large-${room.id}` : undefined}
               aria-label={composerPrompt}
               className="min-h-[1.625rem] w-full resize-none bg-transparent px-1 py-1 text-(--atum-ink) outline-none"
@@ -2915,7 +2885,7 @@ const MatrixComposer = memo(function MatrixComposer({
             </>
           ) : undefined}
         />
-      </ComposerPrimitive.Root>
+      </MatrixComposerForm>
       {draftWriter && draftWriter.status !== 'saved' && draftText.trim() && (
         <p className="mx-auto w-[min(var(--composer-width),calc(100%-2rem))] px-3 pb-2 text-xs text-(--atum-ink-faint)" data-matrix-draft-save-state={draftWriter.status} role="status">
           {draftWriter.status === 'pending' ? chat.draftPending : chat.draftSaveFailed}
@@ -2958,7 +2928,7 @@ const MatrixComposer = memo(function MatrixComposer({
         open={Boolean(roomMentionConfirmation)}
         title={notesCopy.mentionChannelConfirmTitle(roomMentionConfirmation?.audience ?? 0)}
       />
-    </AssistantRuntimeProvider>
+    </MatrixComposerProvider>
   )
 })
 
@@ -3542,7 +3512,6 @@ const Conversation = memo(function Conversation({
   latestGreetingGuard.current = greetingGuard
   const historyReveal = useStore($matrixHistoryReveal)
   const forwarding = useMatrixForwarding(snapshot)
-  const rosterSearchCopy = useRosterSearchCopy()
   const accountKey = snapshot.identity ? `${snapshot.identity.userId}:${snapshot.identity.deviceId}` : 'signed-out'
   const teamAccountKey = teamSpaceAccountKey(snapshot.identity)
   const historyMessagesRef = useRef(snapshot.messages)
@@ -4055,7 +4024,9 @@ const Conversation = memo(function Conversation({
         <ConversationActions.Provider value={conversationActionsValue}>
           <div className="relative min-h-0 flex-1" data-matrix-channel-transcript ref={followTranscriptEnd}>
             {snapshot.historyFocused && (
-              <Button className="absolute top-2 right-4 z-10" onClick={() => void runMatrixCommand({ kind: 'select', roomId: room.id }).catch(fail)} size="sm" variant="outline">{rosterSearchCopy.latest}</Button>
+              <Suspense fallback={null}>
+                <LazyMatrixHistoryFocusedLatestButton onJump={() => void runMatrixCommand({ kind: 'select', roomId: room.id }).catch(fail)} />
+              </Suspense>
             )}
             {welcomeSeed && startGreeting && <FirstRunGreetingSender enrollmentPending={snapshot.firstRunWorkPending === true} roomId={room.id} seed={welcomeSeed} send={sendGreeting} waitingFor={greetingWaitingFor} />}
             {appHistory.loading && appHistory.entries.length === 0 && <p className="px-4 py-2 text-xs text-(--atum-ink-muted)" role="status">{appCopy.loading}</p>}
@@ -4365,22 +4336,31 @@ const MatrixRoster = memo(function MatrixRoster({
   const { locale, t } = useI18n()
   const [query, setQuery] = useState('')
   const [searchScope, setSearchScope] = useState<MatrixRosterSearchScope>('plain')
-  const searchCopy = useRosterSearchCopy()
   const rosterFilters = useMemo(() => availableMatrixRosterFilters(projectMatrixRoster(snapshot), snapshot.identity?.userId), [snapshot])
   const savedRosterFilters = useStore($matrixRosterFilterByAccount)
-  const appFaceUsers = useStore($matrixAppFaceUsers)
   const rosterFilter = effectiveMatrixRosterFilter(matrixRememberedRosterFilter(snapshot.identity?.userId, savedRosterFilters), rosterFilters)
-  const knownHandles = useMatrixHandles(snapshot.identity?.userId)
   const [creating, setCreating] = useState<MatrixRosterCreation | null>(null)
   const createCopy = useRosterCreateButtonCopy()
   const { openApp, openingApp } = useOpenApp(snapshot, locale, fail)
   const primary = snapshot.agents?.find(a => a.isDefault)
   const localSetupRequired = snapshot.agentRoster?.state === 'ready' && (!primary || matrixAgentNeedsLocalSetup(primary, cloudOnly))
-  const { activeSearch, companyNames, coverage, files, globalPeople, globalSearching, hits, matchingChats, resetSearch, searchableRooms, visibleHit } = useRosterSearch(snapshot, query, searchScope)
+  const activeSearch = [...query.trim()].length >= 2
+  const globalSearchOpen = activeSearch || searchScope === 'device'
+  const [searchResetSignal, setSearchResetSignal] = useState(0)
+  const [externalSearchSummary, setExternalSearchSummary] = useState({ count: 0, coverage: '', searching: false })
 
-  const changeSearchScope = (scope: MatrixRosterSearchScope) => { if (scope !== searchScope) { resetSearch(scope); setSearchScope(scope); setQuery('') } }
+  const changeSearchScope = (scope: MatrixRosterSearchScope) => {
+    if (scope !== searchScope) {
+      setSearchResetSignal(n => n + 1)
+      setSearchScope(scope)
+      setQuery('')
+    }
+  }
 
-  const clearQuery = () => { resetSearch(searchScope); setQuery('') }
+  const clearQuery = useCallback(() => {
+    setSearchResetSignal(n => n + 1)
+    setQuery('')
+  }, [])
   const eligibleRooms = snapshot.rooms.filter(r => isAssistantRoom(r, snapshot.identity?.userId, snapshot.assistant?.userId))
   const assistantRoom = rosterConversationRoom(eligibleRooms, snapshot.roomId, resolveProjectedConversation(eligibleRooms, snapshot.identity?.userId, snapshot.assistant?.userId).main)
 
@@ -4392,45 +4372,9 @@ const MatrixRoster = memo(function MatrixRoster({
 
   if (snapshot.startup || gating || assistantStarting) { sawStartup.current = true }
 
-  const closeDrawer = () => { if (compact) { onCloseDrawer() } }
+  const closeDrawer = useCallback(() => { if (compact) { onCloseDrawer() } }, [compact, onCloseDrawer])
 
-  const leaveRoster = () => { onNavigate(); closeDrawer() }
-
-  const openGlobalPerson = async (userId: string) => {
-    const existing = directRoomWith(snapshot, userId)
-    const roomId = existing?.id ?? await runMatrixCommand({ kind: 'create', name: '', invite: [userId], direct: true })
-
-    if (typeof roomId !== 'string' || !roomId) { throw new Error('matrix_direct_room_missing') }
-    await runMatrixCommand({ kind: 'select', roomId })
-    leaveRoster()
-  }
-
-  const openGlobalEvent = async (result: MatrixRosterHit) => {
-    const room = searchableRooms.get(result.roomId)
-
-    if (!room || !visibleHit(result) || !snapshot.identity) { throw new Error('matrix_roster_search_result_unavailable') }
-
-    if ('companyId' in result) {
-      const opened = await window.atumMatrix.companies?.open?.({
-        companyId: result.companyId, channelId: result.channelId, roomId: result.roomId, eventId: result.eventId,
-        ...(result.threadRootId ? { threadRootId: result.threadRootId } : {})
-      })
-
-      if (!opened?.ok) { throw new Error('matrix_company_search_unavailable') }
-    }
-
-    const isFile = 'file' in result && result.file
-
-    const threadRootId = isFile
-      ? (isTeamSpaceRoom(room) ? result.threadRootId : undefined)
-      : await runMatrixCommand({ kind: 'selectSearchEvent', scope: searchScope, roomId: result.roomId, eventId: result.eventId, threadRootId: result.threadRootId })
-
-    const targetThread = typeof threadRootId === 'string' ? threadRootId : undefined
-
-    if (targetThread) { onSearchThread(result.roomId, targetThread) }
-    revealMatrixHistoryMessage(result.roomId, result.eventId, isFile ? 'company' : 'roster', targetThread, teamSpaceAccountKey(snapshot.identity))
-    clearQuery(); leaveRoster()
-  }
+  const leaveRoster = useCallback(() => { onNavigate(); closeDrawer() }, [closeDrawer, onNavigate])
 
   const openAssistant = async (fresh = false, agentId?: string, preferredRoomId?: string) => {
     agentId = assistantTarget(snapshot, agentId, preferredRoomId)
@@ -4520,8 +4464,8 @@ const MatrixRoster = memo(function MatrixRoster({
       </div>
       <MatrixPanelSearchRow data-atum-search-actions>
         <MatrixPanelSearch
-          label={t.atum.roster.search} onValueChange={setQuery}
-          placeholder={searchScope === 'device' ? searchCopy.privatePlaceholder : t.atum.roster.searchPlaceholder}
+          label={t.atum.roster.search} onFocus={() => { void import('./roster-search-panel'); void import('./roster-filter-menu') }} onValueChange={setQuery}
+          placeholder={searchScope === 'device' ? (ROSTER_PRIVATE_PLACEHOLDER[locale] ?? ROSTER_PRIVATE_PLACEHOLDER.en) : t.atum.roster.searchPlaceholder}
           searchFilter={
             <MatrixRosterFilterButton
               available={rosterFilters} onSearchScopeChange={changeSearchScope}
@@ -4546,53 +4490,20 @@ const MatrixRoster = memo(function MatrixRoster({
         </Suspense>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {(activeSearch || searchScope === 'device') && (
-          <div className="grid gap-1 pb-2" data-matrix-global-search-results>
-            {globalSearching && <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">{t.atum.roster.searching}</p>}
-            <MatrixRosterMessageResults companyNames={companyNames} hits={hits} onOpen={hit => void openGlobalEvent(hit).catch(fail)} query={query.trim()} rooms={searchableRooms} scope={searchScope} />
-            {globalPeople.length > 0 && (
-              <section aria-label={t.atum.roster.people}>
-                <h3 className="ak-section px-2 pt-2">{t.atum.roster.people}</h3>
-                {globalPeople.map(person => (
-                  <button aria-label={person.name} className="atum-row flex min-h-11 w-full items-center gap-2.5 px-2 py-1 text-left" key={person.userId} onClick={() => void openGlobalPerson(person.userId).catch(fail)} type="button">
-                    <AtumAssistantAvatar className="size-(--atum-avatar-md) rounded-full text-xs" face={matrixAvatarFace(person.userId, appFaceUsers)} id={person.userId} name={person.name} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-(length:--atum-t-control) text-(--atum-ink)">{person.name}</span>
-                      <PersonHandleLine handle={person.handle ?? knownHandles[person.userId]} name={person.name} />
-                    </span>
-                  </button>
-                ))}
-              </section>
-            )}
-            {matchingChats.length > 0 && (
-              <section aria-label={t.atum.roster.channels}>
-                <h3 className="ak-section px-2 pt-2">{t.atum.roster.channels}</h3>
-                {matchingChats.map(channel => (
-                  <button className="atum-row flex min-h-10 w-full items-center gap-2.5 px-2 text-left" key={channel.id} onClick={() => { void runMatrixCommand({ kind: 'select', roomId: channel.id }).then(leaveRoster, fail) }} type="button">
-                    <AtumAssistantAvatar className="size-5 rounded-full text-[9px]" id={channel.id} name={channel.name} />
-                    <span className="truncate text-(--atum-ink)">{channel.title || channel.name}</span>
-                  </button>
-                ))}
-              </section>
-            )}
-            {files.length > 0 && (
-              <section aria-label={t.atum.roster.files}>
-                <h3 className="ak-section px-2 pt-2">{t.atum.roster.files}</h3>
-                {files.map(res => (
-                  <button className="atum-row flex min-h-11 w-full items-start gap-2.5 px-2 py-1.5 text-left" key={res.eventId} onClick={() => void openGlobalEvent(res).catch(fail)} type="button">
-                    <Files className="mt-0.5 size-4 text-(--atum-ink-muted)" />
-                    <span className="min-w-0">
-                      <span className="block truncate text-xs text-(--atum-ink-muted)">{res.channelName}</span>
-                      <span className="line-clamp-2 block text-sm text-(--atum-ink)">{res.file?.name ?? res.snippet}</span>
-                    </span>
-                  </button>
-                ))}
-              </section>
-            )}
-            {searchScope === 'device' && activeSearch && snapshot.state === 'ready' && !globalSearching && !hits.length && (
-              <EmptyState className="min-h-32 px-3 text-(--atum-ink)" description={t.atum.roster.emptySearchHint} title={t.atum.roster.emptySearch} />
-            )}
-          </div>
+        {globalSearchOpen && (
+          <Suspense fallback={null}>
+            <LazyMatrixRosterGlobalSearchPanel
+              clearQuery={clearQuery}
+              fail={fail}
+              leaveRoster={leaveRoster}
+              onSearchThread={onSearchThread}
+              onSummaryChange={setExternalSearchSummary}
+              query={query}
+              resetSignal={searchResetSignal}
+              searchScope={searchScope}
+              snapshot={snapshot}
+            />
+          </Suspense>
         )}
         {!activeSearch && localSetupRequired && (!snapshot.assistant || snapshot.assistantSetup === 'failed' || snapshot.assistantSetup === 'action_required') &&
           snapshot.domainEnabled && snapshot.state === 'ready' && <AssistantSetupCard state={snapshot.assistantSetup} />}
@@ -4600,8 +4511,8 @@ const MatrixRoster = memo(function MatrixRoster({
           <MatrixRosterConversations
             agentActions={matrixCanCreateAssistant(snapshot) ? <NewAssistantButton disabled={snapshot.state !== 'ready'} onClick={() => setCreating({ kind: 'assistant' })} /> : undefined}
             assistantOpening={Boolean(assistantOpening)} cloudOnly={cloudOnly}
-            externalResultCount={hits.length + files.length + globalPeople.length + matchingChats.length}
-            externalSearching={globalSearching} fail={fail} filter={rosterFilter} onAppInfo={onAppInfo}
+            externalResultCount={globalSearchOpen ? externalSearchSummary.count : 0}
+            externalSearching={globalSearchOpen && externalSearchSummary.searching} fail={fail} filter={rosterFilter} onAppInfo={onAppInfo}
             onCacheRoster={window.atumMatrix?.cacheRoster ? rows => window.atumMatrix.cacheRoster!(rows).then((res): MatrixCacheRosterResult => ({ saved: Boolean(res && typeof res === 'object' && res.saved === true) })) : undefined}
             onEditAgent={onEditAgent} onOpen={leaveRoster} onOpenApp={app => { leaveRoster(); openApp(app) }}
             openAgentChat={agent => openAssistant(false, agent.userId)} openAssistant={(fresh, roomId) => openAssistant(fresh, undefined, roomId)}
@@ -4610,7 +4521,9 @@ const MatrixRoster = memo(function MatrixRoster({
             {onOpenDiscover && <DiscoverRosterButton onClick={() => { closeDrawer(); onOpenDiscover() }} />}
           </MatrixRosterConversations>
         )}
-        {activeSearch && !globalSearching && <p aria-live="polite" className="px-2 py-1 text-xs text-(--atum-ink-muted)">{coverage.filter(Boolean).join(' · ')}</p>}
+        {activeSearch && !externalSearchSummary.searching && externalSearchSummary.coverage && (
+          <p aria-live="polite" className="px-2 py-1 text-xs text-(--atum-ink-muted)">{externalSearchSummary.coverage}</p>
+        )}
       </div>
       {(onOpenSettings || personalContactsActive || canAddContacts) && (
         <div className="atum-panel-foot" data-atum-roster-foot>
@@ -4981,7 +4894,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   const [profileEditor, setProfileEditor] = useState<{ target: MatrixProfileTarget; name: string } | null>(null)
   const profileTarget = profileEditor?.target
-  const walletHistory = useMatrixWalletHistory(snapshot, settingsOpen && (settingsPane === 'protons' || settingsPane === 'billing'), window.atumMatrix.wallet)
   const profileEditorOpen = Boolean(profileTarget && snapshot.state === 'ready' && snapshot.identity && profileTarget.kind === 'human')
   const assistantCardTarget = useStore($assistantCard)
   const cardPanelRoom = assistantCardTarget?.kind === 'agent' ? matrixAssistantPanelRoom(snapshot, assistantCardTarget.principal) : undefined
@@ -5743,10 +5655,10 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     ]
   })()
 
-  const notice = snapshot.error === 'matrix_sign_out_pending' ? copy.signOutPending
+  const notice: ReactNode = snapshot.error === 'matrix_sign_out_pending' ? copy.signOutPending
     : snapshot.error === 'matrix_signed_out' ? copy.sessionExpired
     : snapshot.error === 'matrix_direct_mapping_pending' ? conversation.directMapping
-    : snapshot.error === 'matrix_disk_full' ? diskFullCopy[locale].diskFullHelp
+    : snapshot.error === 'matrix_disk_full' ? <Suspense fallback={null}><LazyMatrixDiskFullHelp locale={locale} /></Suspense>
     : matrixChatFailureCopy(error ?? 'generic', chat, locale, failureSubject)
 
   const setupCooldown = matrixSetupCooldown(snapshot.readiness) === undefined ? undefined : matrixReadinessCopy(snapshot.readiness!, snapshot.startup, shell, shell.startupSignedIn, locale)
@@ -6270,7 +6182,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
         </Suspense>
       )}
       <Suspense fallback={null}>
-        <LazyMatrixSettingsSheet
+        <LazyMatrixSettingsSheetHost
           cloudOnly={cloudOnly} fail={fail} onClose={() => setSettingsOpen(false)}
           onEditProfile={window.atumMatrix.profiles ? () => { setSettingsOpen(false); setProfileEditor({ target: { kind: 'human' }, name: ownName }) } : undefined}
           onOpenAdvancedPage={(page, agentPrincipal) => { setSettingsOpen(false); setDriveActive(false); setSettingsTrip(trip => ({ agentPrincipal, serial: (trip?.serial ?? 0) + 1 })); setWorkplacePage(page); setWorkplaceActive(true) }}
@@ -6278,8 +6190,8 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
           onPaneChange={pane => { setSettingsPane(pane);
 
  if (pane === 'protons' || pane === 'billing') { refreshWallet() } }}
+          onTopUp={openTopUp}
           open={settingsOpen} pane={settingsPane}
-          protons={snapshot.wallet ? { data: snapshot.wallet, history: walletHistory, onAbout: matrixInAppTopUp(snapshot) ? () => void window.atumMatrix.openTopUp().catch(fail) : undefined, onLoadMore: walletHistory.loadMore, onTopUp: openTopUp } : undefined}
           snapshot={snapshot}
         />
       </Suspense>

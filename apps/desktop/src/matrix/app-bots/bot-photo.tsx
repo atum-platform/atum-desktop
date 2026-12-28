@@ -1,7 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-
 import type { MatrixBotApiMessage, MatrixBotApiPhoto } from '../../../shared/matrix'
 
 import { botApiCopy } from './bot-api-copy'
@@ -9,6 +7,9 @@ import { botApiCopy } from './bot-api-copy'
 const LazyMatrixBotApiText = lazy(() =>
   import('./bot-api-text').then(module => ({ default: module.MatrixBotApiText }))
 )
+const loadBotPhotoLightbox = () =>
+  import('./bot-photo-lightbox').then(module => ({ default: module.BotPhotoLightbox }))
+const LazyBotPhotoLightbox = lazy(loadBotPhotoLightbox)
 
 type Media = (input: { appId: string; roomId: string; eventId: string }) => Promise<MatrixBotApiPhoto | null>
 
@@ -76,6 +77,7 @@ export function MatrixBotApiPhotoView({
   const [loaded, setLoaded] = useState<MatrixBotApiPhoto | null>(null)
   const [failed, setFailed] = useState(false)
   const [open, setOpen] = useState(false)
+  const [lightboxMounted, setLightboxMounted] = useState(false)
   const bridge = media ?? window.atumMatrix?.apps?.botApiMedia
 
   useEffect(() => {
@@ -137,7 +139,12 @@ export function MatrixBotApiPhotoView({
       <button
         aria-label={copy.openPhoto}
         className="block overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setLightboxMounted(true)
+          setOpen(true)
+        }}
+        onFocus={() => void loadBotPhotoLightbox()}
+        onPointerEnter={() => void loadBotPhotoLightbox()}
         type="button"
       >
         <img
@@ -151,19 +158,19 @@ export function MatrixBotApiPhotoView({
         />
       </button>
       {description}
-      <Dialog onOpenChange={setOpen} open={open}>
-        <DialogContent className="max-w-[min(92vw,56rem)]" showCloseButton>
-          <DialogTitle className="sr-only">{label}</DialogTitle>
-          <img alt={label} className="max-h-[78vh] w-full object-contain" src={loaded.url} />
-          {(formattedBody || caption || fallbackText) && (
-            <div className="text-center text-sm text-(--atum-ink-muted)">
-              <Suspense fallback={<span className="whitespace-pre-wrap break-words">{plainText}</span>}>
-                <LazyMatrixBotApiText body={plainText} formattedBody={formattedBody} />
-              </Suspense>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      {(open || lightboxMounted) && (
+        <Suspense fallback={null}>
+          <LazyBotPhotoLightbox
+            formattedBody={formattedBody}
+            hasDescription={Boolean(formattedBody || caption || fallbackText)}
+            label={label}
+            onOpenChange={setOpen}
+            open={open}
+            plainText={plainText}
+            url={loaded.url}
+          />
+        </Suspense>
+      )}
     </figure>
   )
 }

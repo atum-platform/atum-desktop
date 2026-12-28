@@ -41,7 +41,6 @@ import { executionPolicyAvailability, executionPolicyRosterLine } from './execut
 import { FounderAvatar } from './founder/founder-avatar'
 import { useFounderCopy } from './founder/founder-copy'
 import { $founderDraftOpen, $founderProfileOpen, closeFounderDraft, openFounderDraft, openFounderProfile } from './founder/founder-store'
-import { useLaunchCopy } from './launch-copy'
 import { MatrixMemberAvatar } from './member-avatar'
 import { matrixDateTime, matrixRosterTime } from './message-time'
 import { useMinuteNow } from './minute-clock'
@@ -59,6 +58,7 @@ import { useRosterCopy } from './roster-copy'
 import { filterMatrixRosterByKind, type MatrixRosterFilter } from './roster-filter'
 import { filterMatrixRoster, isAppBotRoom, matrixRosterAgentName, normalizeMatrixRosterQuery, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom, matrixAgentRosterBadge, matrixRoomCounts, matrixRoomHasUnread, type MatrixRosterBadge, matrixRosterBadge, matrixRosterPreview } from './roster-preview'
+import { useRosterReadinessCopy } from './roster-readiness-copy'
 import { matrixAgentWorkingRow, matrixWorkingRooms, roomTypingUsers } from './roster-working'
 import { openMatrixTopUp } from './store/top-up'
 import { runMatrixCommand } from './text-document-actions'
@@ -69,6 +69,9 @@ import { useWorkingCopy } from './working-copy'
 
 const LazyFounderProfileSheet = lazy(() =>
   import('./founder/profile-sheet').then(module => ({ default: module.FounderProfileSheet }))
+)
+const LazyAgentTryAgain = lazy(() =>
+  import('./agent-try-again').then(module => ({ default: module.AgentTryAgain }))
 )
 
 function LazyFounderProfileHost({ fail, onOpenChat, snapshot }: { fail(cause?: unknown): void; onOpenChat(): void; snapshot: MatrixSnapshot }) {
@@ -464,33 +467,6 @@ export function matrixListenerStatus(agent: MatrixAgentView, locale: keyof typeo
 const agentRetryKind = (agent: MatrixAgentView, readinessAction: MatrixReadinessAction | undefined): 'reconnect' | 'retry' | undefined =>
   agent.setup === 'failed' || agent.setup === 'action_required' ? 'retry' : readinessAction === 'reconnect' || readinessAction === 'retry' ? readinessAction : undefined
 
-function AgentTryAgain({ agent, fail }: { agent: MatrixAgentView; fail(cause?: unknown): void }) {
-  const { locale, t } = useI18n()
-  const chat = useChatCopy()
-  const words = useLaunchCopy()
-  const [pending, setPending] = useState(false)
-  const readiness = agent.readiness ? matrixReadinessCopy(agent.readiness, undefined, { ...t.matrixShell, ...words }, t.atum.startup.opening, locale) : undefined
-  const kind = agentRetryKind(agent, readiness?.action)
-  if (!kind) { return null }
-  const reconnect = kind === 'reconnect'
-  return (
-    <Tip label={readiness?.title ?? t.matrixShell.agentUnavailable}>
-      <Button className="me-1 shrink-0" data-matrix-agent-retry={reconnect ? 'reconnect' : 'retry'} disabled={pending} onClick={() => {
-          setPending(true)
-          const req = reconnect
-            ? (window.atumMatrix.reconnectAgent?.(agent.principal) ?? window.atumMatrix.retryReadiness())
-            : agent.isDefault && (agent.setup === 'failed' || agent.setup === 'action_required')
-              ? window.atumMatrix.setupAssistant()
-              : window.atumMatrix.retryReadiness()
-          void req.catch(fail).finally(() => setPending(false))
-        }} size="sm"
-        variant="text">
-        {reconnect ? words.reconnect : chat.agentTryAgain}
-      </Button>
-    </Tip>
-  )
-}
-
 export function matrixAgentStatusLine(
   agent: MatrixAgentView, status: ReturnType<typeof agentStatus>,
   shell: { agentSettingUp: string; agentUnavailable: string },
@@ -538,7 +514,7 @@ export function MatrixRosterConversations({
   const { locale, t } = useI18n()
   const copy = useMatrixCopy()
   const chat = useChatCopy()
-  const launchWords = useLaunchCopy()
+  const readinessWords = useRosterReadinessCopy()
   const roster = useRosterCopy()
   const founderCopy = useFounderCopy()
   const appWords = useAppCopy()
@@ -775,11 +751,18 @@ export function MatrixRosterConversations({
           const status = agentStatus(agent)
           const accessEnded = matrixAgentAccessEnded(agent, cloudAccess)
           const retryKind = matrixAgentNeedsLocalSetup(agent, cloudOnly)
-            ? agentRetryKind(agent, agent.readiness ? matrixReadinessCopy(agent.readiness, undefined, { ...t.matrixShell, ...launchWords }, t.atum.startup.opening, locale).action : undefined)
+            ? agentRetryKind(
+                agent,
+                agent.readiness
+                  ? agent.readiness.code === 'authority_withdrawn'
+                    ? 'reconnect'
+                    : matrixReadinessCopy(agent.readiness, undefined, { ...t.matrixShell, ...readinessWords }, t.atum.startup.opening, locale).action
+                  : undefined
+              )
             : undefined
-          const statusLine = accessEnded ? matrixAgentAccessPausedLabel(locale) : matrixAgentStatusLine(agent, status, t.matrixShell, launchWords, locale, Boolean(retryKind), cloudOnly)
+          const statusLine = accessEnded ? matrixAgentAccessPausedLabel(locale) : matrixAgentStatusLine(agent, status, t.matrixShell, readinessWords, locale, Boolean(retryKind), cloudOnly)
           const pausedHire = agent.hire?.state === 'paused' && agent.assistantId ? hireRenewCopy[locale](new Intl.NumberFormat(locale).format(agent.hire.price_protons)) : undefined
-          const dot = matrixAgentDot(agent, locale, { ...t.matrixShell, ...launchWords }, t.atum.startup.opening, attentionNow)
+          const dot = matrixAgentDot(agent, locale, { ...t.matrixShell, ...readinessWords }, t.atum.startup.opening, attentionNow)
           if (accessEnded) { dot.dot = 'off'; dot.label = matrixAgentAccessPausedLabel(locale) }
           else if (statusLine && matrixAgentAttention(agent, attentionNow).waitsOn) { dot.label = statusLine }
           const dotId = statusLine === dot.label ? undefined : `${ids}-${agent.principal}-dot`
@@ -827,7 +810,19 @@ export function MatrixRosterConversations({
                       preview={searchHandle ?? pausedHire?.[0] ?? statusLine ?? preview ?? agent.title} previewId={statusId ?? previewId} title={name}
                       typingIndicator={agentActive ? <RosterTypingIndicator className="shrink-0" id={workingId} label={chat.typingOne(name)} /> : undefined} />
                   </button>
-                  {status === 'agentUnavailable' && matrixAgentNeedsLocalSetup(agent, cloudOnly) && <AgentTryAgain agent={agent} fail={fail} />}
+                  {status === 'agentUnavailable' && matrixAgentNeedsLocalSetup(agent, cloudOnly) && (
+                    <Suspense
+                      fallback={
+                        retryKind ? (
+                          <Button className="me-1 shrink-0" data-matrix-agent-retry={retryKind} disabled size="sm" variant="text">
+                            {retryKind === 'reconnect' ? readinessWords.reconnect : chat.agentTryAgain}
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      <LazyAgentTryAgain agent={agent} fail={fail} />
+                    </Suspense>
+                  )}
                   {pausedHire && (
                     <Button data-agent-hire-renew disabled={!ready || !window.atumMatrix.renewAgent} onClick={() => void window.atumMatrix.renewAgent!(agent.assistantId!).then(r => { if ('refused' in r) { void openMatrixTopUp(snapshot) } }).catch(fail)} size="sm"
                       variant="text">

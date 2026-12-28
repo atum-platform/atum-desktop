@@ -6,7 +6,6 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
   readSync,
   realpathSync
 } from 'node:fs'
@@ -739,8 +738,17 @@ export class MatrixDrive {
     return this.finishFolderRecovery(source, change, rebound, true)
   }
 
-  private refuseFolder(problem: MatrixDriveProblem, source: 'picker' | 'default' | 'saved' | 'engine'): MatrixDriveView {
-    if (source !== 'picker') { this.forgetSavedFolder() }
+  private async refuseFolderAsync(
+    problem: MatrixDriveProblem,
+    source: 'picker' | 'default' | 'saved' | 'engine',
+    revision = this.revision
+  ): Promise<MatrixDriveView> {
+    if (source !== 'picker') {
+      await this.forgetSavedFolderAsync(revision)
+
+      if (!this.current(revision)) { return this.view }
+    }
+
     this.folder = ''
     this.problem = problem
     this.state = 'disconnected'
@@ -769,28 +777,6 @@ export class MatrixDrive {
     this.clearFacts()
     this.options.store.setItem('drive-root:' + key, '')
     this.options.store.setItem('drive-enabled:' + key, '')
-  }
-
-  private forgetSavedFolder(): void {
-    if (!this.binding) { return }
-
-    this.clearLocalBrowseState()
-    this.binding = undefined
-    this.clearFacts()
-    this.options.store.setItem('drive-root:' + this.key, '')
-    this.options.store.setItem('drive-enabled:' + this.key, '')
-
-    const configDir = path.join(this.options.userData, 'drive-engine', this.key)
-
-    try {
-      if (readdirSync(configDir).length > 0) {
-        this.options.store.setItem('drive-cleanup:' + this.key, 'pending')
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.options.store.setItem('drive-cleanup:' + this.key, 'pending')
-      }
-    }
   }
 
   activate(active = true): void {
@@ -2005,6 +1991,42 @@ export class MatrixDrive {
     }
   }
 
+  /** Async verified import destination for async callers (`uploadItems`). */
+  private async importTargetAsync(): Promise<{ root: string; dev: number; ino: number; ownerKey: string } | undefined> {
+    this.activate()
+
+    const { binding, owner, key, revision } = this
+
+    if (
+      this.disconnecting ||
+      !binding ||
+      !owner ||
+      !key ||
+      !['ready', 'syncing'].includes(this.state)
+    ) {
+      return undefined
+    }
+
+    try {
+      const root = await this.requiredLocalBrowseRootAsync()
+
+      if (
+        !this.current(revision) ||
+        this.disconnecting ||
+        this.binding !== binding ||
+        this.owner !== owner ||
+        this.key !== key ||
+        !['ready', 'syncing'].includes(this.state)
+      ) {
+        return undefined
+      }
+
+      return { root, dev: binding.dev, ino: binding.ino, ownerKey: key + ':' + owner.generation }
+    } catch {
+      return undefined
+    }
+  }
+
   /** Main-only verified import destination; no native path enters the renderer bridge. */
   importTarget(): { root: string; dev: number; ino: number; ownerKey: string } | undefined {
     this.activate()
@@ -2566,7 +2588,7 @@ export class MatrixDrive {
           // owner marker missing. The engine takes only an empty folder, so a nested "Atum Drive"
           // inside it would sync a different, empty folder while these files stayed behind. The
           // choice is refused before anything is created, and the saved folder stays as it was.
-          return this.refuseFolder('folder_not_empty', 'picker')
+          return await this.refuseFolderAsync('folder_not_empty', 'picker', revision)
         }
 
         if (!this.current(revision)) {
@@ -2587,7 +2609,7 @@ export class MatrixDrive {
             return this.publish()
           }
 
-          return this.refuseFolder(choice.problem, 'picker')
+          return await this.refuseFolderAsync(choice.problem, 'picker', revision)
         }
 
         chosen = choice.root
@@ -2664,7 +2686,7 @@ export class MatrixDrive {
               return { cancelled: true }
             }
 
-            return this.refuseFolder(choice.problem, 'default')
+            return await this.refuseFolderAsync(choice.problem, 'default', revision)
           }
 
           root = choice.root
@@ -2679,7 +2701,7 @@ export class MatrixDrive {
         }
 
         if (directory?.root !== root) {
-          return this.refuseFolder('folder_unavailable', mode === 'choose' ? 'picker' : 'default')
+          return await this.refuseFolderAsync('folder_unavailable', mode === 'choose' ? 'picker' : 'default', revision)
         }
 
         // A rebind can happen without an account/revision change. Its old opaque handles must
@@ -2701,7 +2723,7 @@ export class MatrixDrive {
         }
 
         if (problem) {
-          return this.refuseFolder(problem, 'saved')
+          return await this.refuseFolderAsync(problem, 'saved', revision)
         }
       }
 
@@ -3113,23 +3135,43 @@ export class MatrixDrive {
         if (!this.current(revision)) { return }
         const folder = (await this.savedFolderProblem()) ?? (reason === 'engine_error' ? 'folder_refused' : undefined)
         if (!this.current(revision)) { return }
-        this.finishExplain(stage, reason, exit, since, failedAt, enrolled, folder)
+        await this.finishExplainAsync(stage, reason, exit, since, failedAt, enrolled, folder, revision)
       })
 
       return
     }
 
-    this.finishExplain(stage, reason, exit, since, failedAt, enrolled, undefined)
+    this.finishExplainSync(stage, reason, exit, since, failedAt, enrolled)
   }
 
-  private finishExplain(
+  private async finishExplainAsync(
     stage: ConnectStage,
     reason: string,
     exit: string | undefined,
     since: number | undefined,
     failedAt: number,
     enrolled: boolean,
-    folder: MatrixDriveProblem | undefined
+    folder: MatrixDriveProblem | undefined,
+    revision: number
+  ): Promise<void> {
+    if (folder && matrixDriveFolderIssue(folder)) {
+      this.log(`connect failed stage=${stage} reason=${reason}${exit ? ' ' + exit : ''} problem=${folder}`)
+      await this.refuseFolderAsync(folder, 'engine', revision)
+
+      return
+    }
+
+    this.finishExplainSync(stage, reason, exit, since, failedAt, enrolled, folder)
+  }
+
+  private finishExplainSync(
+    stage: ConnectStage,
+    reason: string,
+    exit: string | undefined,
+    since: number | undefined,
+    failedAt: number,
+    enrolled: boolean,
+    folder?: MatrixDriveProblem
   ): void {
     const refusedOrFailed =
       reason === 'engine_error' ||
@@ -3151,8 +3193,6 @@ export class MatrixDrive {
       (stage === 'hello' || stage === 'start' ? 'engine' : stage === 'authorizing' ? 'network' : stage === 'authorize' ? 'sign_in' : undefined)
 
     this.log(`connect failed stage=${stage} reason=${reason}${exit ? ' ' + exit : ''} problem=${problem ?? 'none'}`)
-
-    if (folder && matrixDriveFolderIssue(folder)) { this.refuseFolder(folder, 'engine'); return }
 
     this.recoveryDue =
       enrolled &&
@@ -4076,7 +4116,7 @@ export class MatrixDrive {
     this.activate()
     const items = parseDriveUploadItems(value)
     const python = this.options.python?.()
-    const target = this.importTarget()
+    const target = await this.importTargetAsync()
 
     if (!python || !target) {
       throw new Error('matrix_drive_file_unavailable')

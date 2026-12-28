@@ -1,5 +1,3 @@
-import * as z from 'zod/v4-mini'
-
 import type {
   MatrixIdentity,
   MatrixMessage,
@@ -366,13 +364,7 @@ export interface MatrixSdkDisplayPortBridge {
 }
 
 const TOKEN_RE = /^[A-Za-z0-9._:-]+$/
-const zToken = (max: number) => z.string().check(z.minLength(1), z.maxLength(max), z.regex(TOKEN_RE))
-const zGeneration = zToken(MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH)
-const zNonceToken = zToken(128)
-const zRequestId = zToken(MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH)
-const zSafeNonNegInt = z.int().check(z.gte(0), z.lte(Number.MAX_SAFE_INTEGER))
-const zDisplayPortRole = z.enum(['ui', 'sdk'])
-const zDisplayPortErrorCode = z.enum([
+const DISPLAY_PORT_ERROR_CODES: ReadonlySet<string> = new Set<MatrixDisplayPortErrorCode>([
   'matrix_display_port_denied',
   'matrix_display_port_stale',
   'matrix_display_port_invalid',
@@ -381,72 +373,147 @@ const zDisplayPortErrorCode = z.enum([
   'matrix_timeline_unavailable'
 ])
 
-const DisplayPortEnvelopeSchema = z.strictObject({
-  version: z.literal(1),
-  role: zDisplayPortRole,
-  generation: zGeneration,
-  challengeId: zNonceToken,
-  docNonce: zNonceToken
-})
-
-const DisplayReadySchema = z.strictObject({
-  version: z.literal(1),
-  role: zDisplayPortRole,
-  challengeId: zNonceToken,
-  docNonce: zNonceToken
-})
-
-const DisplayAcceptSchema = z.strictObject({
-  version: z.literal(1),
-  role: zDisplayPortRole,
-  generation: zGeneration,
-  docNonce: zNonceToken
-})
-
-const DisplayRevokeAckSchema = z.strictObject({
-  version: z.literal(1),
-  role: zDisplayPortRole,
-  generation: zGeneration
-})
-
-const DisplayPortUiMessageSchema = z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('resync'),
-    generation: zGeneration,
-    sequence: zSafeNonNegInt
-  }),
-  z.strictObject({
-    kind: z.literal('paginateTimeline'),
-    generation: zGeneration,
-    requestId: zRequestId,
-    sequence: zSafeNonNegInt,
-    roomId: z.string().check(z.minLength(1), z.maxLength(MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH), z.startsWith('!')),
-    selectionRevision: zSafeNonNegInt
-  })
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set(['version', 'role', 'generation', 'challengeId', 'docNonce'])
+const READY_KEYS: ReadonlySet<string> = new Set(['version', 'role', 'challengeId', 'docNonce'])
+const ACCEPT_KEYS: ReadonlySet<string> = new Set(['version', 'role', 'generation', 'docNonce'])
+const REVOKE_ACK_KEYS: ReadonlySet<string> = new Set(['version', 'role', 'generation'])
+const UI_RESYNC_KEYS: ReadonlySet<string> = new Set(['kind', 'generation', 'sequence'])
+const UI_PAGINATE_KEYS: ReadonlySet<string> = new Set([
+  'kind',
+  'generation',
+  'requestId',
+  'sequence',
+  'roomId',
+  'selectionRevision'
 ])
+const SDK_DISPLAY_UPDATE_KEYS: ReadonlySet<string> = new Set([
+  'kind',
+  'generation',
+  'scopeKey',
+  'decisionRevision',
+  'selectionRevision',
+  'update'
+])
+const SDK_PAGINATE_OK_KEYS: ReadonlySet<string> = new Set(['kind', 'generation', 'requestId', 'ok', 'page'])
+const SDK_PAGINATE_ERR_KEYS: ReadonlySet<string> = new Set(['kind', 'generation', 'requestId', 'ok', 'code'])
+const SDK_PAGE_KEYS: ReadonlySet<string> = new Set(['loaded', 'visible', 'hasMore', 'capped'])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasOnlyAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function isToken(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= max && TOKEN_RE.test(value)
+}
+
+function isSafeNonNegInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value)
+}
+
+function isDisplayPortRole(value: unknown): value is MatrixDisplayPortRole {
+  return value === 'ui' || value === 'sdk'
+}
+
+function isDisplayPortErrorCode(value: unknown): value is MatrixDisplayPortErrorCode {
+  return typeof value === 'string' && DISPLAY_PORT_ERROR_CODES.has(value)
+}
 
 export function parseDisplayPortEnvelope(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayPortEnvelope | null {
-  const parsed = DisplayPortEnvelopeSchema.safeParse(value)
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyAllowedKeys(value, ENVELOPE_KEYS) ||
+    value.version !== 1 ||
+    !isDisplayPortRole(value.role) ||
+    value.role !== expectedRole ||
+    !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+    !isToken(value.challengeId, 128) ||
+    !isToken(value.docNonce, 128)
+  ) {
+    return null
+  }
 
-  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
+  return {
+    version: 1,
+    role: value.role,
+    generation: value.generation,
+    challengeId: value.challengeId,
+    docNonce: value.docNonce
+  }
 }
 
 export function parseDisplayReady(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayReady | null {
-  const parsed = DisplayReadySchema.safeParse(value)
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyAllowedKeys(value, READY_KEYS) ||
+    value.version !== 1 ||
+    !isDisplayPortRole(value.role) ||
+    value.role !== expectedRole ||
+    !isToken(value.challengeId, 128) ||
+    !isToken(value.docNonce, 128)
+  ) {
+    return null
+  }
 
-  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
+  return {
+    version: 1,
+    role: value.role,
+    challengeId: value.challengeId,
+    docNonce: value.docNonce
+  }
 }
 
 export function parseDisplayAccept(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayAccept | null {
-  const parsed = DisplayAcceptSchema.safeParse(value)
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyAllowedKeys(value, ACCEPT_KEYS) ||
+    value.version !== 1 ||
+    !isDisplayPortRole(value.role) ||
+    value.role !== expectedRole ||
+    !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+    !isToken(value.docNonce, 128)
+  ) {
+    return null
+  }
 
-  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
+  return {
+    version: 1,
+    role: value.role,
+    generation: value.generation,
+    docNonce: value.docNonce
+  }
 }
 
 export function parseDisplayRevokeAck(value: unknown, expectedRole: MatrixDisplayPortRole): MatrixDisplayRevokeAck | null {
-  const parsed = DisplayRevokeAckSchema.safeParse(value)
+  if (
+    !isPlainObject(value) ||
+    !hasOnlyAllowedKeys(value, REVOKE_ACK_KEYS) ||
+    value.version !== 1 ||
+    !isDisplayPortRole(value.role) ||
+    value.role !== expectedRole ||
+    !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH)
+  ) {
+    return null
+  }
 
-  return parsed.success && parsed.data.role === expectedRole ? parsed.data : null
+  return {
+    version: 1,
+    role: value.role,
+    generation: value.generation
+  }
 }
 
 /**
@@ -455,9 +522,52 @@ export function parseDisplayRevokeAck(value: unknown, expectedRole: MatrixDispla
  * Rejects every other kind, excess field, or malformed shape before dispatch.
  */
 export function parseDisplayPortUiMessage(value: unknown): MatrixDisplayPortUiMessage | null {
-  const parsed = DisplayPortUiMessageSchema.safeParse(value)
+  if (!isPlainObject(value)) {
+    return null
+  }
 
-  return parsed.success ? parsed.data : null
+  if (value.kind === 'resync') {
+    if (
+      !hasOnlyAllowedKeys(value, UI_RESYNC_KEYS) ||
+      !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      !isSafeNonNegInt(value.sequence)
+    ) {
+      return null
+    }
+
+    return {
+      kind: 'resync',
+      generation: value.generation,
+      sequence: value.sequence
+    }
+  }
+
+  if (value.kind === 'paginateTimeline') {
+    if (
+      !hasOnlyAllowedKeys(value, UI_PAGINATE_KEYS) ||
+      !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      !isToken(value.requestId, MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH) ||
+      !isSafeNonNegInt(value.sequence) ||
+      typeof value.roomId !== 'string' ||
+      value.roomId.length < 1 ||
+      value.roomId.length > MATRIX_DISPLAY_PORT_MAX_ROOM_ID_LENGTH ||
+      !value.roomId.startsWith('!') ||
+      !isSafeNonNegInt(value.selectionRevision)
+    ) {
+      return null
+    }
+
+    return {
+      kind: 'paginateTimeline',
+      generation: value.generation,
+      requestId: value.requestId,
+      sequence: value.sequence,
+      roomId: value.roomId,
+      selectionRevision: value.selectionRevision
+    }
+  }
+
+  return null
 }
 
 /**
@@ -758,59 +868,94 @@ export function measureJsonUtf8Bytes(value: unknown, maxBytes: number): number {
   return walk(value, 0, 0)
 }
 
-const DisplayPortSdkMessageSchema = z.union([
-  z.strictObject({
-    kind: z.literal('displayUpdate'),
-    generation: zGeneration,
-    scopeKey: z.string().check(z.minLength(1), z.maxLength(512)),
-    decisionRevision: zSafeNonNegInt,
-    selectionRevision: zSafeNonNegInt,
-    update: z.custom<MatrixSnapshotUpdate>(matrixSnapshotUpdate)
-  }),
-  z.strictObject({
-    kind: z.literal('paginateResult'),
-    generation: zGeneration,
-    requestId: zRequestId,
-    ok: z.literal(true),
-    page: z.strictObject({
-      loaded: zSafeNonNegInt,
-      visible: zSafeNonNegInt,
-      hasMore: z.boolean(),
-      capped: z.boolean()
-    })
-  }),
-  z.strictObject({
-    kind: z.literal('paginateResult'),
-    generation: zGeneration,
-    requestId: zRequestId,
-    ok: z.literal(false),
-    code: zDisplayPortErrorCode
-  })
-])
-
 /**
  * Strict parser for SDK -> UI direct port messages (§3.4).
  * Rejects unknown kinds, excess fields, invalid shapes, and scrubs all updates via allowlist.
  */
 export function parseDisplayPortSdkMessage(value: unknown): MatrixDisplayPortSdkMessage | null {
-  const parsed = DisplayPortSdkMessageSchema.safeParse(value)
-
-  if (!parsed.success) {
+  if (!isPlainObject(value)) {
     return null
   }
 
-  if (parsed.data.kind === 'displayUpdate') {
+  if (value.kind === 'displayUpdate') {
+    if (
+      !hasOnlyAllowedKeys(value, SDK_DISPLAY_UPDATE_KEYS) ||
+      !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      typeof value.scopeKey !== 'string' ||
+      value.scopeKey.length < 1 ||
+      value.scopeKey.length > 512 ||
+      !isSafeNonNegInt(value.decisionRevision) ||
+      !isSafeNonNegInt(value.selectionRevision) ||
+      !matrixSnapshotUpdate(value.update)
+    ) {
+      return null
+    }
+
     if (measureJsonUtf8Bytes(value, MATRIX_DISPLAY_PORT_MAX_PAYLOAD_BYTES) < 0) {
       return null
     }
 
     return {
-      ...parsed.data,
-      update: filterAllowlistedDisplayUpdate(parsed.data.update)
+      kind: 'displayUpdate',
+      generation: value.generation,
+      scopeKey: value.scopeKey,
+      decisionRevision: value.decisionRevision,
+      selectionRevision: value.selectionRevision,
+      update: filterAllowlistedDisplayUpdate(value.update)
     }
   }
 
-  return parsed.data
+  if (value.kind === 'paginateResult') {
+    if (
+      !isToken(value.generation, MATRIX_DISPLAY_PORT_MAX_GENERATION_LENGTH) ||
+      !isToken(value.requestId, MATRIX_DISPLAY_PORT_MAX_REQUEST_ID_LENGTH)
+    ) {
+      return null
+    }
+
+    if (value.ok === true) {
+      if (
+        !hasOnlyAllowedKeys(value, SDK_PAGINATE_OK_KEYS) ||
+        !isPlainObject(value.page) ||
+        !hasOnlyAllowedKeys(value.page, SDK_PAGE_KEYS) ||
+        !isSafeNonNegInt(value.page.loaded) ||
+        !isSafeNonNegInt(value.page.visible) ||
+        typeof value.page.hasMore !== 'boolean' ||
+        typeof value.page.capped !== 'boolean'
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'paginateResult',
+        generation: value.generation,
+        requestId: value.requestId,
+        ok: true,
+        page: {
+          loaded: value.page.loaded,
+          visible: value.page.visible,
+          hasMore: value.page.hasMore,
+          capped: value.page.capped
+        }
+      }
+    }
+
+    if (value.ok === false) {
+      if (!hasOnlyAllowedKeys(value, SDK_PAGINATE_ERR_KEYS) || !isDisplayPortErrorCode(value.code)) {
+        return null
+      }
+
+      return {
+        kind: 'paginateResult',
+        generation: value.generation,
+        requestId: value.requestId,
+        ok: false,
+        code: value.code
+      }
+    }
+  }
+
+  return null
 }
 
 /**
@@ -873,22 +1018,21 @@ export function extractMainControlFacts(
   }
 }
 
-const MainControlFactsSchema = z
-  .looseObject({
-    version: z.literal(1),
-    authorityRevision: z.int().check(z.gte(Number.MIN_SAFE_INTEGER), z.lte(Number.MAX_SAFE_INTEGER)),
-    engineGeneration: z.string().check(z.minLength(1)),
-    state: z.string(),
-    error: z.nullable(z.string()),
-    selectionRevision: zSafeNonNegInt,
-    roomId: z.nullable(z.string()),
-    rooms: z.array(z.unknown())
-  })
-  .check(z.refine(row => !Object.hasOwn(row, 'messages')))
-
 /** Validates incoming `MatrixMainControlFacts` at the main-process IPC boundary. */
 export function isMatrixMainControlFacts(value: unknown): value is MatrixMainControlFacts {
-  return MainControlFactsSchema.safeParse(value).success
+  return (
+    isPlainObject(value) &&
+    value.version === 1 &&
+    isSafeInt(value.authorityRevision) &&
+    typeof value.engineGeneration === 'string' &&
+    value.engineGeneration.length >= 1 &&
+    typeof value.state === 'string' &&
+    (value.error === null || typeof value.error === 'string') &&
+    isSafeNonNegInt(value.selectionRevision) &&
+    (value.roomId === null || typeof value.roomId === 'string') &&
+    Array.isArray(value.rooms) &&
+    !Object.hasOwn(value, 'messages')
+  )
 }
 
 /**
