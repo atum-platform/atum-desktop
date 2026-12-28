@@ -18131,11 +18131,6 @@ async function start() {
         const identity = state.identity
         const roomId = state.roomId
 
-        const drivePdf =
-          request.kind === 'pdfShow' && typeof request.token === 'string'
-            ? await drive?.resolvePreviewAsync(request.token)
-            : null
-
         const roomCanPreview = Boolean(
           roomId && state.rooms.some(room => room.id === roomId && usableAgentRoom(room))
         )
@@ -18145,7 +18140,7 @@ async function start() {
           (anyOperation() && request.kind === 'pdfShow') ||
           !identity ||
           state.state !== 'ready' ||
-          (!drivePdf && !roomCanPreview)
+          (request.kind === 'previewDocument' && !roomCanPreview)
         ) {
           throw new Error('matrix_document_unavailable')
         }
@@ -18168,7 +18163,15 @@ async function start() {
           return { shown: false }
         }
 
-        return pdf.show(request.token, request.bounds)
+        const token = request.token
+        return pdf.show(token, request.bounds, async () => {
+          const drivePdf = await drive?.resolvePreviewAsync(token)
+          return !closing && !anyOperation() && state.state === 'ready' &&
+            state.identity?.userId === identity.userId && state.identity.deviceId === identity.deviceId &&
+            state.roomId === roomId && Boolean(drivePdf || (
+              roomId && state.rooms.some(room => room.id === roomId && usableAgentRoom(room))
+            ))
+        })
       }
 
       if (request?.kind === 'endDeviceSession') {

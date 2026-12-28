@@ -308,7 +308,6 @@ export function MatrixVoiceComposerSession({
   roomId: string
 }) {
   const voice = useMatrixVoiceNote(roomId, onSent, beforeSend)
-  const started = useRef(false)
   const sawNonIdle = useRef(false)
   const onIdleRef = useRef(onIdle)
   onIdleRef.current = onIdle
@@ -335,10 +334,10 @@ export function MatrixVoiceComposerSession({
   }, [actionsRef])
 
   useEffect(() => {
-    if (!started.current) {
-      started.current = true
-      void voice.start()
-    }
+    // StrictMode replays mount effects. Only the surviving mount may ask for the mic.
+    let live = true
+    queueMicrotask(() => { if (live) { void voice.start() } })
+    return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- start once on mount
   }, [])
 

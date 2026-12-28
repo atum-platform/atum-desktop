@@ -760,25 +760,22 @@ export class MatrixDrive {
     if (!this.binding) { return }
 
     const key = this.key
+    const configDir = path.join(this.options.userData, 'drive-engine', key)
+    let needsCleanup: boolean
+    try {
+      needsCleanup = (await readdir(configDir)).length > 0
+    } catch (error) {
+      needsCleanup = (error as NodeJS.ErrnoException).code !== 'ENOENT'
+    }
+
+    if (!this.current(revision)) { return }
+    // Never release the saved root before its engine cleanup obligation is recorded.
+    if (needsCleanup) { this.options.store.setItem('drive-cleanup:' + key, 'pending') }
     this.clearLocalBrowseState()
     this.binding = undefined
     this.clearFacts()
     this.options.store.setItem('drive-root:' + key, '')
     this.options.store.setItem('drive-enabled:' + key, '')
-
-    const configDir = path.join(this.options.userData, 'drive-engine', key)
-
-    try {
-      const entries = await readdir(configDir)
-
-      if (this.current(revision) && entries.length > 0) {
-        this.options.store.setItem('drive-cleanup:' + key, 'pending')
-      }
-    } catch (error) {
-      if (this.current(revision) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.options.store.setItem('drive-cleanup:' + key, 'pending')
-      }
-    }
   }
 
   private forgetSavedFolder(): void {
@@ -3945,6 +3942,7 @@ export class MatrixDrive {
   /** Async main-only PDF resolver. Revalidates root custody and leased inode without blocking main. */
   async resolvePreviewAsync(token: string): Promise<string | null> {
     const preview = this.previews.get(token)
+    const revision = this.revision
 
     if (!preview || preview.kind !== 'pdf') {
       return null
@@ -3953,7 +3951,9 @@ export class MatrixDrive {
     try {
       const root = await this.requiredLocalBrowseRootAsync()
 
-      return (await this.recheckAsync(preview.row, root)).path
+      const row = await this.recheckAsync(preview.row, root)
+
+      return this.current(revision) && this.previews.get(token) === preview ? row.path : null
     } catch {
       this.closePreview(token)
 

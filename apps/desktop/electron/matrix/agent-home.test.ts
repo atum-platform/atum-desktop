@@ -138,6 +138,18 @@ function binding(profiles: string, owner = OWNER, agent = MOON) {
 }
 
 describe("a named agent's Hermes home", () => {
+  it('keeps both bindings when two hosts start together', async () => {
+    const profiles = profilesFolder()
+    const moon = home(profiles, FIRST, { soul: MOON_SOUL })
+    const alfred = home(profiles, SECOND, { soul: ALFRED_SOUL })
+    await Promise.all([
+      reconcile(profiles, { executorId: FIRST, agent: MOON }),
+      reconcile(profiles, { executorId: SECOND, agent: ALFRED })
+    ])
+    expect(binding(profiles, OWNER, MOON)?.home).toBe(path.basename(moon))
+    expect(binding(profiles, OWNER, ALFRED)?.home).toBe(path.basename(alfred))
+  })
+
   it('keeps the root executor home without an index write until its agent principal is known', async () => {
     const profiles = profilesFolder()
     const current = home(profiles, FIRST, { soul: MOON_SOUL })

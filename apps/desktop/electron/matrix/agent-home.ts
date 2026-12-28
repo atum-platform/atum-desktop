@@ -26,7 +26,7 @@
  */
 import { createHash } from 'node:crypto'
 import { constants, lstatSync, readFileSync, renameSync } from 'node:fs'
-import { lstat, open, readdir, readFile, rename } from 'node:fs/promises'
+import { lstat, open, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { z } from 'zod'
@@ -39,6 +39,11 @@ export const MATRIX_AGENT_HOMES_FILE = 'agent-homes.json'
 const MATRIX_PROFILE_IMPORT_MARKER = '.atum-profile-import.json'
 
 const HEX = /^[a-f0-9]{64}$/
+
+// Host starts overlap with one another and synchronous repair/placement writes. A staged
+// snapshot may only replace the same revision it read. Retry with fresh claims on conflict.
+let indexRevision = 0
+const indexChanged = new Error('matrix_agent_homes_changed')
 
 export interface MatrixAgentHomeEntry {
   /** The home's folder name inside the profiles folder. */
@@ -152,20 +157,21 @@ export async function readMatrixAgentHomesAsync(
   try {
     return parseMatrixAgentHomes(raw)
   } catch {
-    try {
-      await rename(file, `${file}.corrupt-${Date.now()}`)
-    } catch {
-      // Left in place: the next write replaces it.
-    }
-
-    log('[Matrix] agent homes index unreadable; set aside')
-
-    return { v: 1, homes: {} }
+    // Re-read in the same turn as quarantine. A valid replacement may already be in place.
+    return readMatrixAgentHomes(profiles, log)
   }
 }
 
-export async function writeMatrixAgentHomesAsync(profiles: string, index: MatrixAgentHomeIndex): Promise<void> {
-  await writeFileDurablyAsync(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`)
+export async function writeMatrixAgentHomesAsync(
+  profiles: string, index: MatrixAgentHomeIndex, revision = indexRevision, current?: () => boolean
+): Promise<void> {
+  await writeFileDurablyAsync(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`, {
+    beforeCommit: () => {
+      if (revision !== indexRevision) { throw indexChanged }
+      if (current && !current()) { throw new Error('matrix_agent_home_superseded') }
+      indexRevision++
+    }
+  })
 }
 
 /** The index, tolerant: missing is empty; unreadable is set aside (never guessed at) and empty. */
@@ -217,6 +223,7 @@ export function readMatrixAgentHomesStrict(profiles: string): MatrixAgentHomeInd
 
 function writeMatrixAgentHomes(profiles: string, index: MatrixAgentHomeIndex): void {
   writeFileDurably(path.join(profiles, MATRIX_AGENT_HOMES_FILE), `${JSON.stringify(index)}\n`)
+  indexRevision++
 }
 
 /**
@@ -648,9 +655,9 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
   const key = matrixAgentHomeKey(input.owner, input.agent)
   const index = await readMatrixAgentHomesAsync(input.profiles, input.log)
   const entry = index.homes[key]
-  const reserved = new Set(input.reserved.map(home => path.resolve(home)))
   const candidateBound = entry ? path.join(input.profiles, entry.home) : undefined
   let bound = candidateBound && (await isHomeAsync(input.profiles, candidateBound)) ? candidateBound : undefined
+  const reserved = new Set((input.currentReserved?.() ?? input.reserved).map(home => path.resolve(home)))
 
   if (bound && reserved.has(path.resolve(bound))) {
     input.log(`[Matrix] agent ${input.agent.slice(0, 8)} home binding names another participant's home; ignored`)
@@ -715,6 +722,7 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
     }
 
     try {
+      const revision = indexRevision
       const homes = (await readMatrixAgentHomesAsync(input.profiles, input.log)).homes
 
       if (input.isQuiescent && !input.isQuiescent()) {
@@ -753,8 +761,12 @@ export async function reconcileMatrixAgentHome(input: MatrixAgentHomeReconcile):
             ...(homes[key]?.hosted ? { hosted: true as const } : {})
           }
         }
-      })
-    } catch {
+      }, revision, () =>
+        (!input.isQuiescent || input.isQuiescent()) &&
+        (!adoptedFrom || !input.currentReserved?.().some(other => path.resolve(other) === path.resolve(home)))
+      )
+    } catch (error) {
+      if (error === indexChanged) { return reconcileMatrixAgentHome(input) }
       // Unwritten: the retained record still holds this executor's home; a later start
       // records the binding.
       input.log(`[Matrix] agent ${input.agent.slice(0, 8)} home binding not written yet`)

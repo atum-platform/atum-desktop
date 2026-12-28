@@ -445,10 +445,10 @@ export function MatrixWorkbench({
 
   useEffect(() => {
     if (!scopeReady || tabState.scope !== scope) {return}
-    let cancelled = false
+    const restore = new AbortController()
 
-    void takeBrowserUpdate(window.localStorage, scope).then(saved => {
-      if (cancelled || !saved) {return}
+    void takeBrowserUpdate(window.localStorage, scope, restore.signal).then(saved => {
+      if (restore.signal.aborted || !saved) {return}
       const browsers = saved.urls.map(url => createConsumerBrowserTab(url))
       const active = browsers[saved.selected]
       setTabState(current =>
@@ -460,7 +460,7 @@ export function MatrixWorkbench({
       if (saved.open) {onBrowserUpdateRestored?.(scope)}
     })
 
-    return () => {cancelled = true}
+    return () => restore.abort()
   }, [scope, scopeReady, tabState.scope, onBrowserUpdateRestored])
 
   // An editable preview has its own opaque, room-scoped lease. While Matrix

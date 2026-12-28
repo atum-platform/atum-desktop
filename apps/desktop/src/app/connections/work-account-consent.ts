@@ -10,6 +10,8 @@ import type { WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } fro
 
 import {
   $workAccountConsent,
+  workAccountConsentEpoch as accountEpoch,
+  advanceWorkAccountConsentEpoch,
   INITIAL_WORK_ACCOUNT_CONSENT,
   type WorkAccountConsentState,
   type WorkAccountConsentStatus
@@ -41,8 +43,6 @@ function defaultWorkBridge(): CompletePendingRelayBridge | undefined {
   return typeof window === 'undefined' ? undefined : window.atumMatrix?.work
 }
 
-/** Monotonic per-account epoch; bumped on every account switch / sign-out reset. */
-let accountEpoch = 0
 /** Monotonic per-epoch operation sequence shared by started reads and committed writes. */
 let operationSequence = 0
 /** Sequence number of the latest committed consent write (account set/revoke or per-plan pause/resume). */
@@ -559,7 +559,7 @@ export async function completePendingRelaySelection(
 
 /** Drop the departing account's consent state and cancel in-flight read/write attribution. */
 export function resetWorkAccountConsent(): void {
-  accountEpoch += 1
+  advanceWorkAccountConsentEpoch()
   operationSequence = 0
   lastWriteSeq = 0
   lastAcceptedReadSeq = 0

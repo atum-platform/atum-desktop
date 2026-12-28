@@ -1,22 +1,10 @@
-import { atom } from 'nanostores'
 import { lazy } from 'react'
 
 import type { CompanyChannelFacts } from './use-channel-facts'
 
-/** Mirrored from `$companyPrivateCos` once Team Space / company rooms are active; empty on personal-only boot. */
-export const $companyPrivateCosBoundRoomsKey = atom('')
-
 const loadImpl = () => import('./room-bridge-impl')
 
-let preloaded = false
-
-/** Warm the Team Space chunk in the background once the user has companies or opens Team Space. */
-export function preloadTeamSpaceRoomBridge(): void {
-  if (!preloaded) {
-    preloaded = true
-    void loadImpl().catch(() => { preloaded = false })
-  }
-}
+export const preloadTeamSpaceRoomBridge = loadImpl
 
 export const NO_TEAM_SPACE_CHANNEL_FACTS: CompanyChannelFacts = {
   abilities: {
@@ -69,4 +57,3 @@ export const LazyReadOnlyConversationBanner = lazy(() => loadImpl().then(m => ({
 export const LazyTeamSpaceComposerBridge = lazy(() => loadImpl().then(m => ({ default: m.TeamSpaceComposerBridge })))
 export const LazyTeamSpaceConversationBridge = lazy(() => loadImpl().then(m => ({ default: m.TeamSpaceConversationBridge })))
 export const LazyTeamSpaceHeaderChannelBridge = lazy(() => loadImpl().then(m => ({ default: m.TeamSpaceHeaderChannelBridge })))
-export const LazyTeamSpacePrivateCosBridge = lazy(() => loadImpl().then(m => ({ default: m.TeamSpacePrivateCosBridge })))

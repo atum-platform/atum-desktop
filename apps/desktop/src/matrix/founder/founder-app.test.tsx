@@ -191,9 +191,11 @@ describe('the Founder chat in the Matrix window', () => {
   it('offers Contact us in Settings › Help, which opens the Founder chat', async () => {
     const bridge = open(signedIn({ roomId: null }), async () => ({ roomId: '!founder:test' }))
 
-    await screen.findByRole('button', { name: 'Account: owner' })
-    fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
-    const account = await screen.findByRole('dialog', { name: 'General' }, { timeout: 5000 })
+    // The account button is present while the lazy startup screen still owns the keyboard.
+    const owner = await screen.findByRole('button', { name: 'Account: owner' })
+    await waitFor(() => expect(owner.closest('[data-matrix-shell-layer]:not([inert])')).toBeTruthy())
+    expect(fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })).toBe(false)
+    const account = await screen.findByRole('dialog', { name: 'General' }, { timeout: 10_000 })
     fireEvent.click(within(within(account).getByRole('navigation')).getByRole('button', { name: 'Help' }))
     const settings = await screen.findByRole('dialog', { name: 'Help' }, { timeout: 5000 })
     const contact = settings.querySelector<HTMLElement>('[data-founder-contact]')!
@@ -207,5 +209,5 @@ describe('the Founder chat in the Matrix window', () => {
     })
     expect(bridge.command).toHaveBeenCalledWith({ kind: 'select', roomId: '!founder:test' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Help' })).toBeNull())
-  })
+  }, 30_000)
 })

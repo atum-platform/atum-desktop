@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { $workAccountConsent } from '@/app/connections/atoms'
+import { $workAccountConsent, workAccountConsentEpoch } from '@/app/connections/atoms'
 
 import type { MatrixWorkBridge } from '../../shared/matrix-work'
 import {
@@ -15,6 +15,11 @@ import {
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 
 export const WORK_CONSENT_CONFIRMED_DISMISS_MS = 1_600
+
+const loadConsentChecks = () => Promise.all([
+  import('@/app/connections/work-account-consent'),
+  import('../../shared/matrix-work')
+])
 
 export type WorkConsentAskPhase = 'idle' | 'asking' | 'submitting' | 'confirmed' | 'error'
 
@@ -243,34 +248,33 @@ export function useWorkConsentAsk({
     }
 
     const attempt = ++attemptRef.current
+    const epoch = workAccountConsentEpoch
     setPhase('submitting')
     setError(null)
 
     try {
-      const [
-        {
-          beginWorkAccountConsentRead,
-          captureWorkAccountConsentEpoch,
-          recordWorkAccountConsentError,
-          syncWorkAccountConsentRecord
-        },
-        { parseWorkAccountConsentRecord }
-      ] = await Promise.all([
-        import('@/app/connections/store'),
-        import('../../shared/matrix-work')
-      ])
-
-      if (!mountedRef.current || attemptRef.current !== attempt || activeRef.current?.signal !== current.signal) {
-        return false
-      }
-
-      const epoch = captureWorkAccountConsentEpoch()
       let payload = workConsentRequiredSetInput(current.ask, $workAccountConsent.get().record)
 
       if (current.ask.scope === 'plan_paused') {
         let liveRecord = $workAccountConsent.get().record
 
         if (work.readAccountConsent) {
+          const [
+            { beginWorkAccountConsentRead, recordWorkAccountConsentError, syncWorkAccountConsentRecord },
+            { parseWorkAccountConsentRecord }
+          ] = await loadConsentChecks()
+
+          if (!mountedRef.current || attemptRef.current !== attempt || activeRef.current?.signal !== current.signal) {
+            return false
+          }
+
+          if (epoch !== workAccountConsentEpoch) {
+            setPhase('error')
+            setError('work_account_changed')
+
+            return false
+          }
+
           const read = beginWorkAccountConsentRead()
           const rawLive = await work.readAccountConsent()
 
@@ -278,7 +282,7 @@ export function useWorkConsentAsk({
             return false
           }
 
-          if (epoch !== captureWorkAccountConsentEpoch()) {
+          if (epoch !== workAccountConsentEpoch) {
             setPhase('error')
             setError('work_account_changed')
 
@@ -300,7 +304,7 @@ export function useWorkConsentAsk({
             isWrite: false,
             readSeq: read.readSeq
           })
-          liveRecord = acceptedLive ?? (epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
+          liveRecord = acceptedLive ?? (epoch === workAccountConsentEpoch ? $workAccountConsent.get().record : null)
         }
 
         payload = workConsentRequiredSetInput(current.ask, liveRecord)
@@ -321,6 +325,7 @@ export function useWorkConsentAsk({
       }
 
       const raw = await work.setAccountConsent(payload)
+      const [{ syncWorkAccountConsentRecord }, { parseWorkAccountConsentRecord }] = await loadConsentChecks()
 
       if (!mountedRef.current || attemptRef.current !== attempt || activeRef.current?.signal !== current.signal) {
         return false

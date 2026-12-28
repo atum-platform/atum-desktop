@@ -1,9 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { computed } from 'nanostores'
 import { useLayoutEffect, useMemo, useRef } from 'react'
 
 import type { MatrixMessage, MatrixRoom, MatrixUiBridge } from '../../../shared/matrix'
-import { matrixAdmitCompanyPresentation, type MatrixCompanyPresentationBinding } from '../../../shared/matrix-company-presentation'
+import type { MatrixCompanyPresentationBinding } from '../../../shared/matrix-company-presentation'
 import { type CompanyBoardCapture, useCompanyBoardCapture } from '../company-board-capture'
 import { privateCosPresentationBinding } from '../company-presentation-binding'
 import { useCompanyLineClock } from '../company-presentation-hooks'
@@ -25,39 +24,29 @@ import {
 } from './conversation-chrome'
 import { teamSpaceKey } from './keys'
 import { MembershipLineView } from './membership-line'
-import { $companyPrivateCos, companyPrivateCosBoundRoomId, companyPrivateCosRoom } from './private-cos-store'
-import { $companyPrivateCosBoundRoomsKey as $mirroredPrivateCosBoundRoomsKey } from './room-bridge'
+import { registerPrivateCosStore } from './private-cos-atom'
+import { $companyPrivateCos, companyPrivateCosRoom } from './private-cos-store'
 import { scheduleAttempts } from './scheduled-attempt'
 import { useScheduledPostsBridge } from './scheduled-availability'
+import * as slashCommands from './slash-commands'
+import { slashCommandsCopy } from './slash-commands-copy'
 import { type CompanyChannelFacts, useCompanyChannelFacts } from './use-channel-facts'
 import type { CompanyChannelView } from './views'
+
+registerPrivateCosStore($companyPrivateCos)
 
 export {
   ArchivedChannelBanner,
   ChannelGlyphFor,
   ChannelHeaderMetaFor,
   ChannelTitleFor,
+  companyPrivateCosRoom,
   ConversationFaceFor,
   ConversationMenu,
   ConversationTitleFor,
   MembershipLineView,
   ReadOnlyConversationBanner
 }
-
-const $companyPrivateCosBoundRoomsKey = computed($companyPrivateCos, records => {
-  const entries: string[] = []
-
-  for (const [key, state] of Object.entries(records)) {
-    const roomId = companyPrivateCosBoundRoomId(state)
-
-    if (roomId) {
-      const nl = key.indexOf('\n')
-      entries.push(`${nl >= 0 ? key.slice(0, nl) : key}\t${roomId}`)
-    }
-  }
-
-  return entries.length ? entries.sort().join('\n') : ''
-})
 
 function useStableBinding(binding: MatrixCompanyPresentationBinding | undefined) {
   const key = binding ? JSON.stringify(binding) : ''
@@ -66,6 +55,8 @@ function useStableBinding(binding: MatrixCompanyPresentationBinding | undefined)
 }
 
 export interface TeamSpaceComposerSyncState {
+  slashCommands: typeof slashCommands
+  slashCommandsCopy: typeof slashCommandsCopy
   channelTitle: string
   conversationTitle: string
   facts: CompanyChannelFacts
@@ -143,6 +134,8 @@ export function TeamSpaceComposerBridge({
   useLayoutEffect(() => {
     const prev = lastRef.current
     const next: TeamSpaceComposerSyncState = {
+      slashCommands,
+      slashCommandsCopy,
       channelTitle,
       conversationTitle,
       facts,
@@ -169,7 +162,6 @@ export function TeamSpaceComposerBridge({
 }
 
 export interface TeamSpaceConversationSyncState {
-  admittedMessages: readonly MatrixMessage[]
   captureCard: CompanyBoardCapture | undefined
   channelFacts: CompanyChannelFacts
   companyNow: number
@@ -181,13 +173,11 @@ export interface TeamSpaceConversationSyncState {
 
 export function TeamSpaceConversationBridge({
   accountKey,
-  companyRoomView,
   messages,
   onSync,
   room
 }: {
   accountKey: string
-  companyRoomView: boolean
   messages: readonly MatrixMessage[]
   onSync(state: TeamSpaceConversationSyncState): void
   room: MatrixRoom
@@ -196,11 +186,7 @@ export function TeamSpaceConversationBridge({
   const privateCosState = useStore($companyPrivateCos, { keys: privateCosRecordKey ? [privateCosRecordKey] : [] })[privateCosRecordKey]
   const companyPresentation = useStableBinding(privateCosPresentationBinding(privateCosState, room))
   const companyTurns = companyTurnMemory(accountKey)
-  const admittedMessages = useMemo(
-    () => (companyRoomView ? matrixAdmitCompanyPresentation(messages, companyPresentation) : messages),
-    [companyPresentation, companyRoomView, messages]
-  )
-  const companyNow = useCompanyLineClock(admittedMessages, companyTurns)
+  const companyNow = useCompanyLineClock(messages, companyTurns)
   const channelFacts = useCompanyChannelFacts(accountKey, room)
   const captureCard = useCompanyBoardCapture(accountKey, room)
   const privateCosRoom = companyPrivateCosRoom(privateCosState, [room])
@@ -213,7 +199,6 @@ export function TeamSpaceConversationBridge({
   useLayoutEffect(() => {
     const prev = lastRef.current
     const next: TeamSpaceConversationSyncState = {
-      admittedMessages,
       captureCard,
       channelFacts,
       companyNow,
@@ -225,7 +210,6 @@ export function TeamSpaceConversationBridge({
 
     if (
       prev &&
-      prev.admittedMessages === next.admittedMessages &&
       prev.companyNow === next.companyNow &&
       prev.companyPresentation === next.companyPresentation &&
       prev.companyTurns === next.companyTurns &&
@@ -239,7 +223,7 @@ export function TeamSpaceConversationBridge({
 
     lastRef.current = next
     onSyncRef.current(next)
-  }, [admittedMessages, captureCard, channelFacts, companyNow, companyPresentation, companyTurns, privateCosAgentUserId, privateCosRoom])
+  }, [captureCard, channelFacts, companyNow, companyPresentation, companyTurns, privateCosAgentUserId, privateCosRoom])
 
   return null
 }
@@ -259,43 +243,7 @@ export function TeamSpaceHeaderChannelBridge({
 
   useLayoutEffect(() => {
     onChannelRef.current(channel)
-  }, [channel])
-
-  return null
-}
-
-export function TeamSpacePrivateCosBridge({
-  accountKey,
-  onBoundRoomsKey,
-  onVerifiedRoom,
-  room
-}: {
-  accountKey: string
-  onBoundRoomsKey(key: string): void
-  onVerifiedRoom(verified: boolean): void
-  room: MatrixRoom | undefined
-}) {
-  const boundRoomsKey = useStore($companyPrivateCosBoundRoomsKey)
-  const privateCosKey = room?.companyPrivateCos ? teamSpaceKey(accountKey, room.companyPrivateCos.companyId) : undefined
-  const privateCosAccess = useMemo(
-    () => computed($companyPrivateCos, records => Boolean(room && privateCosKey && companyPrivateCosRoom(records[privateCosKey], [room]))),
-    [privateCosKey, room]
-  )
-  const verified = useStore(privateCosAccess)
-
-  const onBoundRef = useRef(onBoundRoomsKey)
-  onBoundRef.current = onBoundRoomsKey
-  const onVerifiedRef = useRef(onVerifiedRoom)
-  onVerifiedRef.current = onVerifiedRoom
-
-  useLayoutEffect(() => {
-    $mirroredPrivateCosBoundRoomsKey.set(boundRoomsKey)
-    onBoundRef.current(boundRoomsKey)
-  }, [boundRoomsKey])
-
-  useLayoutEffect(() => {
-    onVerifiedRef.current(verified)
-  }, [verified])
+  }, [accountKey, channel, room.id])
 
   return null
 }

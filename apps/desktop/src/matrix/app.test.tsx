@@ -551,7 +551,8 @@ describe('@handles stay out of chats', () => {
           }
         ]
       })
-      await screen.findByRole('textbox', { name: COMPOSER })
+      // The first company room loads both the workspace and the room bridge on a cold worker.
+      await screen.findByRole('textbox', { name: COMPOSER }, { timeout: 20_000 })
 
       const sender = () => view.container.querySelector<HTMLElement>('[data-team-space-sender]')?.textContent ?? ''
 
@@ -571,7 +572,7 @@ describe('@handles stay out of chats', () => {
     } finally {
       resetMatrixHandlesForTest()
     }
-  })
+  }, 30_000)
 })
 
 describe('Team Space threads', () => {
@@ -683,7 +684,7 @@ describe('Team Space threads', () => {
     }
 
     emit(state)
-    const roomComposer = await screen.findByRole('textbox', { name: COMPOSER })
+    const roomComposer = await screen.findByRole('textbox', { name: COMPOSER }, { timeout: 20_000 })
 
     // Release B carries no default-state encryption notice over the company composer:
     // a plain company channel is an ordinary room, not a condition that needs a banner.

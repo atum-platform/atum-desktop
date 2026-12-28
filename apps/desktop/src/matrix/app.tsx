@@ -48,7 +48,7 @@ import { matrixAgentStatusText } from '../../shared/matrix-agent-status-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { assistantOpeningBlocksRoom, isAssistantRoom, matrixAssistantChatUserId, usableAgentRoom, withoutPersonalAgent } from '../../shared/matrix-assistant-room'
 import { isCompanyConversationRoom, isTeamSpaceRoom, MATRIX_COMPANY_CHANNEL_TYPE, teamSpaceMentionTint, teamSpacePresentation } from '../../shared/matrix-company-channel-room'
-import type { MatrixCompanyPresentationBinding } from '../../shared/matrix-company-presentation'
+import { matrixAdmitCompanyPresentation, type MatrixCompanyPresentationBinding } from '../../shared/matrix-company-presentation'
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
@@ -241,17 +241,17 @@ import type { FormattedText } from './team-space/formatting'
 import { companyShortcutHandlers, requestTeamSpaceIntent } from './team-space/intents'
 import { $companyInviteInbox, pendingCompanyInvitations, setCompanyInviteInboxAccount, startCompanyInviteInboxPolling } from './team-space/invite-inbox'
 import { $matrixInviteJoinRequest, clearMatrixInviteJoinRequest, useMatrixInviteLinkBridge } from './team-space/invite-join'
-import { teamSpaceAccountKey } from './team-space/keys'
+import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { TeamSpaceMentionContent } from './team-space/mention-content'
 import type { TeamSpaceMentionOption } from './team-space/mention-menu'
 import { $matrixMessageLinkRequest, useMatrixMessageLinkBridge } from './team-space/message-links'
 import { TeamSpaceDayDivider, teamSpaceFirstUnreadMessageId, teamSpaceNewDay, TeamSpaceNewMessagesDivider, THREAD_SUMMARY_FACES_MAX } from './team-space/message-parts'
 import { teamSpacePersonalChatCopy } from './team-space/personal-chat-copy'
 import { PinnedMessageMarker, PinnedMessagesButton } from './team-space/pinned-chrome'
+import { usePrivateCosBoundRoomsKey, usePrivateCosRecord } from './team-space/private-cos-atom'
 import { isCompanyPrivateCosClaim } from './team-space/private-cos-claim-guard'
 import { teamSpaceReplyActions } from './team-space/reply-target'
 import {
-  $companyPrivateCosBoundRoomsKey,
   LazyArchivedChannelBanner,
   LazyChannelGlyphFor,
   LazyChannelHeaderMetaFor,
@@ -264,7 +264,6 @@ import {
   LazyTeamSpaceComposerBridge,
   LazyTeamSpaceConversationBridge,
   LazyTeamSpaceHeaderChannelBridge,
-  LazyTeamSpacePrivateCosBridge,
   NO_TEAM_SPACE_CHANNEL_FACTS,
   preloadTeamSpaceRoomBridge,
   UNKNOWN_TEAM_SPACE_CHANNEL_FACTS
@@ -272,7 +271,6 @@ import {
 import type { TeamSpaceComposerSyncState, TeamSpaceConversationSyncState } from './team-space/room-bridge-impl'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
 import { $teamSpaceSidebarHidden, toggleTeamSpaceSidebar } from './team-space/sidebar-state'
-import type * as TeamSpaceSlashModule from './team-space/slash-commands'
 import type { CompanyChannelView } from './team-space/views'
 import { prepareMatrixDocumentClose, releaseMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
 import type { MatrixThreadView } from './thread-panel'
@@ -2322,28 +2320,24 @@ const MatrixComposer = memo(function MatrixComposer({
   const submitBox = async (typed: string, intent?: ChatMemorySendIntent, retry = false) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
     const trimmed = typed.trim()
-    let slash: ReturnType<typeof TeamSpaceSlashModule.parseTeamSpaceSlash> = null
-    let slashModule: typeof TeamSpaceSlashModule | null = null
-
-    if (teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged && trimmed.startsWith('/')) {
-      slashModule = await import('./team-space/slash-commands')
-      slash = slashModule.parseTeamSpaceSlash(trimmed)
-    }
+    // The Team Space composer only opens after the bridge is ready. Dispatch before the
+    // first await so a room switch cannot redirect a pending /msg to another workspace.
+    const slashModule = teamSpaceBox ? composerTeamState?.slashCommands : undefined
+    const slash = slashModule && mode?.kind !== 'edit' && !hasSendableStaged ? slashModule.parseTeamSpaceSlash(trimmed) : null
 
     setSlashNotice(null)
 
-    if (slash?.kind === 'unknown') {
-      const { slashCommandsCopy } = await import('./team-space/slash-commands-copy')
+    if (slash?.kind === 'unknown' && composerTeamState) {
+      const { slashCommandsCopy } = composerTeamState
       composer.current?.setText(typed); updateDraftText(typed); setSlashNotice(slashCommandsCopy(locale).unknown(slash.name));
 
  return
     }
 
-    if (slash?.kind === 'command' && slashModule) {
+    if (slash?.kind === 'command' && slashModule && composerTeamState) {
       composer.current?.setText(typed); updateDraftText(typed)
       const isMsg = slash.name === 'msg'
-      const { slashCommandsCopy } = await import('./team-space/slash-commands-copy')
-      const lines = slashCommandsCopy(locale)
+      const lines = composerTeamState.slashCommandsCopy(locale)
 
       if (isMsg && messageInFlight.current) { setSlashNotice(lines.busy);
 
@@ -2937,7 +2931,7 @@ const MatrixComposer = memo(function MatrixComposer({
 
 function useProjectedSlice(atom: MatrixSnapshotStore['$roster'] | MatrixSnapshotStore['$openRoom'] | MatrixSnapshotStore['$composer'], forRoom = false): MatrixSnapshot {
   const raw = useStore(atom)
-  const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
+  const boundPrivateCosRooms = usePrivateCosBoundRoomsKey()
 
   return useMemo(() => {
     const projected = projectPrivateCosSnapshot(raw, boundPrivateCosRooms)
@@ -3632,7 +3626,10 @@ const Conversation = memo(function Conversation({
   useEffect(() => { if (!teamSpaceRoomHere) { setTeamConvState(null) } }, [teamSpaceRoomHere, room?.id])
   const companyPresentation = teamSpaceRoomHere ? teamConvState?.companyPresentation : undefined
   const companyTurns = teamSpaceRoomHere ? teamConvState?.companyTurns : undefined
-  const admittedMessages = teamSpaceRoomHere && teamConvState ? teamConvState.admittedMessages : snapshot.messages
+  const admittedMessages = useMemo(
+    () => companyRoomView ? matrixAdmitCompanyPresentation(snapshot.messages, companyPresentation) : snapshot.messages,
+    [companyPresentation, companyRoomView, snapshot.messages]
+  )
   const companyNow = teamSpaceRoomHere && teamConvState ? teamConvState.companyNow : 0
 
   const teamSpaceTranscript = Boolean(room && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room)))
@@ -3954,8 +3951,7 @@ const Conversation = memo(function Conversation({
         <Suspense fallback={null}>
           <LazyTeamSpaceConversationBridge
             accountKey={teamAccountKey}
-            companyRoomView={companyRoomView}
-            messages={snapshot.messages}
+            messages={admittedMessages}
             onSync={setTeamConvState}
             room={room}
           />
@@ -4118,12 +4114,11 @@ function ConversationHeaderActions({
   }, [lookPickerRequest])
 
   const accountKey = teamSpaceAccountKey(snapshot.identity)
-  const [roomChannel, setRoomChannel] = useState<CompanyChannelView | undefined>(undefined)
+  const [roomChannel, setRoomChannel] = useState<{ accountKey: string; roomId: string; channel: CompanyChannelView }>()
   const needsHeaderChannel = Boolean(room && isCompanyConversationRoom(room))
   useEffect(() => {
     setMembers(false)
     setMembersMounted(false)
-    setRoomChannel(undefined)
   }, [accountKey, room?.id])
 
   if (!room || room.membership !== 'join') { return null }
@@ -4131,7 +4126,7 @@ function ConversationHeaderActions({
   if (matrixNotesSelfRoom(snapshot.notesSelf, room.id)) { return <>{search}</> }
 
   const eligible = Boolean(room.assistant && isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId))
-  const convertedChannel = Boolean(roomChannel) && isCompanyConversationRoom(room)
+  const convertedChannel = roomChannel?.accountKey === accountKey && roomChannel.roomId === room.id && isCompanyConversationRoom(room)
   const companyChannel = isCompanyRoom(room) || convertedChannel
   const companyConversation = isCompanyConversationRoom(room) && !convertedChannel
   const privateCos = isCompanyPrivateCosClaim(room)
@@ -4143,7 +4138,7 @@ function ConversationHeaderActions({
     <>
       {needsHeaderChannel && (
         <Suspense fallback={null}>
-          <LazyTeamSpaceHeaderChannelBridge accountKey={accountKey} onChannel={setRoomChannel} room={room} />
+          <LazyTeamSpaceHeaderChannelBridge accountKey={accountKey} onChannel={channel => setRoomChannel(channel ? { accountKey, roomId: room.id, channel } : undefined)} room={room} />
         </Suspense>
       )}
       {!companyChannel && search}
@@ -4835,7 +4830,7 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
   const shell = t.matrixShell
   const assistantCardCopy = useAssistantCardLabelCopy()
   const callExperience = useCallExperience()
-  const boundPrivateCosRooms = useStore($companyPrivateCosBoundRoomsKey)
+  const boundPrivateCosRooms = usePrivateCosBoundRoomsKey()
   const snapshot = useMemo(() => projectPrivateCosSnapshot(projectedSnapshot, boundPrivateCosRooms), [boundPrivateCosRooms, projectedSnapshot])
 
   const compact = useCompact()
@@ -5140,17 +5135,21 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
     }
   }, [chatAccount, room, snapshot.destination, teamSpaceCompanyId, teamSpaceSelected])
 
-  const [verifiedPrivateCosRoom, setVerifiedPrivateCosRoom] = useState(false)
+  const [verifyPrivateRoom, setVerifyPrivateRoom] = useState<Awaited<ReturnType<typeof preloadTeamSpaceRoomBridge>>['companyPrivateCosRoom']>()
+  const privateCosKey = room?.companyPrivateCos ? teamSpaceKey(teamAccountKey, room.companyPrivateCos.companyId) : ''
+  const privateCosRecord = usePrivateCosRecord(privateCosKey)
+  const verifiedPrivateCosRoom = Boolean(room && privateCosKey && verifyPrivateRoom?.(privateCosRecord, [room]))
   const hasTeamSpaceActivity = workplaceActive || projectedSnapshot.rooms.some(r =>
     Boolean(r.companyChannel || r.companyConversation || r.companyPrivateCos || r.companyPrivateCosClaim || r.companyPrivateCosBound)
   )
   useEffect(() => {
-    if (hasTeamSpaceActivity) {
-      preloadTeamSpaceRoomBridge()
-    } else {
-      setVerifiedPrivateCosRoom(false)
-    }
-  }, [hasTeamSpaceActivity])
+    if (!hasTeamSpaceActivity || verifyPrivateRoom) { return }
+    let live = true
+    void preloadTeamSpaceRoomBridge().then(bridge => {
+      if (live) { setVerifyPrivateRoom(() => bridge.companyPrivateCosRoom) }
+    }).catch(() => {})
+    return () => { live = false }
+  }, [hasTeamSpaceActivity, verifyPrivateRoom])
 
   useEffect(() => {
     if (lookPreview && (lookPreview.roomId !== room?.id || JSON.stringify(room.look) === JSON.stringify(lookPreview.look))) { setLookPreview(null) }
@@ -5939,16 +5938,6 @@ function MatrixAccountView({ cloudOnly, facts, settled, startupActive = false }:
 
   return (
     <>
-      {hasTeamSpaceActivity && (
-        <Suspense fallback={null}>
-          <LazyTeamSpacePrivateCosBridge
-            accountKey={teamAccountKey}
-            onBoundRoomsKey={() => {}}
-            onVerifiedRoom={setVerifiedPrivateCosRoom}
-            room={room}
-          />
-        </Suspense>
-      )}
       <div className="contents" data-matrix-shell-layer inert={settingsOpen || startupActive || profileEditorOpen || assistantCardOpen || paletteVisible || undefined}>
         {callExperience && (
           <Suspense fallback={null}><LazyCallExperienceHost currentRoomId={visibleChatRoomId} onOpenRoom={roomId => goToNav({ screen: 'chat', roomId })} /></Suspense>

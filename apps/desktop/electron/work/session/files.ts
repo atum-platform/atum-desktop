@@ -10,6 +10,8 @@ export interface DurableWriteOptions {
 }
 
 export interface DurableWriteAsyncOptions extends DurableWriteOptions {
+  /** For indexes shared with synchronous writers, validate and rename in one event-loop turn. */
+  beforeCommit?: () => void
   /** Create the parent directory if missing before staging the sibling file (default: true). */
   ensureParentDir?: boolean
   /** Test seam for forcing short writes or partial write failures. */
@@ -126,7 +128,12 @@ export async function writeFileDurablyAsync(
     await handle.sync()
     await handle.close()
     handle = null
-    await rename(temporary, filePath)
+    if (options?.beforeCommit) {
+      options.beforeCommit()
+      renameSync(temporary, filePath)
+    } else {
+      await rename(temporary, filePath)
+    }
     ownsTemporary = false
   } catch (error) {
     await handle?.close().catch(() => {})

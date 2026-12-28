@@ -21,10 +21,10 @@ export function firstRunAgents(snapshot: Pick<MatrixSnapshot, 'agents'>): FirstR
   }))
 }
 
-let firstRunStoreModule: Promise<typeof FirstRunStoreModule> | undefined
+let firstRunStore: typeof FirstRunStoreModule | undefined
 
 function loadFirstRunStore() {
-  return (firstRunStoreModule ??= import('./first-run-store'))
+  return import('./first-run-store').then(store => { firstRunStore = store; return store })
 }
 
 /**
@@ -50,28 +50,19 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
   useLayoutEffect(() => {
     let cancelled = false
     lastFocus.current = 0
-    bindFirstRunAccountSync(userId)
-    const targetUserId = userId
-
-    if (!targetUserId) {
-      if (firstRunStoreModule) {
-        void firstRunStoreModule.then(({ bindFirstRunAccount }) => {
-          if (!cancelled && latestUserId.current === targetUserId) {
-            bindFirstRunAccount(null)
-          }
-        })
-      }
-
-      return () => {
-        cancelled = true
-      }
+    // Once loaded, reset account consent and pending Connect operations in this commit.
+    if (firstRunStore) {
+      firstRunStore.bindFirstRunAccount(userId)
+      return
     }
+    bindFirstRunAccountSync(userId)
+    if (!userId) { return }
 
     void loadFirstRunStore().then(({ bindFirstRunAccount }) => {
-      if (!cancelled && latestUserId.current === targetUserId) {
-        bindFirstRunAccount(targetUserId)
+      if (!cancelled && latestUserId.current === userId) {
+        bindFirstRunAccount(userId)
       }
-    })
+    }).catch(() => undefined)
 
     return () => {
       cancelled = true
@@ -118,11 +109,13 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
       return
     }
 
+    let cancelled = false
     void import('./store').then(({ loadAccountConnections }) => {
-      if (latestUserId.current === userId) {
-        void loadAccountConnections()
+      if (!cancelled && latestUserId.current === userId) {
+        return loadAccountConnections()
       }
-    })
+    }).catch(() => undefined)
+    return () => { cancelled = true }
   }, [userId, connectDone])
 
   useEffect(() => {
@@ -130,6 +123,7 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
       return
     }
 
+    let cancelled = false
     const onFocus = () => {
       if (Date.now() - lastFocus.current < FIRST_RUN_FOCUS_RECHECK_MS) {
         return
@@ -139,7 +133,7 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
       const bridge = window.atumMatrix
       void loadFirstRunStore()
         .then(({ bindFirstRunAccount, runFirstRunAutoPick }) => {
-          if (latestUserId.current !== userId) {
+          if (cancelled || latestUserId.current !== userId) {
             return
           }
 
@@ -157,6 +151,9 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
 
     window.addEventListener('focus', onFocus)
 
-    return () => window.removeEventListener('focus', onFocus)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', onFocus)
+    }
   }, [userId])
 }

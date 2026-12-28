@@ -76,6 +76,13 @@ export const INITIAL_WORK_ACCOUNT_CONSENT: WorkAccountConsentState = {
 
 export const $workAccountConsent = atom<WorkAccountConsentState>(INITIAL_WORK_ACCOUNT_CONSENT)
 
+// A consent tap must capture its account before the first lazy import or IPC.
+export let workAccountConsentEpoch = 0
+
+export function advanceWorkAccountConsentEpoch(): void {
+  workAccountConsentEpoch += 1
+}
+
 export function workPlanKey(work: MatrixWorkProjection | null | undefined): string {
   return `${work?.view ?? ''}:${work?.plansReady ?? ''}:${work?.planStatusRevision ?? 0}`
 }
