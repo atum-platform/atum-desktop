@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import { workSettingsBlocked } from '@/app/work/settings-navigation'
+import { failWorkSettingsTrip, workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work, $workActive, setWorkActive } from '@/app/work/store'
 import type { MatrixSettingsPane } from '@/matrix/settings-index'
 import { requestMatrixSettings, startWorkSettingsTrip, type WorkSettingsOrigin, workSettingsOrigin } from '@/matrix/settings-requests'
@@ -489,6 +489,7 @@ export async function continueAccountConnect(
     }
 
     const granted = await grantAccountPlanUse(bridge, request.plan, undefined, () => !stale())
+
     if (!stale()) {finish(granted ? 'done' : 'failed')}
   }
 
@@ -502,6 +503,7 @@ export async function continueAccountConnect(
   let previous = initial ? connectionState(initial, request.plan) : undefined
 
   $accountConnectProgress.set({ plan: request.plan, phase: 'signing_in', ...(request.reconnect ? { reconnect: true } : {}) })
+
   // Bound navigation, a stalled bridge read and the consent step as well as the time between polls.
   const interrupt = () => {
     if (!current()) {return}
@@ -521,7 +523,10 @@ export async function continueAccountConnect(
   try {
     await (trip === undefined ? bridge.openPlanConnect(request.plan) : bridge.openPlanConnect(request.plan, trip))
   } catch {
-    if (current()) {finish('failed')}
+    if (current()) {
+      if (trip !== undefined) {failWorkSettingsTrip(trip)}
+      finish('failed')
+    }
 
     return
   }

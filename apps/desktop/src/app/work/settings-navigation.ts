@@ -1,5 +1,5 @@
 import type { MatrixSettingsPane } from '@/matrix/settings-index'
-import { $workSettingsTrip, endWorkSettingsTrip, requestMatrixSettings, startWorkSettingsTrip } from '@/matrix/settings-requests'
+import { $workSettingsTrip, endWorkSettingsTrip, requestMatrixSettings, startWorkSettingsTrip, type WorkSettingsTrip } from '@/matrix/settings-requests'
 
 import type { MatrixWorkProjection } from '../../../shared/matrix-work'
 
@@ -8,6 +8,32 @@ import { $work, $workActive, setWorkActive } from './store'
 /** A starting guest queues navigation. An off or failed guest cannot handle it. */
 export function workSettingsBlocked(projection: MatrixWorkProjection | null | undefined): boolean {
   return projection?.view === 'off' || projection?.view === 'unavailable'
+}
+
+/** Back to the Settings section or chat that opened the native page. */
+export function restoreWorkSettingsOrigin(trip: WorkSettingsTrip, focusView?: () => void): void {
+  if (!trip.workBefore) {setWorkActive(false)}
+
+  if (trip.returnTo.pane) {
+    requestMatrixSettings(trip.returnTo.pane)
+  } else if (trip.workBefore) {
+    focusView?.()
+  }
+}
+
+/** A failed open cannot take over a newer trip or a different screen. */
+export function failWorkSettingsTrip(serial: number): boolean {
+  const trip = $workSettingsTrip.get()
+
+  if (trip?.serial !== serial) {return false}
+
+  endWorkSettingsTrip()
+
+  if (!$workActive.get()) {return false}
+
+  restoreWorkSettingsOrigin(trip)
+
+  return true
 }
 
 /** Yield the sheet to the existing guest. A late failure must never take over a newer trip or a different screen. */
@@ -31,15 +57,6 @@ export async function openWorkPreferences(
   try {
     await open(trip)
   } catch {
-    if ($workSettingsTrip.get()?.serial !== trip) {return}
-
-    endWorkSettingsTrip()
-
-    if (!$workActive.get()) {return}
-
-    if (!workBefore) {setWorkActive(false)}
-
-    if (pane) {requestMatrixSettings(pane)}
-    onFailure?.()
+    if (failWorkSettingsTrip(trip)) {onFailure?.()}
   }
 }

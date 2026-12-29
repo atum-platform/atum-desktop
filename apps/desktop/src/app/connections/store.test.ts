@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
-import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
+import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE, type AccountConnectionsView } from '../../../shared/account-connections'
 import type { MatrixWorkPlanConsent, WorkAccountConsentRecord } from '../../../shared/matrix-work'
@@ -107,6 +107,45 @@ afterEach(() => {
 })
 
 describe('S3: the opener’s origin decides whether a trip starts', () => {
+  it.each(['aiPlans', null] as const)('restores the origin %s when provider navigation rejects, without polling or granting', async pane => {
+    const port = bridge([ACCOUNT_CONNECTIONS_FIXTURE])
+    port.openPlanConnect.mockRejectedValueOnce(new Error('provider unavailable'))
+    const origin = accountConnectOrigin(pane)
+    const before = $matrixSettingsRequest.get()
+
+    await completeAccountSignInOnly('codex', port, origin)
+
+    expect($workSettingsTrip.get()).toBeNull()
+    expect($workActive.get()).toBe(false)
+
+    if (pane) {
+      expect($matrixSettingsRequest.get()).toEqual({ pane, serial: (before?.serial ?? 0) + 1 })
+    } else {
+      expect($matrixSettingsRequest.get()).toBe(before)
+    }
+
+    expect($accountConnectProgress.get()).toMatchObject({
+      phase: 'failed', retry: { plan: 'codex', origin, skipConsentGrant: true }
+    })
+    expect(port.readConnections).not.toHaveBeenCalled()
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+  })
+
+  it('does not reopen Connections over a newer provider when the first request rejects late', async () => {
+    const port = bridge([NOTHING])
+    port.openPlanConnect.mockRejectedValueOnce(new Error('old view closed'))
+    const before = $matrixSettingsRequest.get()
+    const first = completeAccountSignInOnly('codex', port, accountConnectOrigin('aiPlans'))
+    const second = completeAccountSignInOnly('claude', port, accountConnectOrigin(null))
+    const next = $workSettingsTrip.get()
+    await Promise.all([first, second])
+
+    expect($workSettingsTrip.get()).toBe(next)
+    expect($workActive.get()).toBe(true)
+    expect($matrixSettingsRequest.get()).toBe(before)
+    expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'signing_in' })
+  })
+
   it('starts a trip back to the opener’s section only when an origin is given, captured before Work is shown', async () => {
     const port = bridge([NOTHING])
 

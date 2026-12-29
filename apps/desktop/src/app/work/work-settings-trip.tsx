@@ -8,22 +8,10 @@ import { $workSettingsTrip, endWorkSettingsTrip, requestMatrixSettings, type Wor
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
+import { restoreWorkSettingsOrigin } from './settings-navigation'
 import { setWorkActive } from './store'
 
 type TripBridge = Pick<MatrixWorkBridge, 'leaveSettings' | 'closeSettings' | 'cancelSettingsTrip' | 'onSettingsTripEnded'>
-
-/** Back to where the trip began: the Settings section it left, or the screen under it. Only after Work's page has closed. */
-function restore(trip: WorkSettingsTrip, focusView: () => void): void {
-  if (!trip.workBefore) {
-    setWorkActive(false)
-  }
-
-  if (trip.returnTo.pane) {
-    requestMatrixSettings(trip.returnTo.pane)
-  } else if (trip.workBefore) {
-    focusView()
-  }
-}
 
 /**
  * Work's own pages, as the Work page sees them (plan slice 4, mockup st-11; REQ-SETTINGS-STREAMLINE-01 S2).
@@ -83,7 +71,7 @@ export function useWorkSettingsTrip(
 
     endWorkSettingsTrip()
 
-    if (outcome === 'closed') {restore(current, () => focus.current())}
+    if (outcome === 'closed') {restoreWorkSettingsOrigin(current, () => focus.current())}
   }), [bridge])
 
   return {
@@ -108,7 +96,7 @@ export function useWorkSettingsTrip(
       // The trip's own origin: a Settings section only when it left one; `pane: null` (the chat model picker, an assistant
       // card) returns to that screen with no sheet (Sol R1 P1-3).
       if (current) {
-        restore(current, () => focus.current())
+        restoreWorkSettingsOrigin(current, () => focus.current())
 
         return
       }

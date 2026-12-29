@@ -272,6 +272,7 @@ describe('the minute-one row (owner decision B2)', () => {
     const setAccountConsent = vi.fn()
     $work.set({ view: 'ready', protons: 'ok' })
     window.atumMatrix = { work: { openSettings, setAccountConsent } } as unknown as typeof window.atumMatrix
+
     try {
       minuteOne()
       fireEvent.click(await screen.findByRole('button', { name: 'Providers & models' }))
@@ -950,8 +951,8 @@ describe('first run: signing in from the plan list (REQ-WORK-CONSENT-UX-01)', ()
 
   it('explains how to connect when the native Work bridge is missing', async () => {
     $work.set(null)
-    render(<I18nProvider initialLocale="en"><FirstRunConnections /><AccountConnectSheet /></I18nProvider>)
-    await act(async () => fireEvent.click(document.querySelector('[data-atum-first-run-connect="codex"]')!))
+    const { container } = render(<I18nProvider initialLocale="en"><FirstRunConnections /><AccountConnectSheet /></I18nProvider>)
+    await act(async () => fireEvent.click(container.querySelector('[data-atum-first-run-connect="codex"]')!))
 
     expect(screen.getByRole('dialog', { name: 'Connect ChatGPT' }).textContent).toContain('Mac')
     expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()

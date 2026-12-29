@@ -444,6 +444,7 @@ function ConnectionsPane({ fail, onClose, onSelect, snapshot }: {
 
                     return
                   }
+
                   void openWorkPreferences('aiPlans', trip => open('providers', { trip }), onClose, fail)
                 }}
                 title={index.workPages.providers}

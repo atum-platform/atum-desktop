@@ -118,6 +118,7 @@ export function createMacPriorityStore(bridge: MacPriorityBridge) {
     const from = $state.get()
 
     if (saving || from.status !== 'ready') {return}
+
     // Already-ranked Macs can become company-only. They can be removed, never promoted.
     if ((change.kind === 'up' || change.kind === 'down') && from.macs.some(mac => mac.id === change.id && mac.companyOnly)) {return}
     const order = editMacOrder(from.order, change)
