@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
+import { deviceSettingsCopy } from '@/app/settings/device-settings-copy'
 import { macPriorityCopy } from '@/app/settings/mac-priority-copy'
 import { MacPrioritySection } from '@/app/settings/mac-priority-section'
 import { macPriorityBridge } from '@/app/settings/mac-priority-store'
@@ -174,7 +175,7 @@ export function SettingsRevampNavigation({
 
 function ThisDeviceStatus({ fail, snapshot }: { fail(): void; snapshot: MatrixSnapshot }) {
   const copy = useMatrixCopy()
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const tone = accountTone(snapshot.state)
 
   const status =
@@ -187,7 +188,7 @@ function ThisDeviceStatus({ fail, snapshot }: { fail(): void; snapshot: MatrixSn
           : copy.connecting
 
   return (
-    <SettingsSection>
+    <SettingsSection title={deviceSettingsCopy(locale).chatConnection}>
       <SettingsRow
         control={
           <>
