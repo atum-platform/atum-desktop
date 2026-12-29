@@ -12,13 +12,12 @@ import {
   type ConsumerBrowserPrepareResult
 } from '../../shared/browser/ipc'
 import {
-  assertPublicResolvedAddresses,
   assertSafeBrowserRequestUrl,
   assertSafeBrowserUrl,
   normalizeBrowserInput
 } from '../../shared/browser/policy'
 import { browserUpdateUrl } from '../../shared/browser/update-restore'
-import { type AppViewEgress, createConsumerBrowserEgress } from '../app-view/egress'
+import { type AppViewEgress, assertPublicResolvedAddresses, createConsumerBrowserEgress } from '../app-view/egress'
 import { ATUM_FILE_VIEW_PARTITION } from '../atum-file-view-constants'
 import { safeDownloadName } from '../download-name'
 
