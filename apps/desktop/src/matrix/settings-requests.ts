@@ -57,6 +57,7 @@ export type TeamSpaceSettingsTab = 'people' | 'workspace' | 'ai' | 'billing'
  */
 export interface TeamSpaceSettingsSummary {
   accountKey: string
+  scope: string
   companyName: string
   /** This member's role in the company (the chip beside its name); absent until Team Space has read it. */
   role?: 'owner' | 'admin' | 'member'
@@ -66,10 +67,10 @@ export interface TeamSpaceSettingsSummary {
 export const $teamSpaceSettingsSummary = atom<TeamSpaceSettingsSummary | null>(null)
 
 /** Settings › Team Space › a tab: Team Space opens that company's settings on it, once. */
-export const $teamSpaceSettingsOpen = atom<{ tab: TeamSpaceSettingsTab; serial: number } | null>(null)
+export const $teamSpaceSettingsOpen = atom<{ tab: TeamSpaceSettingsTab; scope: string } | null>(null)
 
-export function requestTeamSpaceSettings(tab: TeamSpaceSettingsTab): void {
-  $teamSpaceSettingsOpen.set({ tab, serial: ($teamSpaceSettingsOpen.get()?.serial ?? 0) + 1 })
+export function requestTeamSpaceSettings(tab: TeamSpaceSettingsTab, scope: string): void {
+  $teamSpaceSettingsOpen.set({ tab, scope })
 }
 
 /**

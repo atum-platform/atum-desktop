@@ -184,7 +184,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitle: companyName => `Use this computer as the base for ${companyName}`,
     sectionTitleGeneric: 'Company base computer',
     sectionDescription: companyName =>
-      `Run ${companyName}’s assistant replies on this Mac instead of using company balance. When this Mac is asleep or offline, company chats automatically fall back to company balance or free capacity.`,
+      `Your plan on this Mac can cover text replies in ${companyName}’s shared channel and your own team chat. If this Mac is offline, Atum can use the company balance or free capacity.`,
     planConsent: 'Shared channel messages and your own team chat can use your ChatGPT or Claude plan on this Mac. Other members’ private chats stay off this Mac. You can turn this off here at any time.',
     fallbackNotice:
       'When this Mac is asleep or offline, company chats automatically fall back to company balance or free capacity.',
@@ -227,7 +227,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitle: companyName => `Dùng máy tính này làm máy chính cho ${companyName}`,
     sectionTitleGeneric: 'Máy chính của công ty',
     sectionDescription: companyName =>
-      `Chạy câu trả lời của trợ lý ${companyName} trên máy Mac này thay vì trừ vào số dư công ty. Khi máy Mac này ngủ hoặc ngoại tuyến, cuộc trò chuyện công ty tự động chuyển sang số dư công ty hoặc hạn mức miễn phí.`,
+      `Gói của bạn trên máy Mac này có thể dùng để trả lời bằng văn bản trong kênh chung của ${companyName} và cuộc trò chuyện riêng của bạn với trợ lý nhóm. Khi máy Mac này ngoại tuyến, Atum có thể dùng số dư công ty hoặc hạn mức miễn phí.`,
     planConsent: 'Tin nhắn trong kênh chung và cuộc trò chuyện riêng của bạn với trợ lý nhóm có thể dùng gói ChatGPT hoặc Claude của bạn trên máy Mac này. Tin nhắn riêng của người khác không được gửi đến máy này. Bạn có thể tắt tại đây bất cứ lúc nào.',
     fallbackNotice:
       'Khi máy Mac này ngủ hoặc ngoại tuyến, cuộc trò chuyện công ty tự động chuyển sang số dư công ty hoặc hạn mức miễn phí.',
@@ -270,7 +270,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitle: companyName => `このコンピュータを ${companyName} のベースとして使う`,
     sectionTitleGeneric: '会社のベースコンピュータ',
     sectionDescription: companyName =>
-      `会社の残高ではなく、この Mac で ${companyName} のアシスタント応答を実行します。この Mac がスリープ中またはオフラインのときは、会社のチャットは自動的に会社の残高または無料枠に切り替わります。`,
+      `${companyName} の共有チャンネルと、あなたとチームアシスタントの個別チャットでは、テキストの返信にこの Mac のプランを利用できます。この Mac がオフラインの場合は、会社の残高または無料枠を利用できます。`,
     planConsent: '共有チャンネルとあなた自身のチームアシスタントとのチャットで、この Mac の ChatGPT または Claude のプランを利用できます。他のメンバーの個別チャットはこの Mac に送信されません。ここでいつでもオフにできます。',
     fallbackNotice:
       'この Mac がスリープ中またはオフラインのときは、会社のチャットは自動的に会社の残高または無料枠に切り替わります。',
@@ -313,7 +313,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitle: companyName => `将这台电脑设为 ${companyName} 的基础设备`,
     sectionTitleGeneric: '公司基础电脑',
     sectionDescription: companyName =>
-      `在这台 Mac 上运行 ${companyName} 的助手回复，而不是消耗公司余额。当这台 Mac 休眠或离线时，公司聊天会自动回退到公司余额或免费额度。`,
+      `在 ${companyName} 的共享频道和你与团队助理的私聊中，文字回复可以使用这台 Mac 上的订阅。如果这台 Mac 离线，Atum 可以使用公司余额或免费额度。`,
     planConsent: '共享频道的消息和你与团队助理的私聊可以使用这台 Mac 上的 ChatGPT 或 Claude 订阅。其他成员的私聊不会发送到这台 Mac。你可以随时在此关闭。',
     fallbackNotice: '当这台 Mac 休眠或离线时，公司聊天会自动回退到公司余额或免费额度。',
     readOnlyNotice: '只有公司所有者和管理员可以更改基础电脑。',
@@ -355,7 +355,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitle: companyName => `將這台電腦設為 ${companyName} 的基礎裝置`,
     sectionTitleGeneric: '公司基礎電腦',
     sectionDescription: companyName =>
-      `在這台 Mac 上執行 ${companyName} 的助手回覆，而不是消耗公司餘額。當這台 Mac 休眠或離線時，公司聊天會自動改用公司餘額或免費額度。`,
+      `在 ${companyName} 的共用頻道和你與團隊助理的私訊中，文字回覆可以使用這台 Mac 上的訂閱。如果這台 Mac 離線，Atum 可以使用公司餘額或免費額度。`,
     planConsent: '共用頻道的訊息和你與團隊助理的私訊可以使用這台 Mac 上的 ChatGPT 或 Claude 訂閱。其他成員的私訊不會傳送到這台 Mac。你可以隨時在此關閉。',
     fallbackNotice: '當這台 Mac 休眠或離線時，公司聊天會自動改用公司餘額或免費額度。',
     readOnlyNotice: '只有公司擁有者和管理員可以變更基礎電腦。',

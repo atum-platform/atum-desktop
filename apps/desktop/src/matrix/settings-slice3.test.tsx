@@ -202,7 +202,7 @@ afterEach(() => {
 
 describe('both entrances open the same controls', () => {
   it.each(['teamSpace', 'drive', 'store'])('the %s gear and the avatar’s index draw the identical section', id => {
-    $teamSpaceSettingsSummary.set({ accountKey, companyName: 'Atum Studio', role: 'owner', tabs: ['people', 'workspace', 'ai', 'billing'] })
+    $teamSpaceSettingsSummary.set({ accountKey, scope: 'studio', companyName: 'Atum Studio', role: 'owner', tabs: ['people', 'workspace', 'ai', 'billing'] })
 
     const gear = view(<Harness initial={id as MatrixSettingsPane} onOpenTeamSpace={() => {}} />)
     const fromGear = controlsOf(id)
@@ -273,14 +273,14 @@ describe('both entrances open the same controls', () => {
 
 describe('Team Space: companies, roles and memberships', () => {
   it('follows the selected company: an owner sees every tab, a member of the second company only what the role opens', () => {
-    $teamSpaceSettingsSummary.set({ accountKey, companyName: 'Atum Studio', role: 'owner', tabs: ['people', 'workspace', 'ai', 'billing'] })
+    $teamSpaceSettingsSummary.set({ accountKey, scope: 'studio', companyName: 'Atum Studio', role: 'owner', tabs: ['people', 'workspace', 'ai', 'billing'] })
     view(<Harness initial="teamSpace" onOpenTeamSpace={() => {}} />)
 
     expect(within(section('teamSpace')).getByText('Owner')).toBeTruthy()
     expect(section('teamSpace').querySelectorAll('[data-matrix-settings-company-tab]')).toHaveLength(4)
 
     // Team Space switches to the second company, where this person is a member.
-    act(() => $teamSpaceSettingsSummary.set({ accountKey, companyName: 'River Co', role: 'member', tabs: ['ai'] }))
+    act(() => $teamSpaceSettingsSummary.set({ accountKey, scope: 'river', companyName: 'River Co', role: 'member', tabs: ['ai'] }))
 
     expect(within(section('teamSpace')).getByText('River Co')).toBeTruthy()
     expect(within(section('teamSpace')).getByText('Member')).toBeTruthy()
@@ -292,7 +292,7 @@ describe('Team Space: companies, roles and memberships', () => {
   it('a read-only member: the company and role, no settings tab, and the way into Team Space', () => {
     const onOpenTeamSpace = vi.fn()
     const onClosed = vi.fn()
-    $teamSpaceSettingsSummary.set({ accountKey, companyName: 'River Co', role: 'member', tabs: [] })
+    $teamSpaceSettingsSummary.set({ accountKey, scope: 'river', companyName: 'River Co', role: 'member', tabs: [] })
     view(<Harness initial="teamSpace" onClosed={onClosed} onOpenTeamSpace={onOpenTeamSpace} />)
 
     expect(within(section('teamSpace')).getByText('River Co')).toBeTruthy()
