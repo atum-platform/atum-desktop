@@ -49,7 +49,7 @@ async function captureLoginShellPath(
 ): Promise<{ path: string; captured: boolean }> {
   let userShell: string | undefined
 
-  try { userShell = userInfo().shell } catch { /* account lookup unavailable */ }
+  try { userShell = userInfo().shell ?? undefined } catch { /* account lookup unavailable */ }
 
   const shells = [
     ...new Set([env.SHELL, userShell, process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash'].filter(Boolean))

@@ -36,6 +36,12 @@ import {
   parseCompanyBaseMacGetInput,
   parseCompanyBaseMacSetInput
 } from '../../shared/matrix-company-base-mac'
+import {
+  companyWorkEnvironmentKeySha256Hex as companyBaseMacEnvironmentKeySha256,
+  normalizeCompanyWorkEnvironmentKeyPem as normalizeCompanyBaseMacEnvironmentKeyPem,
+  verifyCompanyWorkEnvironmentSignature
+} from '../work/company/crypto'
+import { isLoopbackWorkOrigin, withLoopbackTimeout } from '../work/surface/provider-config'
 
 import type { NativeGrant } from './authorization'
 import type { DeviceSigner } from './device/device-key'
@@ -48,7 +54,6 @@ const MAX_ERROR_RESPONSE_BYTES = 4 * 1024
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/u
 const SIG64_B64U_RE = /^[A-Za-z0-9_-]{85}[AQgw]$/u
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
-const ED25519_PEM_RE = /^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]{40,200}\n-----END PUBLIC KEY-----\n?$/u
 const ENROLLMENT_ID_RE = /^[A-Za-z0-9:._-]{1,128}$/u
 
 const STATUS_ERROR_FALLBACK: Readonly<Record<number, CompanyBaseMacRefusalCode>> = {
@@ -72,18 +77,58 @@ export interface CompanyBaseMacLocalEnvironment {
   readonly environmentId: string
   readonly environmentKeyPem: string
   readonly endpoint: string
-  /** Ed25519 signature (unpadded 64-byte base64url) over the raw 32-byte SHA-256 digest of proof bytes. */
-  countersign(digestSha256: Uint8Array): Promise<string>
+  countersign(statement: CompanyBaseMacProofPayload): Promise<string>
 }
 
-/**
- * Isolated local capability provider for Company Base Mac (`atum.company-base-mac/1`).
- * Strictly separate from Personal Work (0592) and Company Work (0646).
- */
+/** Resolve the existing, signed-in Work environment without making a new link. */
+export async function linkedWorkEnvironment(
+  origin: string,
+  bootstrapToken: () => string | undefined,
+  current: () => boolean,
+  signal: AbortSignal,
+  request: typeof fetch = fetch
+): Promise<CompanyBaseMacLocalEnvironment | null> {
+  if (!isLoopbackWorkOrigin(origin) || !current()) {return null}
+
+  const call = async (statement?: CompanyBaseMacProofPayload) => {
+    const token = current() && bootstrapToken()
+    if (!token || signal.aborted) {throw new Error('work_link_unavailable')}
+    const response = await request(origin + '/api/connect/relay-binding', {
+      method: statement ? 'POST' : 'GET',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      signal: withLoopbackTimeout(signal, 3_000),
+      ...(statement ? { body: JSON.stringify(statement) } : {})
+    })
+    if (response.status !== 200 || !isJsonContentType(response)) {
+      await response.body?.cancel()
+      throw new Error('work_link_unavailable')
+    }
+    const value = await readDomainJson(response, 4096)
+    if (!current() || signal.aborted) {throw new Error('work_link_changed')}
+
+    return value
+  }
+
+  const environment = z.strictObject({
+    environmentId: z.string().refine(isValidCompanyBaseMacUuid),
+    environmentKeyPem: z.string().min(1).max(2048),
+    endpoint: z.string().refine(value => isAllowedCompanyBaseMacEndpoint(value))
+  }).parse(await call())
+
+  return {
+    ...environment,
+    environmentKeyPem: normalizeCompanyBaseMacEnvironmentKeyPem(environment.environmentKeyPem),
+    countersign: async statement =>
+      z.strictObject({ signature: z.string().regex(SIG64_B64U_RE) }).parse(await call(statement)).signature
+  }
+}
+
 export interface CompanyBaseMacLocalProvider {
   deviceIdentity(): CompanyBaseMacLocalDeviceIdentity | null
   deviceSigner(): DeviceSigner | null
-  /** Read-only lookup of the attached company runtime. Status and clear must never provision or sign. */
+  /** Read-only lookup of the attached Work runtime. Status and clear must never provision or sign. */
   resolveEnvironment(companyId: string, signal: AbortSignal): Promise<CompanyBaseMacLocalEnvironment | null>
   ownerMacDisplayName?(deviceServiceId: string): Promise<string | null>
 }
@@ -124,45 +169,7 @@ export function companyBaseMacBodyDigest(body: Record<string, unknown>): string 
   return createHash('sha256').update(companyBaseMacCanonicalJson(rest), 'utf8').digest('hex')
 }
 
-/**
- * Validate and normalize an Ed25519 SPKI public key PEM to strict canonical form.
- */
-export function normalizeCompanyBaseMacEnvironmentKeyPem(pem: string): string {
-  if (typeof pem !== 'string') {
-    throw new TypeError('invalid_environment_key_pem')
-  }
-
-  const cleaned = pem.replace(/\r\n/gu, '\n').trim()
-
-  if (!cleaned) {
-    throw new TypeError('invalid_environment_key_pem')
-  }
-
-  const key = createPublicKey(cleaned)
-
-  if (key.asymmetricKeyType !== 'ed25519') {
-    throw new TypeError('environment_key_not_ed25519')
-  }
-
-  const normalized = key.export({ type: 'spki', format: 'pem' }).toString().replace(/\r\n/gu, '\n').trim()
-
-  if (!ED25519_PEM_RE.test(normalized)) {
-    throw new TypeError('invalid_environment_key_pem')
-  }
-
-  return normalized
-}
-
-/**
- * Canonical SHA-256 hex digest of the Ed25519 SPKI DER public key.
- * Matches Platform `verifyCompanyBaseMacEnvironmentProof`.
- */
-export function companyBaseMacEnvironmentKeySha256(pem: string): string {
-  const normalized = normalizeCompanyBaseMacEnvironmentKeyPem(pem)
-  const spkiDer = createPublicKey(normalized).export({ type: 'spki', format: 'der' })
-
-  return createHash('sha256').update(spkiDer).digest('hex')
-}
+export { companyBaseMacEnvironmentKeySha256, normalizeCompanyBaseMacEnvironmentKeyPem }
 
 /**
  * Verify an enrolled Mac's device identity signature over `companyBaseMacProofBytes(payload)`.
@@ -223,27 +230,9 @@ export function verifyCompanyBaseMacEnvironmentSignature(
     return null
   }
 
-  const sigBytes = decodeBase64Url(signatureB64u)
-
-  if (!sigBytes || sigBytes.byteLength !== 64) {
-    return null
-  }
-
-  try {
-    const normalized = normalizeCompanyBaseMacEnvironmentKeyPem(environmentKeyPem)
-    const key = createPublicKey(normalized)
-    const digest = createHash('sha256').update(companyBaseMacProofBytes(payload)).digest()
-
-    if (!verify(null, digest, key, sigBytes)) {
-      return null
-    }
-
-    const spkiDer = key.export({ format: 'der', type: 'spki' })
-
-    return createHash('sha256').update(spkiDer).digest('hex')
-  } catch {
-    return null
-  }
+  return verifyCompanyWorkEnvironmentSignature(environmentKeyPem, companyBaseMacProofBytes(payload), signatureB64u)
+    ? companyBaseMacEnvironmentKeySha256(environmentKeyPem)
+    : null
 }
 
 export interface BuildSignedCompanyBaseMacSetRequestInput {
@@ -359,7 +348,6 @@ export async function buildSignedCompanyBaseMacSetRequest(
   })
 
   const proofBytes = companyBaseMacProofBytes(payload)
-  const proofDigest = createHash('sha256').update(proofBytes).digest()
 
   let keys: Awaited<ReturnType<DeviceSigner['publicKeys']>> | null
   let deviceSig: Awaited<ReturnType<DeviceSigner['signIdentity']>>
@@ -371,7 +359,7 @@ export async function buildSignedCompanyBaseMacSetRequest(
     ;[keys, deviceSig, envSig] = await Promise.all([
       readKeys,
       input.signer.signIdentity(proofBytes),
-      input.environment.countersign(proofDigest)
+      input.environment.countersign(payload)
     ])
   } catch {
     return { ok: false, error: 'bad_proof' }
@@ -450,7 +438,7 @@ async function buildStatusView(
 
   // A missing Work runtime disables set/switch only. Keep a successful read or clear intact.
   try {
-    if (localDevice && localProvider?.deviceSigner()) {
+    if (actorRole !== 'member' && localDevice && localProvider?.deviceSigner()) {
       const environment = signedEnvironment ?? await localProvider.resolveEnvironment(status.companyId, signal)
 
       localMacReady = Boolean(

@@ -2,13 +2,14 @@ import type { CompanyBaseMacErrorCode } from '../../../shared/matrix-company-bas
 
 /**
  * Locked user-facing copy for REQ-TEAMSPACE-SIMPLE-BASE-01 Slice S3 (Company Base Mac).
- * Byte-for-byte mirror of `copy-lock-teamspace-s3-base-mac-neon-20261223.md`.
+ * The original status strings are preserved. Consent describes the signed-in Work plan.
  * All strings are Unicode NFC normalized across all five Desktop Team Space locales.
  */
 export interface CompanyBaseMacCopy {
   readonly sectionTitle: (companyName: string) => string
   readonly sectionTitleGeneric: string
   readonly sectionDescription: (companyName: string) => string
+  readonly planConsent: string
   readonly fallbackNotice: string
   readonly readOnlyNotice: string
   readonly thisMacBadge: string
@@ -70,7 +71,7 @@ const enErrors: CompanyBaseMacErrorTable = {
   contract_unsupported: 'Please update Atum to use this setting.',
   rate_limited: 'Too many attempts. Wait a moment and try again.',
   unavailable: 'Atum is unreachable right now. Try again shortly.',
-  local_device_not_ready: 'This Mac isn’t ready to be set as a company base computer yet.',
+  local_device_not_ready: 'Link this Mac to your account, then connect a plan in Connections. Refresh the status here when you’re done.',
   fallback: 'Couldn’t update the base computer setting. Try again.'
 }
 
@@ -96,7 +97,7 @@ const viErrors: CompanyBaseMacErrorTable = {
   contract_unsupported: 'Vui lòng cập nhật Atum để dùng cài đặt này.',
   rate_limited: 'Bạn thao tác quá nhanh. Chờ một lát rồi thử lại.',
   unavailable: 'Tạm thời không thể kết nối tới Atum. Vui lòng thử lại sau.',
-  local_device_not_ready: 'Máy Mac này chưa sẵn sàng để đặt làm máy chính của công ty.',
+  local_device_not_ready: 'Liên kết máy Mac này với tài khoản của bạn, sau đó kết nối một gói trong mục Kết nối. Khi xong, hãy làm mới trạng thái tại đây.',
   fallback: 'Không thể cập nhật cài đặt máy chính. Vui lòng thử lại.'
 }
 
@@ -122,7 +123,7 @@ const jaErrors: CompanyBaseMacErrorTable = {
   contract_unsupported: 'この設定を使うには Atum を最新バージョンに更新してください。',
   rate_limited: '試行回数が多すぎます。少し待ってからもう一度お試しください。',
   unavailable: '現在 Atum に接続できません。しばらくしてからもう一度お試しください。',
-  local_device_not_ready: 'この Mac はまだ会社のベースコンピュータとして設定できる状態ではありません。',
+  local_device_not_ready: 'この Mac をアカウントにリンクし、「接続」でプランを接続してください。完了後、ここで状態を更新してください。',
   fallback: 'ベースコンピュータの設定を更新できませんでした。もう一度お試しください。'
 }
 
@@ -148,7 +149,7 @@ const zhErrors: CompanyBaseMacErrorTable = {
   contract_unsupported: '请更新 Atum 以使用此设置。',
   rate_limited: '操作过于频繁。请稍后再试。',
   unavailable: '暂时无法连接 Atum。请稍后再试。',
-  local_device_not_ready: '这台 Mac 尚未准备好设为公司基础电脑。',
+  local_device_not_ready: '将这台 Mac 关联到你的账户，然后在“连接”中连接订阅。完成后，请在此刷新状态。',
   fallback: '无法更新基础电脑设置。请重试。'
 }
 
@@ -174,7 +175,7 @@ const zhHantErrors: CompanyBaseMacErrorTable = {
   contract_unsupported: '請更新 Atum 以使用此設定。',
   rate_limited: '操作過於頻繁。請稍後再試。',
   unavailable: '暫時無法連線至 Atum。請稍後再試。',
-  local_device_not_ready: '這台 Mac 尚未準備好設為公司基礎電腦。',
+  local_device_not_ready: '將這台 Mac 連結至你的帳號，然後在「連線」中連結訂閱。完成後，請在此重新整理狀態。',
   fallback: '無法更新基礎電腦設定。請重試。'
 }
 
@@ -184,6 +185,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitleGeneric: 'Company base computer',
     sectionDescription: companyName =>
       `Run ${companyName}’s assistant replies on this Mac instead of using company balance. When this Mac is asleep or offline, company chats automatically fall back to company balance or free capacity.`,
+    planConsent: 'Shared channel messages and your own team chat can use your ChatGPT or Claude plan on this Mac. Other members’ private chats stay off this Mac. You can turn this off here at any time.',
     fallbackNotice:
       'When this Mac is asleep or offline, company chats automatically fall back to company balance or free capacity.',
     readOnlyNotice: 'Only company owners and admins can change the base computer.',
@@ -226,6 +228,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitleGeneric: 'Máy chính của công ty',
     sectionDescription: companyName =>
       `Chạy câu trả lời của trợ lý ${companyName} trên máy Mac này thay vì trừ vào số dư công ty. Khi máy Mac này ngủ hoặc ngoại tuyến, cuộc trò chuyện công ty tự động chuyển sang số dư công ty hoặc hạn mức miễn phí.`,
+    planConsent: 'Tin nhắn trong kênh chung và cuộc trò chuyện riêng của bạn với trợ lý nhóm có thể dùng gói ChatGPT hoặc Claude của bạn trên máy Mac này. Tin nhắn riêng của người khác không được gửi đến máy này. Bạn có thể tắt tại đây bất cứ lúc nào.',
     fallbackNotice:
       'Khi máy Mac này ngủ hoặc ngoại tuyến, cuộc trò chuyện công ty tự động chuyển sang số dư công ty hoặc hạn mức miễn phí.',
     readOnlyNotice: 'Chỉ chủ sở hữu và quản trị viên công ty mới có thể thay đổi máy chính.',
@@ -268,6 +271,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitleGeneric: '会社のベースコンピュータ',
     sectionDescription: companyName =>
       `会社の残高ではなく、この Mac で ${companyName} のアシスタント応答を実行します。この Mac がスリープ中またはオフラインのときは、会社のチャットは自動的に会社の残高または無料枠に切り替わります。`,
+    planConsent: '共有チャンネルとあなた自身のチームアシスタントとのチャットで、この Mac の ChatGPT または Claude のプランを利用できます。他のメンバーの個別チャットはこの Mac に送信されません。ここでいつでもオフにできます。',
     fallbackNotice:
       'この Mac がスリープ中またはオフラインのときは、会社のチャットは自動的に会社の残高または無料枠に切り替わります。',
     readOnlyNotice: 'ベースコンピュータを変更できるのは会社のオーナーと管理者のみです。',
@@ -310,6 +314,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitleGeneric: '公司基础电脑',
     sectionDescription: companyName =>
       `在这台 Mac 上运行 ${companyName} 的助手回复，而不是消耗公司余额。当这台 Mac 休眠或离线时，公司聊天会自动回退到公司余额或免费额度。`,
+    planConsent: '共享频道的消息和你与团队助理的私聊可以使用这台 Mac 上的 ChatGPT 或 Claude 订阅。其他成员的私聊不会发送到这台 Mac。你可以随时在此关闭。',
     fallbackNotice: '当这台 Mac 休眠或离线时，公司聊天会自动回退到公司余额或免费额度。',
     readOnlyNotice: '只有公司所有者和管理员可以更改基础电脑。',
     thisMacBadge: '这台 Mac',
@@ -351,6 +356,7 @@ const copy: Record<string, CompanyBaseMacCopy> = {
     sectionTitleGeneric: '公司基礎電腦',
     sectionDescription: companyName =>
       `在這台 Mac 上執行 ${companyName} 的助手回覆，而不是消耗公司餘額。當這台 Mac 休眠或離線時，公司聊天會自動改用公司餘額或免費額度。`,
+    planConsent: '共用頻道的訊息和你與團隊助理的私訊可以使用這台 Mac 上的 ChatGPT 或 Claude 訂閱。其他成員的私訊不會傳送到這台 Mac。你可以隨時在此關閉。',
     fallbackNotice: '當這台 Mac 休眠或離線時，公司聊天會自動改用公司餘額或免費額度。',
     readOnlyNotice: '只有公司擁有者和管理員可以變更基礎電腦。',
     thisMacBadge: '這台 Mac',

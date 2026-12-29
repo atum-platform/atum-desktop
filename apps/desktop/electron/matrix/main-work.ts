@@ -102,6 +102,7 @@ import {
 import { createOwnerRelay, type WorkRelaySharedBootstrapResult } from '../work/surface/relay'
 import { RelayPriority } from '../work/surface/relay-priority'
 
+import { type CompanyBaseMacLocalEnvironment, linkedWorkEnvironment } from './company-base-mac'
 import type { DeviceSigner } from './device/device-key'
 import { raceWithTimeoutNative } from './native-timers'
 import { matrixWindowVibrancy } from './window'
@@ -286,6 +287,7 @@ export interface MatrixWorkDeps {
 }
 
 export interface MatrixWork {
+  linkedRelay(signal: AbortSignal): Promise<CompanyBaseMacLocalEnvironment | null>
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
   hasRuntime(): boolean
   attached(): boolean
@@ -2807,6 +2809,23 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   return {
+    linkedRelay: async signal => {
+      const active = account()
+      const running = host.current()
+      const device = deps.deviceServiceId()
+
+      if (!active || !running || running.accountKey !== active.key || !device || !hasVerifiedBootstrapAuth(running)) {
+        return null
+      }
+      const current = () => {
+        const owner = account()
+
+        return owner?.key === active.key && owner.generation === active.generation &&
+          host.current() === running && isHeartbeatOnline(device)
+      }
+
+      return linkedWorkEnvironment(running.origin, () => running.desktopBootstrapToken?.(), current, signal)
+    },
     allowGuestAttach: guestHost.allowAttach,
     hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
     enabled: () => host.enabled(),

@@ -1,12 +1,12 @@
 import { z } from 'zod'
 
+import { companyWorkCanonicalJson as companyBaseMacCanonicalJson } from './company-work/protocol'
 import type { MatrixIdentity } from './matrix'
 
 /**
  * Shared client contract for `atum.company-base-mac/1` (REQ-TEAMSPACE-SIMPLE-BASE-01 · Slice S3).
  *
- * Strictly separate from Personal Work (0592) and Company Work (0646).
- * Browser-safe: never imports Node-only crypto or Personal/Company Work modules.
+ * The linked Work environment signs this binding using the same canonical encoding as Work.
  * Metadata only: every wire schema is `z.strictObject` so any leaked credential/secret fails closed.
  */
 export const COMPANY_BASE_MAC_CONTRACT = 'atum.company-base-mac/1' as const
@@ -278,73 +278,7 @@ export const CompanyBaseMacErrorResponseSchema = z.strictObject({
 })
 export type CompanyBaseMacErrorResponse = z.infer<typeof CompanyBaseMacErrorResponseSchema>
 
-/**
- * Reject lone UTF-16 surrogates to match Platform's `companyWorkCanonicalJson`.
- */
-function assertUnicodeScalars(value: string): void {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(index + 1)
-
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        throw new TypeError('invalid_unicode_scalar')
-      }
-
-      index += 1
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      throw new TypeError('invalid_unicode_scalar')
-    }
-  }
-}
-
-/**
- * Deterministic canonical JSON identical to Platform's `companyWorkCanonicalJson`:
- * sorted plain object keys, safe integers only, valid Unicode scalars.
- */
-export function companyBaseMacCanonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'boolean') {
-    return JSON.stringify(value)
-  }
-
-  if (typeof value === 'number') {
-    if (!Number.isSafeInteger(value)) {
-      throw new TypeError('companyBaseMacCanonicalJson permits safe integers only')
-    }
-
-    return JSON.stringify(value)
-  }
-
-  if (typeof value === 'string') {
-    assertUnicodeScalars(value)
-
-    return JSON.stringify(value)
-  }
-
-  if (Array.isArray(value)) {
-    return `[${Array.from(value, item => companyBaseMacCanonicalJson(item)).join(',')}]`
-  }
-
-  if (typeof value === 'object') {
-    const proto = Object.getPrototypeOf(value)
-
-    if (proto !== Object.prototype && proto !== null) {
-      throw new TypeError('canonical JSON requires a plain object')
-    }
-
-    const record = value as Record<string, unknown>
-    const keys = Object.keys(record).sort()
-
-    for (const key of keys) {
-      assertUnicodeScalars(key)
-    }
-
-    return `{${keys.map(key => `${JSON.stringify(key)}:${companyBaseMacCanonicalJson(record[key])}`).join(',')}}`
-  }
-
-  throw new TypeError('unsupported value in companyBaseMacCanonicalJson')
-}
+export { companyBaseMacCanonicalJson }
 
 /**
  * Exact domain-separated bytes signed by the enrolled Mac identity key and countersigned

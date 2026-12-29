@@ -766,14 +766,14 @@ export class WorkSidecar {
       let origin: string | undefined
       let grant: (() => string) | undefined
       const pipes: readonly (Readable | Writable | null | undefined)[] = child.stdio
-      const control = secret && this.options.desktopUpdate && bindWorkDesktopControl({
+      const control = secret && this.options.desktopUpdate ? bindWorkDesktopControl({
         reports: pipes[4] as Duplex,
         controls: pipes[5] as Duplex,
         signal,
         exited,
         handler: this.options.desktopUpdate,
         current: () => this.current() === incarnation
-      })
+      }) : undefined
       const startup = readStartup(child, exited, signal, () => {
         control?.resendHello()
       })
