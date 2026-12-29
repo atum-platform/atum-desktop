@@ -119,24 +119,29 @@ export function useWorkSettingsTrip(
   }
 }
 
-/** The legacy trip's one control (Work 0.1.31): "← Work settings", drawn like a Workplace side trip's way back. */
-export function WorkSettingsBack({ onBack }: { onBack(): void }) {
+/** Older guests do not supply a native Back control. Name the actual destination, including a return to chat. */
+type WorkBackProps = { onBack(): void; trip: WorkSettingsTrip | null }
+
+export function WorkSettingsBack({ onBack, trip }: WorkBackProps) {
   const copy = useSettingsIndexCopy()
+  const pane = trip?.returnTo.pane
+  const label = pane === 'work' ? copy.workSettingsBack : pane ? copy.sections[resolveSettingsSection(pane)] : copy.workFrameBack
+  const aria = pane === 'work' ? copy.workSettingsBackAria : pane ? copy.workFrameBackAria(label) : label
 
   return (
     <nav
-      aria-label={copy.workSettingsBackAria}
+      aria-label={aria}
       className="absolute inset-x-0 top-0 flex h-11 items-center border-b border-(--atum-line) bg-(--atum-main-bg) px-4 text-(length:--atum-t-control)"
       data-atum-work-settings-trip
     >
       <button
-        aria-label={copy.workSettingsBackAria}
+        aria-label={aria}
         className="flex h-7 items-center gap-1.5 rounded-(--atum-r-control) px-2 text-(--atum-ink-muted) transition-colors hover:bg-(--atum-hover) hover:text-(--atum-ink)"
         onClick={onBack}
         type="button"
       >
         <ArrowLeft aria-hidden className="size-4" strokeWidth={1.8} />
-        <span>{copy.workSettingsBack}</span>
+        <span>{label}</span>
       </button>
     </nav>
   )
@@ -147,14 +152,16 @@ export function WorkSettingsBack({ onBack }: { onBack(): void }) {
  * One fixed row, the same height and place as the legacy Back. Escape while focus is in the bar is Back; Escape inside the
  * Work view stays T3's own.
  */
-export function WorkPreferencesFrame({ onBack, trip }: { onBack(): void; trip: WorkSettingsTrip | null }) {
+export function WorkPreferencesFrame({ onBack, trip }: WorkBackProps) {
   const copy = useSettingsIndexCopy()
   const pane = trip?.returnTo.pane
   const where = pane ? copy.sections[resolveSettingsSection(pane)] : copy.workFrameBack
+  const providerTrip = pane === 'aiPlans' || pane === null
+  const page = providerTrip ? copy.workPages.providers : copy.workPreferences
 
   return (
     <nav
-      aria-label={copy.workPreferences}
+      aria-label={page}
       className="absolute inset-x-0 top-0 flex h-11 items-center gap-3 border-b border-(--atum-line) bg-(--atum-main-bg) px-4 text-(length:--atum-t-control)"
       data-atum-work-preferences-frame
       data-atum-work-settings-trip
@@ -179,9 +186,9 @@ export function WorkPreferencesFrame({ onBack, trip }: { onBack(): void; trip: W
       <ol aria-label={copy.workFrameWhere} className="ml-auto flex min-w-0 items-center gap-1.5 truncate text-(--atum-ink-muted)">
         <li>{copy.title}</li>
         <li aria-hidden>/</li>
-        <li>{copy.sections.work}</li>
+        <li>{providerTrip ? copy.sections.connections : copy.sections.work}</li>
         <li aria-hidden>/</li>
-        <li aria-current="page" className="truncate text-(--atum-ink)">{copy.workPreferences}</li>
+        <li aria-current="page" className="truncate text-(--atum-ink)">{page}</li>
       </ol>
     </nav>
   )

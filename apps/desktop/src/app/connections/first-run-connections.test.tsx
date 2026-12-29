@@ -1,14 +1,17 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $work, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 import { firstRunAutoConnectable } from '@/matrix/first-run-sources'
+import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
 import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-sources'
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 import type { MatrixPermissionsSnapshot } from '../../../shared/matrix-permissions'
 
+import { AccountConnectSheet } from './connect-sheet'
 import { firstRunAiPlansPending, FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunRows } from './first-run-connections'
 import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices, resetFirstRunAsk } from './first-run-controller'
 import { FIRST_RUN_CONNECTIONS_COPY, firstRunConnectionsCopy } from './first-run-copy'
@@ -18,6 +21,9 @@ import { $accountConnectProgress, $workAccountConsent, resetAccountConnections }
 const en = firstRunConnectionsCopy('en')
 
 beforeEach(() => {
+  resetWorkStoreForTests()
+  $matrixSettingsRequest.set(null)
+  endWorkSettingsTrip()
   resetFirstRunForTests()
   resetAccountConnections()
 })
@@ -258,6 +264,24 @@ describe('the minute-one row (owner decision B2)', () => {
         expect(line.length).toBeLessThan(60)
         expect(line).not.toMatch(/SSH|Remote Login|relay|sidecar|Codex|provider session/iu)
       }
+    }
+  })
+
+  it('opens the same provider page from the welcome without opting in or leaving a Settings sheet behind', async () => {
+    const openSettings = vi.fn(async () => {})
+    const setAccountConsent = vi.fn()
+    $work.set({ view: 'ready', protons: 'ok' })
+    window.atumMatrix = { work: { openSettings, setAccountConsent } } as unknown as typeof window.atumMatrix
+    try {
+      minuteOne()
+      fireEvent.click(await screen.findByRole('button', { name: 'Providers & models' }))
+      const trip = $workSettingsTrip.get()
+      expect(trip).toMatchObject({ returnTo: { pane: null }, workBefore: false })
+      expect(openSettings).toHaveBeenCalledExactlyOnceWith('providers', { trip: trip!.serial })
+      expect(setAccountConsent).not.toHaveBeenCalled()
+      expect($firstRunAsk.get().phase).toBe('ask')
+    } finally {
+      Reflect.deleteProperty(window, 'atumMatrix')
     }
   })
 
@@ -924,9 +948,33 @@ describe('first run: signing in from the plan list (REQ-WORK-CONSENT-UX-01)', ()
     Reflect.deleteProperty(window, 'atumMatrix')
   })
 
+  it('explains how to connect when the native Work bridge is missing', async () => {
+    $work.set(null)
+    render(<I18nProvider initialLocale="en"><FirstRunConnections /><AccountConnectSheet /></I18nProvider>)
+    await act(async () => fireEvent.click(document.querySelector('[data-atum-first-run-connect="codex"]')!))
+
+    expect(screen.getByRole('dialog', { name: 'Connect ChatGPT' }).textContent).toContain('Mac')
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+    expect($accountConnectProgress.get()).toBeNull()
+  })
+
+  it('routes a disabled Work to the device switch without progress or permission changes', async () => {
+    $work.set({ view: 'off', protons: 'ok' })
+    const openPlanConnect = vi.fn()
+    window.atumMatrix = { work: { openPlanConnect } } as unknown as typeof window.atumMatrix
+    render(<I18nProvider initialLocale="en"><FirstRunConnections /><AccountConnectSheet /></I18nProvider>)
+
+    await act(async () => fireEvent.click(window.document.querySelector('[data-atum-first-run-connect="codex"]')!))
+    fireEvent.click(screen.getByRole('button', { name: 'Devices & Macs' }))
+    expect(openPlanConnect).not.toHaveBeenCalled()
+    expect($accountConnectProgress.get()).toBeNull()
+    expect($matrixSettingsRequest.get()?.pane).toBe('workOnThisMac')
+  })
+
   it('is sign-in only: it never allows the account’s AI plans, so routines stay off until the consent step', async () => {
     const setAccountConsent = vi.fn()
     const setPlanConsent = vi.fn()
+    $work.set({ view: 'ready', protons: 'ok' })
     const openPlanConnect = vi.fn(async () => {})
     // Nothing connected when the list opens; ChatGPT reports connected on this Mac once the sign-in returns.
     const readConnections = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(ACCOUNT_CONNECTIONS_FIXTURE)
@@ -944,6 +992,7 @@ describe('first run: signing in from the plan list (REQ-WORK-CONSENT-UX-01)', ()
     render(
       <I18nProvider initialLocale="en">
         <FirstRunConnections />
+        <AccountConnectSheet />
       </I18nProvider>
     )
 
@@ -956,7 +1005,10 @@ describe('first run: signing in from the plan list (REQ-WORK-CONSENT-UX-01)', ()
     await act(async () => fireEvent.click(connect))
 
     await waitFor(() => expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' }))
-    expect(openPlanConnect).toHaveBeenCalledWith('codex')
+    const trip = $workSettingsTrip.get()
+
+    expect(trip).toMatchObject({ workBefore: false, returnTo: { pane: null } })
+    expect(openPlanConnect).toHaveBeenCalledExactlyOnceWith('codex', trip!.serial)
     expect(setAccountConsent).not.toHaveBeenCalled()
     expect(setPlanConsent).not.toHaveBeenCalled()
   })

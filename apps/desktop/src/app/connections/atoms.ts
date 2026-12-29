@@ -26,6 +26,8 @@ export interface AccountConnectProgress {
   plan: AccountPlan
   phase: 'signing_in' | 'done' | 'failed'
   reconnect?: true
+  /** Only on failure. A retry must preserve the original scope and sign-in-only intent. */
+  retry?: AccountConnectRequest
 }
 
 export const $accountConnect = atom<AccountConnectRequest | null>(null)

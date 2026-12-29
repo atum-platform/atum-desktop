@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $workActive, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE, type AccountConnectionsView } from '../../../shared/account-connections'
@@ -119,7 +119,7 @@ describe('S3: the opener’s origin decides whether a trip starts', () => {
     expect(port.openPlanConnect).toHaveBeenCalledExactlyOnceWith('claude', trip!.serial)
   })
 
-  it('onboarding and Work’s own title bar give no origin: no trip, and nothing to restore', async () => {
+  it('a caller without an origin stays in Work with no trip to restore', async () => {
     endWorkSettingsTrip()
     const port = bridge([NOTHING])
 
@@ -290,6 +290,26 @@ describe('loadAccountConnections', () => {
     await first
     expect(port.setPlanConsent).not.toHaveBeenCalled()
     expect($accountConnectProgress.get()).toBeNull()
+  })
+
+  it.each(['off', 'unavailable'] as const)('cancels a pending provider read if Work goes %s, even if Work recovers before the reply', async view => {
+    const pending = deferred<AccountConnectionsView>()
+    const port = bridge([])
+    port.readConnections.mockReturnValueOnce(pending.promise)
+    $work.set({ view: 'ready', protons: 'ok' })
+    await continueAccountConnect({ plan: 'codex', mode: 'connect' }, port)
+    expect(port.readConnections).toHaveBeenCalledOnce()
+
+    $work.set({ view, protons: 'ok' })
+    expect($accountConnectProgress.get()?.phase).toBe('failed')
+    $work.set({ view: 'ready', protons: 'ok' })
+    pending.resolve(ACCOUNT_CONNECTIONS_FIXTURE)
+    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS)
+
+    expect(port.readPlanConsent).not.toHaveBeenCalled()
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+    expect(port.readConnections).toHaveBeenCalledOnce()
+    expect($accountConnectProgress.get()?.phase).toBe('failed')
   })
 
   it('does not start a second poll when a superseded sign-in screen finally opens', async () => {

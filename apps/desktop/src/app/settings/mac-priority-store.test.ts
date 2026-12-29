@@ -36,6 +36,18 @@ describe('Mac order edits', () => {
 })
 
 describe('Mac order store', () => {
+  it('can remove a company-only Mac from an old personal order but cannot promote or add one', async () => {
+    const { bridge, edit, load } = setup()
+    bridge.readOwnerMacs.mockResolvedValue({ ok: true, macs: macs.map(mac => ({ ...mac, companyOnly: mac.id !== a })) })
+    await load()
+    await edit({ kind: 'up', id: b })
+    await edit({ kind: 'up', id: c })
+    expect(bridge.setRelayPriority).not.toHaveBeenCalled()
+
+    await edit({ kind: 'remove', id: b })
+    expect(bridge.setRelayPriority).toHaveBeenCalledExactlyOnceWith(3, [a])
+  })
+
   it('saves against the revision it shows, and takes the platform receipt as the new one', async () => {
     const { $state, bridge, edit, load } = setup()
     await load()

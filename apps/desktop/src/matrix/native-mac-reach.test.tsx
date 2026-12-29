@@ -52,6 +52,8 @@ describe("this Mac's native reach in Your Macs", () => {
 
     await waitFor(() => expect(thisRow().getAttribute('data-matrix-mac-native')).toBe('connected'))
     expect(ssh).toHaveBeenCalledWith('status')
+    expect(screen.getByText(/To add another Mac, sign in with this Atum account and choose what assistants can access there/)).toBeTruthy()
+    expect(within(thisRow()).getByText('Assistants can use this Mac')).toBeTruthy()
     const toggle = within(thisRow()).getByRole('switch', { name: 'Assistants can use this Mac' })
     expect(toggle.getAttribute('data-state')).toBe('checked')
     expect(within(thisRow()).queryByRole('button')).toBeNull()

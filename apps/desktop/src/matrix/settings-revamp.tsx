@@ -2,7 +2,12 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
+import { macPriorityCopy } from '@/app/settings/mac-priority-copy'
 import { MacPrioritySection } from '@/app/settings/mac-priority-section'
+import { macPriorityBridge } from '@/app/settings/mac-priority-store'
+import { workCopy } from '@/app/work/copy'
+import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
+import { $work } from '@/app/work/store'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
@@ -76,10 +81,11 @@ import {
 } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
 import { $settingsAssistantMcp, $settingsAssistantSubject, requestMatrixSettings } from './settings-requests'
-import { SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
+import { SettingsLinkRow, SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
 import {
   ChatSettingsSection,
   DriveSettingsSection,
+  LinkRowWithHelp,
   SettingsControl,
   StoreSettingsSection,
   TeamSpaceSettingsSection,
@@ -381,6 +387,9 @@ function DevicesPane({ fail, row, snapshot }: { fail(): void; row?: string; snap
       <SettingsControl id="your-macs">
         <MatrixYourMacsSettings key={`your-macs:${snapshot.petScope ?? snapshot.identity?.userId ?? 'none'}`} />
       </SettingsControl>
+      <SettingsControl id="mac-priority">
+        <MacPrioritySection key={`mac-priority:${snapshot.identity?.userId ?? 'none'}:${snapshot.identity?.deviceId ?? 'none'}`} />
+      </SettingsControl>
       <SettingsControl id="keep-awake">
         <SettingsSection title={copy.availability}>
           <MatrixKeepAwakeSettings />
@@ -404,16 +413,50 @@ function DevicesPane({ fail, row, snapshot }: { fail(): void; row?: string; snap
  * apps), then Knowledge sources. Your Macs moved to Devices & Macs. Connected means every assistant and every feature can use
  * it; there is no per-assistant list anywhere.
  */
-function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: MatrixSnapshot }) {
+function ConnectionsPane({ fail, onClose, onSelect, snapshot }: {
+  fail(): void
+  onClose(): void
+  onSelect(pane: MatrixSettingsPane): void
+  snapshot: MatrixSnapshot
+}) {
   const copy = useMatrixSettingsCopy()
+  const index = useSettingsIndexCopy()
+  const { locale } = useI18n()
+  const projection = useStore($work)
+  const work = window.atumMatrix?.work
+  const open = work?.openSettings
+  const priority = macPriorityBridge(work)
   const subscriptionsBridge = useSubscriptionsBridge()
   const scopeKey = snapshot.identity ? `${snapshot.identity.userId}:${snapshot.identity.deviceId}` : 'signed-out'
 
   return (
     <div data-matrix-settings-destination="connections">
       <SettingsControl id="plans">
+        {((projection && open) || priority) && (
+          <SettingsSection>
+            {projection && open && (
+              <LinkRowWithHelp
+                data-matrix-settings-work-page="providers"
+                help={projection.view === 'off' ? index.workOffHelp : projection.view === 'unavailable' ? workCopy(locale).view.unavailable : index.onThisMac}
+                onClick={() => {
+                  if (workSettingsBlocked(projection)) {
+                    onSelect('workOnThisMac')
+
+                    return
+                  }
+                  void openWorkPreferences('aiPlans', trip => open('providers', { trip }), onClose, fail)
+                }}
+                title={index.workPages.providers}
+              />
+            )}
+            {priority && (
+              <SettingsLinkRow data-matrix-settings-link="mac-priority" onClick={() => onSelect('macPriority')}>
+                {macPriorityCopy(locale).section_title}
+              </SettingsLinkRow>
+            )}
+          </SettingsSection>
+        )}
         <AccountSubscriptionsSection onLeave={onClose} scopeKey={scopeKey} />
-        <MacPrioritySection key={`mac-priority:${scopeKey}`} />
       </SettingsControl>
       <SettingsControl id="tools">
         <AccountToolsSection />
@@ -1217,7 +1260,7 @@ export function SettingsRevampPane({
         return <NotificationsPane snapshot={snapshot} />
 
       case 'connections':
-        return <ConnectionsPane onClose={onClose} snapshot={snapshot} />
+        return <ConnectionsPane fail={fail} onClose={onClose} onSelect={onSelect} snapshot={snapshot} />
 
       case 'devices':
         return <DevicesPane fail={fail} row={row} snapshot={snapshot} />
@@ -1242,7 +1285,7 @@ export function SettingsRevampPane({
         )
 
       case 'work':
-        return <WorkSettingsSection mcpAssistant={workMcpAssistant(snapshot, t.matrixShell.assistantName)} onClose={onClose} onSelect={onSelect} />
+        return <WorkSettingsSection fail={fail} mcpAssistant={workMcpAssistant(snapshot, t.matrixShell.assistantName)} onClose={onClose} onSelect={onSelect} />
 
       case 'teamSpace':
         return <TeamSpaceSettingsSection accountKey={accountKey} onClose={onClose} onOpenTeamSpace={onOpenTeamSpace} />

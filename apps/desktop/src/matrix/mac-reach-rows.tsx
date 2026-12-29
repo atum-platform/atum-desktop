@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { connectionsCopy } from '@/app/connections/copy'
 import { ThisMacSwitch } from '@/app/connections/this-mac-switch'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -140,7 +141,7 @@ function ThisMacTag({ copy }: { copy: MatrixKnowledgeSourcesCopy }) {
 }
 
 /**
- * Settings › Connections › Your Macs (U1 §4.1): one row per Mac on the account, each with its
+ * Settings › Devices & Macs › Your Macs (U1 §4.1): one row per Mac on the account, each with its
  * state and at most one action, the one this Mac can take. On another Mac the same row shows
  * that Mac's own button; that is where the fix happens.
  *
@@ -170,7 +171,7 @@ export function MatrixYourMacsSection({
   }
 
   return (
-    <SettingsSection data-matrix-your-macs tip={copy.macs.tip} title={copy.macs.title}>
+    <SettingsSection data-matrix-your-macs help={copy.macs.addMac} tip={copy.macs.tip} title={copy.macs.title}>
       {matrixOrderedMacs(macs).map(mac => {
         const line = matrixMacRowLine(mac, copy, locale, now)
         const action = line.action
@@ -180,6 +181,10 @@ export function MatrixYourMacsSection({
         const reach = mac.thisMac && (!action || (action.kind === 'retry' && disconnected))
           ? matrixNativeMacLine(native, matrixNativeMacCopy[locale])
           : null
+
+        const switchLabel = mac.thisMac && (native.view?.status === 'connected' || native.view?.status === 'set_up')
+          ? connectionsCopy(locale).mac.label
+          : undefined
 
         const reset = reach?.reset ?? (mac.thisMac && !action && native.view?.status === 'needs_full_disk_access_hint'
           ? { label: nativeWords.disconnect, run: 'disconnect' as const }
@@ -250,7 +255,7 @@ export function MatrixYourMacsSection({
             data-matrix-mac={mac.thisMac ? 'this' : 'other'}
             data-matrix-mac-native={mac.thisMac ? (native.view?.status ?? undefined) : undefined}
             data-matrix-mac-row={mac.state}
-            help={reach?.help ?? line.help}
+            help={reach?.help ?? line.help ?? switchLabel}
             key={mac.id}
             lead={<MacGlyph />}
             title={

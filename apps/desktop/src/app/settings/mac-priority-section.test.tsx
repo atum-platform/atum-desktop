@@ -47,20 +47,29 @@ function setup(order: string[] = [air, studio], options: { macs?: WorkOwnerMac[]
   return { bridge, draw, ranks, section, view, press: (name: string) => fireEvent.click(screen.getByRole('button', { name })) }
 }
 
-describe('Settings › Connections › Mac priority', () => {
+describe('Settings › Devices & Macs › Mac priority', () => {
   it('says it is loading, then lists the order with what is known about each Mac', async () => {
     const { ranks, section, view } = setup()
     expect(section().textContent).toContain(en.loading)
     await screen.findByText('MacBook Air')
-    expect(section().dataset.macPriority).toBe('partial')
+    expect(section().dataset.macPriority).toBe('ordered')
     expect(ranks()).toEqual([[air, '1'], [studio, '2'], [office, undefined]])
     const text = (id: string) => view.container.querySelector(`[data-mac-priority-mac="${id}"]`)!.textContent
     expect(text(air)).toBe(`#1MacBook Air${en.this_mac}${en.online}`)
     expect(text(studio)).toBe(`#2Mac Studio${en.asleep}`)
     expect(text(office)).toBe(`Office Mac${en.company_only}${en.offline}`)
-    expect(section().textContent).toContain(en.partial_note)
+    expect(section().textContent).not.toContain(en.partial_note)
     // A company Mac is not offered a place it would never use.
     expect(screen.queryByRole('button', { name: 'Move Office Mac up' })).toBeNull()
+  })
+
+  it('explains automatic fallback only when there is another personal Mac to try', async () => {
+    const { section, ranks } = setup([air], { macs: [...macs].reverse() })
+    await screen.findByText('Mac Studio')
+
+    expect(section().dataset.macPriority).toBe('partial')
+    expect(section().textContent).toContain(en.partial_note)
+    expect(ranks()).toEqual([[air, '1'], [studio, undefined], [office, undefined]])
   })
 
   it('reorders from the keyboard-reachable buttons, keeps focus on the moved Mac, and only says it was saved', async () => {
@@ -147,6 +156,8 @@ describe('Settings › Connections › Mac priority', () => {
 
     await screen.findByText('Office Mac')
     expect(section().textContent).toContain(en.company_only_hint)
+    expect(screen.queryByRole('button', { name: /Move Office Mac/u })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Remove Office Mac from priority list' })).toBeTruthy()
     expect(section().textContent!.split(en.company_only_hint)).toHaveLength(2)
     expect(section().textContent!.split(en.status_unknown)).toHaveLength(4)
     expect(section().textContent).not.toMatch(/69000000/u)

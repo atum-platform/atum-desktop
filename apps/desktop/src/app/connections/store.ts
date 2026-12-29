@@ -1,8 +1,9 @@
 import { atom } from 'nanostores'
 
-import { $workActive, setWorkActive } from '@/app/work/store'
+import { workSettingsBlocked } from '@/app/work/settings-navigation'
+import { $work, $workActive, setWorkActive } from '@/app/work/store'
 import type { MatrixSettingsPane } from '@/matrix/settings-index'
-import { startWorkSettingsTrip, type WorkSettingsOrigin, workSettingsOrigin } from '@/matrix/settings-requests'
+import { requestMatrixSettings, startWorkSettingsTrip, type WorkSettingsOrigin, workSettingsOrigin } from '@/matrix/settings-requests'
 
 import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
 import { parseAccountConnectionsView } from '../../../shared/account-connections'
@@ -227,11 +228,18 @@ export const ACCOUNT_CONNECT_DONE_MS = 2_500
 let attempt = 0
 let progressTimer: ReturnType<typeof setTimeout> | undefined
 let attemptDeadline: ReturnType<typeof setTimeout> | undefined
+let stopWatchingWork: (() => void) | undefined
+
+function stopWaiting(): void {
+  stopWatchingWork?.()
+  stopWatchingWork = undefined
+  clearTimeout(attemptDeadline)
+}
 
 function cancelAttempt(): void {
   attempt++
   clearTimeout(progressTimer)
-  clearTimeout(attemptDeadline)
+  stopWaiting()
 }
 
 /** A poll re-stamps this Mac's observedAt even for cached data. Only the plan itself can prove recovery. */
@@ -292,9 +300,25 @@ export async function continueAccountConnect(
     return
   }
 
+  if (request.mode !== 'allow' && workSettingsBlocked($work.get())) {
+    $accountConnectProgress.set(null)
+    requestMatrixSettings('workOnThisMac')
+
+    return
+  }
+
   const epoch = captureWorkAccountConsentEpoch()
   const stale = () => !current() || epoch !== captureWorkAccountConsentEpoch()
   const skipConsentGrant = options.skipConsentGrant === true || request.skipConsentGrant === true
+
+  const finish = (phase: 'done' | 'failed') => {
+    const retry = phase === 'failed' && (request.origin || skipConsentGrant || request.mode === 'allow')
+      ? { ...request, ...(skipConsentGrant ? { skipConsentGrant: true } : {}) }
+      : undefined
+
+    finishAttempt(request.plan, phase, request.reconnect, retry)
+  }
+
   const initialAcceptedRevision =
     options.acceptedConsentRevision !== undefined
       ? options.acceptedConsentRevision
@@ -338,7 +362,7 @@ export async function continueAccountConnect(
 
   const finishGrant = async () => {
     if (skipConsentGrant) {
-      if (!stale()) {finish(request.plan, 'done')}
+      if (!stale()) {finish('done')}
 
       return
     }
@@ -365,12 +389,12 @@ export async function continueAccountConnect(
             ((latest.state === 'off' && latest.revokedAt !== undefined) ||
               (latest.state === 'on' && !latest.pausedPlans.includes(request.plan)))
           ) {
-            finish(request.plan, 'done')
+            finish('done')
 
             return
           }
 
-          finish(request.plan, 'failed')
+          finish('failed')
 
           return
         }
@@ -385,7 +409,7 @@ export async function continueAccountConnect(
 
         if (!fresh) {
           recordWorkAccountConsentError('work_consent_bad_reply', epoch)
-          finish(request.plan, 'failed')
+          finish('failed')
 
           return
         }
@@ -398,14 +422,14 @@ export async function continueAccountConnect(
         const effective = accepted ?? (epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
 
         if (!effective) {
-          finish(request.plan, 'failed')
+          finish('failed')
 
           return
         }
 
         // Already covered (e.g., enabled on another device or chats-only): never overwrite/expand.
         if (effective.state === 'on' && !effective.pausedPlans.includes(request.plan)) {
-          finish(request.plan, 'done')
+          finish('done')
 
           return
         }
@@ -417,7 +441,7 @@ export async function continueAccountConnect(
           effective.revokedAt !== undefined &&
           (accepted === null || (acceptedRevision !== null && effective.revision !== acceptedRevision))
         ) {
-          finish(request.plan, 'done')
+          finish('done')
 
           return
         }
@@ -425,7 +449,7 @@ export async function continueAccountConnect(
         // If our fresh read was rejected as stale and the store isn't holding a live paused-plan
         // account we can safely resume, fail closed rather than writing on a stale read.
         if (accepted === null && !(effective.state === 'on' && effective.pausedPlans.includes(request.plan))) {
-          finish(request.plan, 'failed')
+          finish('failed')
 
           return
         }
@@ -437,7 +461,7 @@ export async function continueAccountConnect(
 
         if (beforeWrite) {
           if (beforeWrite.state === 'on' && !beforeWrite.pausedPlans.includes(request.plan)) {
-            finish(request.plan, 'done')
+            finish('done')
 
             return
           }
@@ -449,7 +473,7 @@ export async function continueAccountConnect(
               ? hasWorkAccountConsentWriteSince(epoch, freshRead.readSeq)
               : beforeWrite.revision !== acceptedRevision)
           ) {
-            finish(request.plan, 'done')
+            finish('done')
 
             return
           }
@@ -457,7 +481,7 @@ export async function continueAccountConnect(
       } catch (error) {
         if (!stale()) {
           recordWorkAccountConsentError(error, epoch)
-          finish(request.plan, 'failed')
+          finish('failed')
         }
 
         return
@@ -465,7 +489,7 @@ export async function continueAccountConnect(
     }
 
     const granted = await grantAccountPlanUse(bridge, request.plan, undefined, () => !stale())
-    if (!stale()) {finish(request.plan, granted ? 'done' : 'failed')}
+    if (!stale()) {finish(granted ? 'done' : 'failed')}
   }
 
   if (request.mode === 'allow') {
@@ -479,25 +503,31 @@ export async function continueAccountConnect(
 
   $accountConnectProgress.set({ plan: request.plan, phase: 'signing_in', ...(request.reconnect ? { reconnect: true } : {}) })
   // Bound navigation, a stalled bridge read and the consent step as well as the time between polls.
-  attemptDeadline = setTimeout(() => {
+  const interrupt = () => {
     if (!current()) {return}
     cancelAttempt()
-    finish(request.plan, 'failed')
-  }, ACCOUNT_CONNECT_WAIT_MS)
+    finish('failed')
+  }
+
+  attemptDeadline = setTimeout(interrupt, ACCOUNT_CONNECT_WAIT_MS)
+  // A read started before shutdown must not grant access after Work comes back.
+  stopWatchingWork = $work.listen(projection => {
+    if (projection === null || workSettingsBlocked(projection)) {interrupt()}
+  })
   setWorkActive(true)
-  // A trip only when the opener gave its origin, so the picker, onboarding and Work's title bar never "return" to a Settings
-  // section the person did not come from.
+  // A trip only when the opener gave its origin. A screen without a sheet uses pane: null.
   const trip = request.origin ? startWorkSettingsTrip(request.origin.workBefore, request.origin.returnTo) : undefined
 
   try {
     await (trip === undefined ? bridge.openPlanConnect(request.plan) : bridge.openPlanConnect(request.plan, trip))
   } catch {
-    if (current()) {finish(request.plan, 'failed')}
+    if (current()) {finish('failed')}
 
     return
   }
 
   if (!current()) {return}
+
   const check = async () => {
     const cached = $accountConnections.get()
     const view = await loadAccountConnections(bridge)
@@ -527,10 +557,9 @@ export async function continueAccountConnect(
   void check()
 }
 
-function finish(plan: AccountPlan, phase: 'done' | 'failed'): void {
-  clearTimeout(attemptDeadline)
-  const retry = phase === 'failed' && $accountConnectProgress.get()?.reconnect
-  $accountConnectProgress.set({ plan, phase, ...(retry ? { reconnect: true } : {}) })
+function finishAttempt(plan: AccountPlan, phase: 'done' | 'failed', reconnect?: true, retry?: AccountConnectRequest): void {
+  stopWaiting()
+  $accountConnectProgress.set({ plan, phase, ...(phase === 'failed' && reconnect ? { reconnect } : {}), ...(retry ? { retry } : {}) })
 
   if (phase === 'done') {
     progressTimer = setTimeout(() => {
