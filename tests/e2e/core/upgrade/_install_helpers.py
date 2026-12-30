@@ -80,15 +80,6 @@ def release_tags(ref: str = "HEAD", *, before: bool = False) -> list[str]:
     v0.22.1) still has its predecessor, which ``ref~1``'s history does not hold. The depth-1 guard is
     then on ``ref~1``: a depth-1 checkout has ``ref`` but none of its history.
     """
-    # The Desktop snapshot has its own root. CI fetches the actual upstream
-    # release lineage separately. Its tip is itself a shipped start version,
-    # while the target of the install and all update assertions remains HEAD.
-    upstream = os.environ.get("HERMES_E2E_RELEASE_SOURCE_REF")
-    if ref == "HEAD" and upstream:
-        if not upstream.startswith("refs/tags/v0."):
-            raise ValueError("expected an upstream release tag")
-        ref = git("rev-parse", "--verify", f"{upstream}^{{commit}}", cwd=H.WORKTREE)
-        before = False
     probe = f"{ref}~1" if before else ref
     if git("rev-parse", "--verify", "--quiet", f"{probe}^{{commit}}", cwd=H.WORKTREE, check=False) == "":
         return []

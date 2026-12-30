@@ -80,6 +80,9 @@ overrides:
 
 allowBuilds:
   unicode-animations: false
+  # Match the pinned lifecycle scripts in package.json's allowScripts.
+  agent-browser@0.26.0: true
+  esbuild@0.28.1: true
   esbuild@0.28.2: true
   node-pty@1.1.0: true
   electron-winstaller@5.4.0: true
