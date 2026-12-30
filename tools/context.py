@@ -65,6 +65,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Optional, TypedDict
 
+from tools.attempt_context import ToolNotStarted as ToolNotStarted, before_tool_handler as before_tool_handler
 from utils import env_var_enabled
 
 logger = logging.getLogger(__name__)
@@ -546,13 +547,3 @@ class CallIds:
             "api_request_id": self.api_request_id or "",
             "conversation_id": self.conversation_id or "",
         }
-
-
-before_tool_handler: contextvars.ContextVar[Callable[[CallIds], None] | None] = contextvars.ContextVar(
-    "before_tool_handler", default=None,
-)
-
-
-class ToolNotStarted(RuntimeError):
-    """Raised by ``before_tool_handler`` to keep a handler from starting: an expected refusal the model
-    reads as the call's result, not a dispatch crash."""

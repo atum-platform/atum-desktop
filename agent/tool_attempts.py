@@ -7,7 +7,8 @@ from uuid import uuid4
 from agent import turn_tool_tally
 from agent.agent_init_session import agent_interface
 from session_rules.turns import TOOL_CALL_UIDS, coalesce_tool_call_id, message_uid_or_none
-from tools.context import CallIds, ToolNotStarted, before_tool_handler, is_interrupted
+from tools.attempt_context import ToolNotStarted, before_tool_handler
+from tools.context import CallIds, is_interrupted
 
 
 def bind_attempt_recorder(dispatch):
