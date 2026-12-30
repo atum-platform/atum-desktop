@@ -1605,6 +1605,30 @@ def _process_start_times(pids) -> dict:
     return {pid: get_process_start_time(pid) for pid in pids or ()}
 
 
+def _pending_gateway_profile(pid: int):
+    """Map a draining pre-epoch gateway without trusting its legacy PID file.
+
+    The caller has scoped this live gateway to the updating checkout. Match its
+    home to exactly one profile and recheck the pre-swap process birth witness.
+    """
+    from hermes_cli.gateway import ProfileGatewayProcess
+    from hermes_cli.update_cmd_posix_pause import is_left_pending
+    from hermes_cli.update_fleet_scope import gateway_pid_home
+    from hermes_cli.update_receipt import _profile_homes
+
+    if not is_left_pending(pid):
+        return None
+    home = gateway_pid_home(pid)
+    if not home:
+        return None
+    with suppress(OSError, RuntimeError, ValueError):
+        matches = [(name, path) for name, path in _profile_homes() if path.samefile(home)]
+        if len(matches) == 1 and is_left_pending(pid):
+            name, path = matches[0]
+            return ProfileGatewayProcess(profile=name, path=path, pid=pid)
+    return None
+
+
 def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None:
     """Drain/stop every manual (non-service) gateway and print the restart summary.
 
@@ -1616,7 +1640,7 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         _wait_for_gateway_exit,
     )
     # Exclude just-restarted service PIDs so we don't kill what systemd/launchd spawned.
-    from hermes_cli.update_cmd_posix_pause import already_restarted
+    from hermes_cli.update_cmd_posix_pause import already_restarted, is_left_pending
     # Plus the gateways this update paused and already restarted on the new code.
     service_pids = _get_service_pids(all_profiles=True) | already_restarted()["pids"]
     manual_pids = find_gateway_pids(exclude_pids=service_pids, all_profiles=True)
@@ -1630,6 +1654,9 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
     manual_pids = _scoped_manual_gateway_pids(manual_pids, keep=profile_processes)
     # A profile-mapped PID running another checkout was dropped above: never arm or stop it.
     profile_processes = {pid: proc for pid, proc in profile_processes.items() if pid in manual_pids}
+    for pid in manual_pids:
+        if pid not in profile_processes and (proc := _pending_gateway_profile(pid)) is not None:
+            profile_processes[pid] = proc
     # Profile gateways we couldn't arm a relaunch for must NOT keep running stale:
     # the unmapped sweep below stops them and lists them under "Restart manually".
     # These must NOT be left running: their modules are the pre-update ones and every lazy import from here
@@ -1640,12 +1667,12 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
     for pid, proc in profile_processes.items():
         restart_mode = _prepare_profile_gateway_update_restart(proc.profile, pid)
         if restart_mode is None:
-            # A bare ``continue`` here left it serving stale modules with no signal.
-            print(
-                f"  ⚠ {proc.profile}: could not arm an automatic "
-                f"gateway restart for PID {pid} — stopping it instead "
-                "so it cannot keep running pre-update code"
-            )
+            if not is_left_pending(pid):
+                print(
+                    f"  ⚠ {proc.profile}: could not arm an automatic "
+                    f"gateway restart for PID {pid} — stopping it instead "
+                    "so it cannot keep running pre-update code"
+                )
             unrestartable_pids.add(pid)
             continue
         # SIGUSR1 drain first, SIGTERM fallback if unsupported/over budget — the watcher
@@ -1671,6 +1698,11 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
 
     for pid in manual_pids:
         if pid in profile_processes and pid not in unrestartable_pids:
+            continue
+        if is_left_pending(pid):
+            # No unique profile or no watcher. Never interrupt the held turn.
+            out.self_restart_pending_pids.add(pid)
+            print(f"  ⚠ Gateway PID {pid} is still draining. Restart manually after it exits: hermes gateway run")
             continue
         with suppress(ProcessLookupError, PermissionError):
             os.kill(pid, _signal.SIGTERM)
