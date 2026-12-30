@@ -21,6 +21,11 @@ from datetime import datetime, timezone, UTC
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+# A draining worker can still have the previous release's stale_modules table.
+drop_stale_root_modules({"hermes_constants": ("profile_layout_name",)})
+
 from hermes_dir_acl import make_user_dir
 
 from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
