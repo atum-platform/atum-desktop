@@ -77,6 +77,16 @@ describe('MatrixWorkSettings', () => {
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Work on this Mac' }).hasAttribute('disabled')).toBe(false))
   })
 
+  it('offers the native retry when startup failed, without toggling the Mac', async () => {
+    $work.set(projection('unavailable'))
+    const port = { ...bridge(), retry: vi.fn(async () => {}) }
+    show(port)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(port.retry).toHaveBeenCalledOnce())
+    expect(port.setWork).not.toHaveBeenCalled()
+  })
+
   it('reads in Vietnamese', () => {
     $work.set(projection('ready'))
     show(bridge(), 'vi')

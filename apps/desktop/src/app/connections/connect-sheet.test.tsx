@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $work, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
+import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
 
 import { AccountConnectProgress, AccountConnectSheet } from './connect-sheet'
-import { $accountConnect, $accountConnectProgress, openAccountConnect, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
+import { $accountConnect, $accountConnectProgress, completeAccountSignInOnly, openAccountConnect, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
 
 const port = () => ({
   readConnections: vi.fn(async () => null),
@@ -27,6 +28,8 @@ function show(node: React.ReactNode, locale: 'en' | 'vi' = 'en') {
 beforeEach(() => {
   resetAccountConnections()
   resetWorkStoreForTests()
+  $matrixSettingsRequest.set(null)
+  endWorkSettingsTrip()
 })
 
 afterEach(() => {
@@ -84,6 +87,22 @@ describe('AccountConnectSheet: Ask', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it.each(['off', 'unavailable'] as const)('offers recovery instead of a sign-in when Work is %s, even if already allowed', async view => {
+    const bridge = port()
+    $work.set({ view, protons: 'ok' })
+    syncWorkAccountConsentRecord({ state: 'on', alsoWhenScheduled: false, revision: 1, pausedPlans: [] })
+    show(<AccountConnectSheet bridge={bridge} />)
+    await act(async () => openAccountConnect('codex'))
+
+    expect(bridge.openPlanConnect).not.toHaveBeenCalled()
+    expect($accountConnectProgress.get()).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Devices & Macs' }))
+    expect($matrixSettingsRequest.get()?.pane).toBe('workOnThisMac')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect($workSettingsTrip.get()).toBeNull()
+  })
+
   it('on a device without Work, says where to connect instead', () => {
     $work.set(null)
     show(<AccountConnectSheet bridge={port()} />, 'vi')
@@ -96,6 +115,29 @@ describe('AccountConnectSheet: Ask', () => {
 })
 
 describe('AccountConnectProgress: Finish and Done in the Work title band', () => {
+  it('retries a failed sign-in from chat without granting permission, even after a revoke', async () => {
+    const bridge = port()
+    bridge.openPlanConnect.mockRejectedValueOnce(new Error('not ready'))
+    const readConnections = vi.fn(async () => ACCOUNT_CONNECTIONS_FIXTURE)
+    const setAccountConsent = vi.fn()
+    const retry = { ...bridge, readConnections, setAccountConsent }
+    $work.set({ view: 'ready', protons: 'ok' })
+    show(<><AccountConnectProgress /><AccountConnectSheet bridge={retry} /></>)
+    const origin = { workBefore: false, returnTo: { pane: null } }
+    await act(async () => completeAccountSignInOnly('codex', retry, origin))
+    const first = $workSettingsTrip.get()?.serial
+    act(() => syncWorkAccountConsentRecord({ state: 'off', alsoWhenScheduled: false, revision: 2, pausedPlans: [] }))
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect($workSettingsTrip.get()).toMatchObject(origin)
+    expect($workSettingsTrip.get()?.serial).not.toBe(first)
+    expect(bridge.openPlanConnect).toHaveBeenCalledTimes(2)
+    expect($accountConnectProgress.get()?.phase).toBe('done')
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(bridge.setPlanConsent).not.toHaveBeenCalled()
+  })
+
   it('reads the phase in one line; a failed sign-in offers Try again, which reopens the sheet', () => {
     show(<><AccountConnectProgress /><AccountConnectSheet bridge={port()} /></>)
 

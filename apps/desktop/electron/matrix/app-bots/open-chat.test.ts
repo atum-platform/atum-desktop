@@ -19,8 +19,10 @@ import {
 
 const bytes = Buffer.from('signed bot portrait')
 
+// Keep this projection fixture on the catalog origin. app-icon.test.ts covers the deployment-specific alias.
+const catalogOrigin = 'https://catalog.example.test'
 const avatar = {
-  url: 'https://deployment.example.invalid/specialists/moon.png',
+  url: `${catalogOrigin}/specialists/moon.png`,
   sha256: createHash('sha256').update(bytes).digest('hex')
 }
 
@@ -74,7 +76,7 @@ async function fixture(descriptor: AppDescriptor = app) {
   const apps = createMatrixApps({
     account: { readDomain: async () => {}, appScope: () => scope, appRequest } as never,
     views: () => ({ revokeApp: async () => {}, revokeAccount: async () => {} }) as never,
-    resource: 'https://api.atumplatform.com/api/matrix/v1',
+    resource: `${catalogOrigin}/api/matrix/v1`,
     openExternal: async () => {},
     changed: () => {},
     catalogChanged: async () => {}
@@ -429,7 +431,7 @@ describe('an app this client has no code for', () => {
         appRequest: async () => ({ profile: 'atum.app-catalog/1', apps: [wire] })
       } as never,
       views: () => ({ revokeApp: async () => {}, revokeAccount: async () => {} }) as never,
-      resource: 'https://api.atumplatform.com/api/matrix/v1',
+      resource: `${catalogOrigin}/api/matrix/v1`,
       openExternal: async () => {},
       changed: () => {},
       catalogChanged: async () => {}

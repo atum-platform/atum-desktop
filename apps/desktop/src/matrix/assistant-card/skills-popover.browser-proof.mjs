@@ -97,15 +97,6 @@ for (const scenario of scenarios) {
     reducedMotion: 'reduce',
     viewport: { width: scenario.width, height: scenario.height }
   })
-  // The dev playground reaches shared/browser/policy.ts (through update-restore.ts), which imports
-  // `node:net`; Vite's browser stub throws on that import, so the playground never mounts. Only `isIP`
-  // is used, and only when the in-app browser opens a URL, which this proof never does.
-  await context.route('**/@id/__vite-browser-external:node:net', route =>
-    route.fulfill({
-      contentType: 'text/javascript',
-      body: 'export const isIP = () => 0\nexport default { isIP }\n'
-    })
-  )
   const page = await context.newPage()
   const url = new URL('/matrix-playground.html', base)
   url.searchParams.set('lang', 'en')

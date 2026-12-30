@@ -1,11 +1,15 @@
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
+import { workCopy } from '@/app/work/copy'
+import { workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work } from '@/app/work/store'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { Check } from '@/lib/icons'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
+import { settingsIndexCopy } from '@/matrix/settings-index-copy'
+import { requestMatrixSettings } from '@/matrix/settings-requests'
 
 import type { AccountPlan } from '../../../shared/account-connections'
 
@@ -53,7 +57,8 @@ export function AccountConnectSheet({
   const request = useStore($accountConnect)
   const work = useStore($work)
   const consent = useWorkAccountConsent({ bridge, autoLoad: Boolean(bridge?.readAccountConsent) })
-  const here = Boolean(bridge && work)
+  const blocked = bridge && request?.mode !== 'allow' && workSettingsBlocked(work)
+  const here = Boolean(bridge && work && !blocked)
 
   const alreadyAllowed = Boolean(
     request &&
@@ -62,7 +67,7 @@ export function AccountConnectSheet({
       !consent.record.pausedPlans.includes(request.plan)
   )
 
-  const skip = Boolean(request && here && alreadyAllowed)
+  const skip = Boolean(request && here && (alreadyAllowed || request.skipConsentGrant))
 
   useEffect(() => {
     if (!request || !skip) {
@@ -85,6 +90,8 @@ export function AccountConnectSheet({
   }
 
   const words = copy.sheet
+  const settings = settingsIndexCopy(locale)
+  const recovery = work?.view === 'off' ? settings.workOffHelp : workCopy(locale).view.unavailable
 
   return (
     <Dialog onOpenChange={open => !open && closeAccountConnect()} open>
@@ -102,11 +109,27 @@ export function AccountConnectSheet({
             {request.reconnect ? words.reconnectTitle(request.plan) : words.title(request.plan)}
           </DialogTitle>
           <DialogDescription className="ak-state-body">
-            {here ? `${words.line(request.plan)} ${words.consent}` : words.needsMac}
+            {blocked ? recovery : here ? `${words.line(request.plan)} ${words.consent}` : words.needsMac}
           </DialogDescription>
         </div>
         <div className="flex items-center justify-end gap-(--ak-s2) px-(--ak-s4) pb-(--ak-s4)">
-          {here ? (
+          {blocked ? (
+            <>
+              <button className="ak-btn ak-btn--sm ak-btn--plain" onClick={closeAccountConnect} type="button">
+                {words.close}
+              </button>
+              <button
+                className="ak-btn ak-btn--sm ak-btn--primary"
+                onClick={() => {
+                  closeAccountConnect()
+                  requestMatrixSettings('workOnThisMac')
+                }}
+                type="button"
+              >
+                {settings.sections.devices}
+              </button>
+            </>
+          ) : here ? (
             <>
               <button className="ak-btn ak-btn--sm ak-btn--plain" onClick={closeAccountConnect} type="button">
                 {words.notNow}
@@ -166,7 +189,7 @@ export function AccountConnectProgress() {
           className="ak-btn ak-btn--sm ak-btn--plain"
           onClick={() => {
             dismissAccountConnectProgress()
-            openAccountConnect(plan, 'connect', { reconnect: progress.reconnect })
+            openAccountConnect(plan, progress.retry?.mode, progress.retry ?? { reconnect: progress.reconnect })
           }}
           type="button"
         >

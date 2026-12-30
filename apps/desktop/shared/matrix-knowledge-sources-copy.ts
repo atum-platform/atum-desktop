@@ -35,6 +35,7 @@ export interface MatrixKnowledgeSourcesCopy {
   macs: {
     title: string
     tip: string
+    addMac: string
     thisMac: string
     ready: string
     needsPermission: string
@@ -96,7 +97,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: 'Your Macs',
-      tip: 'Assistants use these Macs for files, terminal and the sources above. A Mac that is asleep or offline can’t be reached.',
+      tip: 'Assistants can use the files, terminal and sources you allow on each Mac while it’s awake and online.',
+      addMac: 'To add another Mac, sign in with this Atum account and choose what assistants can access there.',
       thisMac: 'This Mac',
       ready: 'Ready',
       needsPermission: 'Needs permission',
@@ -181,7 +183,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: 'Máy Mac của bạn',
-      tip: 'Trợ lý dùng các máy Mac này cho tệp, Terminal và các nguồn ở trên. Máy đang ngủ hoặc ngoại tuyến thì không dùng được.',
+      tip: 'Khi máy Mac đang thức và trực tuyến, trợ lý có thể dùng các tệp, Terminal và nguồn bạn cho phép trên máy đó.',
+      addMac: 'Để thêm máy Mac khác, hãy đăng nhập bằng tài khoản Atum này và chọn những gì trợ lý được phép truy cập trên máy đó.',
       thisMac: 'Máy này',
       ready: 'Sẵn sàng',
       needsPermission: 'Cần cấp quyền',
@@ -266,7 +269,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: 'お使いの Mac',
-      tip: 'アシスタントはこれらの Mac でファイル、ターミナル、上のソースを使います。スリープ中やオフラインの Mac には届きません。',
+      tip: 'Mac が起動中でオンラインのとき、アシスタントはその Mac で許可されたファイル、ターミナル、ソースを使えます。',
+      addMac: '別の Mac で同じ Atum アカウントにサインインし、アシスタントにアクセスを許可する項目を選んでください。',
       thisMac: 'この Mac',
       ready: '準備完了',
       needsPermission: '許可が必要',
@@ -349,7 +353,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: '你的 Mac',
-      tip: '助理通过这些 Mac 使用文件、终端和上面的来源。处于睡眠或离线状态的 Mac 无法访问。',
+      tip: 'Mac 处于唤醒且在线状态时，助理可以使用你在这台 Mac 上授权的文件、终端和数据源。',
+      addMac: '要添加另一台 Mac，请在那台 Mac 上登录同一个 Atum 账户，然后选择允许助理访问的内容。',
       thisMac: '此 Mac',
       ready: '就绪',
       needsPermission: '需要授权',
@@ -431,7 +436,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: '你的 Mac',
-      tip: '助理透過這些 Mac 使用檔案、終端機和上方的來源。處於睡眠或離線狀態的 Mac 無法存取。',
+      tip: 'Mac 處於喚醒且連線狀態時，助理可以使用你在這台 Mac 上授權的檔案、終端機和資料來源。',
+      addMac: '若要新增另一台 Mac，請在該 Mac 上登入同一個 Atum 帳號，然後選擇允許助理存取的內容。',
       thisMac: '此 Mac',
       ready: '就緒',
       needsPermission: '需要授權',

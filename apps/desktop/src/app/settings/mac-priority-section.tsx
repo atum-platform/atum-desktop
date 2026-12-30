@@ -76,7 +76,11 @@ function macRows({ macs, order }: MacPriorityReady, ordinalName: (ordinal: numbe
     }
   })
 
-  return [...rows.filter(row => row.rank).sort((a, b) => a.rank! - b.rank!), ...rows.filter(row => !row.rank)]
+  return [
+    ...rows.filter(row => row.rank).sort((a, b) => a.rank! - b.rank!),
+    ...rows.filter(row => !row.rank && !row.companyOnly),
+    ...rows.filter(row => !row.rank && row.companyOnly)
+  ]
 }
 
 function MacRow({ busy, copy, full, last, onEdit, row }: {
@@ -95,7 +99,7 @@ function MacRow({ busy, copy, full, last, onEdit, row }: {
       control={
         <>
           {/* A company Mac is skipped for personal chats, so there is nothing to gain by placing one. */}
-          {(rank || !companyOnly) && (
+          {!companyOnly && (
             <RowAction
               action="up"
               blocked={busy || rank === 1 || (!rank && full)}
@@ -105,25 +109,25 @@ function MacRow({ busy, copy, full, last, onEdit, row }: {
               <ArrowUp aria-hidden className="size-4" />
             </RowAction>
           )}
+          {rank && !companyOnly && (
+            <RowAction
+              action="down"
+              blocked={busy || last}
+              label={name(copy.move_down_a11y)}
+              onAct={() => onEdit({ kind: 'down', id })}
+            >
+              <ArrowDown aria-hidden className="size-4" />
+            </RowAction>
+          )}
           {rank && (
-            <>
-              <RowAction
-                action="down"
-                blocked={busy || last}
-                label={name(copy.move_down_a11y)}
-                onAct={() => onEdit({ kind: 'down', id })}
-              >
-                <ArrowDown aria-hidden className="size-4" />
-              </RowAction>
-              <RowAction
-                action="remove"
-                blocked={busy}
-                label={name(copy.remove_a11y)}
-                onAct={() => onEdit({ kind: 'remove', id })}
-              >
-                <X aria-hidden className="size-4" />
-              </RowAction>
-            </>
+            <RowAction
+              action="remove"
+              blocked={busy}
+              label={name(copy.remove_a11y)}
+              onAct={() => onEdit({ kind: 'remove', id })}
+            >
+              <X aria-hidden className="size-4" />
+            </RowAction>
           )}
         </>
       }
@@ -148,7 +152,7 @@ function MacRow({ busy, copy, full, last, onEdit, row }: {
   )
 }
 
-/** Settings › Connections › AI plans: the order assistants try the owner's Macs in. Not drawn on an older main. */
+/** Settings › Devices & Macs: the order assistants try the owner's Macs in. Not drawn on an older main. */
 export function MacPrioritySection({ bridge = macPriorityBridge(window.atumMatrix?.work) }: { bridge?: MacPriorityBridge }) {
   return bridge ? <MacPriority bridge={bridge} /> : null
 }
@@ -207,7 +211,7 @@ function MacPriority({ bridge }: { bridge: MacPriorityBridge }) {
   const automatic = state.order.length === 0
   const busy = state.note === 'saving'
   const failed = state.note === 'conflict' || state.note === 'write_failed' || state.note === 'read_failed'
-  const firstUnplaced = rows.findIndex(row => !row.rank)
+  const firstUnplaced = rows.findIndex(row => !row.rank && !row.companyOnly)
 
   const change = (next: MacPriorityEdit) => {
     moved.current = next.kind === 'reset' ? { id: '', action: 'up' } : { id: next.id, action: next.kind }

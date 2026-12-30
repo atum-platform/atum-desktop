@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -53,22 +53,22 @@ it('shows automatic enrollment as read-only status and never offers an enrollmen
 
 it('uses the owner wording for ready and reconnecting in every locale', async () => {
   const states = [
-    ['en', 'Ready to use', 'Reconnecting…'],
-    ['vi', 'Đang dùng được', 'Đang kết nối lại…'],
-    ['ja', '使用できます', '再接続中…'],
-    ['zh', '可以使用', '正在重新连接…'],
-    ['zh-hant', '可以使用', '正在重新連線…']
+    ['en', 'Assistant commands', 'Ready to use', 'Reconnecting…'],
+    ['vi', 'Lệnh của trợ lý', 'Đang dùng được', 'Đang kết nối lại…'],
+    ['ja', 'アシスタントのコマンド', '使用できます', '再接続中…'],
+    ['zh', '助手命令', '可以使用', '正在重新连接…'],
+    ['zh-hant', '助理指令', '可以使用', '正在重新連線…']
   ] as const
 
-  for (const [locale, ready, reconnecting] of states) {
+  for (const [locale, commands, ready, reconnecting] of states) {
     Object.assign(window, { atumDevice: { status: async () => status } })
     const view = render(page(`ready-${locale}`, locale))
-    expect(await screen.findByText(ready)).toBeTruthy()
+    expect(await within(screen.getByRole('region', { name: commands })).findByText(ready)).toBeTruthy()
     view.unmount()
 
     Object.assign(window, { atumDevice: { status: async () => ({ ...status, enrolled: false }) } })
     const retrying = render(page(`retry-${locale}`, locale))
-    expect(await screen.findByText(reconnecting)).toBeTruthy()
+    expect(await within(screen.getByRole('region', { name: commands })).findByText(reconnecting)).toBeTruthy()
     retrying.unmount()
   }
 })

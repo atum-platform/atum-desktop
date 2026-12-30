@@ -23,7 +23,7 @@ type SettingsBridge = Pick<MatrixWorkBridge, 'read' | 'setWork'>
 export function MatrixWorkSettings({
   bridge = window.atumMatrix?.work
 }: {
-  bridge?: Omit<SettingsBridge, 'read'> & Partial<Pick<SettingsBridge, 'read'>>
+  bridge?: Omit<SettingsBridge, 'read'> & Partial<Pick<MatrixWorkBridge, 'read' | 'retry'>>
 }) {
   const { locale } = useI18n()
   const copy = workCopy(locale)
@@ -32,6 +32,7 @@ export function MatrixWorkSettings({
   const [failed, setFailed] = useState(false)
   const mounted = useRef(true)
   const read = bridge?.read
+  const retry = bridge?.retry
 
   useEffect(() => {
     const refresh = () => void read?.().catch(() => undefined)
@@ -89,6 +90,16 @@ export function MatrixWorkSettings({
         help={copy.settings.help}
         title={copy.settings.title}
       />
+      {projection.view === 'unavailable' && retry && (
+        <SettingsRow
+          control={
+            <button className="ak-btn ak-btn--sm" disabled={pending} onClick={() => void run(retry)} type="button">
+              {copy.retry}
+            </button>
+          }
+          title={copy.view.unavailable}
+        />
+      )}
       {failed && (
         <NoticeBand role="status" tone="notice">
           {copy.settings.failed}

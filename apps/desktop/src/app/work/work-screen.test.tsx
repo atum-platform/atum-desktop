@@ -463,6 +463,7 @@ describe('WorkScreen: one frame and one exit for Work’s own pages (REQ-SETTING
     show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
 
     expect(frameBack()?.getAttribute('aria-label')).toBe('Back to Connections')
+    expect(frame()?.textContent).toContain('Settings/Connections/Providers & models')
     fireEvent.click(frameBack()!)
     expect(work.closeSettings).toHaveBeenCalledOnce()
     expect(work.leaveSettings).not.toHaveBeenCalled()
@@ -555,13 +556,24 @@ describe('WorkScreen: one frame and one exit for Work’s own pages (REQ-SETTING
     expect($matrixSettingsRequest.get()?.pane).toBe('work')
   })
 
+  it('names Connections as the legacy provider manager’s Back destination', () => {
+    const { work } = requestBridge()
+    setWorkActive(true)
+    act(() => void startWorkSettingsTrip(false, { pane: 'aiPlans' }))
+    show({ guest, settingsExit: 'legacy', settingsRoute: true }, { work })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Connections' }))
+    expect(work.leaveSettings).toHaveBeenCalledOnce()
+    expect($matrixSettingsRequest.get()?.pane).toBe('aiPlans')
+  })
+
   it('Sol R1 P1-3: Work 0.1.31 Back on a trip with no Settings section (chat model picker) returns to Chat and opens no Settings sheet', () => {
     const { work } = requestBridge()
     setWorkActive(true)
     act(() => void startWorkSettingsTrip(false, { pane: null }))
     show({ guest, settingsExit: 'legacy', settingsRoute: true }, { work })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Work settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(work.leaveSettings).toHaveBeenCalledOnce()
     expect($workActive.get()).toBe(false)
     expect($matrixSettingsRequest.get()).toBeNull()
@@ -574,7 +586,7 @@ describe('WorkScreen: one frame and one exit for Work’s own pages (REQ-SETTING
     act(() => void startWorkSettingsTrip(true, { pane: null }))
     show({ guest, settingsExit: 'legacy', settingsRoute: true }, { work })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Work settings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect($workActive.get()).toBe(true)
     expect($matrixSettingsRequest.get()).toBeNull()
   })

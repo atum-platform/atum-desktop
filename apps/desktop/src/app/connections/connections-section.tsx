@@ -1,12 +1,12 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { $work, setWorkActive } from '@/app/work/store'
+import { openWorkPreferences } from '@/app/work/settings-navigation'
+import { $work } from '@/app/work/store'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { Home, Messages } from '@/lib/icons'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
-import { startWorkSettingsTrip } from '@/matrix/settings-requests'
 import { SettingsRow, SettingsSection, SettingsStatus } from '@/matrix/settings-row'
 import {
   SubscriptionConnectDialog,
@@ -191,11 +191,7 @@ export function AccountSubscriptionsSection({
   const manage = (row: AccountPlanRow) => {
     if (!bridge) {return}
 
-    const origin = accountConnectOrigin('aiPlans')
-    onLeave?.()
-    setWorkActive(true)
-    const trip = startWorkSettingsTrip(origin.workBefore, origin.returnTo)
-    void bridge.openPlanConnect(row.plan, trip).catch(() => undefined)
+    void openWorkPreferences('aiPlans', trip => bridge.openPlanConnect(row.plan, trip), onLeave)
   }
 
   return (

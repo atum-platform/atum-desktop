@@ -177,7 +177,7 @@ export function WorkScreen({
       >
         {settingsTrip.shown && (settingsTrip.exit === 'request'
           ? <WorkPreferencesFrame onBack={settingsTrip.back} trip={settingsTrip.trip} />
-          : <WorkSettingsBack onBack={settingsTrip.back} />)}
+          : <WorkSettingsBack onBack={settingsTrip.back} trip={settingsTrip.trip} />)}
         {guest && (
           // The same element throughout (keyed by its one-use mount): the trip's Back only moves its top edge, so the
           // view never remounts, signs in again or registers its listeners twice.
