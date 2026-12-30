@@ -95,6 +95,23 @@ describe('P1-3: refusals clear what the board showed', () => {
     expect(companySpacePreferences(SCOPE).selectedCardId).toBeNull()
   })
 
+  it('clears only the refused board when access is lost during pagination', async () => {
+    const cards = Array.from({ length: 26 }, (_, i) => waveCard(i + 1, { title: `Plan ${i + 1}` }))
+    const server = waveAServer({ cards })
+    patchCompanySpacePreferences('another-scope', { selectedCardId: id(2) })
+    renderBoard({ client: server.client })
+    await openCard('Plan 1')
+
+    server.fail('list', 'denied')
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
+
+    expect(await screen.findByText('You don’t have access to this board.')).toBeTruthy()
+    expect(screen.queryByText('Plan 2')).toBeNull()
+    expect(screen.queryByRole('complementary', { name: 'Task details' })).toBeNull()
+    expect(companySpacePreferences(SCOPE).selectedCardId).toBeNull()
+    expect(companySpacePreferences('another-scope').selectedCardId).toBe(id(2))
+  })
+
   it('drops the seeded card and says it is gone when the fresh read answers 404', async () => {
     const server = waveAServer({ cards: [waveCard(1, { title: 'Deleted elsewhere' }), waveCard(2, { title: 'Still here' })] })
     const { container } = renderBoard({ client: server.client })
