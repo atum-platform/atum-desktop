@@ -36,7 +36,7 @@ import pytest
 from websockets.sync.client import connect
 
 from tests.e2e.core.chaos._helpers import (
-    hermetic_env, kill_tagged, new_tag, persisted_messages, python_exe, write_chaos_home)
+    chaos_base_env, hermetic_env, kill_tagged, new_tag, persisted_messages, python_exe, write_chaos_home)
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, _handler_for
 from tests.waiting import wait_until
 
@@ -198,7 +198,7 @@ def scenario(tmp_path_factory: pytest.TempPathFactory):
         root, model.base_url, stale_timeout=600, request_timeout=600,
         extra="auxiliary:\n  title_generation:\n    enabled: false\n")
     db, log = hermes_home / "state.db", root / "procs.log"
-    env = hermetic_env(home, hermes_home, tag)
+    env = hermetic_env(home, hermes_home, tag, base_env=chaos_base_env())
     for key in ("NOTIFY_SOCKET", "INVOCATION_ID", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                 "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
         env.pop(key, None)
