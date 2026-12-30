@@ -19,9 +19,11 @@ import type {
   MatrixCompanyPrivateCosView
 } from '../../shared/matrix-company-private-cos'
 
+import { companySpaceScope } from './company-space-store'
 import { MatrixCompanyWorkspace } from './company-workspace'
 import { playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { TEAM_COMPANY_ID } from './playground/team-space-fixtures'
+import { $teamSpaceSettingsOpen, $teamSpaceSettingsSummary, requestTeamSpaceSettings } from './settings-requests'
 import { writeLastChannelId } from './team-space/company-switcher'
 import { $companyDirectories, companyDirectoryCache } from './team-space/directory-store'
 import { teamSpaceKey } from './team-space/keys'
@@ -190,6 +192,41 @@ async function openCompany(name: string) {
   await waitFor(() => expect(chip()?.getAttribute('aria-pressed') ?? 'true').toBe('true'))
   await waitFor(() => expect(document.querySelector('[data-matrix-company-detail]')).toBeTruthy())
 }
+
+it('opens the requested settings tab once, only for the current account, company and available tabs', async () => {
+  const first = snapshot('company-a', 'Acme')
+  const second = snapshot('company-b', 'Beta', 'member')
+  const bridge: MatrixCompanyBridge = {
+    pending: noPending,
+    request: vi.fn<MatrixCompanyBridge['request']>(async input => {
+      if (input.action === 'list') { return { ok: true, value: directory([first.company, second.company]) } }
+      if (input.action === 'read') { return { ok: true, value: input.companyId === first.company.id ? first : second } }
+      return { ok: false, error: 'missing' }
+    })
+  }
+  const { unmount } = renderWorkspace({ bridge })
+  const scope = companySpaceScope('account-a', first.company.id)
+  await waitFor(() => expect($teamSpaceSettingsSummary.get()).toMatchObject({
+    accountKey: 'account-a', scope, companyName: 'Acme', role: 'admin', tabs: expect.arrayContaining(['workspace', 'ai'])
+  }))
+  const activeTab = () => document.querySelector('[data-matrix-company-settings-section][aria-selected="true"]')
+  act(() => requestTeamSpaceSettings('ai', companySpaceScope('another-account', first.company.id)))
+  expect(activeTab()).toBeNull()
+  act(() => requestTeamSpaceSettings('people', scope))
+  expect(activeTab()).toBeNull()
+  act(() => requestTeamSpaceSettings('ai', scope))
+  expect(activeTab()?.getAttribute('data-matrix-company-settings-section')).toBe('ai')
+  expect($teamSpaceSettingsOpen.get()).toBeNull()
+  await switchCompany('Beta')
+  await waitFor(() => expect($teamSpaceSettingsSummary.get()).toMatchObject({
+    scope: companySpaceScope('account-a', second.company.id), role: 'member', companyName: 'Beta'
+  }))
+  act(() => requestTeamSpaceSettings('ai', scope))
+  expect(activeTab()).toBeNull()
+  expect($teamSpaceSettingsOpen.get()).toBeNull()
+  unmount()
+  expect($teamSpaceSettingsSummary.get()).toBeNull()
+})
 
 describe('company funding integration', () => {
   const company = { id: 'company-a', displayName: 'Acme', role: 'admin' as const, authorityGeneration: 1 }

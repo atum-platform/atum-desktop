@@ -102,7 +102,7 @@ import { MatrixPanelSearch, MatrixScreenPreferencesButton } from './panel-search
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
 import { RosterBadge } from './roster-badge'
-import { $teamSpaceSettingsOpen, requestMatrixSettings } from './settings-requests'
+import { $teamSpaceSettingsOpen, $teamSpaceSettingsSummary, requestMatrixSettings, type TeamSpaceSettingsTab } from './settings-requests'
 import { TeamSpaceSidebar, TeamSpaceSidebarRow, TeamSpaceSidebarSection } from './team-space-sidebar'
 import { companyAbilities, memberAbilities, teamSpaceProfile } from './team-space/abilities'
 import { authorizedCompanyActivity, type CompanyActivityRoomLabel, CompanyActivityView } from './team-space/activity'
@@ -289,7 +289,6 @@ export interface MatrixCompanyWorkspaceProps {
   onOpenThread?(roomId: string, threadRootEventId: string): void
 }
 
-type CompanySettingsSection = 'people' | 'workspace' | 'ai' | 'billing'
 type InboxPane = 'activity' | 'threads' | 'saved' | 'drafts'
 type DirectoryValue = MatrixCompanyDirectory | MatrixCompanyDirectory11
 type SnapshotValue = MatrixCompanySnapshot | MatrixCompanySnapshot11
@@ -484,7 +483,7 @@ function MatrixCompanyWorkspaceInner({
   const [inviteInstance, setInviteInstance] = useState(0)
   const [replayedLinkIds, setReplayedLinkIds] = useState<ReadonlySet<string>>(new Set())
   const [overviewSection, setOverviewSection] = useState<'members' | 'settings'>()
-  const [settingsSection, setSettingsSection] = useState<CompanySettingsSection>('people')
+  const [settingsSection, setSettingsSection] = useState<TeamSpaceSettingsTab>('people')
   const [pendingCompanySetup, setPendingCompanySetup] = useState<CompanyCreationSetup>()
   const [setupAvatarUploadError, setSetupAvatarUploadError] = useState(false)
   const [avatarUploadBusy, setAvatarUploadBusy] = useState(false)
@@ -1572,13 +1571,13 @@ function MatrixCompanyWorkspaceInner({
     setInviteInstance(c => c + 1); setInviteOpen(true)
     void loadTeamSpaceInviteReadiness(bridge, accountKey, { force: true })
   }
-  const openOverview = (section?: 'members' | 'settings') => {
+  const openOverview = useCallback((section?: 'members' | 'settings', tab?: TeamSpaceSettingsTab) => {
     cancelConvergence()
     setInboxPane(undefined); setOverviewCompanyId(selectedCompanyId); setOverviewSection(section)
-    setSettingsSection(section === 'settings' ? 'workspace' : 'people')
+    setSettingsSection(tab ?? (section === 'settings' ? 'workspace' : 'people'))
     patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
     if (compact) { setCompactPane('content') }
-  }
+  }, [activeCompanyScope, cancelConvergence, compact, selectedCompanyId])
   const openInbox = (pane: InboxPane) => {
     cancelConvergence()
     setOverviewCompanyId(undefined); setInboxPane(pane)
@@ -2227,24 +2226,38 @@ function MatrixCompanyWorkspaceInner({
   ) : null
   const billingAvailable = menuAllowed.wallet || Boolean(projectsEnabled && canCreateProject && fundingEnabled)
   const workspaceSettingsAvailable = Boolean(abilities.editPolicy || projectsEnabled)
-  const settingsSections = ([
+  const settingsSections = useMemo(() => ([
     ['people', revampCopy.people, Boolean(snapshot11)],
     ['workspace', revampCopy.workspace, workspaceSettingsAvailable],
     ['ai', revampCopy.ai, Boolean(visibleSnapshot)],
     ['billing', revampCopy.billing, billingAvailable]
-  ] as const).filter(([, , shown]) => shown).map(([id, label]) => [id, label] as const)
+  ] as const).filter(([, , shown]) => shown).map(([id, label]) => [id, label] as const), [billingAvailable, revampCopy, snapshot11, visibleSnapshot, workspaceSettingsAvailable])
   const currentSettingsSection = settingsSections.some(([id]) => id === settingsSection) ? settingsSection : (settingsSections[0]?.[0] ?? 'people')
 
-  const settingsOpenRequest = useStore($teamSpaceSettingsOpen)
-  const seenSettingsOpen = useRef<number | undefined>(undefined)
+  // Publish the same tabs the workspace actually renders. A previous workspace must never clear a newer one's summary.
+  const settingsSummary = useMemo(() => {
+    if (!visibleSnapshot || !selectedCompany || companyUnavailable) { return null }
+    return {
+      accountKey, scope: activeCompanyScope, companyName: visibleSnapshot.company.displayName, role: viewerRole,
+      tabs: settingsSections.map(([id]) => id)
+    }
+  }, [accountKey, activeCompanyScope, companyUnavailable, selectedCompany, settingsSections, viewerRole, visibleSnapshot])
   useEffect(() => {
-    if (!settingsOpenRequest || seenSettingsOpen.current === settingsOpenRequest.serial || !selectedCompanyId) { return }
-    seenSettingsOpen.current = settingsOpenRequest.serial
-    openOverview('settings')
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedCompanyId, settingsOpenRequest])
+    if (!settingsSummary) { return }
+    $teamSpaceSettingsSummary.set(settingsSummary)
+    return () => { if ($teamSpaceSettingsSummary.get() === settingsSummary) { $teamSpaceSettingsSummary.set(null) } }
+  }, [settingsSummary])
 
-  const settingsShows = (section: CompanySettingsSection) => !showingOverview || currentSettingsSection === section
+  const settingsOpenRequest = useStore($teamSpaceSettingsOpen)
+  useEffect(() => {
+    if (!settingsOpenRequest || $teamSpaceSettingsOpen.get() !== settingsOpenRequest) { return }
+    $teamSpaceSettingsOpen.set(null)
+    if (settingsSummary?.scope === settingsOpenRequest.scope && settingsSummary.tabs.includes(settingsOpenRequest.tab)) {
+      openOverview('settings', settingsOpenRequest.tab)
+    }
+  }, [openOverview, settingsOpenRequest, settingsSummary])
+
+  const settingsShows = (section: TeamSpaceSettingsTab) => !showingOverview || currentSettingsSection === section
   const hiringAvailable = companySpaceTabIds(companyMarketplaces[activeCompanyScope]).includes('marketplace')
   const messageSearchReady = Boolean(searchEnabled && bridge.search && bridge.open && onOpenSearchResult && visibleSnapshot)
   const visibleActivity = authorizedCompanyActivity(activity, selectedCompanyId ?? '', activityRooms)

@@ -526,7 +526,7 @@ describe('Named bot DM intro', () => {
     expect($companySpacePreferences.get()[companySpaceScope(ACCOUNT, COMPANY)]?.tab).toBe('board')
 
     fireEvent.click(within(intro).getByRole('button', { name: 'Customize bot' }))
-    expect($teamSpaceSettingsOpen.get()?.tab).toBe('ai')
+    expect($teamSpaceSettingsOpen.get()).toEqual({ tab: 'ai', scope: companySpaceScope(ACCOUNT, COMPANY) })
   })
 
   it('offers members no customization', () => {

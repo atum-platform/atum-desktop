@@ -7,6 +7,7 @@ import {
   COMPANY_BASE_MAC_CONTRACT_HEADER_VALUE,
   COMPANY_BASE_MAC_PROOF_DOMAIN,
   companyBaseMacProofBytes,
+  type CompanyBaseMacProofPayload,
   CompanyBaseMacSetRequestSchema
 } from '../../shared/matrix-company-base-mac'
 
@@ -21,6 +22,7 @@ import {
   handleCompanyBaseMacClear,
   handleCompanyBaseMacGet,
   handleCompanyBaseMacSet,
+  linkedWorkEnvironment,
   setCompanyBaseMac,
   verifyCompanyBaseMacDeviceSignature,
   verifyCompanyBaseMacEnvironmentSignature
@@ -101,8 +103,8 @@ function makeEd25519Environment(endpoint = 'https://base1.atumplatform.com') {
       environmentId: ENV_ID,
       environmentKeyPem,
       endpoint,
-      countersign: async (digestSha256: Uint8Array) =>
-        sign(null, Buffer.from(digestSha256), envPair.privateKey).toString('base64url')
+      countersign: async (statement: CompanyBaseMacProofPayload) =>
+        sign(null, createHash('sha256').update(companyBaseMacProofBytes(statement)).digest(), envPair.privateKey).toString('base64url')
     },
     environmentKeyPem,
     environmentKeySha256
@@ -189,6 +191,40 @@ describe('company-base-mac/1 URL, digest, and real P-256 + Ed25519 possession pr
     expect(
       companyBaseMacBodyDigest({ ...body, proof: { fake: 1 }, environmentProof: { fake: 2 } })
     ).toBe(companyBaseMacBodyDigest(body))
+  })
+
+  it('uses the active Work link for both proofs, stays read-only on lookup and stops on account changes', async () => {
+    const { environment } = makeEd25519Environment()
+    const { countersign, ...metadata } = environment
+    let current = true
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      expect(url).toBe('http://127.0.0.1:5151/api/connect/relay-binding')
+      expect(init?.redirect).toBe('error')
+      expect(init?.credentials).toBe('omit')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer local-only')
+      if (init?.method === 'GET') {return jsonResponse(metadata)}
+
+      return jsonResponse({ signature: await countersign(JSON.parse(String(init?.body))) })
+    })
+    const args = [() => 'local-only', () => current, new AbortController().signal, request] as const
+
+    expect(await linkedWorkEnvironment('https://external.invalid', ...args)).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+    const local = await linkedWorkEnvironment('http://127.0.0.1:5151', ...args)
+
+    expect(request).toHaveBeenCalledTimes(1)
+    if (!local) {throw new Error('linked environment unavailable')}
+
+    const signed = await buildSignedCompanyBaseMacSetRequest({
+      companyId: COMPANY_ID, expectedEpoch: 0, device: { deviceServiceId: DEVICE_ID, enrollmentEpoch: 1, enrollmentId: 'enr_1' },
+      signer: makeSoftwareP256Signer().signer, environment: local
+    })
+
+    expect(signed.ok).toBe(true)
+    expect(JSON.stringify(signed)).not.toContain('local-only')
+    current = false
+    if (signed.ok) {await expect(local.countersign(signed.request.proof.payload)).rejects.toThrow()}
+    expect(request).toHaveBeenCalledTimes(2)
   })
 
   it('constructs and verifies real P-256 IEEE P1363 device proof + Ed25519 environment countersignature', async () => {

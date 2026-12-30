@@ -16297,8 +16297,7 @@ async function start() {
           }
         },
         deviceSigner: () => deviceIdentity?.identitySigner() ?? null,
-        // Isolated Company Base Mac Work runtime attaches here in the Work slice (strictly separate from 0592/0646).
-        resolveEnvironment: async () => null,
+        resolveEnvironment: async (_companyId, signal) => work?.linkedRelay(signal) ?? null,
         ownerMacDisplayName: async deviceServiceId => {
           try {
             const macs = await executionDeviceNames.read()

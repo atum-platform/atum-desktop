@@ -325,6 +325,7 @@ describe('no setting lost', () => {
     const withIdentity = { ...snapshot, domainEnabled: true }
     $teamSpaceSettingsSummary.set({
       accountKey: teamSpaceAccountKey(withIdentity.identity),
+      scope: 'studio',
       companyName: 'Atum Studio',
       tabs: ['people', 'workspace', 'ai', 'billing']
     })
@@ -528,18 +529,18 @@ describe('screen sections', () => {
 
   it('Team Space: the selected company’s tabs open its own settings in Team Space', () => {
     const onOpenTeamSpace = vi.fn()
-    $teamSpaceSettingsSummary.set({ accountKey: teamSpaceAccountKey(snapshot.identity), companyName: 'Atum Studio', tabs: ['people', 'ai'] })
+    $teamSpaceSettingsSummary.set({ accountKey: teamSpaceAccountKey(snapshot.identity), scope: 'studio', companyName: 'Atum Studio', tabs: ['people', 'ai'] })
     view(<Harness initial="teamSpace" onOpenTeamSpace={onOpenTeamSpace} />)
 
     expect(screen.getByText('Atum Studio')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Billing' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'AI' }))
     expect(onOpenTeamSpace).toHaveBeenCalledOnce()
-    expect($teamSpaceSettingsOpen.get()).toEqual({ tab: 'ai', serial: 1 })
+    expect($teamSpaceSettingsOpen.get()).toEqual({ tab: 'ai', scope: 'studio' })
   })
 
   it('Team Space: another account’s company never shows; no company is one state', () => {
-    $teamSpaceSettingsSummary.set({ accountKey: 'someone-else', companyName: 'Elsewhere', tabs: ['ai'] })
+    $teamSpaceSettingsSummary.set({ accountKey: 'someone-else', scope: 'elsewhere', companyName: 'Elsewhere', tabs: ['ai'] })
     view(<Harness initial="teamSpace" />)
 
     expect(screen.queryByText('Elsewhere')).toBeNull()

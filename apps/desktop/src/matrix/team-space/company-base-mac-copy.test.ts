@@ -46,6 +46,7 @@ function collectStrings(locale: string): Array<[string, string]> {
     ['sectionTitle', c.sectionTitle('Skinexa')],
     ['sectionTitleGeneric', c.sectionTitleGeneric],
     ['sectionDescription', c.sectionDescription('Skinexa')],
+    ['planConsent', c.planConsent],
     ['fallbackNotice', c.fallbackNotice],
     ['readOnlyNotice', c.readOnlyNotice],
     ['thisMacBadge', c.thisMacBadge],

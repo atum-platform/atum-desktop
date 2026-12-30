@@ -458,12 +458,6 @@ export function TeamSpaceSettingsSection({
   const summary = published?.accountKey === accountKey ? published : null
   const memberships = summary ? [] : ((directories[accountKey] ?? companyDirectoryCache.get(accountKey))?.companies ?? [])
 
-  const open = (tab: TeamSpaceSettingsTab) => {
-    onClose()
-    onOpenTeamSpace?.()
-    requestTeamSpaceSettings(tab)
-  }
-
   if (!summary && memberships.length && onOpenTeamSpace) {
     return (
       <div data-matrix-settings-destination="teamSpace">
@@ -520,6 +514,12 @@ export function TeamSpaceSettingsSection({
         </SettingsControl>
       </div>
     )
+  }
+
+  const open = (tab: TeamSpaceSettingsTab) => {
+    onClose()
+    onOpenTeamSpace?.()
+    requestTeamSpaceSettings(tab, summary.scope)
   }
 
   return (

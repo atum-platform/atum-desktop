@@ -44,7 +44,7 @@ export function CompanyBotDmIntro({ accountKey, companyId }: CompanyBotDmIntroPr
           {copy.dmIntroOpenBoard}
         </button>
         {profile?.canEdit && (
-          <button className="ak-btn ak-btn--sm" data-company-bot-dm-intro-customize onClick={() => requestTeamSpaceSettings('ai')} type="button">
+          <button className="ak-btn ak-btn--sm" data-company-bot-dm-intro-customize onClick={() => requestTeamSpaceSettings('ai', companySpaceScope(accountKey, companyId))} type="button">
             {copy.nudgeAction}
           </button>
         )}

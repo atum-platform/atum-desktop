@@ -14,6 +14,8 @@ import type {
   MatrixCompanyBaseMacBridge
 } from '../../../shared/matrix-company-base-mac'
 import { matrixDeviceLastSeen } from '../device-last-seen'
+import { settingsIndexCopy } from '../settings-index-copy'
+import { requestMatrixSettings } from '../settings-requests'
 
 import { type CompanyBaseMacCopy, companyBaseMacCopy } from './company-base-mac-copy'
 import { companyBotIdentity } from './company-bot-store'
@@ -34,7 +36,7 @@ export interface CompanyBaseMacSectionProps {
 type BusyAction = 'clear' | 'refresh' | 'set'
 type Tone = 'attention' | 'off' | 'ready'
 /** What the dialog described is what gets sent: the epoch and Mac are pinned when it opens. */
-type Confirming = { kind: 'clear' | 'set'; epoch: number; deviceLabel: string }
+type Confirming = { kind: 'clear' | 'set'; epoch: number; replacing?: string }
 
 /** The server has not opened this to the company: draw nothing at all. */
 function notOffered({ error, status }: Failure): boolean {
@@ -219,16 +221,8 @@ function CompanyBaseMacPane({ bridge, companyId, companyName, identity }: {
   const start = (kind: 'clear' | 'set') => {
     if (!view || running.current) {return}
 
-    if (kind === 'clear' || replaces) {
-      confirmed.current = false
-      setConfirming({ kind, epoch: view.status.epoch, deviceLabel })
-
-      return
-    }
-
-    // The pressed button is about to go away or turn off: keep the keyboard in this section.
-    root.current?.focus()
-    void change(kind, view.status.epoch)
+    confirmed.current = false
+    setConfirming({ kind, epoch: view.status.epoch, ...(replaces ? { replacing: deviceLabel } : {}) })
   }
 
   return (
@@ -262,7 +256,17 @@ function CompanyBaseMacPane({ bridge, companyId, companyName, identity }: {
         {error && <p className="text-sm text-destructive" data-company-base-mac-error={error} role="alert">{copy.errorMessage(error)}</p>}
 
         {offersThisMac && !view?.localMacReady && (
-          <p className="text-sm text-(--atum-ink-muted)" data-company-base-mac-not-ready id={notReadyId}>{copy.errorMessage('local_device_not_ready')}</p>
+          <div className="space-y-1">
+            <p className="text-sm text-(--atum-ink-muted)" data-company-base-mac-not-ready id={notReadyId}>{copy.errorMessage('local_device_not_ready')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={busy} onClick={() => requestMatrixSettings('devices')} size="sm" variant="text">
+                {settingsIndexCopy(locale).sections.devices}
+              </Button>
+              <Button disabled={busy} onClick={() => requestMatrixSettings('aiPlans')} size="sm" variant="text">
+                {settingsIndexCopy(locale).sections.connections}
+              </Button>
+            </div>
+          </div>
         )}
 
         {view && !view.canManage && <p className="text-sm text-(--atum-ink-muted)" data-company-base-mac-read-only>{copy.readOnlyNotice}</p>}
@@ -295,8 +299,14 @@ function CompanyBaseMacPane({ bridge, companyId, companyName, identity }: {
       {confirming && (
         <ConfirmDialog
           cancelLabel={copy.actionCancel}
-          confirmLabel={confirming.kind === 'clear' ? copy.confirmClearConfirm : copy.confirmReplaceConfirm}
-          description={confirming.kind === 'clear' ? copy.confirmClearBody : copy.confirmReplaceBody(confirming.deviceLabel, companyName)}
+          confirmLabel={confirming.kind === 'clear' ? copy.confirmClearConfirm
+            : confirming.replacing ? copy.confirmReplaceConfirm : copy.actionEnable}
+          description={confirming.kind === 'clear' ? copy.confirmClearBody : (
+            <>
+              {confirming.replacing && <span className="mb-2 block">{copy.confirmReplaceBody(confirming.replacing, companyName)}</span>}
+              <span>{copy.planConsent}</span>
+            </>
+          )}
           destructive={confirming.kind === 'clear'}
           dismissOnConfirm
           onClose={() => setConfirming(undefined)}
@@ -313,7 +323,8 @@ function CompanyBaseMacPane({ bridge, companyId, companyName, identity }: {
             void change(confirming.kind, confirming.epoch)
           }}
           open
-          title={confirming.kind === 'clear' ? copy.confirmClearTitle : copy.confirmReplaceTitle}
+          title={confirming.kind === 'clear' ? copy.confirmClearTitle
+            : confirming.replacing ? copy.confirmReplaceTitle : copy.sectionTitle(companyName)}
         />
       )}
     </section>

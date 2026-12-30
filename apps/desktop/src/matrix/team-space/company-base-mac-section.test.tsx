@@ -12,6 +12,8 @@ import {
   type CompanyBaseMacStatusView,
   type MatrixCompanyBaseMacBridge
 } from '../../../shared/matrix-company-base-mac'
+import { settingsIndexCopy } from '../settings-index-copy'
+import { $matrixSettingsRequest } from '../settings-requests'
 
 import { companyBaseMacCopy } from './company-base-mac-copy'
 import { COMPANY_BASE_MAC_LOADING_DELAY_MS, CompanyBaseMacSection } from './company-base-mac-section'
@@ -92,6 +94,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+async function confirmUse() {
+  const dialog = within(await screen.findByRole('dialog'))
+
+  expect(dialog.getByText(en.planConsent)).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button', { name: en.actionEnable }))
+}
+
 describe('Company Base Mac — reading the state', () => {
   it('offers this Mac when nothing is set, reading for this account and company', async () => {
     const bridge = fakeBridge(ok(makeView()))
@@ -145,7 +154,8 @@ describe('Company Base Mac — reading the state', () => {
 
     expect(await screen.findByText(en.statusActiveThisMacExpired)).toBeTruthy()
     fireEvent.click(button(en.actionEnable))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(bridge.set).not.toHaveBeenCalled()
+    await confirmUse()
     await waitFor(() => expect(bridge.set).toHaveBeenCalledWith(COMPANY, { expectedEpoch: 7 }, IDENTITY))
   })
 
@@ -178,6 +188,12 @@ describe('Company Base Mac — reading the state', () => {
     render(tree(bridge))
 
     const note = await screen.findByText(en.errorMessage('local_device_not_ready'))
+    const settings = settingsIndexCopy('en').sections
+    fireEvent.click(button(settings.devices))
+    expect($matrixSettingsRequest.get()?.pane).toBe('devices')
+    fireEvent.click(button(settings.connections))
+    expect($matrixSettingsRequest.get()?.pane).toBe('aiPlans')
+    $matrixSettingsRequest.set(null)
     const use = button(en.actionSwitchToThisMac)
     expect(use.disabled).toBe(true)
     expect(use.getAttribute('aria-describedby')?.split(' ')).toContain(note.id)
@@ -206,6 +222,7 @@ describe('Company Base Mac — reading the state', () => {
     const use = await screen.findByRole('button', { name: en.actionEnable })
     bridge.get.mockResolvedValueOnce(refused('rollout_held'))
     fireEvent.click(use)
+    await confirmUse()
     await waitFor(() => expect(section()).toBeNull())
     expect(bridge.set).toHaveBeenCalledTimes(1)
     expect(bridge.get).toHaveBeenCalledTimes(2)
@@ -281,12 +298,14 @@ describe('Company Base Mac — changing it', () => {
     const use = await screen.findByRole('button', { name: en.actionEnable })
     fireEvent.click(use)
     fireEvent.click(use)
+    expect(bridge.set).not.toHaveBeenCalled()
+    await confirmUse()
 
     expect(bridge.set).toHaveBeenCalledTimes(1)
     expect(bridge.set).toHaveBeenCalledWith(COMPANY, { expectedEpoch: 3 }, IDENTITY)
-    expect(screen.getByRole('status').textContent).toBe(en.statusSwitching)
+    expect((await screen.findByRole('status')).textContent).toBe(en.statusSwitching)
     expect(screen.getAllByRole<HTMLButtonElement>('button').every(item => item.disabled)).toBe(true)
-    expect(document.activeElement).toBe(section())
+    await waitFor(() => expect(document.activeElement).toBe(section()))
 
     await act(async () => { answer.resolve({ ...ok(thisMac({ epoch: 4 })), replaced: null }) })
     expect(screen.getByText(en.statusActiveThisMacReady)).toBeTruthy()
@@ -334,6 +353,7 @@ describe('Company Base Mac — changing it', () => {
 
     bridge.get.mockResolvedValue(ok(otherMac({ epoch: 9 })))
     fireEvent.click(use)
+    await confirmUse()
 
     expect(await screen.findByText(en.statusActiveOtherMacReady(OTHER_MAC_NAME))).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toBe(en.errorMessage('epoch_conflict'))
@@ -354,6 +374,7 @@ describe('Company Base Mac — changing it', () => {
 
     bridge.get.mockResolvedValue(ok(thisMac()))
     fireEvent.click(use)
+    await confirmUse()
 
     expect(await screen.findByText(en.statusActiveThisMacReady)).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toBe(en.errorMessage('unavailable'))
@@ -379,6 +400,7 @@ describe('Company Base Mac — changing it', () => {
       bridge.set.mockResolvedValueOnce(refused(code))
       render(tree(bridge))
       fireEvent.click(await screen.findByRole('button', { name: en.actionEnable }))
+      await confirmUse()
 
       if (code === 'capability_off' || code === 'rollout_held' || code === 'contract_unsupported') {
         await waitFor(() => expect(section()).toBeNull())
@@ -463,6 +485,7 @@ describe('Company Base Mac — Vietnamese', () => {
 
     fireEvent.click(button(vi_.actionSwitchToThisMac))
     const dialog = await screen.findByRole('dialog', { name: 'Chuyển máy chính sang máy Mac này?' })
+    expect(within(dialog).getByText(vi_.planConsent)).toBeTruthy()
     expect(within(dialog).getByText(vi_.confirmReplaceBody(OTHER_MAC_NAME, 'Skinexa'))).toBeTruthy()
     expect(within(dialog).getByRole('button', { name: 'Hủy' })).toBeTruthy()
 
