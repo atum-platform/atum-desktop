@@ -37,18 +37,22 @@ def _routes() -> str:
 
 
 @pytest.fixture
-def gateway(tmp_path):
+def gateway(tmp_path, request):
     # Secondary profiles enable no toolset for the fake platform, so their turn requests carry no
     # ``tools`` and the fake classes them as auxiliary: answer both kinds with the reply.
     srv = FakeLLMServer(script=lambda _rec: Text(REPLY), aux=lambda _rec: Text(REPLY))
     srv.start()
-    extra = ("gateway:\n  multiplex_profiles: true\n  loop_watchdog: false\n  profile_routes:\n" + _routes())
+    # Audit routed messages on settled profiles. Otherwise the first turn
+    # writes config.yaml for each onboarding offer, and a later adapter
+    # rescan can overlap the audit even after warm-up has finished.
+    settled = "" if request.param == "first-contact" else "onboarding:\n  seen:\n    profile_build_offered: true\n"
+    extra = settled + ("gateway:\n  multiplex_profiles: true\n  loop_watchdog: false\n  profile_routes:\n" + _routes())
     gw = GatewayProc(tmp_path, srv.base_url, tag=new_tag(), extra_config=extra, extra_env={
         fake_platform.LOOP_AUDIT_ENV: "1", fake_platform.LOOP_AUDIT_SLOW_ENV: str(SLOW_OPEN_MS)})
     for name in PROFILES:
         home = gw.hermes_home / "profiles" / name
         home.mkdir(parents=True)
-        (home / "config.yaml").write_text(chaos_config(srv.base_url), encoding="utf-8")
+        (home / "config.yaml").write_text(chaos_config(srv.base_url, extra=settled), encoding="utf-8")
         (home / ".env").write_text(f"OPENAI_API_KEY=sk-fake-{name}\n{fake_platform.ALLOW_ALL_ENV}=true\n",
                                    encoding="utf-8")
     try:
@@ -84,9 +88,16 @@ def _audit(gw: GatewayProc, op: str) -> dict:
     return event.data
 
 
+@pytest.mark.parametrize("gateway", ["first-contact"], indirect=True)
+def test_concurrent_first_contact_answers_every_profile(gateway):
+    # All six onboarding writes can overlap another home's off-loop preparation.
+    _round(gateway, "first contact")
+
+
+@pytest.mark.parametrize("gateway", ["settled"], indirect=True)
 def test_routed_turns_read_no_profile_file_on_the_event_loop(gateway):
     gw = gateway
-    # Warm-up round: first contact (onboarding note, sessions created) and startup watchers settle.
+    # Warm-up round: first contact (sessions created) and startup watchers settle.
     _round(gw, "warm-up")
     _audit(gw, "audit_reset")
     hb_from = gw.mark()
