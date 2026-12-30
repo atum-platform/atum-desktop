@@ -106,6 +106,20 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Verify the temporary Pillow exception still applies
+        run: |
+          python3 - <<'PYTHON'
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          packages = tomllib.loads(Path("uv.lock").read_text())["package"]
+          if [p["version"] for p in packages if p["name"] == "pillow"] != ["13.0.0"]:
+              raise SystemExit("Reassess GHSA-rr9w-vmjp-9cg9 and remove its exception on upgrading Pillow")
+          result = subprocess.run(["git", "grep", "-ilE", "ImageMath|_imagingmath", "--", "*.py", "*.pyw"])
+          if result.returncode != 1:
+              raise SystemExit("Cannot confirm absence of direct Pillow ImageMath usage")
+          PYTHON
       - name: Install checksum-pinned OSV scanner
         run: |
           set -euo pipefail
