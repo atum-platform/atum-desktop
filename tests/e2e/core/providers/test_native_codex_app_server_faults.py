@@ -65,7 +65,8 @@ SCENARIOS = {
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory) -> Iterator[dict[str, CodexRun]]:
-    with ThreadPoolExecutor(max_workers=len(SCENARIOS)) as pool:
+    # Each scenario boots its own CLI, gateway and provider on top of file-level parallelism.
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = {name: pool.submit(run_codex_scenario, tmp_path_factory.mktemp(f"codex_{name}"), **spec)
                    for name, spec in SCENARIOS.items()}
         done = {name: future.result() for name, future in futures.items()}
