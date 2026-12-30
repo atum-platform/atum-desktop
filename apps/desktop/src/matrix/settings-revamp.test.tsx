@@ -282,6 +282,7 @@ describe('the fixed Settings information architecture', () => {
     expect(screen.queryByRole('button', { name: 'Cloud devices' })).toBeNull()
 
     go('Devices & Macs')
+    expect(screen.getByRole('region', { name: 'Chat connection' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Keep awake' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Cloud devices' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'macOS permissions' })).toBeTruthy()

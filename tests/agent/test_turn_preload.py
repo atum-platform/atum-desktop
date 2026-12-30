@@ -172,3 +172,40 @@ def test_worker_handoff_n1_gate_matches_only_first_run_tool_executor_import_cras
     )
     assert not re.search(pattern, worker_handoff_verdict(make_outcome(log_run2, matching_trace)))
     assert not re.search(pattern, worker_handoff_verdict(make_outcome(log_run1, matching_trace, "terminated")))
+
+
+def test_legacy_worker_first_dispatch_keeps_the_original_tool_context(tmp_path):
+    """A pre-preload worker first imports the executor after the checkout changes."""
+    code = """
+import importlib
+import sys
+from tools import context
+from tools.attempt_context import before_tool_handler
+
+# A release that predates attempt recording has no bindings on tools.context.
+assert context.before_tool_handler is before_tool_handler
+del context.before_tool_handler, context.ToolNotStarted
+for name, marker in [
+    ("agent.interrupt_control", "cancellation_cause"),
+    ("agent.message_metadata", "tag_turn_row"),
+    ("agent.tool_dispatch_helpers", "_TerminalPostClaim"),
+    ("tools.results", "result_environment"),
+    ("session_rules.turns", "TURN_TOKEN"),
+    ("persistence.workers.vocabulary", "WORKTREES_MODEL_CONFIG_KEY"),
+]:
+    delattr(importlib.import_module(name), marker)
+assert "agent.tool_executor" not in sys.modules
+from agent import tool_executor
+from agent.tool_attempts import bind_attempt_recorder
+assert sys.modules["tools.context"] is context
+assert tool_executor.propagate_context_to_thread is context.propagate_context_to_thread
+with before_tool_handler.set(lambda ids: ids):
+    bound = bind_attempt_recorder(before_tool_handler.get)
+    expected = before_tool_handler.get()
+assert bound() is expected
+assert before_tool_handler.get() is None
+"""
+    env = dict(os.environ, HOME=str(tmp_path), HERMES_HOME=str(tmp_path / ".hermes"))
+    proc = subprocess.run([sys.executable, "-c", code], env=env, cwd=REPO, capture_output=True,
+                          text=True, timeout=60, check=False)
+    assert proc.returncode == 0, proc.stderr[-3000:]

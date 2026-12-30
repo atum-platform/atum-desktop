@@ -130,14 +130,14 @@ export function MatrixCloudDeviceSettings() {
 
   if (loading) {
     return (
-      <SettingsSection data-matrix-cloud-device-settings>
+      <SettingsSection data-matrix-cloud-device-settings title={copy.assistantCommands}>
         <p role="status">{t.common.loading}</p>
       </SettingsSection>
     )
   }
 
   return (
-    <SettingsSection data-matrix-cloud-device-settings>
+    <SettingsSection data-matrix-cloud-device-settings title={copy.assistantCommands}>
       <SettingsRow
         control={
           status.active && api ? (

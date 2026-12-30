@@ -8,7 +8,29 @@ import { lookup } from 'node:dns/promises'
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import { connect, isIP, type Socket } from 'node:net'
 
-import { assertPublicResolvedAddresses, assertSafeBrowserRequestUrl } from '../../shared/browser/policy'
+import { assertSafeBrowserRequestUrl, hostIsLocalOrPrivate } from '../../shared/browser/policy'
+
+/** Keep DNS validation in main. The renderer also imports the URL checks for restoring open tabs. */
+export function assertPublicResolvedAddresses(addresses: readonly string[]): void {
+  if (
+    addresses.length === 0 ||
+    addresses.some(address => {
+      const family = isIP(address)
+
+      if (family === 0) {return true}
+
+      if (family === 4) {return hostIsLocalOrPrivate(address)}
+
+      try {
+        return hostIsLocalOrPrivate(new URL(`http://[${address}]/`).hostname)
+      } catch {
+        return true
+      }
+    })
+  ) {
+    throw new Error('browser_url_blocked')
+  }
+}
 
 export interface EgressSession {
   setProxy: (config: { mode: 'fixed_servers'; proxyRules: string; proxyBypassRules: string }) => Promise<void>

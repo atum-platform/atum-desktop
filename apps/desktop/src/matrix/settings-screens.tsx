@@ -1,7 +1,9 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
-import { $work, $workActive, setWorkActive } from '@/app/work/store'
+import { workCopy } from '@/app/work/copy'
+import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
+import { $work } from '@/app/work/store'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
@@ -30,7 +32,6 @@ import {
   $teamSpaceSettingsSummary,
   requestAssistantMcpSettings,
   requestTeamSpaceSettings,
-  startWorkSettingsTrip,
   type TeamSpaceSettingsTab
 } from './settings-requests'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
@@ -55,7 +56,7 @@ export function SettingsControl({ children, id }: { children: ReactNode; id: str
 }
 
 /** A link row with its one muted line of help (SettingsLinkRow draws a title only). */
-function LinkRowWithHelp({
+export function LinkRowWithHelp({
   help,
   title,
   ...props
@@ -143,32 +144,25 @@ export function ChatSettingsSection({
  */
 export function WorkSettingsSection({
   bridge = window.atumMatrix?.work,
+  fail,
   mcpAssistant,
   onClose,
   onSelect
 }: {
   bridge?: Pick<MatrixWorkBridge, 'openSettings' | 'readPet' | 'writePet' | 'openPetOverlay'>
+  fail?(): void
   /** The assistant Work works with, when its MCP servers can be managed from Settings › Advanced. */
   mcpAssistant?: { principal: string; name: string }
   onClose(): void
-  onSelect(section: SettingsSectionId): void
+  onSelect(section: MatrixSettingsPane): void
 }) {
   const copy = useSettingsIndexCopy()
+  const { locale } = useI18n()
   const projection = useStore($work)
   const open = bridge?.openSettings
 
   const go = (page: WorkSettingsPage) => {
-    if (!open) {
-      return
-    }
-
-    // The origin is read before the sheet closes or Work is shown (S3).
-    const workBefore = $workActive.get()
-
-    onClose()
-    setWorkActive(true)
-    const trip = startWorkSettingsTrip(workBefore, { pane: 'work' })
-    void open(page, { trip }).catch(() => undefined)
+    if (open) {void openWorkPreferences('work', trip => open(page, { trip }), onClose, fail)}
   }
 
   if (!projection || !open) {
@@ -183,16 +177,19 @@ export function WorkSettingsSection({
     )
   }
 
-  if (projection.view === 'off') {
+  if (workSettingsBlocked(projection)) {
+    const off = projection.view === 'off'
+    const words = workCopy(locale)
+
     return (
       <div data-matrix-settings-destination="work">
         <SettingsControl id="work-native">
           <SettingsSection>
             <LinkRowWithHelp
               data-matrix-settings-link="devices"
-              help={copy.workOffHelp}
-              onClick={() => onSelect('devices')}
-              title={copy.workOff}
+              help={off ? copy.workOffHelp : copy.sections.devices}
+              onClick={() => onSelect('workOnThisMac')}
+              title={off ? copy.workOff : words.view.unavailable}
             />
           </SettingsSection>
         </SettingsControl>
@@ -208,7 +205,7 @@ export function WorkSettingsSection({
             data-matrix-settings-link="devices"
             data-matrix-settings-work-state="on"
             help={copy.workOnHelp}
-            onClick={() => onSelect('devices')}
+            onClick={() => onSelect('workOnThisMac')}
             title={`${copy.workOnThisMac}: ${copy.workOn}`}
           />
         </SettingsSection>

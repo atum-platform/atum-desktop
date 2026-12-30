@@ -19,7 +19,7 @@
 import './pane.css'
 
 import type RFB from '@novnc/novnc'
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -420,12 +420,17 @@ export function MatrixAgentScreenPane({
     schedulePoll()
   }, [active, activeTransition, state.conn, state.handingBack, schedulePoll])
 
-  useEffect(() => {
+  // Retire the old stream before Start computer becomes clickable. A passive
+  // cleanup can otherwise invalidate the new connection while observe is pending.
+  useLayoutEffect(() => {
     if (state.status?.running === false && state.conn !== 'attaching' && !state.handingBack) {detach()}
+  }, [detach, state.conn, state.handingBack, state.status?.running])
+
+  useEffect(() => {
     if (active && state.status?.running && state.conn === 'idle' && !state.handingBack) {
       void attach(false)
     }
-  }, [active, attach, detach, state.conn, state.handingBack, state.status?.running])
+  }, [active, attach, state.conn, state.handingBack, state.status?.running])
 
   // 1-click "Take control" from chat: queue or acquire as soon as the screen is running.
   useEffect(() => {
@@ -440,7 +445,7 @@ export function MatrixAgentScreenPane({
   }, [active, attach, phase, takeRequest])
 
   // Toggle RFB input and SetDesktopSize together when the human lease activates or releases.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!rfb.current) {return}
     rfb.current.viewOnly = !inControl
     rfb.current.resizeSession = inControl && hostAllowsResize()

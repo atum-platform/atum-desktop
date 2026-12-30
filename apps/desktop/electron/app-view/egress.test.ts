@@ -3,7 +3,27 @@ import { connect, createServer, type Socket } from 'node:net'
 
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { createAppViewEgress, type EgressSession } from './egress'
+import { assertPublicResolvedAddresses, createAppViewEgress, type EgressSession } from './egress'
+
+test('rejects DNS answer sets containing any non-public address', () => {
+  expect(() => assertPublicResolvedAddresses(['93.184.216.34', '2606:4700:4700::1111'])).not.toThrow()
+
+  for (const address of [
+    '127.0.0.1',
+    '::ffff:127.0.0.1',
+    '2002:7f00:1::1',
+    '2002:7f00::1',
+    '2002:a00::1',
+    '2002:c0a8::1',
+    '2001:0:808:808:0:0:f5ff:fffe',
+    '0:0:0:0:0:0:0:1',
+    'not-an-ip'
+  ]) {
+    expect(() => assertPublicResolvedAddresses(['93.184.216.34', address]), address).toThrow(/browser_url_blocked/u)
+  }
+
+  expect(() => assertPublicResolvedAddresses([])).toThrow(/browser_url_blocked/u)
+})
 
 const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => {

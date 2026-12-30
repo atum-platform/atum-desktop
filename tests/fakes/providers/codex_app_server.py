@@ -725,6 +725,7 @@ def run_codex_scenario(root: Path, turns: list[dict], runs: list[dict], *, confi
     """Real ``hermes chat -q`` runs (``--resume`` after the first) against a fresh fake codex install.
 
     ``runs``: ``{"prompt", "args": [...], "then": {scenario changes applied after this run}}``."""
+    from hermes_cli.gateway_runtime_discovery import missing_owner_state
     from tests.e2e.core.providers._native_helpers import latest_session, make_home, run_chat
 
     fake = FakeCodex(root, turns, **scenario)
@@ -734,6 +735,14 @@ def run_codex_scenario(root: Path, turns: list[dict], runs: list[dict], *, confi
     home = make_home(root, model, env_file={"OPENAI_API_KEY": "sk-fake-codex-e2e"}, extra_config=config)
     results, session_id = [], None
     for run in runs:
+        if session_id is not None:
+            # Resume tests require a fresh app-server process. Wait for this fake
+            # home's idle owner to release its lock, without probing its dying socket.
+            deadline = time.monotonic() + 30
+            while missing_owner_state(home.hermes_home, repair=False) != "absent":
+                if time.monotonic() >= deadline:
+                    raise AssertionError("previous gateway still owns the Codex fixture on resume")
+                time.sleep(0.1)
         result = run_chat(home, run["prompt"], args=tuple(run.get("args", ())), resume=session_id,
                           timeout=run.get("timeout", 120))
         results.append(result)

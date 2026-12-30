@@ -14,6 +14,7 @@ import {
   type WaveASort,
   type WaveAViewDefinition
 } from '../../../../shared/matrix-team-space-board-wave-a'
+import { patchCompanySpacePreferences } from '../../company-space-store'
 
 import {
   $waveAAvailability,
@@ -313,6 +314,17 @@ export function useWaveABoard(
     return settled
   }, [])
 
+  const clearDeniedBoard = useCallback(() => {
+    // Invalidate outstanding pages and clear this request's selection before showing the refusal.
+    generation.current += 1
+    patchCompanySpacePreferences(scope, { selectedCardId: null })
+    setPage(undefined)
+    setStatus('denied')
+    setRefreshing(false)
+    setLoadingMore(new Set())
+    setLoadMoreError(undefined)
+  }, [scope])
+
   useEffect(() => {
     if (!bridged) {
       return
@@ -347,8 +359,7 @@ export function useWaveABoard(
       }
 
       if (result.error === 'denied') {
-        setPage(undefined)
-        setStatus('denied')
+        clearDeniedBoard()
 
         return
       }
@@ -359,7 +370,7 @@ export function useWaveABoard(
     return () => {
       generation.current += 1
     }
-  }, [attempt, bridged, readList, scope, settle])
+  }, [attempt, bridged, clearDeniedBoard, readList, scope, settle])
 
   const loadMore = useCallback(async (group: string) => {
     const cursor = page?.groups.find(item => item.group === group)?.nextCursor
@@ -386,7 +397,11 @@ export function useWaveABoard(
     }
 
     if (!result.ok) {
-      setLoadMoreError(result.error)
+      if (result.error === 'denied') {
+        clearDeniedBoard()
+      } else {
+        setLoadMoreError(result.error)
+      }
 
       return
     }
@@ -417,7 +432,7 @@ export function useWaveABoard(
         }
       })
     })
-  }, [loadingMore, page, readList, settle])
+  }, [clearDeniedBoard, loadingMore, page, readList, settle])
 
   const replaceCard = useCallback((card: WaveACard) => {
     const member = cardInView(card, query, viewerMemberRef)

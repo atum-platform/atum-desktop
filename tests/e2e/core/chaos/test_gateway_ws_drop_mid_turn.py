@@ -38,7 +38,7 @@ from websockets.sync.client import connect
 from gateway.control_socket import resolve_client_socket_path
 from persistence.sqlite.conversation._store.retirement import VIEWER_CLOSE_PREFIX
 from tests.e2e.core.chaos._helpers import (
-    hermetic_env, kill_tagged, new_tag, persisted_messages, python_exe, write_chaos_home)
+    chaos_base_env, hermetic_env, kill_tagged, new_tag, persisted_messages, python_exe, write_chaos_home)
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text
 from tests.waiting import wait_until
 
@@ -244,7 +244,7 @@ def scenario(tmp_path_factory: pytest.TempPathFactory):
         extra=("auxiliary:\n  title_generation:\n    enabled: false\n"
                "sessions:\n  orphan_end_grace_s: 1\n"))
     db, log = hermes_home / "state.db", root / "gateway.log"
-    env = hermetic_env(home, hermes_home, tag)
+    env = hermetic_env(home, hermes_home, tag, base_env=chaos_base_env())
     for key in ("NOTIFY_SOCKET", "INVOCATION_ID", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                 "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
         env.pop(key, None)

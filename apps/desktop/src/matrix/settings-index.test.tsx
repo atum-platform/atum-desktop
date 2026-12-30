@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { openWorkPreferences } from '@/app/work/settings-navigation'
 import { $work, $workActive, resetWorkStoreForTests, setWorkActive } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
@@ -181,6 +182,7 @@ afterEach(() => {
   $matrixSettingsRequest.set(null)
   $matrixStoreShelfRequest.set(null)
   resetWorkStoreForTests()
+  endWorkSettingsTrip()
   Reflect.deleteProperty(window, 'atumMatrix')
 })
 
@@ -342,6 +344,78 @@ describe('no setting lost', () => {
     }
 
     expect(missing).toEqual([])
+  })
+})
+
+describe('app connections and devices', () => {
+  it('opens the native provider manager from Connections and remembers where Back goes', () => {
+    const openSettings = vi.fn(async () => {})
+    const onClosed = vi.fn()
+    $work.set({ view: 'ready', protons: 'ok' })
+    window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
+    view(<Harness initial="aiPlans" onClosed={onClosed} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Providers & models/u }))
+    expect(onClosed).toHaveBeenCalledOnce()
+    expect($workActive.get()).toBe(true)
+    const trip = $workSettingsTrip.get()
+    expect(trip).toMatchObject({ workBefore: false, returnTo: { pane: 'aiPlans' } })
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith('providers', { trip: trip!.serial })
+  })
+
+  it('does not return to a previous pane when a superseded request fails late', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    const failed = vi.fn()
+    const opening = openWorkPreferences('aiPlans', () => Promise.reject(new Error('old view closed')), undefined, failed)
+    const next = openWorkPreferences('work', async () => {})
+    const latest = $workSettingsTrip.get()
+
+    await Promise.all([opening, next])
+    expect(latest?.returnTo.pane).toBe('work')
+    expect($workSettingsTrip.get()).toBe(latest)
+    expect($workActive.get()).toBe(true)
+    expect($matrixSettingsRequest.get()).toBeNull()
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('restores Connections if the native page fails before it opens', async () => {
+    const openSettings = vi.fn().mockRejectedValue(new Error('view closed'))
+    $work.set({ view: 'ready', protons: 'ok' })
+    window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
+    view(<Harness initial="connections" />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Providers & models/u }))
+    await waitFor(() => expect($matrixSettingsRequest.get()?.pane).toBe('aiPlans'))
+    expect($workSettingsTrip.get()).toBeNull()
+    expect($workActive.get()).toBe(false)
+  })
+
+  it.each(['off', 'unavailable'] as const)('takes the user to device controls when Work is %s, without trying a provider sign-in', viewState => {
+    const openSettings = vi.fn()
+    $work.set({ view: viewState, protons: 'ok' })
+    window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
+    view(<Harness initial="aiPlans" />)
+
+    fireEvent.click(screen.getByRole('button', { name: /Providers & models/u }))
+    expect(heading()).toBe('Devices & Macs')
+    expect(openSettings).not.toHaveBeenCalled()
+    expect($workActive.get()).toBe(false)
+  })
+
+  it('keeps a single Mac priority editor beside linked Macs, reachable from Connections', async () => {
+    const readRelayPriority = vi.fn(async () => ({ ok: true, revision: 1, deviceOrder: [] }))
+    const readOwnerMacs = vi.fn(async () => ({ ok: true, macs: [] }))
+    window.atumMatrix = { ...window.atumMatrix, work: { readOwnerMacs, readRelayPriority, setRelayPriority: vi.fn() } } as unknown as MatrixUiBridge
+    view(<Harness initial="connections" />)
+    expect(window.document.querySelector('[data-mac-priority]')).toBeNull()
+    expect(readRelayPriority).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Mac priority/u }))
+
+    expect(heading()).toBe('Devices & Macs')
+    await waitFor(() => expect(window.document.querySelector('[data-settings-control="mac-priority"] [data-mac-priority]')).toBeTruthy())
+    expect(readRelayPriority).toHaveBeenCalledOnce()
+    expect(readOwnerMacs).toHaveBeenCalledOnce()
+    expect(SETTINGS_SEARCH_ALIASES.devices?.keywords).toEqual(expect.arrayContaining(['Mac priority', 'Failover', 'Link a Mac']))
   })
 })
 

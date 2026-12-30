@@ -21,6 +21,20 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+# A pre-update worker can first dispatch a tool after the checkout moves.
+# Keep complete modules, including their thread-local state. The v0.23.6
+# worker cached these dependencies before the executor was loaded.
+drop_stale_root_modules({
+    "agent.interrupt_control": ("cancellation_cause", "cancellation_metadata"),
+    "agent.message_metadata": ("tag_turn_row",),
+    "agent.tool_dispatch_helpers": ("_TerminalPostClaim",),
+    "session_rules.turns": ("TURN_TOKEN",),
+    "persistence.workers.vocabulary": ("WORKTREES_MODEL_CONFIG_KEY",),
+    "tools.results": ("result_environment",),
+})
+
 from agent.display import (
     KawaiiSpinner,
     build_tool_preview as _build_tool_preview,
@@ -404,9 +418,10 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
     """
     scope_block: Optional[str] = None
     try:
-        from tools import deferral as _ts
-        if function_name != _ts.TOOL_CALL_NAME:
+        from tools.tool_search_catalog import TOOL_CALL_NAME
+        if function_name != TOOL_CALL_NAME:
             return function_name, function_args, None
+        from tools import deferral as _ts
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
         if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:

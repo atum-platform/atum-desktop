@@ -23,7 +23,6 @@ from hermes_cli.curses_ui import MenuNavigationEvent, MenuNavigationStart
 from hermes_cli.config import (
     cfg_get, DEFAULT_CONFIG, get_hermes_home, get_config_path, get_env_path, load_config, save_config,
     save_env_value, remove_env_value, get_env_value, ensure_hermes_home,
-    format_turn_limit, is_turn_limit_unlimited, resolve_turn_limit,
 )
 from hermes_cli.colors import Colors, color
 from hermes_cli.cli_output import print_error, print_info, print_success, print_warning
@@ -451,6 +450,9 @@ _TOOL_PROGRESS_HELP = (
 )
 def setup_agent_settings(config: dict):
     """Configure agent behavior: iterations, progress display and compression."""
+    # A reconnecting gateway can import setup with the previous CLI config still cached.
+    from hermes_cli.config import format_turn_limit, is_turn_limit_unlimited, resolve_turn_limit
+
     print_header("Agent Settings")
     _info(f"   Guide: {_DOCS_BASE}/user-guide/configuration", None)
 

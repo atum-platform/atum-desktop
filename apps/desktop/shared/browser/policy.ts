@@ -1,5 +1,3 @@
-import { isIP } from 'node:net'
-
 import type { BrowserBoundsInput } from './ipc'
 
 const MAX_ADDRESS_LENGTH = 2_048
@@ -95,27 +93,6 @@ export function hostIsLocalOrPrivate(hostname: string): boolean {
     {return true}
 
   return ipv4IsPrivate(host)
-}
-
-export function assertPublicResolvedAddresses(addresses: readonly string[]): void {
-  if (
-    addresses.length === 0 ||
-    addresses.some(address => {
-      const family = isIP(address)
-
-      if (family === 0) {return true}
-
-      if (family === 4) {return ipv4IsPrivate(address)}
-
-      try {
-        return hostIsLocalOrPrivate(new URL(`http://[${address}]/`).hostname)
-      } catch {
-        return true
-      }
-    })
-  ) {
-    throw new Error('browser_url_blocked')
-  }
 }
 
 function assertSafeNetworkUrl(raw: string, protocols: readonly string[]): string {

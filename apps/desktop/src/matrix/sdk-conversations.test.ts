@@ -5608,34 +5608,42 @@ it('keeps encrypted preview words out of IndexedDB and re-arms after ciphertext 
 })
 
 it('honors rate limiting and retries offline history without publishing an older fallback over a known preview', async () => {
-  const f = await fixture()
-  const chat = f.client.getRoom('!other:test')!
-  await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$newest', 1500, 'Current preview'))], { addToState: true })
-  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
-  chat.resetLiveTimeline('limited', null)
-  // No usable newer reply until after a 429, a transport failure, and an older page.
-  const times: number[] = []
-  const page = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (_id, from) => {
-    times.push(Date.now())
-    if (times.length === 1) {
-      throw new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 800 }, 429)
-    }
-    if (times.length === 2) {
-      throw new Error('offline')
-    }
-    if (from === 'limited') {
-      return { start: 'limited', end: 'older', chunk: [previewEvent(chat.roomId, '$stale', 1000, 'Older page')] }
-    }
-    return { start: 'older', chunk: [] }
-  })
-  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
-  await vi.waitFor(() => expect(page).toHaveBeenCalledTimes(4), { timeout: 5000 })
-  expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(800)
-  expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(1000)
-  expect(f.snapshots.filter(snapshot => snapshot.state === 'ready').every(snapshot => {
-    const preview = snapshot.rooms.find(room => room.id === chat.roomId)?.preview
-    return preview?.text === 'Current preview' && preview.at === 1500
-  })).toBe(true)
+  // Measure scheduled delays without rounding the host clock at timer boundaries.
+  vi.useFakeTimers()
+
+  try {
+    const f = await fixture()
+    const chat = f.client.getRoom('!other:test')!
+    await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$newest', 1500, 'Current preview'))], { addToState: true })
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    chat.resetLiveTimeline('limited', null)
+    // No usable newer reply until after a 429, a transport failure, and an older page.
+    const times: number[] = []
+    const page = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (_id, from) => {
+      times.push(Date.now())
+      if (times.length === 1) {
+        throw new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 800 }, 429)
+      }
+      if (times.length === 2) {
+        throw new Error('offline')
+      }
+      if (from === 'limited') {
+        return { start: 'limited', end: 'older', chunk: [previewEvent(chat.roomId, '$stale', 1000, 'Older page')] }
+      }
+      return { start: 'older', chunk: [] }
+    })
+    f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(page).toHaveBeenCalledTimes(4)
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(800)
+    expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(1000)
+    expect(f.snapshots.filter(snapshot => snapshot.state === 'ready').every(snapshot => {
+      const preview = snapshot.rooms.find(room => room.id === chat.roomId)?.preview
+      return preview?.text === 'Current preview' && preview.at === 1500
+    })).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('fences old pagination at ignore and membership loss, then reacquires after unignore and rejoin', async () => {

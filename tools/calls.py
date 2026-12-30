@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
+from tools.attempt_context import before_tool_handler
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
@@ -449,14 +450,14 @@ def _approval_observability(ids: CallIds):
 
 
 def dispatch_registry(function_name: str, args: dict, ids: CallIds, kwargs: dict) -> Any:
-    record = tool_context.before_tool_handler.get()
+    record = before_tool_handler.get()
     if record is None:
         return registry.dispatch(function_name, args, **kwargs)
-    token = tool_context.before_tool_handler.set(None)
+    token = before_tool_handler.set(None)
     try:
         return registry.dispatch(function_name, args, _before_handler=lambda: record(ids), **kwargs)
     finally:
-        tool_context.before_tool_handler.reset(token)
+        before_tool_handler.reset(token)
 
 
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,

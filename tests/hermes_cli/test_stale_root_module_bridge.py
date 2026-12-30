@@ -64,3 +64,18 @@ def test_drop_stale_root_modules_leaves_complete_utils_alone():
     before = sys.modules["utils"]
     assert drop_stale_root_modules() == []
     assert sys.modules["utils"] is before
+
+
+def test_worker_importing_gateway_status_after_swap_refreshes_profile_layout(monkeypatch, pre_handoff_purge):
+    import hermes_constants
+    from pathlib import Path
+    from types import ModuleType
+
+    old = ModuleType("hermes_constants")
+    old.__dict__.update(vars(hermes_constants))
+    del old.profile_layout_name
+    monkeypatch.setitem(sys.modules, "hermes_constants", old)
+    pre_handoff_purge()
+    status = importlib.import_module("gateway.status")
+    assert status._profile_name_for_home(Path("profiles") / "own") == "own"
+    assert status._profile_name_for_home(Path("root")) is None

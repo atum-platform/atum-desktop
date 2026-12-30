@@ -88,6 +88,27 @@
   font-size: 1rem;
 }
 
+/* Keep the full index in reach beside the detail pane on short desktop windows. */
+@media (min-width: 640px) and (max-height: 44.5rem) {
+  .atum-settings-revamp .atum-settings-nav {
+    gap: 0;
+    padding-block: 0.75rem 0.625rem;
+  }
+
+  .atum-settings-revamp .atum-settings-nav-title {
+    margin-bottom: 0.375rem;
+  }
+
+  .atum-settings-revamp .atum-settings-nav-group {
+    gap: 0;
+  }
+
+  .atum-settings-revamp .atum-settings-nav-row {
+    min-height: 1.875rem;
+    padding-block: 0.25rem;
+  }
+}
+
 @media (max-width: 639px) {
   .atum-settings-layer {
     padding: 0.75rem;

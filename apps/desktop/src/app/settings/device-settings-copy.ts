@@ -9,6 +9,8 @@ interface DeviceSettingsWords {
   section: string
   intro: string
   statusTitle: string
+  chatConnection: string
+  assistantCommands: string
   ready: string
   reconnecting: string
   guardsTitle: string
@@ -41,6 +43,8 @@ const words: Record<DeviceSettingsLocale, DeviceSettingsWords> = {
     section: 'Device',
     intro: 'When your assistant works on this Mac, it runs under a local sandbox with on-device approvals. These controls are yours and cannot be changed from the cloud.',
     statusTitle: 'This Mac',
+    chatConnection: 'Chat connection',
+    assistantCommands: 'Assistant commands',
     ready: 'Ready to use',
     reconnecting: 'Reconnecting…',
     guardsTitle: 'What protects this Mac',
@@ -81,6 +85,8 @@ const words: Record<DeviceSettingsLocale, DeviceSettingsWords> = {
     section: 'Thiết bị',
     intro: 'Khi trợ lý của bạn làm việc trên máy Mac này, nó chạy trong một hộp cát cục bộ với phê duyệt ngay trên máy. Các kiểm soát này là của bạn và không thể thay đổi từ đám mây.',
     statusTitle: 'Máy Mac này',
+    chatConnection: 'Kết nối trò chuyện',
+    assistantCommands: 'Lệnh của trợ lý',
     ready: 'Đang dùng được',
     reconnecting: 'Đang kết nối lại…',
     guardsTitle: 'Điều gì bảo vệ máy Mac này',
@@ -121,6 +127,8 @@ const words: Record<DeviceSettingsLocale, DeviceSettingsWords> = {
     section: 'デバイス',
     intro: 'アシスタントがこの Mac で作業するときは、デバイス上の承認を伴うローカルサンドボックス内で実行されます。これらの制御はあなたのもので、クラウドからは変更できません。',
     statusTitle: 'この Mac',
+    chatConnection: 'チャットの接続',
+    assistantCommands: 'アシスタントのコマンド',
     ready: '使用できます',
     reconnecting: '再接続中…',
     guardsTitle: 'この Mac を守るもの',
@@ -161,6 +169,8 @@ const words: Record<DeviceSettingsLocale, DeviceSettingsWords> = {
     section: '设备',
     intro: '当助手在这台 Mac 上工作时，它会在带有本机审批的本地沙盒中运行。这些控制归你所有，无法从云端更改。',
     statusTitle: '这台 Mac',
+    chatConnection: '聊天连接',
+    assistantCommands: '助手命令',
     ready: '可以使用',
     reconnecting: '正在重新连接…',
     guardsTitle: '保护这台 Mac 的措施',
@@ -201,6 +211,8 @@ const words: Record<DeviceSettingsLocale, DeviceSettingsWords> = {
     section: '裝置',
     intro: '當助理在這台 Mac 上工作時，它會在具備本機審批的本地沙箱中執行。這些控制屬於你，無法從雲端更改。',
     statusTitle: '這台 Mac',
+    chatConnection: '聊天連線',
+    assistantCommands: '助理指令',
     ready: '可以使用',
     reconnecting: '正在重新連線…',
     guardsTitle: '保護這台 Mac 的措施',

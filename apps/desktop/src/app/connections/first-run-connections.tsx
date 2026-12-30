@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
+import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work } from '@/app/work/store'
 import { useI18n } from '@/i18n'
 import { Check, CheckCircle2, ChevronRight, Laptop } from '@/lib/icons'
@@ -40,7 +41,7 @@ import {
 } from './first-run-controller'
 import { FIRST_RUN_PROVIDER_NAMES, firstRunConnectionsCopy, type FirstRunConnectionsWords } from './first-run-copy'
 import { $firstRunJustReady, $firstRunLabels, $firstRunOpenCodeGo, requestFirstRunRepick } from './first-run-store'
-import { $accountConnectProgress, type AccountConnectProgress, continueAccountConnect } from './store'
+import { $accountConnectProgress, accountConnectOrigin, type AccountConnectProgress, openAccountConnect } from './store'
 import { useAccountConnections } from './use-account-connections'
 import { useWorkAccountConsent } from './use-work-account-consent'
 import { accountPlanMacNames, accountPlanRow, accountPlanUse } from './view'
@@ -321,7 +322,7 @@ export function firstRunEffectivePresentation(
  * AI-plan opt-in when it applies, and Connect Google · Not now. Folders, Messages and Mac control are never asked there. The full
  * list (`presentation="list"`) is data-driven in T3's Agents-row style, in three groups:
  * - AI plans: ChatGPT, Claude, Antigravity, OpenCode (Ready ones first). Connect opens the provider's own sign-in in the browser
- *   (the existing native path, `continueAccountConnect`), or the OpenCode Go key sheet; the default re-picks (first-run-store.ts).
+ *   (the shared sign-in-only path), or the OpenCode Go key sheet; the default re-picks (first-run-store.ts).
  * - Accounts: Google, one browser trip for mail, calendar and Drive.
  * - This Mac: the source descriptors (folders, Messages, browser, location, team spaces) and the reach-down row. macOS asks only
  *   from the row that needs it, one prompt at a time, never stacked over the list.
@@ -342,7 +343,7 @@ function AccountFirstRunConnections({
   browserImport = typeof window === 'undefined' ? undefined : window.atumBrowserImport,
   className,
   // Signing in from this list is sign-in only: it never allows the account's AI plans (that is the opt-in's, or the connect sheet's).
-  connect = request => void continueAccountConnect(request, undefined, { skipConsentGrant: true }),
+  connect = ({ plan }) => openAccountConnect(plan, 'connect', { skipConsentGrant: true, origin: accountConnectOrigin(null) }),
   googleAssistant,
   learningOffered = false,
   nativeMac = typeof window === 'undefined' ? undefined : window.atumMatrix?.nativeMac,
@@ -379,7 +380,9 @@ function AccountFirstRunConnections({
   const opencodeGo = useStore($firstRunOpenCodeGo)
   const progress = useStore($accountConnectProgress)
   const justReady = useStore($firstRunJustReady)
-  const account = useAccountConnections(useStore($work)?.planStatusRevision)
+  const work = useStore($work)
+  const openSettings = typeof window === 'undefined' ? undefined : window.atumMatrix?.work?.openSettings
+  const account = useAccountConnections(work?.planStatusRevision)
   const [keySheet, setKeySheet] = useState(false)
   const settingsWords = settingsIndexCopy(locale)
   const googleNotice = usesAtumFree ? matrixGoogleFreeWarning(locale) : undefined
@@ -615,8 +618,19 @@ function AccountFirstRunConnections({
             )}
           </div>
         )}
-        <div className="flex items-center gap-(--ak-s2) px-2">
-          {bridge?.agentSources && <span className={cn(ASK_NOTE, 'flex-1')}>{copy.cloudLine(assistantName)}</span>}
+        <div className="flex flex-wrap items-center gap-(--ak-s2) px-2">
+          {bridge?.agentSources && <span className={cn(ASK_NOTE, 'grow [overflow-wrap:anywhere]')}>{copy.cloudLine(assistantName)}</span>}
+          {!hasConnectedPlans && work && !workSettingsBlocked(work) && openSettings && (
+            <button
+              className="inline-flex items-center gap-0.5 px-0.5 text-[0.75rem] leading-4 text-(--atum-ink-muted) hover:text-(--atum-ink)"
+              data-atum-first-run-providers
+              onClick={() => void openWorkPreferences(null, trip => openSettings('providers', { trip }), undefined, () => requestMatrixSettings('aiPlans'))}
+              type="button"
+            >
+              {settingsWords.workPages.providers}
+              <ChevronRight aria-hidden className="size-3" />
+            </button>
+          )}
           <button
             className="ms-auto inline-flex shrink-0 items-center gap-0.5 text-[0.75rem] leading-4 text-(--atum-ink-muted) hover:text-(--atum-ink)"
             data-atum-first-run-settings
