@@ -80,7 +80,8 @@ function hermesDevToken(): Plugin {
 export default defineConfig({
   plugins: [
     react(),
-    babel({ presets: [compilerPreset()] }),
+    // The installer runs from the repository root. Resolve the compiler in web.
+    babel({ cwd: configDir, presets: [compilerPreset()] }),
     tailwindcss(),
     hermesDevToken(),
   ],
