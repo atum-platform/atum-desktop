@@ -60,14 +60,20 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
     (#144883) unless the enclosing body already prepared it (and *fresh* is False)."""
     from gateway.run import _load_profile_secret_scope, _profile_runtime_scope
     from gateway.run_profile_scope import prepare_profile_runtime_scope
-    for _attempt in range(2):
+    generation = scope_generation()
+    prepared = None if fresh else prepared_for(profile_home)
+    if prepared is not None:
+        return (*prepared, generation)
+    key = hermes_home_key(profile_home)
+    with _LAST_LOCK:
+        epoch = _LAST_EPOCH.get(key, 0)
+    # All homes share the config write generation. Several profiles finishing
+    # startup together can invalidate consecutive reads. Allow a short burst
+    # to settle, but never retry past this home's explicit invalidation.
+    for delay in (0, 0, 0.01, 0.03, 0.09):
+        if delay:
+            await asyncio.sleep(delay)
         generation = scope_generation()
-        prepared = None if fresh else prepared_for(profile_home)
-        if prepared is not None:
-            return (*prepared, generation)
-        key = hermes_home_key(profile_home)
-        with _LAST_LOCK:
-            epoch = _LAST_EPOCH.get(key, 0)
         prepared = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
         with _LAST_LOCK:
