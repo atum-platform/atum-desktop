@@ -65,7 +65,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Optional, TypedDict
 
-from tools.attempt_context import ToolNotStarted as ToolNotStarted, before_tool_handler as before_tool_handler
+from tools.attempt_context import ToolNotStarted, before_tool_handler
 from utils import env_var_enabled
 
 logger = logging.getLogger(__name__)
