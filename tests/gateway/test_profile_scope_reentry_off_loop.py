@@ -204,3 +204,37 @@ async def test_fresh_prefetch_observes_external_env_edit_off_loop(profile_home):
 
     assert value == "externally-revoked"
     assert opens == [], f"the event loop read profile files during fresh prefetch reentry: {opens}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["burst", "continuous", "invalidate"])
+async def test_profile_scope_during_concurrent_startup_writes(tmp_path, monkeypatch, change):
+    from gateway import profile_scope_prefetch as prefetch, run_profile_scope
+
+    home = tmp_path / "profile"
+    reads = []
+    generation = 0
+
+    def prepare(*args):
+        nonlocal generation
+        reads.append(generation)
+        if change == "invalidate":
+            prefetch._clear_last_prepared(home)
+        elif change == "continuous" or len(reads) <= 2:
+            generation += 1
+        return (reads[-1], "terminal")
+
+    monkeypatch.setattr(prefetch, "scope_generation", lambda: (generation, 0))
+    monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare)
+    try:
+        if change == "burst":
+            assert await prefetch.prepare_profile_scope(home) == (2, "terminal", (2, 0))
+            assert prefetch._last_prepared(home) == (2, "terminal")
+        else:
+            with pytest.raises(prefetch._ScopeInvalidatedError):
+                await asyncio.wait_for(prefetch.prepare_profile_scope(home), timeout=3)
+            assert prefetch._last_prepared(home) is None
+            if change == "invalidate":
+                assert len(reads) == 1
+    finally:
+        prefetch._clear_last_prepared(home)
