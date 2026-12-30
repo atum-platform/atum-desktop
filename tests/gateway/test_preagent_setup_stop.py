@@ -72,6 +72,16 @@ def _wedged_turn(monkeypatch, timeout: str, step: str = "_hmwa_resolve_session")
 
 
 @pytest.mark.asyncio
+async def test_busy_stop_acknowledges_setup_without_a_running_agent(monkeypatch):
+    runner, source, key, task, entered = _wedged_turn(monkeypatch, "600")
+    await asyncio.wait_for(entered.wait(), 5)
+    event = MessageEvent(text="/stop", message_type=MessageType.TEXT, source=source, message_id="m2")
+    reply = await runner._busy_stop_command(event, key, source)
+    assert await asyncio.wait_for(task, 15) is None
+    assert "The agent hadn't started yet" in str(reply)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("step", ["_hmwa_resolve_session", "_persist_prompt_pins"])
 async def test_stop_ends_a_turn_wedged_in_setup(monkeypatch, step):
     runner, source, key, task, entered = _wedged_turn(monkeypatch, "600", step)  # deadline far away
