@@ -73,13 +73,6 @@ export function TeamSpaceBoard({ agents = [], client: injected, ...props }: Team
 
   const denied = board.status === 'denied'
 
-  // Refused the board: an open task closes with everything else it showed.
-  useEffect(() => {
-    if (denied) {
-      patchCompanySpacePreferences(props.scope, { selectedCardId: null })
-    }
-  }, [denied, props.scope])
-
   if (board.status === 'off') {
     return <CompanyBoard {...props} />
   }
