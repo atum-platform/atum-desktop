@@ -14,6 +14,7 @@ from tests.e2e.core.history._helpers import InProcessSession, Spawned, run_onesh
 def test_close_drains_title_writer_before_closing_db(tmp_path, monkeypatch):
     from agent import title_generator as titles
     from hermes_state import SessionDB
+    from persistence.conversation.sessions import TitleSource
 
     db = SessionDB(db_path=tmp_path / "state.db")
     db.create_session(session_id="pending-title", source="cli", model="fake-model")
@@ -26,7 +27,7 @@ def test_close_drains_title_writer_before_closing_db(tmp_path, monkeypatch):
         pending.set()
         try:
             assert release.wait(10), "test never released the title writer"
-            db.set_auto_title("pending-title", "Delayed title", source="llm")
+            assert db._store.sessions.set_auto_title("pending-title", "Delayed title", source=TitleSource.LLM)
             order.append("title")
         except BaseException as exc:
             errors.append(exc)
@@ -57,7 +58,7 @@ def test_close_drains_title_writer_before_closing_db(tmp_path, monkeypatch):
         assert not closer.is_alive() and not upgrade.is_alive()
         assert not errors
         assert order == ["title", "close"], "closing first lets the title writer reopen the DB"
-        assert db._conn is None, "a background write reopened the supposedly closed session"
+        assert db._store is None, "a background write reopened the supposedly closed session"
     finally:
         release.set()
         upgrade.join(10)
