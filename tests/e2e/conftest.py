@@ -293,21 +293,23 @@ def make_adapter(platform: Platform, runner=None):
     return adapter
 
 
-async def send_and_capture(adapter, text: str, platform: Platform, **event_kwargs) -> AsyncMock:
-    """Send a message through the full e2e flow and return the send mock.
+async def wait_for_message_processing(adapter) -> None:
+    """Join the adapter's actual processing tasks, including off-loop store work.
 
-    Polls for the send rather than waiting a fixed delay: handler DB work now
-    hops to worker threads (AsyncSessionDB), so completion latency varies.
+    Waiting for task completion also covers deliberately silent responses. A send
+    notification alone could leave cleanup running into the next test/message.
     """
+    tasks = tuple(adapter._background_tasks)
+    if tasks:
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=30)
+
+
+async def send_and_capture(adapter, text: str, platform: Platform, **event_kwargs) -> AsyncMock:
+    """Send through the full flow and await its tracked processing task."""
     event = make_event(platform, text, **event_kwargs)
     adapter.send.reset_mock()
     await adapter.handle_message(event)
-    # Returns as soon as the send lands; the budget only matters on a starved e2e runner,
-    # where the first parametrization pays cold imports and worker-thread DB hops (2 s
-    # timed out on main twice in a day: runs 35994487653, 35996302026).
-    deadline = asyncio.get_running_loop().time() + 15.0
-    while not adapter.send.called and asyncio.get_running_loop().time() < deadline:
-        await asyncio.sleep(0.05)
+    await wait_for_message_processing(adapter)
     return adapter.send
 
 

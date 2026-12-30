@@ -39,7 +39,7 @@ from tests.e2e.core.chaos._gateway_harness import GatewayProc
 from tests.e2e.core.chaos._helpers import (
     REPO_ROOT,
     TURN_DEADLINE_S,
-    hermetic_env,
+    chaos_base_env, hermetic_env,
     integrity_ok,
     kill_tagged,
     new_tag,
@@ -170,7 +170,7 @@ def _create_and_trigger_job(gw: GatewayProc, tag: str, prompt: str) -> str:
                                          "chat_type": "dm", "user_id": "chaos-user"}}
     out = subprocess.run(
         [python_exe(), "-c", CREATE_JOB, json.dumps(spec)], cwd=str(REPO_ROOT),
-        env=hermetic_env(gw.home, gw.hermes_home, tag), capture_output=True, text=True, timeout=120, check=False)
+        env=hermetic_env(gw.home, gw.hermes_home, tag, base_env=chaos_base_env()), capture_output=True, text=True, timeout=120, check=False)
     assert out.returncode == 0, f"cron job create failed: {out.stderr[-2000:]}"
     return out.stdout.strip().splitlines()[-1]
 

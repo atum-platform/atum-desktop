@@ -82,9 +82,10 @@
     "undici@^6": "6.29.1",
     "undici@^7": "7.30.1",
     "postcss": "8.5.32",
-    "postcss-selector-parser": "7.1.6",
-    "tar": "8.0.2",
-    "node-forge": "1.4.4",
+    "postcss-selector-parser": "7.1.8",
+    "parse5": "8.1.1",
+    "tar": "8.2.3",
+    "node-forge": "1.5.0",
     "source-map-js": "1.2.2",
     "yaml": "2.9.1",
     "vitest": "4.1.12",
@@ -92,8 +93,9 @@
     "yauzl": "^3.3.1",
     "katex": "0.18.2",
     "zod": "4.6.6",
-    "minimatch@9": "11.0.10",
-    "minimatch@10": "11.0.10"
+    "@isaacs/nonrecursive-glob-match": "1.1.13",
+    "minimatch@9": "11.0.25",
+    "minimatch@10": "11.0.25"
   },
   "engines": {
     "node": "^22.22.0 || ^24.11.0 || >=26.0.0",

@@ -333,6 +333,7 @@ _pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x
 #   * HERMES_E2E_UPGRADE_BASE (older name HERMES_E2E_N1_REF) picks the release
 #     tests/e2e/core/upgrade starts from: a tag, a commit, or an updater
 #     generation (by-path, handoff, pre-handoff); unset, the newest release.
+#     HERMES_E2E_RELEASE_SOURCE_REF selects the separate upstream release history.
 #     HERMES_E2E_INSTALL_REF installs a patched commit in its place (proving a
 #     leg red), HERMES_E2E_GIT_OBJECTS names an extra object store for its
 #     smart-HTTP origin, HERMES_E2E_KEEP_ROOT keeps its sandbox roots.
@@ -357,7 +358,7 @@ for _test_var in HERMES_CONTRACT_ROOT HERMES_TEST_IMAGE HERMES_TEST_WORKERS HERM
   SSL_CERT_FILE SSL_CERT_DIR HERMES_GATEWAY_LOCK_DIR HERMES_E2E_REQUIRE_TUI CI GITHUB_ACTIONS \
   HERMES_E2E_WINDOWS_INSTALL HERMES_E2E_MACHINE_ROOT HERMES_E2E_PROFILES_ROOT HERMES_E2E_ARTIFACTS \
   HERMES_E2E_STRICT_ACCEPTANCE HERMES_E2E_UPGRADE_BASE HERMES_E2E_N1_REF \
-  HERMES_E2E_INSTALL_REF HERMES_E2E_GIT_OBJECTS HERMES_E2E_KEEP_ROOT \
+  HERMES_E2E_RELEASE_SOURCE_REF HERMES_E2E_INSTALL_REF HERMES_E2E_GIT_OBJECTS HERMES_E2E_KEEP_ROOT \
   HERMES_TEST_SSH_HOST HERMES_TEST_SSH_USER HERMES_TEST_SSH_PORT \
   HERMES_TEST_SSH_KEY HERMES_TEST_DOCKER_IMAGE HERMES_SQLITE_TORTURE_SEED; do
   if [ -n "${!_test_var:-}" ]; then

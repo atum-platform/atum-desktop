@@ -124,12 +124,14 @@ jobs:
       - name: Fetch upstream stable release base
         run: |
           set -euo pipefail
-          git fetch --force --no-tags https://github.com/NousResearch/hermes-agent.git \
-            '+refs/tags/v0.*:refs/tags/v0.*'
-          base_tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)
+          # September's calendar releases cover the two earlier updater generations.
+          git fetch --no-tags https://github.com/NousResearch/hermes-agent.git \
+            'refs/tags/v0.*:refs/tags/v0.*' 'refs/tags/v2026.9.*:refs/tags/v2026.9.*'
+          base_tag=$(git tag --list 'v0.*' --sort=-version:refname | grep -E '^v0\.[0-9]+\.[0-9]+$' | sed -n '1p')
           test -n "$base_tag"
           git cat-file -e "$base_tag^{commit}"
           echo "HERMES_E2E_UPGRADE_BASE=$base_tag" >> "$GITHUB_ENV"
+          echo "HERMES_E2E_RELEASE_SOURCE_REF=refs/tags/$base_tag" >> "$GITHUB_ENV"
       - name: Install checksum-pinned ripgrep
         run: |
           set -euo pipefail
@@ -160,7 +162,6 @@ jobs:
       - name: Run upgrade shard
         env:
           SHARD: ${{ matrix.shard }}
-          HERMES_E2E_RELEASE_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
           HERMES_TEST_WORKERS: '1'
           HERMES_TEST_FILE_TIMEOUT: '3000'
           HERMES_TEST_FILE_RETRIES: '0'
