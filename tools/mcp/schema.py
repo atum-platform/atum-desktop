@@ -9,7 +9,6 @@ import fnmatch
 import json
 import base64
 import mimetypes
-from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.results import truncate_head_tail
 import re
 import threading
@@ -777,6 +776,8 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
         failed=f"[MCP embedded resource could not be cached: {mime or uri}]")
     if path is None:
         return err
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+
     if not to_agent_visible_cache_path(path, host_spill=True):
         return f"[MCP resource received ({kind}, {len(raw_bytes)} bytes); file unavailable in this sandbox]"
     return f"[MCP resource saved to {path} ({kind}, {len(raw_bytes)} bytes) — read it with read_file or terminal tools]"
