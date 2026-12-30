@@ -93,3 +93,46 @@ def test_manual_gateway_of_another_home_is_not_stopped(monkeypatch, own_home):
     fleet._restart_manual_gateways(out, 5.0)
     assert killed == [(111, signal.SIGTERM)]
     assert out.killed_pids == {111}
+
+
+@pytest.mark.parametrize("mode", ["watcher", "no-watcher", "ambiguous"])
+def test_pending_legacy_gateway_survives_the_swap(monkeypatch, own_home, mode):
+    """A pre-epoch gateway's PID record is unreadable after the swap. The pause still knows its birth."""
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    _pid_homes(monkeypatch, {111: str(own_home), 222: FOREIGN_HOME})
+    monkeypatch.setattr(pause, "_LEFT_PENDING", {111: 100, 222: 101})
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: {111: 100, 222: 101}[pid])
+    monkeypatch.setattr("hermes_cli.gateway._get_service_pids", lambda **k: set())
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **k: [111, 222])
+    monkeypatch.setattr("hermes_cli.gateway.find_profile_gateway_processes", lambda **k: [])
+    if mode == "ambiguous":
+        monkeypatch.setattr("hermes_cli.update_receipt._profile_homes",
+                            lambda: [("default", own_home), ("other", own_home)])
+    armed = []
+
+    def arm(profile, pid):
+        armed.append((profile, pid))
+        return "detached" if mode == "watcher" else None
+
+    monkeypatch.setattr("hermes_cli.gateway._prepare_profile_gateway_update_restart", arm)
+    monkeypatch.setattr(fleet, "_drain_or_signal_gateway_for_update", lambda *a, **k: False)
+    monkeypatch.setattr("hermes_cli.gateway.probe_gateway_loop_liveness", lambda *a, **k: "alive")
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None if sig == 0 else pytest.fail("interrupted live work"))
+    out = fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+    )
+    fleet._restart_manual_gateways(out, 5.0)
+    assert armed == ([] if mode == "ambiguous" else [("default", 111)])
+    assert out.self_restart_pending_pids == {111}
+    assert not out.killed_pids
+
+
+def test_reused_pid_cannot_recover_a_legacy_profile(monkeypatch, own_home):
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    _pid_homes(monkeypatch, {111: str(own_home)})
+    monkeypatch.setattr(pause, "_LEFT_PENDING", {111: 100})
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: 101)
+    assert fleet._pending_gateway_profile(111) is None

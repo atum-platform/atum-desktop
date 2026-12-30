@@ -26,6 +26,7 @@ from typing import Mapping, Sequence
 # symbol would otherwise break the pre-handoff upgrade path.
 _ROOT_MODULE_REQUIRED_ATTRS: dict[str, tuple[str, ...]] = {
     "utils": ("file_signature", "file_cache_version"),
+    "hermes_constants": ("profile_layout_name",),
 }
 
 
