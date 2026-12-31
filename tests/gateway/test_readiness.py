@@ -6,7 +6,15 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
-from gateway.readiness import collect_runtime_readiness
+from gateway.readiness import collect_process_health, collect_runtime_readiness
+
+
+def _compare_health(**kwargs):
+    """The lightweight probe must match all four recovery signals on real storage."""
+    fast = collect_process_health(runtime_status=kwargs["runtime_status"], session_db=kwargs.get("session_db"))
+    full = collect_runtime_readiness(**kwargs)
+    assert fast == {key: full[key] for key in ("process_healthy", "paused_conversations", "wedge", "alert")}
+    return full
 
 
 def test_collect_runtime_readiness_reports_healthy_local_runtime(tmp_path, monkeypatch):
@@ -24,7 +32,7 @@ def test_collect_runtime_readiness_reports_healthy_local_runtime(tmp_path, monke
         lambda _path: SimpleNamespace(total=100, used=20, free=80),
     )
 
-    result = collect_runtime_readiness(
+    result = _compare_health(
         configured_model="test/model",
         runtime_status={
             "gateway_state": "running",
@@ -52,7 +60,7 @@ def test_collect_runtime_readiness_degrades_on_invalid_config_and_stopped_gatewa
     (home / "config.yaml").write_text("model: [unterminated", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    result = collect_runtime_readiness(
+    result = _compare_health(
         configured_model="",
         runtime_status={"gateway_state": "stopped", "platforms": {}},
     )
@@ -74,7 +82,7 @@ def test_readiness_uses_running_session_store_state_over_independent_probe(
         conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY)")
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    unavailable = collect_runtime_readiness(
+    unavailable = _compare_health(
         configured_model="test/model",
         runtime_status={
             "gateway_state": "running",
@@ -87,7 +95,7 @@ def test_readiness_uses_running_session_store_state_over_independent_probe(
     assert unavailable["checks"]["session_store"] == {"status": "unavailable"}
     assert unavailable["status"] == "degraded"
 
-    recovered = collect_runtime_readiness(
+    recovered = _compare_health(
         configured_model="test/model",
         runtime_status={
             "gateway_state": "running",
@@ -112,7 +120,7 @@ def test_readiness_surfaces_deleted_wal_generation_from_explicit_session_db(
     )
 
     healthy_db = SimpleNamespace(_db_wal_generation_lost=False)
-    healthy = collect_runtime_readiness(
+    healthy = _compare_health(
         configured_model="test/model",
         runtime_status={
             "gateway_state": "running",
@@ -126,7 +134,7 @@ def test_readiness_surfaces_deleted_wal_generation_from_explicit_session_db(
     assert healthy["alert"] is None
 
     halted_db = SimpleNamespace(_db_wal_generation_lost=True)
-    halted = collect_runtime_readiness(
+    halted = _compare_health(
         configured_model="test/model",
         runtime_status={
             "gateway_state": "running",
@@ -170,7 +178,7 @@ def test_readiness_surfaces_deleted_wal_generation_from_shared_registry_scoped_t
 
         # Profile A omits session_db yet readiness automatically detects its halted live handle.
         monkeypatch.setenv("HERMES_HOME", str(home_a))
-        res_a = collect_runtime_readiness(
+        res_a = _compare_health(
             configured_model="test/model",
             runtime_status={
                 "gateway_state": "running",
@@ -184,7 +192,7 @@ def test_readiness_surfaces_deleted_wal_generation_from_shared_registry_scoped_t
 
         # Profile B in the same process stays healthy.
         monkeypatch.setenv("HERMES_HOME", str(home_b))
-        res_b = collect_runtime_readiness(
+        res_b = _compare_health(
             configured_model="test/model",
             runtime_status={
                 "gateway_state": "running",
@@ -226,7 +234,7 @@ def test_readiness_ignores_explicit_session_db_from_other_profile(tmp_path, monk
     }
 
     monkeypatch.setenv("HERMES_HOME", str(home_b))
-    res_b = collect_runtime_readiness(
+    res_b = _compare_health(
         configured_model="test/model",
         runtime_status=runtime,
         session_db=latched_a,
@@ -236,7 +244,7 @@ def test_readiness_ignores_explicit_session_db_from_other_profile(tmp_path, monk
     assert res_b["alert"] is None
 
     monkeypatch.setenv("HERMES_HOME", str(home_a))
-    res_a = collect_runtime_readiness(
+    res_a = _compare_health(
         configured_model="test/model",
         runtime_status=runtime,
         session_db=latched_a,
@@ -279,7 +287,7 @@ def test_readiness_opens_zero_sqlite_connections_when_wal_lost_or_corrupt_latche
 
     # 1) WAL generation lost latch
     halted_db = SimpleNamespace(_db_wal_generation_lost=True, db_path=db_path)
-    wal_res = collect_runtime_readiness(
+    wal_res = _compare_health(
         configured_model="test/model",
         runtime_status=runtime,
         session_db=halted_db,
@@ -292,7 +300,7 @@ def test_readiness_opens_zero_sqlite_connections_when_wal_lost_or_corrupt_latche
     # 2) Structural corruption latch
     mark_storage_corrupt(db_path, "database disk image is malformed")
     try:
-        corrupt_res = collect_runtime_readiness(
+        corrupt_res = _compare_health(
             configured_model="test/model",
             runtime_status=runtime,
         )
@@ -304,3 +312,53 @@ def test_readiness_opens_zero_sqlite_connections_when_wal_lost_or_corrupt_latche
         reset_storage_state(db_path)
 
 
+def test_process_probe_does_not_need_plugins_config_or_control_socket(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("hermes_cli.turn_admission", "hermes_cli.plugins", "hermes_cli.config_backend",
+                 "gateway.control_socket"):
+        monkeypatch.setitem(sys.modules, name, None)
+    result = collect_process_health(runtime_status={"gateway_state": "running"})
+    assert result == {"process_healthy": True, "paused_conversations": 0, "wedge": None, "alert": None}
+
+
+def test_process_reports_recovery_without_restarting_paused_conversations(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runtime = {"gateway_state": "running", "platforms": {
+        "recovery:test": {"state": "paused", "updated_at": 1, "metrics": {"admission_id": "a"}},
+    }}
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("CREATE TABLE session_admissions (admission_id TEXT, target_session_id TEXT, status TEXT)")
+        conn.execute("INSERT INTO session_admissions VALUES ('a', 'one', 'unknown')")
+        conn.commit()
+        paused = _compare_health(configured_model="test", runtime_status=runtime)
+        assert paused["process_healthy"] is True
+        assert paused["alert"] == {"code": "restart_loop", "since": 1}
+        assert paused["paused_conversations"] == 1
+        conn.execute("DELETE FROM session_admissions")
+    resolved = _compare_health(configured_model="test", runtime_status=runtime)
+    assert resolved["paused_conversations"] == 0
+    assert resolved["alert"] is None
+
+
+def test_process_probe_distinguishes_recovery_from_restart_conditions(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for state in ("running", "draining", "suspended", "stopped", "startup_failed", "degraded", "unknown", None):
+        full = _compare_health(configured_model="test", runtime_status={"gateway_state": state})
+        assert full["process_healthy"] is (state in ("running", "draining"))
+
+    for extra, healthy in (
+        ({"platforms": {"test": {"error_code": "adapter_unavailable"}}}, False),
+        ({"platforms": {"test": {"metrics": {"process_healthy": False}}}}, False),
+        ({"platforms": {"test": {"metrics": "unknown"}}}, False),
+        ({"platforms": ["invalid"]}, False),
+        ({"platforms": []}, True),
+        ({"session_store": {"status": "retrying"}}, False),
+        ({"session_store": {"status": "unavailable"}}, False),
+        ({"session_store": {"status": "legacy"}}, True),
+        ({"unknown_field": "future"}, True),
+    ):
+        status = {"gateway_state": "running", **extra}
+        full = _compare_health(configured_model="test", runtime_status=status)
+        assert full["process_healthy"] is healthy, extra
