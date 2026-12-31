@@ -340,3 +340,15 @@ reason = "Bundled npm only, tar 7.5.22 (CVSS 2.5). Fixed in tar 8.2.1. Remove wh
 id = "GHSA-qm2x-gh7j-rqqf"
 ignoreUntil = 2027-01-09
 reason = "Bundled npm only, tar 7.5.22 (CVSS 6.9). Fixed in tar 8.0.3. Remove when the pinned npm and Node archives carry the fix. The repository lock is scanned separately."
+
+# Owner approved these two bundled glob findings on 2026-12-31.
+# Scope ends at the same cutoff as the other pinned archive exceptions.
+[[IgnoredVulns]]
+id = "GHSA-ph72-6qx5-m2gq"
+ignoreUntil = 2027-01-09
+reason = "Bundled npm only (browser-runtime-npm glob@10.5.0, hermes-pm-node-npm and hermes-pm-npm glob@13.0.6). Medium. Directory filtering can include or exclude unintended matches. Replace with verified upstream archives carrying the fix in glob 15.0.5 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-w4g8-mp59-hhc3"
+ignoreUntil = 2027-01-09
+reason = "Bundled npm only (browser-runtime-npm glob@10.5.0, hermes-pm-node-npm and hermes-pm-npm glob@13.0.6). Low. Literal prefix matching can miss an exclusion. Replace with verified upstream archives carrying the fix in glob 15.0.14 or later."
