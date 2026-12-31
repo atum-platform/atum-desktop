@@ -187,11 +187,11 @@ export function recordFirstRunConnectedGates(gates: readonly string[]): void {
 
 export { captureFirstRunAccount }
 
-/** Settles the minute-one row (`done` after Google connects, `later` after Not now). Only an open row moves. */
+/** A new Not now after Google was withdrawn wins over an earlier connection. No later read undoes it. */
 export function settleFirstRunAsk(phase: Exclude<FirstRunAskPhase, 'ask'>): void {
   const state = $firstRunAsk.get()
 
-  if (state.phase === 'ask') {
+  if (state.phase === 'ask' || (phase === 'later' && state.phase === 'done')) {
     $firstRunAsk.set({ ...state, phase })
   }
 }

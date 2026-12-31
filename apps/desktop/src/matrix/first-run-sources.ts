@@ -252,8 +252,7 @@ export function useFirstRunSources({
   const [folderView, setFolderView] = useState<MatrixFolderAccessView | null>(null)
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
-  // A Google connected here stays connected when the card moves into the transcript, until the account says otherwise.
-  const [hostedGoogleReady, setHostedGoogleReady] = useState(() => $firstRunAsk.get().connectedGates.includes('google'))
+  const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
   const [google, setGoogle] = useState<FirstRunGoogle>()
   const [googleReadFailed, setGoogleReadFailed] = useState(false)
   const [googleReads, setGoogleReads] = useState(0)
@@ -282,6 +281,10 @@ export function useFirstRunSources({
     // Google was withdrawn since: the row asks again instead of staying Connected.
     if (!firstRunGoogleConnected(status)) {
       setHostedGoogleReady(false)
+      const ask = $firstRunAsk.get()
+      if (ask.connectedGates.includes('google')) {
+        $firstRunAsk.set({ ...ask, connectedGates: ask.connectedGates.filter(gate => gate !== 'google') })
+      }
     }
 
     setGoogle(last => {
@@ -369,6 +372,8 @@ export function useFirstRunSources({
   const googleRow = projected.find(row => row.kind === 'google' && !row.disabled)
   const localGoogleReady = googleAssistant?.state === 'ready'
   const googleReady = localGoogleReady || hostedGoogleReady
+  // Keep the last confirmation visible during the move into chat. It cannot authorize a source write.
+  const googleHandoff = !google && !googleReadFailed && connectedGates.includes('google')
   const checkHostedGoogle = Boolean(googleRow) && googleRow?.status !== 'ready' && !localGoogleReady
   const googleSkipped = Boolean(googleRow && skipped.has(googleRow.gate))
   // Even when connecting is disabled, a grant can be withdrawn in Settings or on another Mac.
@@ -789,7 +794,7 @@ export function useFirstRunSources({
         const current = steps[gate]
 
         // Google’s default sharing choice can be on before the account has an actual grant.
-        const state: FirstRunRowState = row.checked && (row.kind !== 'google' || row.status === 'ready' || googleReady)
+        const state: FirstRunRowState = row.checked && (row.kind !== 'google' || row.status === 'ready' || googleReady || googleHandoff)
           ? initiallyOn.current?.has(gate) && !connectedGates.includes(gate) && current !== 'done'
             ? 'ready'
             : 'connected'
@@ -822,7 +827,7 @@ export function useFirstRunSources({
           state
         }
       })
-  }, [connectedGates, folderView, googleOff, googleReady, projected, skipped, steps])
+  }, [connectedGates, folderView, googleHandoff, googleOff, googleReady, projected, skipped, steps])
 
   /** Admits first learning on what is connected here (the automatic pass waits for the person's answer to the ask). */
   const admitLearning = useCallback(async () => {

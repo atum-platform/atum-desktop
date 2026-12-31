@@ -653,6 +653,46 @@ describe('the first chat’s Google step', () => {
       expect(screen.queryByText('Google · Connected')).toBeNull()
       expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy()
     })
+
+    function revisit(enabled: boolean, status: () => Promise<MatrixGoogleConnectionResult>) {
+      cleanup()
+      render(<I18nProvider initialLocale="en"><FirstRunConnections
+        bridge={{ agentSources: { read: async () => enabled ? on : view, set },
+          googleConnections: { connect: vi.fn(), status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+        googleAssistant={{ state: 'connect' }} presentation="ask" /></I18nProvider>)
+    }
+
+    it('keeps Not now when the account withdrew access and the chat asks again', async () => {
+      const { answer, watch } = await connectAndReturn()
+      await answer(account({ accountState: 'disconnected', accountRevision: 6 }))
+      watch.disconnect()
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+      const status = vi.fn(async () => disconnected)
+      revisit(true, status)
+      await waitFor(() => expect(status).toHaveBeenCalled())
+      expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      expect(screen.queryByText('Google · Connected')).toBeNull()
+      expect(set).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      { enabled: true, withdrawn: true },
+      { enabled: false, withdrawn: true },
+      { enabled: false, withdrawn: false }
+    ])('a past grant cannot confirm or enable Google offline (switch on: $enabled, withdrawn: $withdrawn)', async ({ enabled, withdrawn }) => {
+      const { answer, granted, watch } = await connectAndReturn()
+      await answer(withdrawn ? account({ accountState: 'disconnected', accountRevision: 6 }) : granted)
+      watch.disconnect()
+      const offline = vi.fn(async () => ({ status: null, error: 'network' as const }))
+      revisit(enabled, offline)
+
+      await screen.findByRole('button', { name: 'Try again' })
+      expect(screen.queryByText('Google · Connected')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }))
+      await act(async () => undefined)
+      expect(set).toHaveBeenCalledOnce()
+      expect(offline).toHaveBeenCalledTimes(2)
+    })
   })
 
   describe('on an account that offers read-only access', () => {

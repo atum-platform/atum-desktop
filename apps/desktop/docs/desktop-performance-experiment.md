@@ -966,3 +966,15 @@ first-chat harness exercised 26 scenarios across English and Vietnamese in both 
 156 captures, including the answered forms. Nine runs of the ready-chat
 renderer benchmark had a 224.5 ms median and a 485.2 ms maximum. Measure
 packaged cold launch, a real login and live permission changes separately.
+
+### Returning to chat after Google access changes
+
+The welcome card's last Google confirmation can keep the summary visible
+while chat reads the account. It cannot enable a source. After a disconnect,
+the next visit forgets the old confirmation even if the new read fails.
+Choosing “Not now” when Google asks again keeps that choice for the session.
+
+The two first-run connection and controller test files passed all 118 cases
+with the command above restricted to those files. Fixtures cover a withdrawn
+grant with the source switch on or off, a failed account read with the switch
+off, and leaving and returning after declining to reconnect.
