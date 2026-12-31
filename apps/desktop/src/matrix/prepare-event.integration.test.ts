@@ -352,3 +352,26 @@ it('asks the room and its guard again after the upload, and prepares nothing whe
   expect(reviewed.ports.upload).toHaveBeenCalledTimes(1)
   expect(encrypt).not.toHaveBeenCalled()
 })
+
+it.each([
+  { during: 'first guard', uploads: 0, encryptions: 0 },
+  { during: 'second guard', uploads: 1, encryptions: 0 },
+  { during: 'event encryption', uploads: 1, encryptions: 1 }
+])('refuses a document if membership ends during $during', async ({ during, uploads, encryptions }) => {
+  await initAsync()
+  const { client, room, ports, prepare } = heldRoom(true)
+  const encryptEvent = vi.fn(async (event: MatrixEvent) => {
+    if (during === 'event encryption') { room.updateMyMembership('leave') }
+    event.makeEncrypted(EventType.RoomMessageEncrypted, { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'sealed' }, 'curve', 'ed')
+  })
+  Object.assign(client, { cryptoBackend: { encryptEvent } })
+  ports.guard.mockImplementationOnce(async () => {
+    if (during === 'first guard') { room.updateMyMembership('leave') }
+  }).mockImplementationOnce(async () => {
+    if (during === 'second guard') { room.updateMyMembership('leave') }
+  })
+
+  await expect(prepare()).rejects.toThrow('matrix_encrypted_room_required')
+  expect(ports.upload).toHaveBeenCalledTimes(uploads)
+  expect(encryptEvent).toHaveBeenCalledTimes(encryptions)
+})

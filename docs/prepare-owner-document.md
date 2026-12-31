@@ -38,8 +38,10 @@ Nothing is hooked into `fetch` or the request layer, and no second client is cre
 | the pre-send guard's own code | The room's ordinary pre-send guard refuses (for example a peer identity needs review). |
 | `matrix_prepare_unsupported` | The client cannot produce ciphertext for the room. It crosses the host seam as `matrix_operation_failed`. |
 
-The room and the guard are checked before anything is uploaded, and again after the upload. A room with no answer
-from the crypto store is refused: unlike a send, "not known" does not count as encrypted here.
+The SDK checks the same joined, encrypted room before and after each pre-send guard, and again after event encryption.
+If membership ends while a guard waits, preparation stops before the next upload or encryption step. If membership
+ends during room-key sharing, the caller gets no event to publish. When the room has no synced encryption state,
+the crypto store must confirm encryption.
 
 ## What leaves the device
 
@@ -53,7 +55,7 @@ published, so it cannot be read.
 
 - `src/matrix/prepare-event.integration.test.ts`: a real Rust-crypto client against the test homeserver. Another
   session sends the prepared bytes, a second device decrypts the event and opens the uploaded ciphertext with the key
-  from it. The refusals are covered there too, with the upload stubbed as a port.
+  from it. The refusal cases include leaving during either guard, the upload or event encryption.
 - `src/matrix/sdk-plain-rooms.test.ts`: the command over the host queue, the nameless upload, parity with the event
   `attach` sends in the same room, and the renderer parser's refusal.
 

@@ -38,20 +38,22 @@ export async function prepareMatrixDocument(
     throw new Error('matrix_file_invalid')
   }
 
-  // No answer from the crypto store is not "encrypted" here: nothing is prepared for a room that may be plain.
-  const encryptedRoom = async () => {
-    const room = joinedConversation(client, roomId)
-
-    if ((await plainRoomAnswer(client, room)) !== false) {
+  const room = joinedConversation(client, roomId)
+  // Sync can replace the room or change membership while the store, peer guard or SDK key sharing waits.
+  // Check membership after the store answers, on the same room the guard reviewed.
+  const checkRoom = async () => {
+    if ((await plainRoomAnswer(client, room)) !== false || joinedConversation(client, roomId) !== room) {
       throw new Error('matrix_encrypted_room_required')
     }
-
-    await ports.guard(roomId)
-
-    return room
   }
 
-  await encryptedRoom()
+  const guardRoom = async () => {
+    await checkRoom()
+    await ports.guard(roomId)
+    await checkRoom()
+  }
+
+  await guardRoom()
 
   const encrypted = Attachment.encrypt(bytes)
   let file: Record<string, unknown>
@@ -64,7 +66,8 @@ export async function prepareMatrixDocument(
     encrypted.free()
   }
 
-  const prepared = await prepareMatrixEvent(client, await encryptedRoom(), EventType.RoomMessage, {
+  await guardRoom()
+  const prepared = await prepareMatrixEvent(client, room, EventType.RoomMessage, {
     msgtype: MsgType.File,
     body: name,
     info: { mimetype: 'application/octet-stream', size: bytes.byteLength },
@@ -75,5 +78,6 @@ export async function prepareMatrixDocument(
     throw new Error('matrix_prepare_unsupported')
   }
 
+  await checkRoom()
   return prepared
 }
