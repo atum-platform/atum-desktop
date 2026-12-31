@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $work, resetWorkStoreForTests } from '@/app/work/store'
@@ -8,17 +9,43 @@ import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip } from '
 
 import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
 import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-sources'
+import { matrixGoogleBoundaryText } from '../../../shared/matrix-google-boundary-copy'
+import type { MatrixGoogleConnectionResult, MatrixGoogleConnectionStatus } from '../../../shared/matrix-google-connections'
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 import type { MatrixPermissionsSnapshot } from '../../../shared/matrix-permissions'
 
 import { AccountConnectSheet } from './connect-sheet'
+import { connectionsCopy } from './copy'
 import { firstRunAiPlansPending, FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunRows } from './first-run-connections'
 import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices, resetFirstRunAsk } from './first-run-controller'
 import { FIRST_RUN_CONNECTIONS_COPY, firstRunConnectionsCopy } from './first-run-copy'
 import { $firstRunLabels, $firstRunOpenCodeGo, bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
-import { $accountConnectProgress, $workAccountConsent, resetAccountConnections } from './store'
+import { $accountConnections, $accountConnectProgress, $workAccountConsent, resetAccountConnections } from './store'
 
 const en = firstRunConnectionsCopy('en')
+
+const legacyNote = () => window.document.querySelector<HTMLElement>('[data-matrix-google-legacy-note]')
+
+/** A broad-access account says what connecting grants; only the button under that opens Google. */
+async function connectUnderNote() {
+  const note = await waitFor(() => {
+    expect(legacyNote()).toBeTruthy()
+
+    return legacyNote()!
+  })
+
+  const button = window.document.querySelector<HTMLButtonElement>(`button[aria-describedby="${note.id}"]`)!
+  expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  fireEvent.click(button)
+}
+
+/** The list's row opens that step, once the account is read. */
+async function connectFromRow(row: Pick<ReturnType<typeof within>, 'getByRole'>, status: ReturnType<typeof vi.fn>, name = 'Connect') {
+  await waitFor(() => expect(status).toHaveBeenCalled())
+  await act(async () => undefined)
+  fireEvent.click(row.getByRole('button', { name }))
+  await connectUnderNote()
+}
 
 beforeEach(() => {
   resetWorkStoreForTests()
@@ -216,7 +243,7 @@ describe('the minute-one row (owner decision B2)', () => {
     ]
   })
 
-  function minuteOne(extra: { learningOffered?: boolean } = {}) {
+  function minuteOne(extra: { learningOffered?: boolean; google?: MatrixGoogleConnectionResult } = {}) {
     const view = sourcesView()
     const set = vi.fn(async (gate: keyof MatrixAgentSourcesView['gates'], enabled: boolean) => ({ ...view, gates: { ...view.gates, [gate]: enabled } }))
     const ssh = vi.fn(async (_action: string) => ({ status: 'needs_remote_login', settingsUrl: 'x-apple.systempreferences:' }) as MatrixNativeSshView)
@@ -225,7 +252,7 @@ describe('the minute-one row (owner decision B2)', () => {
     const bridge = {
       agentSources: { read: vi.fn(async () => view), set },
       firstRun: { start: vi.fn(async () => {}), allow: vi.fn(), decline: vi.fn(async () => {}), finish: vi.fn() },
-      googleConnections: { connect, status: vi.fn(async () => ({ status: null })), disconnect: vi.fn(), setSourcePreferences: vi.fn() },
+      googleConnections: { connect, status: vi.fn(async () => extra.google ?? { status: null }), disconnect: vi.fn(), setSourcePreferences: vi.fn() },
       permissions: { status: vi.fn(), request: vi.fn(), openSettings: vi.fn(), relaunch: vi.fn() },
       folderAccess: { read: vi.fn(), choose: vi.fn(), request: vi.fn() }
     }
@@ -275,7 +302,7 @@ describe('the minute-one row (owner decision B2)', () => {
 
     try {
       minuteOne()
-      fireEvent.click(await screen.findByRole('button', { name: 'Providers & models' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect an AI plan' }))
       const trip = $workSettingsTrip.get()
       expect(trip).toMatchObject({ returnTo: { pane: null }, workBefore: false })
       expect(openSettings).toHaveBeenCalledExactlyOnceWith('providers', { trip: trip!.serial })
@@ -309,9 +336,9 @@ describe('the minute-one row (owner decision B2)', () => {
   })
 
   it('Connect Google opens Google’s own sign-in once; the row says to finish in the browser', async () => {
-    const { connect } = minuteOne()
+    const { connect } = minuteOne({ google: { status: { available: true, accountState: 'disconnected', sources: [] } } })
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+    await connectUnderNote()
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
     expect(await screen.findByRole('button', { name: 'Finish in your browser' })).toBeTruthy()
   })
@@ -326,6 +353,686 @@ describe('the minute-one row (owner decision B2)', () => {
     await waitFor(() => expect($firstRunListOpen.get()).toBe(false))
     expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: $firstRunListOpen.get(), askOpen: firstRunAskOpen($firstRunAsk.get()) })).toBe(false)
     act(() => resetFirstRunAsk())
+  })
+})
+
+describe('the plan step of the first chat', () => {
+  const words = connectionsCopy('en')
+  const step = () => window.document.querySelector<HTMLElement>('[data-atum-first-run-plans]')
+  const cta = () => screen.queryByRole('button', { name: 'Connect an AI plan' })
+
+  function draw(work: Record<string, unknown> = {}, connect = vi.fn(), locale: 'en' | 'vi' = 'en') {
+    window.atumMatrix = { work } as unknown as typeof window.atumMatrix
+    render(<I18nProvider initialLocale={locale}><FirstRunConnections connect={connect} learningOffered presentation="ask" /></I18nProvider>)
+
+    return connect
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  it('says a ready plan is ready and where, and asks for nothing more', () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    draw()
+
+    expect(step()!.textContent).toContain('ChatGPT · Ready on this Mac · no Protons used')
+    expect(step()!.textContent).toContain('Claude · Last seen on Mac mini')
+    expect(within(step()!).queryByRole('button')).toBeNull()
+  })
+
+  it('offers a client that is here but signed out its own sign-in, without another consent', () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    $firstRunLabels.set({ claude: { state: 'signed_out' }, codex: { state: 'not_installed' } })
+    const connect = draw()
+
+    expect(step()!.textContent).toContain('Claude · Installed on this Mac · sign in to connect')
+    expect(step()!.textContent).not.toContain('ChatGPT')
+    fireEvent.click(within(step()!).getByRole('button', { name: 'Sign in' }))
+    expect(connect).toHaveBeenCalledExactlyOnceWith({ plan: 'claude', mode: 'connect' })
+    expect(cta()).toBeTruthy()
+  })
+
+  it('renews an expired sign-in instead of starting over', () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    $accountConnections.set({
+      ...ACCOUNT_CONNECTIONS_FIXTURE,
+      connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.map(row => row.id === 'claude' ? { ...row, status: 'needs_attention' as const } : row)
+    })
+    const connect = draw()
+
+    expect(step()!.textContent).toContain('Claude · Sign in again to keep using')
+    fireEvent.click(within(step()!).getByRole('button', { name: 'Sign in again' }))
+    expect(connect).toHaveBeenCalledExactlyOnceWith({ plan: 'claude', mode: 'connect', reconnect: true })
+  })
+
+  it('says it is still checking while Work reads the plans, and never that there is none', () => {
+    $work.set({ view: 'starting', protons: 'ok', plansReady: false })
+    draw()
+
+    expect(step()!.textContent).toContain(words.localPlans.checkingAvailability)
+    expect(step()!.textContent).not.toContain('Not connected')
+  })
+
+  it('says a failed read failed, and Try again reads both again', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    const readConnections = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(ACCOUNT_CONNECTIONS_FIXTURE)
+    const readPlanLabels = vi.fn(async () => ({}))
+    draw({ readConnections, readPlanLabels })
+
+    expect(await screen.findByText('Couldn’t check your subscription.')).toBeTruthy()
+    expect(cta()).toBeTruthy()
+    fireEvent.click(within(step()!).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(step()!.textContent).toContain('ChatGPT · Ready on this Mac'))
+    expect(readPlanLabels).toHaveBeenCalledOnce()
+    expect(screen.queryByText('Couldn’t check your subscription.')).toBeNull()
+  })
+
+  it.each([
+    ['off', 'en', 'Turn on Work in Devices & Macs first.', 'Open Devices & Macs'],
+    ['unavailable', 'vi', 'Chưa mở được Work lúc này.', 'Mở Thiết bị & Mac']
+  ] as const)('with Work %s it says so and opens its switch', (view, locale, line, button) => {
+    $work.set({ view, protons: 'ok' })
+    draw({}, vi.fn(), locale)
+
+    expect(step()!.textContent).toContain(line)
+    fireEvent.click(within(step()!).getByRole('button', { name: button }))
+    expect($matrixSettingsRequest.get()?.pane).toBe('workOnThisMac')
+  })
+
+  it('keeps an open sign-in visible for someone who came back early, with no second way in', () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    $accountConnectProgress.set({ plan: 'claude', phase: 'signing_in' })
+    draw()
+
+    expect(step()!.textContent).toContain('Finish signing in to Claude in your browser…')
+    expect(cta()).toBeNull()
+  })
+
+  it('draws nothing where there is no Work and no plan', () => {
+    draw()
+    expect(step()).toBeNull()
+  })
+})
+
+describe('the first chat’s Google step', () => {
+  const view: MatrixAgentSourcesView = {
+    gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+    macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+  }
+
+  const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+
+  const on = { ...view, gates: { ...view.gates, google: true } }
+  const set = vi.fn(async () => on)
+
+  function draw(read: () => Promise<MatrixAgentSourcesView>, connect = vi.fn(), status = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => disconnected)) {
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read, set },
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: 'connect' }} learningOffered presentation="ask" /></I18nProvider>)
+
+    return status
+  }
+
+  const account = (overrides: Partial<MatrixGoogleConnectionStatus> = {}): MatrixGoogleConnectionResult =>
+    ({ status: { available: true, accountState: 'ready', sources: [], ...overrides } })
+
+  beforeEach(() => {
+    resetFirstRunAsk()
+    set.mockClear()
+    $matrixSettingsRequest.set(null)
+  })
+
+  it.each([
+    ['Shared: Gmail, Calendar, Google Drive', { gmail: 'granted', calendar: 'granted', drive: 'granted' }],
+    ['Shared: Gmail · Not shared: Calendar, Google Drive', { gmail: 'granted', calendar: 'not_granted', drive: 'not_granted' }]
+  ] as const)('once connected, names only what the account confirmed: %s', async (line, accountCapabilities) => {
+    draw(async () => view, vi.fn(async () => account({ accountCapabilities })))
+    await connectUnderNote()
+
+    expect(await screen.findByText('Google · Connected')).toBeTruthy()
+    expect(screen.getByText(line)).toBeTruthy()
+    expect(screen.queryByText('Gmail, Calendar and Drive')).toBeNull()
+  })
+
+  it('says in one sentence that the shared services are unconfirmed', async () => {
+    draw(async () => view, vi.fn(async () => account()))
+    await connectUnderNote()
+
+    expect(await screen.findByText('Google · Connected — couldn’t confirm which Google services are shared.')).toBeTruthy()
+    expect(screen.getAllByText(/Connected/)).toHaveLength(1)
+  })
+
+  it.each([
+    ['No Google services are shared yet.', { accountCapabilities: { gmail: 'not_granted', calendar: 'not_granted', drive: 'not_granted' } }],
+    ['Couldn’t confirm that Google disconnected. Try Disconnect again.', { accountState: 'attention', accountReason: 'revocation_unknown' }]
+  ] as const)('“%s” never counts as connected and is settled in Settings', async (line, overrides) => {
+    const connect = vi.fn()
+    draw(async () => view, connect, vi.fn(async () => account(overrides)))
+
+    expect(await screen.findByText(line)).toBeTruthy()
+    expect(set).not.toHaveBeenCalledWith('google', true)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }))
+    expect($matrixSettingsRequest.get()?.pane).toBe('google')
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('withdraws an old full grant on focus, including after read-only setup is turned off', async () => {
+    const status = vi.fn().mockResolvedValue(account({
+      accountProfile: 'atum.google-connection/3', accountReadOnlyConnectEnabled: false, accountRevision: 4,
+      accountAccessMode: 'full', accountCapabilities: { gmail: 'granted', calendar: 'granted', drive: 'granted' }
+    }))
+    draw(async () => on, vi.fn(), status)
+    await screen.findByText('Google · Connected')
+    status.mockResolvedValue(account({ accountState: 'disconnected', accountProfile: 'atum.google-connection/3',
+      accountReadOnlyConnectEnabled: false, accountRevision: 5 }))
+    await act(async () => { fireEvent.focus(window) })
+    expect(screen.queryByText('Google · Connected')).toBeNull()
+    expect(screen.queryByText(/Shared: Gmail/)).toBeNull()
+  })
+
+  it('waits for a legacy renewal to land after returning to an unchanged attention status', async () => {
+    const attention = account({ accountState: 'attention', accountReason: 'provider_unavailable', accountRevision: 4 })
+    const status = vi.fn().mockResolvedValueOnce(attention).mockResolvedValueOnce(attention)
+      .mockResolvedValue(account({ accountRevision: 5, accountCapabilities: { gmail: 'granted', calendar: 'granted', drive: 'granted' } }))
+    draw(async () => view, vi.fn(async () => attention), status)
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconnect Google' }))
+    await act(async () => { fireEvent.blur(window); fireEvent.focus(window) })
+    expect(await screen.findByText('Google · Connected')).toBeTruthy()
+    expect(set).toHaveBeenCalledExactlyOnceWith('google', true)
+  })
+
+  it('says services can be chosen only for this Mac’s own sign-in', async () => {
+    draw(async () => view, vi.fn(), vi.fn(async () => ({ status: { available: true, sources: [] } })))
+    expect(await screen.findByText(/tick only Gmail/)).toBeTruthy()
+
+    cleanup()
+    const status = draw(async () => view)
+    await waitFor(() => expect(status).toHaveBeenCalled())
+    expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    expect(screen.queryByText(/tick only/)).toBeNull()
+  })
+
+  it('a Google read that fails says so, and Try again reads it once more', async () => {
+    const status = draw(async () => view, vi.fn(), vi.fn()
+      .mockRejectedValueOnce(new Error('private detail'))
+      .mockResolvedValue(account({ accountState: 'attention' })))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Reconnect Google to keep using Gmail, Calendar and Google Drive.')).toBeTruthy()
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('Couldn’t finish that. Try again.')).toBeNull()
+  })
+
+  it('a refused sign-in stays said when the window comes back, and never shows on the next account', async () => {
+    bindFirstRunAccount('@first:test')
+    const line = 'Google access wasn’t allowed. Nothing was connected.'
+    const status = draw(async () => view, vi.fn(async () => ({ status: null, error: 'denied' as const })))
+    await connectUnderNote()
+    expect(await screen.findByText(line)).toBeTruthy()
+
+    const before = status.mock.calls.length
+    await act(async () => { fireEvent.focus(window) })
+    expect(status.mock.calls.length).toBeGreaterThan(before)
+    expect(screen.getByText(line)).toBeTruthy()
+
+    act(() => bindFirstRunAccount('@second:test'))
+    expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    expect(screen.queryByText(line)).toBeNull()
+  })
+
+  it.each([
+    ['denied', 'Google access wasn’t allowed. Nothing was connected.'],
+    ['cancelled', 'Google connection was cancelled.'],
+    ['network', 'Couldn’t update your Google connection. Try again.']
+  ] as const)('says %s, and Connect Google stays', async (error, line) => {
+    draw(async () => view, vi.fn(async () => ({ status: null, error })))
+
+    expect((await screen.findByText(/unverified app notice/u)).textContent).toContain('Advanced')
+    await connectUnderNote()
+    expect(await screen.findByText(line)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy()
+  })
+
+  describe('when its Connect closes the welcome', () => {
+    /** The card under the welcome, then the same row in the transcript: starting first learning swaps one for the other. */
+    function WelcomeThenTranscript({ status }: { status: () => Promise<MatrixGoogleConnectionResult> }) {
+      const [open, setOpen] = useState(true)
+      const [bridge] = useState(() => ({
+        agentSources: { read: async () => (set.mock.calls.length ? on : view), set },
+        firstRun: { start: vi.fn(async () => setOpen(false)) },
+        googleConnections: { connect: vi.fn(async () => account({ accountState: 'disconnected' })), status, disconnect: vi.fn(), setSourcePreferences: vi.fn() }
+      }))
+
+      return (
+        <I18nProvider initialLocale="en">
+          <FirstRunConnections bridge={bridge as never} googleAssistant={{ state: 'connect' }} key={open ? 'card' : 'transcript'}
+            learningOffered={open} presentation="ask" />
+        </I18nProvider>
+      )
+    }
+
+    /** Connects, and leaves the transcript row waiting on its own read of the account. */
+    async function connectAndReturn() {
+      const granted = account({ accountRevision: 5, accountCapabilities: { gmail: 'granted', calendar: 'not_granted', drive: 'not_granted' } })
+      const pending: Array<(value: MatrixGoogleConnectionResult) => void> = []
+      const status = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => disconnected)
+      const drawn = new Set<string | null>()
+      const watch = new MutationObserver(() => document.querySelectorAll('[data-atum-first-run-connections]').forEach(node => drawn.add(node.getAttribute('data-atum-first-run-connections'))))
+      watch.observe(document.body, { childList: true, subtree: true })
+      render(<WelcomeThenTranscript status={status} />)
+      await connectUnderNote()
+      await screen.findByRole('button', { name: 'Finish in your browser' })
+      status.mockResolvedValueOnce(granted).mockImplementation(() => new Promise(resolve => { pending.push(resolve) }))
+      await act(async () => { fireEvent.blur(window); fireEvent.focus(window) })
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0))
+      await act(async () => undefined)
+
+      return { answer: (value: MatrixGoogleConnectionResult) => act(async () => pending.splice(0).forEach(resolve => resolve(value))), drawn, granted, watch }
+    }
+
+    it('stays the one answered row, never the full list, before the account is read again', async () => {
+      const { answer, drawn, granted, watch } = await connectAndReturn()
+
+      expect(screen.getByText('Google · Connected')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      await answer(granted)
+      expect(screen.getByText('Shared: Gmail · Not shared: Calendar, Google Drive')).toBeTruthy()
+      watch.disconnect()
+      expect([...drawn]).toEqual(['ask'])
+    })
+
+    it('asks again when that read says the connection is gone', async () => {
+      const { answer, watch } = await connectAndReturn()
+
+      await answer(account({ accountState: 'disconnected', accountRevision: 6 }))
+      watch.disconnect()
+      expect(screen.queryByText('Google · Connected')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    })
+
+    function revisit(enabled: boolean, status: () => Promise<MatrixGoogleConnectionResult>) {
+      cleanup()
+      render(<I18nProvider initialLocale="en"><FirstRunConnections
+        bridge={{ agentSources: { read: async () => enabled ? on : view, set },
+          googleConnections: { connect: vi.fn(), status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+        googleAssistant={{ state: 'connect' }} presentation="ask" /></I18nProvider>)
+    }
+
+    it('keeps Not now when the account withdrew access and the chat asks again', async () => {
+      const { answer, watch } = await connectAndReturn()
+      await answer(account({ accountState: 'disconnected', accountRevision: 6 }))
+      watch.disconnect()
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+      const status = vi.fn(async () => disconnected)
+      revisit(true, status)
+      await waitFor(() => expect(status).toHaveBeenCalled())
+      expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      expect(screen.queryByText('Google · Connected')).toBeNull()
+      expect(set).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      { enabled: true, withdrawn: true },
+      { enabled: false, withdrawn: true },
+      { enabled: false, withdrawn: false }
+    ])('a past grant cannot confirm or enable Google offline (switch on: $enabled, withdrawn: $withdrawn)', async ({ enabled, withdrawn }) => {
+      const { answer, granted, watch } = await connectAndReturn()
+      await answer(withdrawn ? account({ accountState: 'disconnected', accountRevision: 6 }) : granted)
+      watch.disconnect()
+      const offline = vi.fn(async () => ({ status: null, error: 'network' as const }))
+      revisit(enabled, offline)
+
+      await screen.findByRole('button', { name: 'Try again' })
+      expect(screen.queryByText('Google · Connected')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }))
+      await act(async () => undefined)
+      expect(set).toHaveBeenCalledOnce()
+      expect(offline).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('on an account that offers read-only access', () => {
+    const readOnly = (overrides: Partial<MatrixGoogleConnectionStatus> = {}) => account({
+      accountProfile: 'atum.google-connection/3', accountReadOnlyConnectEnabled: true, accountRevision: 4, accountAccessMode: 'read_only',
+      accountCapabilities: { gmail: 'granted', calendar: 'not_granted', drive: 'not_granted' }, ...overrides
+    })
+
+    const off = (overrides: Partial<MatrixGoogleConnectionStatus> = {}) =>
+      readOnly({ accountState: 'disconnected', accountCapabilities: undefined, accountAccessMode: undefined, ...overrides })
+
+    function offer(
+      status: ReturnType<typeof vi.fn<() => Promise<MatrixGoogleConnectionResult>>>,
+      connectReadOnly = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => off()),
+      presentation: 'ask' | 'list' = 'ask'
+    ) {
+      const connect = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => ({ status: null, error: 'unavailable' }))
+      render(<I18nProvider initialLocale="en"><FirstRunConnections
+        bridge={{ agentSources: { read: async () => view, set },
+          googleConnections: { connect, connectReadOnly, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+        googleAssistant={{ state: 'connect' }} learningOffered={presentation === 'ask'} presentation={presentation} /></I18nProvider>)
+
+      return { connect, connectReadOnly }
+    }
+
+    const reads = (first: MatrixGoogleConnectionResult) => vi.fn(async () => first)
+    const box = (name: RegExp) => screen.getByRole('checkbox', { name })
+    const ticks = () => screen.getAllByRole('checkbox').map(item => item.getAttribute('aria-checked'))
+    const NONE = ['false', 'false', 'false']
+    const continueButton = () => screen.findByRole('button', { name: 'Continue with Google' })
+
+    it('asks which services with none ticked, and is Connected only once the account confirms them', async () => {
+      const status = reads(off())
+      const { connect, connectReadOnly } = offer(status)
+      expect(await continueButton()).toHaveProperty('disabled', true)
+      expect(ticks()).toEqual(NONE)
+      expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy()
+
+      fireEvent.click(box(/Gmail/))
+      fireEvent.click(await continueButton())
+      expect(connectReadOnly).toHaveBeenCalledExactlyOnceWith({ services: ['gmail'], expectedRevision: 4 })
+      expect(await screen.findByRole('button', { name: en.finishInBrowser })).toHaveProperty('disabled', true)
+      expect(screen.queryByText(/Connected|Verified/)).toBeNull()
+
+      status.mockResolvedValue(readOnly({ accountRevision: 5 }))
+      await act(async () => { fireEvent.blur(window); fireEvent.focus(window) })
+      expect(await screen.findByText('Google · Connected')).toBeTruthy()
+      expect(screen.getByText('Verified read-only: Gmail · Not shared: Calendar, Google Drive')).toBeTruthy()
+      expect(set).toHaveBeenCalledWith('google', true)
+      expect(connect).not.toHaveBeenCalled()
+
+      // The same step changes the services, again from none ticked; the old line stands until a newer revision.
+      connectReadOnly.mockResolvedValue(readOnly({ accountRevision: 5 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Change Google services' }))
+      expect(ticks()).toEqual(NONE)
+      expect(document.activeElement).toBe(box(/Gmail/))
+      fireEvent.click(box(/Drive/))
+      fireEvent.click(await continueButton())
+      expect(connectReadOnly).toHaveBeenLastCalledWith({ services: ['drive'], expectedRevision: 5 })
+      status.mockResolvedValue(readOnly({ accountRevision: 6, accountCapabilities: { gmail: 'not_granted', calendar: 'not_granted', drive: 'granted' } }))
+      await screen.findByRole('button', { name: en.finishInBrowser })
+      await act(async () => { fireEvent.blur(window); fireEvent.focus(window) })
+      expect(await screen.findByText('Verified read-only: Google Drive · Not shared: Gmail, Calendar')).toBeTruthy()
+      expect(screen.queryByRole('checkbox')).toBeNull()
+      expect(set).toHaveBeenCalledExactlyOnceWith('google', true)
+    })
+
+    it.each([
+      ['denied', 'Google access wasn’t allowed. Nothing was connected.'],
+      ['cancelled', 'Google connection was cancelled.'],
+      ['network', 'Couldn’t update your Google connection. Try again.']
+    ] as const)('%s keeps the services on screen to try again', async (error, line) => {
+      offer(reads(off()), vi.fn(async () => ({ status: null, error })))
+      await continueButton()
+      fireEvent.click(box(/Calendar/))
+      fireEvent.click(await continueButton())
+      expect(await screen.findByText(line)).toBeTruthy()
+      expect(ticks()).toEqual(['false', 'true', 'false'])
+      expect(await continueButton()).toHaveProperty('disabled', false)
+    })
+
+    it('a connection that changed elsewhere is read again before anything is sent', async () => {
+      const status = reads(off())
+      const { connectReadOnly } = offer(status, vi.fn(async () => ({ status: null, error: 'conflict' as const })))
+      await continueButton()
+      fireEvent.click(box(/Calendar/))
+      fireEvent.click(await continueButton())
+      expect(await screen.findByText('Your Google connection changed. Refresh and try again.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Continue with Google' })).toBeNull()
+
+      status.mockResolvedValue(off({ accountRevision: 7 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await continueButton()
+      expect(screen.queryByText(/connection changed/)).toBeNull()
+      expect(ticks()).toEqual(NONE)
+      fireEvent.click(box(/Gmail/))
+      fireEvent.click(await continueButton())
+      expect(connectReadOnly).toHaveBeenLastCalledWith({ services: ['gmail'], expectedRevision: 7 })
+    })
+
+    it('a Connect pressed before the account is read opens nothing and shows the services', async () => {
+      const pending: Array<(value: MatrixGoogleConnectionResult) => void> = []
+      const status = vi.fn(() => new Promise<MatrixGoogleConnectionResult>(resolve => { pending.push(resolve) }))
+      offer(status)
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+      await waitFor(() => expect(pending).toHaveLength(2))
+      await act(async () => pending.forEach(resolve => resolve(off())))
+      expect(await continueButton()).toHaveProperty('disabled', true)
+      expect(screen.queryByText(/aren’t available/)).toBeNull()
+    })
+
+    it('full access says to disconnect first, and is settled in Settings', async () => {
+      const { connect, connectReadOnly } = offer(reads(readOnly({ accountState: 'attention', accountAccessMode: 'full' })))
+      expect(await screen.findByText(/^Full Google access is active/)).toBeTruthy()
+      expect(screen.queryByRole('checkbox')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }))
+      expect($matrixSettingsRequest.get()?.pane).toBe('google')
+      expect(connect).not.toHaveBeenCalled()
+      expect(connectReadOnly).not.toHaveBeenCalled()
+    })
+
+    it('is not asked for at all while connecting is off, so other notices do not wait on it', async () => {
+      offer(reads(off({ accountReadOnlyConnectEnabled: false })))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull())
+      await waitFor(() => expect($firstRunAsk.get().phase).toBe('done'))
+      expect(screen.queryByRole('checkbox')).toBeNull()
+    })
+
+    it('a connection withdrawn elsewhere stops reading Connected and asks for services again', async () => {
+      const status = reads(readOnly())
+      offer(status)
+      expect(await screen.findByText('Google · Connected')).toBeTruthy()
+      status.mockResolvedValue(off({ accountRevision: 8 }))
+      await act(async () => { fireEvent.focus(window) })
+      expect(await continueButton()).toBeTruthy()
+      expect(screen.queryByText(/Connected|Verified/)).toBeNull()
+    })
+
+    it('opens the same step under the list’s Google row, and Cancel puts it away', async () => {
+      const status = reads(off())
+      const { connect } = offer(status, undefined, 'list')
+      const row = (await screen.findByText('Google', { exact: true })).closest('li')!
+      await waitFor(() => expect(status).toHaveBeenCalled())
+      await act(async () => undefined)
+      expect(screen.queryByRole('checkbox')).toBeNull()
+
+      fireEvent.click(within(row).getByRole('button', { name: 'Connect' }))
+      expect(ticks()).toEqual(NONE)
+      expect(document.activeElement).toBe(box(/Gmail/))
+      expect(within(row).queryByRole('button')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('checkbox')).toBeNull()
+      expect(within(row).getByRole('button', { name: 'Connect' })).toBeTruthy()
+      expect(connect).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('on an account that grants broad access', () => {
+    function offer(
+      status: () => Promise<MatrixGoogleConnectionResult>,
+      { locale = 'en', presentation = 'ask' }: { locale?: 'en' | 'vi' | 'ja' | 'zh' | 'zh-hant'; presentation?: 'ask' | 'list' } = {}
+    ) {
+      const connect = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => disconnected)
+      render(<I18nProvider initialLocale={locale}><FirstRunConnections
+        bridge={{ agentSources: { read: async () => view, set },
+          googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+        googleAssistant={{ state: 'connect' }} learningOffered={presentation === 'ask'} presentation={presentation} /></I18nProvider>)
+
+      return connect
+    }
+
+    /** The Connect a person can press before the account is read. */
+    const EARLY = { ask: '[data-atum-first-run-google]', list: '[data-atum-ask="google"] button' }
+
+    /** Every status read waits for `answer`. */
+    function slow() {
+      const waiting: Array<(value: MatrixGoogleConnectionResult) => void> = []
+
+      return {
+        status: () => new Promise<MatrixGoogleConnectionResult>(resolve => { waiting.push(resolve) }),
+        answer: (value: MatrixGoogleConnectionResult) => act(async () => waiting.forEach(resolve => resolve(value)))
+      }
+    }
+
+    it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('says what connecting grants above the button that opens Google (%s)', async locale => {
+      const connect = offer(async () => disconnected, { locale })
+      expect(await screen.findByText(matrixGoogleBoundaryText(locale, 'googleBoundary.legacyFull.note'))).toBe(legacyNote())
+      expect(connect).not.toHaveBeenCalled()
+      await connectUnderNote()
+      expect(connect).toHaveBeenCalledOnce()
+    })
+
+    it.each(['ask', 'list'] as const)('presses before the account is read open nothing; what it grants comes first (%s)', async presentation => {
+      const { answer, status } = slow()
+      const connect = offer(status, { presentation })
+      const early = presentation === 'ask'
+        ? await screen.findByRole('button', { name: 'Connect Google' })
+        : within((await screen.findByText('Google', { exact: true })).closest('li')!).getByRole('button', { name: 'Connect' })
+      fireEvent.click(early)
+      fireEvent.click(early)
+      await act(async () => undefined)
+      expect(connect).not.toHaveBeenCalled()
+
+      await answer(disconnected)
+      expect(connect).not.toHaveBeenCalled()
+      // Reading starts at the note, so a held or repeated key presses nothing.
+      expect(document.activeElement).toBe(legacyNote())
+      await connectUnderNote()
+      expect(connect).toHaveBeenCalledOnce()
+    })
+
+    it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('an early press says it is checking, and names the browser only once Google opens (%s)', async locale => {
+      const checking = matrixGoogleBoundaryText(locale, 'syncPill.label.checking')
+      const { finishInBrowser } = firstRunConnectionsCopy(locale)
+
+      for (const presentation of ['ask', 'list'] as const) {
+        const { answer, status } = slow()
+        const connect = offer(status, { locale, presentation })
+        connect.mockReturnValue(new Promise(() => undefined))
+        await waitFor(() => expect(document.querySelector(EARLY[presentation])).toBeTruthy())
+        fireEvent.click(document.querySelector(EARLY[presentation])!)
+
+        // Nothing is open yet, so nothing sends the person to the browser, and there is nothing to press twice.
+        const busy = () => presentation === 'ask'
+          ? screen.getByRole('button', { name: checking })
+          : screen.getByRole('status', { name: checking })
+        expect(busy()).toBeTruthy()
+        expect(document.querySelector(`${EARLY[presentation]}:not(:disabled)`)).toBeNull()
+        expect(screen.queryByText(finishInBrowser)).toBeNull()
+        expect(screen.queryByLabelText(finishInBrowser)).toBeNull()
+        expect(connect).not.toHaveBeenCalled()
+
+        await answer(disconnected)
+        expect(screen.queryByText(checking)).toBeNull()
+        expect(screen.queryByLabelText(checking)).toBeNull()
+        await connectUnderNote()
+        expect(connect).toHaveBeenCalledOnce()
+        expect(screen.getByRole('button', { name: finishInBrowser })).toHaveProperty('disabled', true)
+        expect(screen.queryByText(checking)).toBeNull()
+        cleanup()
+      }
+    })
+
+    it.each([['ask', 'Not now'], ['list', 'Skip the rest']] as const)('putting Google away while it is checking stays put when the read lands (%s)', async (presentation, away) => {
+      const { answer, status } = slow()
+      const connect = offer(status, { presentation })
+      await waitFor(() => expect(document.querySelector(EARLY[presentation])).toBeTruthy())
+      fireEvent.click(document.querySelector(EARLY[presentation])!)
+      fireEvent.click(screen.getByRole('button', { name: away }))
+      expect(screen.queryByText('Checking…')).toBeNull()
+      expect(screen.queryByLabelText('Checking…')).toBeNull()
+
+      const off = account({ accountState: 'disconnected', accountProfile: 'atum.google-connection/3', accountReadOnlyConnectEnabled: false, accountRevision: 1 })
+      await answer(off)
+      await act(async () => { fireEvent.blur(window); fireEvent.focus(window) })
+      await answer(off)
+      expect(legacyNote()).toBeNull()
+      expect(screen.queryByText(/^Connecting Google is turned off/)).toBeNull()
+      expect(connect).not.toHaveBeenCalled()
+      expect(set).not.toHaveBeenCalled()
+    })
+
+    it('a press whose read fails opens nothing and can be tried again', async () => {
+      const connect = offer(async () => { throw new Error('offline') })
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+      expect(await screen.findByText('Couldn’t update your Google connection. Try again.')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
+      expect(connect).not.toHaveBeenCalled()
+    })
+
+    it('an early press on an account that is already connected just turns it on', async () => {
+      const { answer, status } = slow()
+      const connect = offer(status)
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+      await answer(account({ accountCapabilities: { gmail: 'granted', calendar: 'granted', drive: 'granted' } }))
+      expect(await screen.findByText('Google · Connected')).toBeTruthy()
+      expect(legacyNote()).toBeNull()
+      expect(connect).not.toHaveBeenCalled()
+    })
+
+    it('an early press goes straight on only for this Mac’s own sign-in', async () => {
+      const { answer, status } = slow()
+      const connect = offer(status)
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+      await answer({ status: { available: true, sources: [] } })
+      await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+      expect(legacyNote()).toBeNull()
+    })
+
+    it('an early press says so when the account has connecting turned off', async () => {
+      const { answer, status } = slow()
+      const connect = offer(status)
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+      await answer(account({ accountState: 'disconnected', accountProfile: 'atum.google-connection/3', accountReadOnlyConnectEnabled: false, accountRevision: 1 }))
+      expect(await screen.findByText(/^Connecting Google is turned off/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      expect(connect).not.toHaveBeenCalled()
+    })
+
+    it('a returning connection to renew says it again above Reconnect', async () => {
+      const connect = offer(async () => account({ accountState: 'attention' }))
+      const button = await screen.findByRole('button', { name: 'Reconnect Google' })
+      expect(button.getAttribute('aria-describedby')).toBe(legacyNote()!.id)
+      await connectUnderNote()
+      expect(connect).toHaveBeenCalledOnce()
+    })
+
+    it('the list opens the step first, and Cancel or Skip the rest puts it away', async () => {
+      const status = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => disconnected)
+      const connect = offer(status, { presentation: 'list' })
+      const row = within((await screen.findByText('Google', { exact: true })).closest('li')!)
+      await waitFor(() => expect(status).toHaveBeenCalled())
+      await act(async () => undefined)
+      fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+      expect(legacyNote()).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(legacyNote()).toBeNull()
+      fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Skip the rest' }))
+      expect(legacyNote()).toBeNull()
+      expect(connect).not.toHaveBeenCalled()
+    })
+  })
+
+  it('a failed read says so; Try again brings Connect Google back, and only then the cloud line', async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(view)
+    draw(read)
+
+    expect(await screen.findByText('Couldn’t finish that. Try again.')).toBeTruthy()
+    expect(screen.queryByText('Atum reads these from the cloud.')).toBeNull()
+    await waitFor(() => expect($firstRunAsk.get().phase).toBe('done'))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    expect(screen.getByText('Atum reads these from the cloud.')).toBeTruthy()
+    expect(screen.queryByText('Couldn’t finish that. Try again.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull())
   })
 })
 
@@ -408,6 +1115,7 @@ describe('the automatic pass', () => {
       await browser
       return { status: { accountState: 'ready' as const, sources: [], available: true } }
     })
+    const status = vi.fn(async () => ({ status: { accountState: 'disconnected' as const, sources: [], available: true } }))
     const set = vi.fn()
     const initial: MatrixAgentSourcesView = {
       gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
@@ -415,10 +1123,10 @@ describe('the automatic pass', () => {
     }
     render(<I18nProvider initialLocale="en"><FirstRunConnections
       bridge={{ agentSources: { read: async () => initial, set },
-        googleConnections: { connect, status: vi.fn(), disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
       googleAssistant={{ state: 'connect' }} /></I18nProvider>)
     const google = await screen.findByText('Google', { exact: true })
-    fireEvent.click(within(google.closest('li')!).getByRole('button', { name: 'Connect' }))
+    await connectFromRow(within(google.closest('li')!), status)
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
     act(() => bindFirstRunAccount('@second:test'))
     await act(async () => { finish(); await browser })
@@ -447,8 +1155,7 @@ describe('the automatic pass', () => {
 
     const google = await screen.findByText('Google', { exact: true })
     const row = within(google.closest('li')!)
-    await waitFor(() => expect(status).toHaveBeenCalledOnce())
-    fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+    await connectFromRow(row, status)
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
     expect(set).not.toHaveBeenCalled()
 
@@ -469,7 +1176,7 @@ describe('the automatic pass', () => {
       await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
       expect(await row.findByText('Connected')).toBeTruthy()
     } else {
-      expect(await row.findByRole('button', { name: 'Connect' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
       expect(set).not.toHaveBeenCalled()
     }
     expect(status).toHaveBeenCalledTimes(2)
@@ -509,12 +1216,12 @@ describe('the automatic pass', () => {
       googleAssistant={{ state: 'connect' }} /></I18nProvider>)
     const row = within((await screen.findByText('Google', { exact: true })).closest('li')!)
 
-    fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+    await connectFromRow(row, status)
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
     fireEvent.blur(window)
     await act(async () => { fireEvent.focus(window) })
 
-    expect(row.getByRole('button', { name: 'Connect' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
     expect(set).not.toHaveBeenCalled()
     await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
     expect(status).toHaveBeenCalledTimes(3)
@@ -540,14 +1247,14 @@ describe('the automatic pass', () => {
         googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
       googleAssistant={{ state: 'connect' }} /></I18nProvider>)
     const row = within((await screen.findByText('Google', { exact: true })).closest('li')!)
-    fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+    await connectFromRow(row, status)
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
     fireEvent.blur(window)
     await act(async () => { fireEvent.focus(window) })
     await waitFor(() => expect(status).toHaveBeenCalledTimes(3))
 
     if (action === 'retry') {
-      fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+      await connectUnderNote()
       await waitFor(() => expect(connect).toHaveBeenCalledTimes(2))
     } else if (action === 'switch account') {
       act(() => bindFirstRunAccount('@second:test'))
@@ -731,7 +1438,7 @@ describe('the automatic pass', () => {
     )
 
     const googleRow = (await screen.findByText('Google', { exact: true })).closest('li')!
-    fireEvent.click(within(googleRow).getByRole('button', { name: 'Connect' }))
+    await connectFromRow(within(googleRow), readStatus)
 
     await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
     expect(await within(googleRow).findByText('Connected')).toBeTruthy()
@@ -788,7 +1495,7 @@ describe('the automatic pass', () => {
     )
 
     const googleRow = (await screen.findByText('Google', { exact: true })).closest('li')!
-    fireEvent.click(within(googleRow).getByRole('button', { name: 'Connect' }))
+    await connectFromRow(within(googleRow), readStatus)
 
     expect(await within(googleRow).findByText(enText)).toBeTruthy()
     expect(within(googleRow).queryByText('Not available')).toBeNull()
@@ -809,7 +1516,7 @@ describe('the automatic pass', () => {
     )
 
     const viGoogleRow = (await screen.findByText('Google', { exact: true })).closest('li')!
-    fireEvent.click(within(viGoogleRow).getByRole('button', { name: 'Kết nối' }))
+    await connectFromRow(within(viGoogleRow), readStatus, 'Kết nối')
     expect(await within(viGoogleRow).findByText(viText)).toBeTruthy()
     viListUi.unmount()
 
@@ -832,7 +1539,7 @@ describe('the automatic pass', () => {
     )
 
     await waitFor(() => expect(readStatus).toHaveBeenCalled())
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+    await connectUnderNote()
 
     const recovery = await screen.findByText(enText)
     expect(recovery.className).not.toContain('truncate')
@@ -966,7 +1673,7 @@ describe('first run: signing in from the plan list (REQ-WORK-CONSENT-UX-01)', ()
     render(<I18nProvider initialLocale="en"><FirstRunConnections /><AccountConnectSheet /></I18nProvider>)
 
     await act(async () => fireEvent.click(window.document.querySelector('[data-atum-first-run-connect="codex"]')!))
-    fireEvent.click(screen.getByRole('button', { name: 'Devices & Macs' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Devices & Macs' }))
     expect(openPlanConnect).not.toHaveBeenCalled()
     expect($accountConnectProgress.get()).toBeNull()
     expect($matrixSettingsRequest.get()?.pane).toBe('workOnThisMac')

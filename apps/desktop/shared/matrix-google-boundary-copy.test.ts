@@ -74,10 +74,10 @@ const ENGLISH_UI_WORDS = new Set(
 )
 
 describe('the Google boundary, attestation and sync pill copy', () => {
-  it('has the 128 locked keys: 40 attestation, 37 Google boundary, 51 sync pill', () => {
-    expect(keys).toHaveLength(128)
+  it('has the 148 locked keys: 40 attestation, 57 Google boundary, 51 sync pill', () => {
+    expect(keys).toHaveLength(148)
     expect(keys.filter(key => key.startsWith('attestation.'))).toHaveLength(40)
-    expect(keys.filter(key => key.startsWith('googleBoundary.'))).toHaveLength(37)
+    expect(keys.filter(key => key.startsWith('googleBoundary.'))).toHaveLength(57)
     expect(keys.filter(key => key.startsWith('syncPill.'))).toHaveLength(51)
   })
 
@@ -151,6 +151,53 @@ describe('the Google boundary, attestation and sync pill copy', () => {
 describe('matrixGoogleBoundaryText', () => {
   it('fills placeholders, writes numbers the locale’s way, and reads Vietnamese for an unknown locale', () => {
     expect(matrixGoogleBoundaryText('en', 'googleBoundary.connectedAs', { email: 'Lan' })).toBe('Connected as Lan')
+    expect(matrixGoogleBoundaryText('en', 'googleBoundary.shared', { services: 'Gmail, Google Drive' })).toBe(
+      'Shared: Gmail, Google Drive'
+    )
+    expect(matrixGoogleBoundaryText('vi', 'googleBoundary.shared', { services: 'Gmail, Lịch' })).toBe(
+      'Đang chia sẻ: Gmail, Lịch'
+    )
+    expect(matrixGoogleBoundaryText('ja', 'googleBoundary.revocationUnknown')).toContain('確認できませんでした')
+    expect(matrixGoogleBoundaryText('zh-hant', 'googleBoundary.chooseServicesHint')).toContain('行事曆')
+    expect(matrixGoogleBoundaryText('en', 'googleBoundary.readOnly.verified', { services: 'Gmail, Google Drive' })).toBe(
+      'Verified read-only: Gmail, Google Drive'
+    )
+    expect(matrixGoogleBoundaryText('vi', 'googleBoundary.readOnly.verified', { services: 'Gmail, Lịch' })).toBe(
+      'Đã xác minh chỉ đọc: Gmail, Lịch'
+    )
+    expect(matrixGoogleBoundaryText('ja', 'googleBoundary.readOnly.continue')).toBe('Google で続ける')
+    expect(matrixGoogleBoundaryText('zh', 'googleBoundary.readOnly.fullActiveNote')).toContain('完整 Google 权限')
+    expect(matrixGoogleBoundaryText('zh-hant', 'googleBoundary.readOnly.changed')).toContain('重新整理')
+    expect(matrixGoogleBoundaryText('en', 'googleBoundary.readOnly.connectDisabled')).toBe(
+      'Connecting Google is turned off for your Atum account right now. Any existing connection stays visible and can still be disconnected.'
+    )
+    expect(matrixGoogleBoundaryText('vi', 'googleBoundary.readOnly.connectDisabled')).toBe(
+      'Kết nối Google hiện đang tắt cho tài khoản Atum của bạn. Nếu đã có kết nối, bạn vẫn xem và ngắt kết nối được.'
+    )
+    expect(matrixGoogleBoundaryText('en', 'googleBoundary.readOnly.connectDisabled').toLowerCase()).not.toContain(
+      'this build'
+    )
+    expect(matrixGoogleBoundaryText('vi', 'googleBoundary.readOnly.connectDisabled').toLowerCase()).not.toContain(
+      'bản atum này'
+    )
+    expect(matrixGoogleBoundaryText('en', 'googleBoundary.legacyFull.note')).toBe(
+      'Connecting grants your Atum account broader Google permissions. Atum can read, modify and send Gmail. It can also read and edit Calendar, Google Drive, Docs and Sheets, and read Contacts.'
+    )
+    expect(matrixGoogleBoundaryText('vi', 'googleBoundary.legacyFull.note')).toBe(
+      'Kết nối sẽ cấp cho tài khoản Atum của bạn quyền Google rộng hơn. Atum có thể đọc, sửa đổi và gửi Gmail. Atum cũng có thể đọc và chỉnh sửa Lịch, Google Drive, Tài liệu và Trang tính, đồng thời đọc Danh bạ.'
+    )
+    expect(matrixGoogleBoundaryText('ja', 'googleBoundary.legacyFull.note')).toContain('Gmail の読み取り、変更、送信')
+    expect(matrixGoogleBoundaryText('zh', 'googleBoundary.legacyFull.note')).toContain('读取、修改和发送 Gmail')
+    expect(matrixGoogleBoundaryText('zh-hant', 'googleBoundary.legacyFull.note')).toContain('讀取、修改和傳送 Gmail')
+
+    for (const locale of DESKTOP_LOCALES) {
+      const note = MATRIX_GOOGLE_BOUNDARY_COPY[locale]['googleBoundary.legacyFull.note']
+
+      expect(note, locale).not.toMatch(/[—:：;；]/u)
+    }
+
+    expect(en['googleBoundary.legacyFull.note'].toLowerCase()).not.toContain('full google access')
+    expect(en['googleBoundary.legacyFull.note'].toLowerCase()).not.toContain('not read-only')
     expect(matrixGoogleBoundaryText('en', 'syncPill.detail.conflictsMany', { count: 1200 })).toBe(
       '1,200 files have sync conflicts. Open your Atum Drive folder to review and keep the versions you want.'
     )

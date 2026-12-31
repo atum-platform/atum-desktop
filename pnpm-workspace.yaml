@@ -40,6 +40,7 @@ minimumReleaseAge: 20160
 # minimumReleaseAgeExcludePrune stays off: it would run on every install and rewrite this tracked
 # file on users' machines.
 minimumReleaseAgeExclude:
+  - ws@8.23.4  # GHSA-25qv-j4h4-x525 and GHSA-8862-65x6-997w require this patch
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
   - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m (critical) + GHSA-m6qr-m48x-3xhh fixed in 7.1.0, GHSA-w3gc-668g-rf8f in 7.1.1; 7.1.2 fixes 7.1.0's Windows batch-file regression
   - tar@8.2.3  # GHSA-h4px-73qx-fmc4 and the December archive fixes
@@ -63,7 +64,8 @@ overrides:
   ip-address: 10.7.7
   nanoid@^3: 3.3.20
   nanoid@^6: 6.0.2
-  js-yaml@^4: 4.3.2
+  js-yaml@^4: 4.3.3
+  ws@^8: 8.23.4
   undici@^6: 6.29.1
   undici@^7: 7.30.3
   postcss: 8.5.34

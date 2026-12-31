@@ -2554,15 +2554,31 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }),
       // First run: the four connections and T3's plan names. Local to this Mac; never reported to the account.
       readPlanLabels: async () => currentNativePlans(bound)?.labels ?? {},
-      readLocalPlans: async () => projectLocalPlanStates(await readProviders()),
+      readLocalPlans: async () => {
+        const running = host.current()
+
+        if (!running || !host.enabled() || running.accountKey !== bound.key || running.generation !== bound.generation) {
+          return { readError: 'unavailable' }
+        }
+
+        const providers = await readProviders()
+
+        if (host.current() !== running) {
+          return { readError: 'unavailable' }
+        }
+
+        return projectLocalPlanStates(providers)
+      },
       async setupLocalPlan(plan, action) {
         const running = host.current()
 
         if (!running || !host.enabled() || running.accountKey !== bound.key || running.generation !== bound.generation) {
-          throw new Error('work_setup_unavailable')
+          return 'unavailable'
         }
 
-        return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, exitedSignal(running))
+        const result = await setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, exitedSignal(running))
+
+        return host.current() === running ? result : 'unavailable'
       },
       deviceServiceId: () => deps.deviceServiceId(),
       publicationPending: () => {

@@ -44,13 +44,13 @@ describe('AccountConnectSheet: Ask', () => {
     act(() => openAccountConnect('claude'))
 
     const dialog = screen.getByRole('dialog', { name: 'Connect Claude' })
-    expect(dialog.textContent).toContain('Sign in with Anthropic. Atum never sees your login.')
+    expect(dialog.textContent).toContain('Sign in directly with Anthropic in your browser. Never paste passwords or keys into chat.')
     expect(dialog.textContent).toContain(
-      'Once connected, your assistants can use your AI plans on all your Macs, including scheduled routines.'
+      'Uses your own Claude plan (no Protons). Once connected, your assistants can use your AI plans on all your Macs, including scheduled routines.'
     )
     expect(dialog.textContent).not.toMatch(/through this Mac|provider|consent/iu)
     expect(dialog.querySelector('[role="checkbox"], input[type="checkbox"]')).toBeNull()
-    expect(dialog.textContent).not.toMatch(/Protons|price|\$/u)
+    expect(dialog.textContent).not.toMatch(/price|\$/u)
   })
 
   it('asks to sign in again for a plan whose sign-in expired; the steps stay the same', async () => {
@@ -97,7 +97,7 @@ describe('AccountConnectSheet: Ask', () => {
     expect(bridge.openPlanConnect).not.toHaveBeenCalled()
     expect($accountConnectProgress.get()).toBeNull()
     expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Devices & Macs' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Devices & Macs' }))
     expect($matrixSettingsRequest.get()?.pane).toBe('workOnThisMac')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect($workSettingsTrip.get()).toBeNull()
@@ -142,7 +142,7 @@ describe('AccountConnectProgress: Finish and Done in the Work title band', () =>
     show(<><AccountConnectProgress /><AccountConnectSheet bridge={port()} /></>)
 
     act(() => $accountConnectProgress.set({ plan: 'claude', phase: 'signing_in' }))
-    expect(screen.getByRole('status').textContent).toBe('Finish signing in to Claude')
+    expect(screen.getByRole('status').textContent).toBe('Finish signing in to Claude in your browser…')
 
     act(() => $accountConnectProgress.set({ plan: 'claude', phase: 'done' }))
     expect(screen.getByRole('status').textContent).toBe('Claude is connected')
@@ -182,7 +182,7 @@ describe('AccountConnectSheet: once and done (REQ-WORK-CONSENT-UX-01)', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Try again' })))
     expect(bridge.openPlanConnect).toHaveBeenCalledTimes(2)
     expect(bridge.readConnections).toHaveBeenCalled()
-    expect(screen.getByRole('status').textContent).toBe('Finish signing in to ChatGPT')
+    expect(screen.getByRole('status').textContent).toBe('Finish signing in to ChatGPT in your browser…')
     expect(bridge.setPlanConsent).not.toHaveBeenCalled()
   })
 

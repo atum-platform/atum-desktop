@@ -340,7 +340,14 @@ export function isWorkSettingsTripSerial(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-import { isWorkLocalPlan, isWorkLocalPlanAction, type WorkLocalPlan, type WorkLocalPlanAction, type WorkLocalPlanStates } from './work-local-plans'
+import {
+  isWorkLocalPlan,
+  isWorkLocalPlanAction,
+  type WorkLocalPlan,
+  type WorkLocalPlanAction,
+  type WorkLocalPlanActionCode,
+  type WorkLocalPlanStates
+} from './work-local-plans'
 
 export interface WorkPetPublishInput {
   operationId: string
@@ -455,7 +462,7 @@ export interface MatrixWorkBridge {
   /** Manual fallback from Settings › Connections › AI plans: check now, update now, try again. */
   providerUpdateAction?(action: ProviderUpdateAction, plan?: ProviderUpdatePlan): Promise<ProviderUpdatesSnapshot | null>
   onProviderUpdatesChanged?(listener: (snapshot: ProviderUpdatesSnapshot | null) => void): () => void
-  localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<string | void>
+  localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<WorkLocalPlanActionCode | void>
   /** One tap, every Mac: revoke the platform's account-wide consent record. */
   revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
   /** Account-level once-and-done Work subscription consent. Absent on older hosts. */

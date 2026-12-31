@@ -1,13 +1,12 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 
-import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work } from '@/app/work/store'
 import { useI18n } from '@/i18n'
 import { Check, CheckCircle2, ChevronRight, Laptop } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { type FirstRunRowNote, type FirstRunRowState, type FirstRunSourceRow, type FirstRunSourcesBridge, isFirstRunAccountRow, useFirstRunSources } from '@/matrix/first-run-sources'
-import { matrixGoogleAccountMismatch, matrixGoogleFreeWarning, matrixGoogleReconnect } from '@/matrix/google-connection-settings'
+import { matrixGoogleAccountMismatch, matrixGoogleConnectionLine, matrixGoogleConsentLines, MatrixGoogleDisclosure, matrixGoogleFailureLine, matrixGoogleFreeWarning } from '@/matrix/google-connection-settings'
 import { MatrixKnowledgeSourceIcon } from '@/matrix/knowledge-sources-settings'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
 import { useMatrixNativeMac } from '@/matrix/native-mac-reach'
@@ -21,12 +20,14 @@ import type { AccountConnectionsView } from '../../../shared/account-connections
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import { type FirstRunProvider, firstRunTier } from '../../../shared/first-run-pick'
 import type { MatrixBrowserImportBridge } from '../../../shared/matrix-browser-import'
+import { matrixGoogleBoundaryText } from '../../../shared/matrix-google-boundary-copy'
 import type { MatrixGoogleAssistantAccess } from '../../../shared/matrix-google-tools'
 import { matrixKnowledgeSourcesCopy } from '../../../shared/matrix-knowledge-sources-copy'
 import type { MatrixNativeMacBridge, MatrixNativeSshAction, MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 import { matrixNativeMacCopy } from '../../../shared/matrix-native-mac-copy'
 import type { WorkAccountConsentRecord } from '../../../shared/matrix-work'
 
+import { connectionsCopy, type ConnectionsWords } from './copy'
 import {
   $firstRunAccountVersion,
   $firstRunAsk,
@@ -36,15 +37,27 @@ import {
   type FirstRunAskState,
   grantFirstRunWorkAccountConsent,
   hasConnectedAccountPlan,
+  refuseFirstRunAiPlans,
   runFirstRunAutoPass,
   settleFirstRunAsk
 } from './first-run-controller'
 import { FIRST_RUN_PROVIDER_NAMES, firstRunConnectionsCopy, type FirstRunConnectionsWords } from './first-run-copy'
+import { FirstRunPlanStep } from './first-run-plan-step'
 import { $firstRunJustReady, $firstRunLabels, $firstRunOpenCodeGo, requestFirstRunRepick } from './first-run-store'
 import { $accountConnectProgress, accountConnectOrigin, type AccountConnectProgress, openAccountConnect } from './store'
 import { useAccountConnections } from './use-account-connections'
 import { useWorkAccountConsent } from './use-work-account-consent'
-import { accountPlanMacNames, accountPlanRow, accountPlanUse } from './view'
+import {
+  accountPlanAction,
+  accountPlanLine,
+  accountPlanMacNames,
+  accountPlanRow,
+  type AccountPlanSetup,
+  accountPlanSetup,
+  accountPlansRead,
+  type AccountPlansRead,
+  accountPlanUse
+} from './view'
 import { workConsentCopy } from './work-consent-copy'
 
 /** The owner's order (2026-11-27): ChatGPT, Claude, Antigravity, OpenCode. Ready rows rise to the top, as in T3's Agents list. */
@@ -62,6 +75,9 @@ export interface FirstRunRow {
   state: 'ready' | 'connect' | 'signing_in'
   /** Ready: the plan's name (free plans say they serve small tasks). Signing in: "Finish in your browser". */
   line?: string
+  /** Where the plan runs, or what is missing on this Mac, in the words Settings uses. */
+  setupLine?: string
+  setup?: AccountPlanSetup
 }
 
 /**
@@ -73,23 +89,26 @@ export function firstRunRows(
   opencodeGo: boolean,
   progress: AccountConnectProgress | null,
   copy: FirstRunConnectionsWords,
-  account?: AccountConnectionsView | null
+  account?: AccountConnectionsView | null,
+  words?: ConnectionsWords,
+  read?: AccountPlansRead
 ): FirstRunRow[] {
   const rows = ROW_ORDER.map((provider): FirstRunRow => {
     const fact = labels?.[provider]
 
     const row = provider === 'opencode' ? undefined : accountPlanRow(account, provider)
     const ready = row ? accountPlanUse(row, fact) === 'ready' : opencodeGo
+    const setupLine = row && words ? accountPlanLine(row, words, fact, read) : undefined
 
     if (ready) {
       if (row?.state === 'stale' && fact?.state !== 'ready') {
-        return { provider, state: 'ready', line: copy.lastSeen(accountPlanMacNames(row, copy.groups.mac)) }
+        return { provider, state: 'ready', line: copy.lastSeen(accountPlanMacNames(row, copy.groups.mac)), setupLine }
       }
 
       const label = provider === 'opencode' && opencodeGo ? 'OpenCode Go' : fact?.label
       const free = provider !== 'opencode' && firstRunTier(provider, fact?.label) === 'free'
 
-      return { provider, state: 'ready', ...(label ? { line: free ? copy.freeLine(label) : label } : {}) }
+      return { provider, state: 'ready', setupLine, ...(label ? { line: free ? copy.freeLine(label) : label } : {}) }
     }
 
     if (progress?.plan === provider && progress.phase === 'signing_in') {
@@ -100,7 +119,7 @@ export function firstRunRows(
       return { provider, state: 'connect', line: [fact.label ?? 'OpenCode', copy.groups.mac].join(' · ') }
     }
 
-    return { provider, state: 'connect' }
+    return { provider, state: 'connect', line: setupLine, setupLine, setup: row && accountPlanSetup(row, fact) }
   })
 
   return [...rows.filter(row => row.state === 'ready'), ...rows.filter(row => row.state !== 'ready')]
@@ -199,6 +218,7 @@ const ROW = 'flex min-h-10 items-center gap-(--ak-s2) rounded-[var(--ak-r-md)] p
 
 function RowEnd({
   actionId,
+  actionLabel,
   copy,
   disabled,
   onAction,
@@ -206,6 +226,8 @@ function RowEnd({
 }: {
   /** The row's id on its button (`data-atum-first-run-connect`). */
   actionId?: string
+  /** What the row's Connect says when the plan needs a sign-in instead. */
+  actionLabel?: string
   copy: FirstRunConnectionsWords
   disabled?: boolean
   onAction?: () => void
@@ -224,7 +246,7 @@ function RowEnd({
     return <span aria-label={copy.connecting} className="ak-spinner shrink-0" role="status" />
   }
 
-  const label = state === 'settings' ? copy.openSettings : state === 'restart' ? copy.restart : copy.connect
+  const label = state === 'settings' ? copy.openSettings : state === 'restart' ? copy.restart : actionLabel ?? copy.connect
 
   return (
     <button
@@ -245,6 +267,7 @@ function RowEnd({
 
 function Row({
   actionId,
+  actionLabel,
   children,
   copy,
   dataProps,
@@ -256,6 +279,7 @@ function Row({
   tint
 }: {
   actionId?: string
+  actionLabel?: string
   children?: ReactNode
   copy: FirstRunConnectionsWords
   dataProps: Record<string, string>
@@ -280,12 +304,12 @@ function Row({
           {name}
         </span>
         {sub && (
-          <span className="truncate text-[0.8125rem] leading-[1.125rem] text-(--atum-ink-muted)" role={state === 'connecting' ? 'status' : undefined}>
+          <span className="line-clamp-2 text-[0.8125rem] leading-[1.125rem] text-(--atum-ink-muted)" role={state === 'connecting' ? 'status' : undefined}>
             {sub}
           </span>
         )}
       </span>
-      {children ?? <RowEnd actionId={actionId} copy={copy} onAction={onAction} state={state} />}
+      {children ?? <RowEnd actionId={actionId} actionLabel={actionLabel} copy={copy} onAction={onAction} state={state} />}
     </li>
   )
 }
@@ -319,8 +343,8 @@ export function firstRunEffectivePresentation(
 
 /**
  * The one Connections list. The first run shows only its minute-one row (`presentation="ask"`, owner decision B2): the account's
- * AI-plan opt-in when it applies, and Connect Google · Not now. Folders, Messages and Mac control are never asked there. The full
- * list (`presentation="list"`) is data-driven in T3's Agents-row style, in three groups:
+ * AI-plan opt-in when it applies, the plan step (first-run-plan-step.tsx), and Connect Google · Not now. Folders, Messages and
+ * Mac control are never asked there. The full list (`presentation="list"`) is data-driven in T3's Agents-row style, in three groups:
  * - AI plans: ChatGPT, Claude, Antigravity, OpenCode (Ready ones first). Connect opens the provider's own sign-in in the browser
  *   (the shared sign-in-only path), or the OpenCode Go key sheet; the default re-picks (first-run-store.ts).
  * - Accounts: Google, one browser trip for mail, calendar and Drive.
@@ -343,7 +367,7 @@ function AccountFirstRunConnections({
   browserImport = typeof window === 'undefined' ? undefined : window.atumBrowserImport,
   className,
   // Signing in from this list is sign-in only: it never allows the account's AI plans (that is the opt-in's, or the connect sheet's).
-  connect = ({ plan }) => openAccountConnect(plan, 'connect', { skipConsentGrant: true, origin: accountConnectOrigin(null) }),
+  connect = ({ plan, reconnect }) => openAccountConnect(plan, 'connect', { skipConsentGrant: true, reconnect, origin: accountConnectOrigin(null) }),
   googleAssistant,
   learningOffered = false,
   nativeMac = typeof window === 'undefined' ? undefined : window.atumMatrix?.nativeMac,
@@ -357,7 +381,7 @@ function AccountFirstRunConnections({
   bridge?: FirstRunSourcesBridge
   browserImport?: MatrixBrowserImportBridge
   className?: string
-  connect?: (request: { plan: 'codex' | 'claude' | 'antigravity'; mode: 'connect' }) => void
+  connect?: (request: { plan: 'codex' | 'claude' | 'antigravity'; mode: 'connect'; reconnect?: true }) => void
   googleAssistant?: MatrixGoogleAssistantAccess
   /** The first run still waits on the person's yes: the first Connect admits first learning, Skip the rest declines it. */
   learningOffered?: boolean
@@ -381,14 +405,17 @@ function AccountFirstRunConnections({
   const progress = useStore($accountConnectProgress)
   const justReady = useStore($firstRunJustReady)
   const work = useStore($work)
-  const openSettings = typeof window === 'undefined' ? undefined : window.atumMatrix?.work?.openSettings
   const account = useAccountConnections(work?.planStatusRevision)
   const [keySheet, setKeySheet] = useState(false)
+  /** Google was asked for here: the list opens its step under the row, and the step starts where there is something to read. */
+  const [pickingGoogle, setPickingGoogle] = useState(false)
   const settingsWords = settingsIndexCopy(locale)
   const googleNotice = usesAtumFree ? matrixGoogleFreeWarning(locale) : undefined
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
   const list = useRef<HTMLElement | null>(null)
-  const plans = firstRunRows(labels, opencodeGo, progress, copy, account)
+  const planWords = connectionsCopy(locale)
+  const plansRead = accountPlansRead(account, labels, work)
+  const plans = firstRunRows(labels, opencodeGo, progress, copy, account, planWords, plansRead)
   const [currentAccount] = useState(captureFirstRunAccount)
   const sources = useFirstRunSources({ bridge, browserImport, currentAccount, googleAssistant, learningOffered, locale, roomId })
   const mac = useMatrixNativeMac(Boolean(nativeMac), nativeMac)
@@ -407,15 +434,20 @@ function AccountFirstRunConnections({
     autoLoad: firstRun && hasConnectedPlans && typeof window !== 'undefined' && Boolean(window.atumMatrix?.work?.readAccountConsent)
   })
   const consentWords = workConsentCopy(locale)
-  const [optIn, setOptIn] = useState<WorkConsentPromptPhase | 'configured' | 'dismissed' | null>(null)
+  const [optIn, setOptIn] = useState<WorkConsentPromptPhase | 'configured' | null>(null)
   // Fixed once shown, so the row does not vanish under the person while the write settles.
-  const optInShown = optIn !== null || firstRunAiPlansPending(hasConnectedPlans, consent)
+  const optInShown = !ask.aiPlansRefused && (optIn !== null || firstRunAiPlansPending(hasConnectedPlans, consent))
 
   const allowAiPlans = () => {
     setOptIn('submitting')
     void grantFirstRunWorkAccountConsent(undefined, currentAccount).then(outcome => {
       if (outcome !== 'aborted') {
         setOptIn(outcome === 'granted' ? 'confirmed' : outcome === 'already_configured' ? 'configured' : 'error')
+      }
+
+      // As in Settings: the pick already looked and found no consent. It reads consent, plans and hand picks again itself.
+      if (outcome === 'granted') {
+        requestFirstRunRepick()
       }
     })
   }
@@ -438,11 +470,11 @@ function AccountFirstRunConnections({
     list
   )
 
-  const onPlan = (provider: FirstRunProvider) => {
+  const onPlan = ({ provider, setup }: FirstRunRow) => {
     if (provider === 'opencode') {
       setKeySheet(true)
     } else {
-      connect({ plan: provider, mode: 'connect' })
+      connect({ plan: provider, mode: 'connect', ...(setup === 'sign_in_again' ? { reconnect: true } : {}) })
     }
   }
 
@@ -453,47 +485,134 @@ function AccountFirstRunConnections({
         ? copy.unavailable
         : note === 'fullDisk'
           ? copy.fullDiskLine
-          : note === 'googleMismatch'
-            ? matrixGoogleAccountMismatch(locale)
-            : note === 'googleReconnect'
-              ? matrixGoogleReconnect(locale)
-              : undefined
+          : undefined
 
-  const sourceLine = (row: FirstRunSourceRow) =>
-    noteLine(row.note) ??
-    (row.kind === 'google' && row.state === 'connect' ? googleNotice : undefined) ??
-    (row.folders
+  const googleView = sources.google?.view
+  const connectedRow = (row: FirstRunSourceRow) => row.state === 'connected' || row.state === 'ready'
+
+  const googleShared = Boolean(googleView && (googleView.grantedServices.length > 0 || googleView.state === 'connected_unknown_scopes'))
+
+  // What Google last answered, where it agrees with the row: an old refusal never sits beside Connected, nor "Shared" beside Connect.
+  const googleLine = (row: FirstRunSourceRow) => {
+    if (!googleView || sources.googleBusy) {
+      return undefined
+    }
+
+    if (sources.google?.mismatch) {
+      return matrixGoogleAccountMismatch(locale)
+    }
+
+    if (googleShared !== connectedRow(row)) {
+      return undefined
+    }
+
+    return sources.google?.failed
+      ? matrixGoogleFailureLine(locale, sources.google.failed, googleShared)
+      : matrixGoogleConnectionLine(locale, googleView)
+  }
+
+  // The account's own sign-in: its services are ticked, or what it grants is read, in Atum first, in the step Settings draws too.
+  const googleAsks = Boolean(googleView?.canConnectReadOnly || googleView?.canConnectLegacyFull) && !googleShared
+
+  // Connected but sharing nothing, a disconnect to finish, or full access that must go first: another sign-in would not settle
+  // any of them. Settings has all three.
+  const googleInSettings = googleView?.state === 'no_services_granted' || googleView?.state === 'revocation_unknown' ||
+    (googleView?.protocol === 'read_only_v3' && !googleAsks && !googleShared)
+
+  const googleBusyLabel = sources.googleInBrowser ? copy.finishInBrowser : matrixGoogleBoundaryText(locale, 'syncPill.label.checking')
+
+  const connectSource = (row: FirstRunSourceRow) => {
+    if (row.kind === 'google') {
+      setPickingGoogle(true)
+
+      if (googleAsks) {return}
+
+      if (googleInSettings) {
+        requestMatrixSettings('google')
+
+        return
+      }
+    }
+
+    void sources.connect(row.gate)
+  }
+
+  const googleStep = (row: FirstRunSourceRow, beside: ReactNode) =>
+    googleView && (googleView.protocol === 'read_only_v3' || googleView.canConnectLegacyFull) && googleShared === connectedRow(row) && (
+      <MatrixGoogleDisclosure
+        autoFocus={pickingGoogle}
+        busy={sources.googleBusy}
+        busyLabel={googleBusyLabel}
+        error={sources.google?.failed}
+        key={googleView.accountRevision}
+        onContinue={services => void sources.connect(row.gate, services && { googleReadOnly: { services } })}
+        onRefresh={sources.retry}
+        usesAtumFree={usesAtumFree}
+        view={googleView}
+      >
+        {!connectedRow(row) && beside}
+      </MatrixGoogleDisclosure>
+    )
+
+  const sourceLine = (row: FirstRunSourceRow) => {
+    const said = noteLine(row.note) ?? (row.kind === 'google' ? googleLine(row) ?? (row.state === 'connect' ? googleNotice : undefined) : undefined)
+
+    // A connected Google whose services were not read here says no more than Connected.
+    if (said || (row.kind === 'google' && connectedRow(row))) {
+      return said
+    }
+
+    return row.folders
       ? row.folders.map(folder => folder.name ?? sourceCopy.folderAccess.names[folder.kind as keyof typeof sourceCopy.folderAccess.names] ?? folder.kind).join(', ')
-      : row.description ?? sourceCopy.descriptions[row.kind])
+      : row.description ?? sourceCopy.descriptions[row.kind]
+  }
 
   const sourceAction = (row: FirstRunSourceRow) =>
     row.state === 'settings'
       ? () => void sources.openFullDiskSettings()
       : row.state === 'restart'
         ? () => void sources.relaunch()
-        : () => void sources.connect(row.gate)
+        : () => connectSource(row)
 
-  const sourceRow = (row: FirstRunSourceRow) => (
-    <Row
-      copy={copy}
-      dataProps={{ 'data-atum-ask': row.gate }}
-      key={row.key}
-      line={sourceLine(row)}
-      mark={<MatrixKnowledgeSourceIcon iconDataUrl={row.iconDataUrl} kind={row.kind} />}
-      name={row.label ?? sourceCopy.names[row.kind]}
-      onAction={sourceAction(row)}
-      state={row.state}
-    >
-      {row.kind === 'messages' && row.state === 'restart' ? (
-        <>
-          <RowEnd copy={copy} onAction={() => void sources.openFullDiskSettings()} state="settings" />
-          <RowEnd copy={copy} onAction={sourceAction(row)} state="restart" />
-        </>
-      ) : undefined}
-    </Row>
-  )
+  const sourceRow = (row: FirstRunSourceRow) => {
+    const picking = row.kind === 'google' && googleAsks && pickingGoogle && !connectedRow(row)
+
+    const cancel = (
+      <button className="ak-btn ak-btn--sm ak-btn--plain" onClick={() => setPickingGoogle(false)} type="button">
+        {matrixGoogleBoundaryText(locale, 'googleBoundary.disconnectCancel')}
+      </button>
+    )
+
+    return (
+      <Fragment key={row.key}>
+        <Row
+          actionLabel={row.kind === 'google' && googleInSettings ? copy.openSettings : undefined}
+          copy={copy}
+          dataProps={{ 'data-atum-ask': row.gate }}
+          line={sourceLine(row)}
+          mark={<MatrixKnowledgeSourceIcon iconDataUrl={row.iconDataUrl} kind={row.kind} />}
+          name={row.label ?? sourceCopy.names[row.kind]}
+          onAction={sourceAction(row)}
+          state={row.state}
+        >
+          {row.kind === 'messages' && row.state === 'restart' ? (
+            <>
+              <RowEnd copy={copy} onAction={() => void sources.openFullDiskSettings()} state="settings" />
+              <RowEnd copy={copy} onAction={sourceAction(row)} state="restart" />
+            </>
+          ) : row.kind === 'google' && row.state === 'connecting' && !sources.googleInBrowser ? (
+            <span aria-label={googleBusyLabel} className="ak-spinner shrink-0" role="status" />
+          ) : picking && !sources.googleBusy ? false : undefined}
+        </Row>
+        {row.kind === 'google' && (picking || connectedRow(row) || !googleAsks) && (
+          <li className="px-2 pb-2 empty:hidden">{googleStep(row, cancel)}</li>
+        )}
+      </Fragment>
+    )
+  }
 
   const skipRest = () => {
+    setPickingGoogle(false)
     setSkipped(new Set([
       ...plans.filter((_, index) => planStates[index] === 'connect').map(row => row.provider),
       ...(macRow?.state === 'connect' ? ['mac-reach'] : [])
@@ -515,7 +634,7 @@ function AccountFirstRunConnections({
     }
   }, [ask.autoPass, currentAccount, firstRun, learningOffered, sources])
 
-  const googleConnected = accountRows.some(row => row.kind === 'google' && (row.state === 'connected' || row.state === 'ready'))
+  const googleConnected = accountRows.some(row => row.kind === 'google' && connectedRow(row))
   // Nothing left to ask (Google connected, not offered on this account, or the sources could not be read): the row is answered,
   // so the first chat's other notices do not wait on it. Settings › Connections stays the way in.
   const googleOffered = accountRows.some(row => row.kind === 'google')
@@ -523,6 +642,12 @@ function AccountFirstRunConnections({
   // Read from the requested presentation: Google connecting can close the welcome card before this row settles there, and the
   // same row then picks the answer up under the welcome message in the transcript.
   const askRow = requested === 'ask'
+
+  // Google was asked for before the account said connecting is off: the row goes away, so say why.
+  const googleOffNote = pickingGoogle && !googleOffered && googleView?.protocol === 'read_only_v3' && (
+    <p className={cn(ASK_NOTE, 'px-2')} role="status">{matrixGoogleBoundaryText(locale, 'googleBoundary.readOnly.connectDisabled')}</p>
+  )
+
   useEffect(() => {
     if (askRow && currentAccount() && (googleConnected || (sourcesKnown && !googleOffered))) {
       settleFirstRunAsk('done')
@@ -534,22 +659,36 @@ function AccountFirstRunConnections({
     const googleBusy = googleRow?.state === 'connecting'
     const readyPlans = plans.filter(row => row.state === 'ready').map(row => FIRST_RUN_PROVIDER_NAMES[row.provider])
 
-    const googleRecoveryNotice =
-      sources.googleMismatchNotice || googleRow?.note === 'googleMismatch'
-        ? matrixGoogleAccountMismatch(locale)
-        : googleRow?.note === 'googleReconnect'
-          ? matrixGoogleReconnect(locale)
-          : undefined
+    const googleStatusLine = googleRow && (noteLine(googleRow.note) ?? googleLine(googleRow))
+    // "Connected — couldn’t confirm …" is a whole sentence: it is the summary, not a second line under it.
+    const servicesUnknown = googleConnected && !sources.google?.mismatch && googleView?.state === 'connected_unknown_scopes'
+
+    // A source read that recovers after the row settled still offers Google; only an answer (Not now) puts it away.
+    const googleAsking = Boolean(googleRow) && ask.phase !== 'later' && googleRow?.state !== 'skipped' && !googleConnected
+
+    const notNow = (
+      <button
+        className={cn(ASK_BUTTON, 'ak-btn--plain')}
+        data-atum-first-run-not-now
+        onClick={() => {
+          settleFirstRunAsk('later')
+          void sources.skipRest()
+        }}
+        type="button"
+      >
+        {copy.ask.notNow}
+      </button>
+    )
 
     const connectGoogle = () => {
       if (googleRow && googleRow.state === 'connect') {
-        void sources.connect(googleRow.gate)
+        connectSource(googleRow)
       }
     }
 
     return (
       <section aria-label={copy.header} className={cn('flex w-full flex-col gap-(--ak-s2) text-start', className)} data-atum-first-run-connections="ask" ref={list}>
-        {optInShown && optIn !== 'dismissed' && (
+        {optInShown && (
           optIn === 'configured' ? (
             <p className={ASK_NOTE} data-atum-first-run-ai-plans="configured" role="status">
               {consentWords.firstRun.configured}
@@ -565,16 +704,17 @@ function AccountFirstRunConnections({
               marker="data-atum-first-run-ai-plans"
               notNowLabel={copy.ask.notNow}
               onAllow={allowAiPlans}
-              onDismiss={() => setOptIn('dismissed')}
+              onDismiss={refuseFirstRunAiPlans}
               phase={optIn ?? 'asking'}
               title={consentWords.firstRun.title(readyPlans.length ? firstRunJoin(locale, readyPlans) : null, assistantName)}
               tryAgainLabel={consentWords.card.tryAgain}
             />
           )
         )}
+        <FirstRunPlanStep onSignIn={onPlan} read={plansRead} rows={plans} />
         {googleRow && (
           <div className="flex w-full flex-col gap-1 px-2" data-atum-first-run-ask={ask.phase}>
-            {ask.phase === 'ask' && !googleConnected ? (
+            {googleAsking && !googleAsks ? (
               <div className="flex min-h-7 w-full flex-wrap items-center gap-(--ak-s2)">
                 <button
                   aria-busy={googleBusy || undefined}
@@ -585,51 +725,49 @@ function AccountFirstRunConnections({
                   type="button"
                 >
                   {googleBusy && <span aria-hidden className="ak-spinner size-3 shrink-0" />}
-                  {googleBusy ? copy.finishInBrowser : copy.ask.connectGoogle}
+                  {googleBusy ? googleBusyLabel : googleInSettings ? copy.openSettings : copy.ask.connectGoogle}
                 </button>
-                <button
-                  className={cn(ASK_BUTTON, 'ak-btn--plain')}
-                  data-atum-first-run-not-now
-                  onClick={() => {
-                    settleFirstRunAsk('later')
-                    void sources.skipRest()
-                  }}
-                  type="button"
-                >
-                  {copy.ask.notNow}
-                </button>
-                <span className={ASK_NOTE}>{copy.ask.googleLine}</span>
+                {notNow}
+                {!googleInSettings && <span className={ASK_NOTE}>{copy.ask.googleLine}</span>}
               </div>
             ) : googleConnected ? (
               <span className="flex min-w-0 items-center gap-(--ak-s2)" data-atum-first-run-summary>
                 <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-(--ak-ok)" />
-                <span className={ASK_NOTE}>{`${sourceCopy.names.google} · ${copy.connected}`}</span>
+                <span className={ASK_NOTE}>{`${sourceCopy.names.google} · ${servicesUnknown ? googleStatusLine : copy.connected}`}</span>
               </span>
             ) : null}
-            {googleRecoveryNotice && (
-              <span className={ASK_NOTE} data-matrix-google-recovery-notice role="status">
-                {googleRecoveryNotice}
+            {googleStatusLine && !servicesUnknown && (
+              <span className={ASK_NOTE} data-matrix-google-status role="status">
+                {googleStatusLine}
               </span>
             )}
-            {ask.phase === 'ask' && !googleConnected && googleNotice && (
+            {(googleAsking || googleConnected) && googleStep(googleRow, notNow)}
+            {googleAsking && !googleAsks && googleNotice && (
               <span className={ASK_NOTE} data-matrix-google-free-warning>
                 {googleNotice}
               </span>
             )}
+            {googleAsking && !googleAsks && !googleInSettings && matrixGoogleConsentLines(locale, Boolean(sources.google?.choosable)).map(line => (
+              <span className={ASK_NOTE} data-matrix-google-disclosure key={line}>
+                {line}
+              </span>
+            ))}
+          </div>
+        )}
+        {googleOffNote}
+        {(sources.failed || sources.unreadable) && (
+          <div className="flex min-h-7 flex-wrap items-center gap-(--ak-s2) px-2" data-atum-first-run-sources-failed>
+            <span className={ASK_NOTE} role="status">{copy.failed}</span>
+            {sources.unreadable && (
+              <button className="ak-btn ak-btn--sm ak-btn--plain" onClick={sources.retry} type="button">
+                {copy.tryAgain}
+              </button>
+            )}
           </div>
         )}
         <div className="flex flex-wrap items-center gap-(--ak-s2) px-2">
-          {bridge?.agentSources && <span className={cn(ASK_NOTE, 'grow [overflow-wrap:anywhere]')}>{copy.cloudLine(assistantName)}</span>}
-          {!hasConnectedPlans && work && !workSettingsBlocked(work) && openSettings && (
-            <button
-              className="inline-flex items-center gap-0.5 px-0.5 text-[0.75rem] leading-4 text-(--atum-ink-muted) hover:text-(--atum-ink)"
-              data-atum-first-run-providers
-              onClick={() => void openWorkPreferences(null, trip => openSettings('providers', { trip }), undefined, () => requestMatrixSettings('aiPlans'))}
-              type="button"
-            >
-              {settingsWords.workPages.providers}
-              <ChevronRight aria-hidden className="size-3" />
-            </button>
+          {bridge?.agentSources && (!sourcesKnown || sources.rows.length > 0) && (
+            <span className={cn(ASK_NOTE, 'grow [overflow-wrap:anywhere]')}>{copy.cloudLine(assistantName)}</span>
           )}
           <button
             className="ms-auto inline-flex shrink-0 items-center gap-0.5 text-[0.75rem] leading-4 text-(--atum-ink-muted) hover:text-(--atum-ink)"
@@ -656,19 +794,21 @@ function AccountFirstRunConnections({
         {plans.map((row, index) => (
           <Row
             actionId={row.provider}
+            actionLabel={row.setup && accountPlanAction(row.setup, planWords)}
             copy={copy}
             dataProps={{ 'data-atum-first-run-row': row.provider }}
             key={row.provider}
             line={row.line}
             mark={<ProviderMark provider={{ id: MARK_ID[row.provider], label: FIRST_RUN_PROVIDER_NAMES[row.provider] }} size="sm" />}
             name={FIRST_RUN_PROVIDER_NAMES[row.provider]}
-            onAction={() => onPlan(row.provider)}
+            onAction={() => onPlan(row)}
             state={planStates[index]!}
             tint={justReady.has(row.provider)}
           />
         ))}
       </Group>
       {accountRows.length > 0 && <Group label={copy.groups.accounts}>{accountRows.map(sourceRow)}</Group>}
+      {googleOffNote}
       {(macRows.length > 0 || macRow) && (
         <Group label={copy.groups.mac}>
           {macRows.map(sourceRow)}
@@ -694,9 +834,14 @@ function AccountFirstRunConnections({
       )}
       {/* The foot: the cloud line, Skip the rest while rows are open, and the one short link to where the same rows live for good. */}
       <div className="flex items-center gap-(--ak-s2) px-2 pt-(--ak-s2) @max-xs:flex-wrap">
-        <span className="min-w-0 flex-1 truncate text-[0.75rem] leading-4 text-(--atum-ink-muted) @max-xs:basis-full" role={sources.failed ? 'status' : undefined}>
-          {sources.failed ? copy.failed : sources.rows.length > 0 ? copy.cloudLine(assistantName) : null}
+        <span className="min-w-0 flex-1 truncate text-[0.75rem] leading-4 text-(--atum-ink-muted) @max-xs:basis-full" role={sources.failed || sources.unreadable ? 'status' : undefined}>
+          {sources.failed || sources.unreadable ? copy.failed : sources.rows.length > 0 ? copy.cloudLine(assistantName) : null}
         </span>
+        {sources.unreadable && (
+          <button className="ak-btn ak-btn--sm ak-btn--plain h-6 shrink-0 px-2.5 text-[0.75rem]" onClick={sources.retry} type="button">
+            {copy.tryAgain}
+          </button>
+        )}
         {open && (
           <button className="ak-btn ak-btn--sm ak-btn--plain h-6 shrink-0 px-2.5 text-[0.75rem]" data-atum-first-run-skip onClick={() => void skipRest()} type="button">
             {copy.skipRest}

@@ -2,11 +2,12 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
+import { $accountConnections } from '@/app/connections/store'
+import { accountPlanMacCount } from '@/app/connections/view'
 import { deviceSettingsCopy } from '@/app/settings/device-settings-copy'
 import { macPriorityCopy } from '@/app/settings/mac-priority-copy'
 import { MacPrioritySection } from '@/app/settings/mac-priority-section'
 import { macPriorityBridge } from '@/app/settings/mac-priority-store'
-import { workCopy } from '@/app/work/copy'
 import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work } from '@/app/work/store'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
@@ -426,7 +427,9 @@ function ConnectionsPane({ fail, onClose, onSelect, snapshot }: {
   const projection = useStore($work)
   const work = window.atumMatrix?.work
   const open = work?.openSettings
-  const priority = macPriorityBridge(work)
+  // The order only means something once a second Mac holds a plan; until then it stays in Devices & Macs.
+  const severalMacs = accountPlanMacCount(useStore($accountConnections)) > 1
+  const priority = severalMacs && macPriorityBridge(work)
   const subscriptionsBridge = useSubscriptionsBridge()
   const scopeKey = snapshot.identity ? `${snapshot.identity.userId}:${snapshot.identity.deviceId}` : 'signed-out'
 
@@ -438,7 +441,7 @@ function ConnectionsPane({ fail, onClose, onSelect, snapshot }: {
             {projection && open && (
               <LinkRowWithHelp
                 data-matrix-settings-work-page="providers"
-                help={projection.view === 'off' ? index.workOffHelp : projection.view === 'unavailable' ? workCopy(locale).view.unavailable : index.onThisMac}
+                help={index.connectionsProvidersHelp[projection.view === 'off' || projection.view === 'unavailable' ? projection.view : 'ready']}
                 onClick={() => {
                   if (workSettingsBlocked(projection)) {
                     onSelect('workOnThisMac')
@@ -448,7 +451,7 @@ function ConnectionsPane({ fail, onClose, onSelect, snapshot }: {
 
                   void openWorkPreferences('aiPlans', trip => open('providers', { trip }), onClose, fail)
                 }}
-                title={index.workPages.providers}
+                title={index.connectionsProviders}
               />
             )}
             {priority && (

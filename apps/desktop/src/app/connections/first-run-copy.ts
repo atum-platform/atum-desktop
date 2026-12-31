@@ -61,6 +61,9 @@ export interface FirstRunConnectionsWords {
     connectGoogle: string
     /** What one Google sign-in connects. */
     googleLine: string
+    /** No plan found yet: opens the providers this Mac supports. */
+    connectPlan: string
+    connectPlanLine: string
   }
 }
 
@@ -97,7 +100,9 @@ const en: FirstRunConnectionsWords = {
   ask: {
     notNow: 'Not now',
     connectGoogle: 'Connect Google',
-    googleLine: 'Gmail, Calendar and Drive'
+    googleLine: 'Gmail, Calendar and Drive',
+    connectPlan: 'Connect an AI plan',
+    connectPlanLine: 'Use ChatGPT, Claude or another plan you already have — no Protons used.'
   }
 }
 
@@ -130,11 +135,13 @@ const vi: FirstRunConnectionsWords = {
   macReach: name => `Cho ${name} dùng máy Mac này`,
   macReachLine: 'Ứng dụng, tệp và terminal',
   macReachPassword: 'Nhập mật khẩu máy Mac',
-  fullDiskLine: 'Cho phép Toàn quyền truy cập ổ đĩa',
+  fullDiskLine: 'Cho phép Quyền truy cập toàn bộ ổ đĩa',
   ask: {
     notNow: 'Để sau',
     connectGoogle: 'Kết nối Google',
-    googleLine: 'Gmail, Lịch và Drive'
+    googleLine: 'Gmail, Lịch và Drive',
+    connectPlan: 'Kết nối gói AI',
+    connectPlanLine: 'Dùng ChatGPT, Claude hoặc gói bạn sẵn có — không tốn Proton.'
   }
 }
 
@@ -171,7 +178,9 @@ const ja: FirstRunConnectionsWords = {
   ask: {
     notNow: 'あとで',
     connectGoogle: 'Google を接続',
-    googleLine: 'Gmail、カレンダー、ドライブ'
+    googleLine: 'Gmail、カレンダー、Drive',
+    connectPlan: 'AI プランを接続',
+    connectPlanLine: 'お持ちの ChatGPT、Claude などのプランを使えます。Proton は使いません。'
   }
 }
 
@@ -208,7 +217,9 @@ const zh: FirstRunConnectionsWords = {
   ask: {
     notNow: '以后再说',
     connectGoogle: '连接 Google',
-    googleLine: 'Gmail、日历和云端硬盘'
+    googleLine: 'Gmail、日历和云端硬盘',
+    connectPlan: '连接 AI 方案',
+    connectPlanLine: '使用你已有的 ChatGPT、Claude 或其他方案，不消耗 Proton。'
   }
 }
 
@@ -245,7 +256,9 @@ const zhHant: FirstRunConnectionsWords = {
   ask: {
     notNow: '之後再說',
     connectGoogle: '連線 Google',
-    googleLine: 'Gmail、日曆和雲端硬碟'
+    googleLine: 'Gmail、行事曆和雲端硬碟',
+    connectPlan: '連線 AI 方案',
+    connectPlanLine: '使用你已有的 ChatGPT、Claude 或其他方案，不消耗 Proton。'
   }
 }
 

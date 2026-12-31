@@ -60,3 +60,16 @@ published, so it cannot be read.
   `attach` sends in the same room, and the renderer parser's refusal.
 
 Not covered: a live homeserver's media upload, and the publisher itself, which lives outside this repository.
+
+## Integration check
+
+The SDK change was tested again with the merged connection setup and the locked Node 24
+workspace. Run the commands below from `apps/desktop`. They passed all three TypeScript
+projects, the client import check and 243 cases in seven files. The latter also ran on a
+second Mac. The host command rechecks room membership after encryption. The test simulates
+a departure during key sharing and verifies that the caller receives no prepared event.
+
+```bash
+npm run typecheck
+node ../../node_modules/vitest/vitest.mjs run --maxWorkers=1 src/matrix/{prepare-event.integration,sdk-host-queue,sdk-host-serve,sdk-plain-rooms,media,composer-attachments,text-document-actions}.test.ts
+```

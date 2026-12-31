@@ -4,11 +4,22 @@ import { z } from 'zod'
 
 import { isDesktopLocale } from '../../shared/desktop-locale'
 import {
+  classifyHostedGoogleAccessMode,
   firstRunGoogleConnected,
+  matchesGoogleReadOnlyScopes,
+  MATRIX_GOOGLE_LEGACY_PROFILE,
+  MATRIX_GOOGLE_PERSONAL_PROFILE,
+  MATRIX_GOOGLE_PROFILE_HEADER,
+  MATRIX_GOOGLE_SERVICES,
+  type MatrixGoogleAccountProfile,
+  type MatrixGoogleAccountReason,
   type MatrixGoogleConnectionBridge,
   type MatrixGoogleConnectionContext,
   type MatrixGoogleConnectionResult,
-  type MatrixGoogleConnectionStatus
+  type MatrixGoogleConnectionStatus,
+  type MatrixGoogleReadOnlyConnectInput,
+  type MatrixGoogleService,
+  projectHostedGoogleCapabilities
 } from '../../shared/matrix-google-connections'
 import { type MatrixGoogleFence, parseMatrixGoogleFence } from '../../shared/matrix-google-fence'
 import {
@@ -76,6 +87,12 @@ const preferenceItemSchema = z.strictObject({
   enabled: z.boolean()
 })
 
+const readOnlyServicesSchema = z
+  .array(z.enum(MATRIX_GOOGLE_SERVICES))
+  .min(1)
+  .max(MATRIX_GOOGLE_SERVICES.length)
+  .refine(items => new Set(items).size === items.length)
+
 const googleConnectionRequestSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('status'),
@@ -87,6 +104,12 @@ const googleConnectionRequestSchema = z.discriminatedUnion('kind', [
     context: firstRunContextSchema.optional()
   }),
   z.strictObject({
+    kind: z.literal('connect-read-only'),
+    services: readOnlyServicesSchema,
+    expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    context: firstRunContextSchema.optional()
+  }),
+  z.strictObject({
     kind: z.literal('disconnect'),
     groupId: z.string().max(128)
   }),
@@ -95,7 +118,8 @@ const googleConnectionRequestSchema = z.discriminatedUnion('kind', [
     preferences: z.array(preferenceItemSchema).max(256)
   }),
   z.strictObject({
-    kind: z.literal('disconnect-account')
+    kind: z.literal('disconnect-account'),
+    expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
   })
 ])
 
@@ -142,8 +166,11 @@ export function createMatrixGoogleConnectionIpcHandler<Event>(
       return unavailable()
     }
 
-    // Preserve explicit undefined-property rejection for optional `context`: `{ kind: 'status', context: undefined }` is invalid.
-    if (Object.hasOwn(row, 'context') && row.context === undefined) {
+    // Preserve explicit undefined-property rejection for optional fields: `{ kind: 'status', context: undefined }` is invalid.
+    if (
+      (Object.hasOwn(row, 'context') && row.context === undefined) ||
+      (Object.hasOwn(row, 'expectedRevision') && row.expectedRevision === undefined)
+    ) {
       return invalidInput()
     }
 
@@ -164,6 +191,16 @@ export function createMatrixGoogleConnectionIpcHandler<Event>(
           .connect(request.grant)
           .then(result => observeFirstRun(result, request.context ?? null, options.firstRunConnected))
 
+      case 'connect-read-only':
+        return connections.connectReadOnly
+          ? connections
+              .connectReadOnly({
+                services: request.services,
+                ...(request.expectedRevision !== undefined ? { expectedRevision: request.expectedRevision } : {})
+              })
+              .then(result => observeFirstRun(result, request.context ?? null, options.firstRunConnected))
+          : unavailable()
+
       case 'disconnect':
         return connections.disconnect(request.groupId)
 
@@ -171,7 +208,7 @@ export function createMatrixGoogleConnectionIpcHandler<Event>(
         return connections.setSourcePreferences(request.preferences)
 
       case 'disconnect-account':
-        return connections.disconnectAccount ? connections.disconnectAccount() : unavailable()
+        return connections.disconnectAccount ? connections.disconnectAccount(request.expectedRevision) : unavailable()
     }
   }
 }
@@ -269,16 +306,20 @@ export async function requestMatrixGoogleAccountStatus(
   return (await readMatrixGoogleAccount(resource, accessToken, signal)).result
 }
 
-/** The projection plus its revision, which stays in main (a disconnect names the revision it saw). */
+/** The projection plus the matched wire profile for mutations. */
 async function readMatrixGoogleAccount(
   resource: string, accessToken: string, signal: AbortSignal
-): Promise<{ result: MatrixGoogleConnectionResult; revision?: number }> {
+): Promise<{
+  result: MatrixGoogleConnectionResult
+  profile?: MatrixGoogleAccountProfile
+}> {
   let fetched
 
   try {
     fetched = await fetchDomainJson({
       url: `${resource}/google/status`,
       token: accessToken,
+      headers: { [MATRIX_GOOGLE_PROFILE_HEADER]: MATRIX_GOOGLE_PERSONAL_PROFILE },
       cache: 'no-store',
       credentials: 'omit',
       signal,
@@ -297,44 +338,107 @@ async function readMatrixGoogleAccount(
   }
 
   const value = record(fetched.value)
+  const profile =
+    value?.profile === MATRIX_GOOGLE_PERSONAL_PROFILE
+      ? MATRIX_GOOGLE_PERSONAL_PROFILE
+      : value?.profile === MATRIX_GOOGLE_LEGACY_PROFILE
+        ? MATRIX_GOOGLE_LEGACY_PROFILE
+        : undefined
 
-  if (!value || value.profile !== 'atum.google-connection/1' ||
+  // Every matched /3 status MUST carry a boolean `readOnlyConnectEnabled`; reject malformed /3 responses fail-closed.
+  const readOnlyConnectEnabled =
+    profile === MATRIX_GOOGLE_PERSONAL_PROFILE ? value?.readOnlyConnectEnabled : undefined
+
+  if (!value || !profile ||
+      (profile === MATRIX_GOOGLE_PERSONAL_PROFILE && typeof readOnlyConnectEnabled !== 'boolean') ||
       !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
-      !Array.isArray(value.scopes) || !value.scopes.every(scope => typeof scope === 'string') ||
-      !['ready', 'disconnected', 'attention'].includes(String(value.state))) {
+      !Array.isArray(value.scopes) || value.scopes.length > 64 ||
+      !value.scopes.every(scope => typeof scope === 'string' && scope.length > 0 && scope.length <= 256) ||
+      (value.state !== 'ready' && value.state !== 'disconnected' && value.state !== 'attention')) {
     return { result: { status: null, error: 'network' } }
   }
 
-  // The pinned account and a recent refusal are additive: an older platform sends neither, and a malformed value is dropped.
+  const state = value.state
+  const revision = Number(value.revision)
+
+  // The pinned account, refusal and attention reason are additive: an older platform sends none, and malformed values are dropped.
   const email = typeof value.googleEmail === 'string' && value.googleEmail.length <= 320 &&
     /^[^\s@]+@[^\s@]+$/u.test(value.googleEmail)
     ? value.googleEmail
     : undefined
 
-  return { revision: Number(value.revision), result: { status: { available: true, sources: [],
-    accountState: value.state as 'ready' | 'disconnected' | 'attention',
-    ...(email && value.state !== 'disconnected' ? { accountEmail: email } : {}),
-    ...(value.refusal === 'google_account_mismatch' && value.state !== 'disconnected'
-      ? { accountNotice: 'google_account_mismatch' as const }
-      : {}) } } }
+  const reason: MatrixGoogleAccountReason | undefined =
+    state === 'attention' && (value.reason === 'revocation_unknown' || value.reason === 'provider_unavailable')
+      ? value.reason
+      : undefined
+
+  const capabilities =
+    state === 'ready' || state === 'attention'
+      ? projectHostedGoogleCapabilities(value.scopes as string[], state, reason)
+      : undefined
+
+  const accessMode =
+    state === 'ready' || state === 'attention'
+      ? classifyHostedGoogleAccessMode(value.scopes as string[], profile)
+      : undefined
+
+  // An inconsistent /3 reply must not confirm a service, enable a gate or authorize a downgrade.
+  if (profile === MATRIX_GOOGLE_PERSONAL_PROFILE && (
+    (state === 'disconnected' ? value.scopes.length !== 0 : revision === 0 || !accessMode) ||
+    (state === 'attention' && !reason)
+  )) {
+    return { result: { status: null, error: 'network' } }
+  }
+
+  return {
+    profile,
+    result: {
+      status: {
+        available: true,
+        sources: [],
+        accountState: state,
+        accountRevision: revision,
+        ...(profile === MATRIX_GOOGLE_PERSONAL_PROFILE
+          ? {
+              accountProfile: MATRIX_GOOGLE_PERSONAL_PROFILE,
+              accountReadOnlyConnectEnabled: readOnlyConnectEnabled as boolean
+            }
+          : {}),
+        ...(accessMode ? { accountAccessMode: accessMode } : {}),
+        ...(capabilities ? { accountCapabilities: capabilities } : {}),
+        ...(reason ? { accountReason: reason } : {}),
+        ...(email && state !== 'disconnected' ? { accountEmail: email } : {}),
+        ...(value.refusal === 'google_account_mismatch' && state !== 'disconnected'
+          ? { accountNotice: 'google_account_mismatch' as const }
+          : {})
+      }
+    }
+  }
 }
 
 /**
  * Disconnect the account's hosted Google connection (Shell `POST /google/disconnect`, which revokes the
- * Google grant). Reads the current revision first and names it, so a disconnect never acts on a
- * connection it didn't see; then reads the projection again and returns it. Only a projection that
- * says `disconnected` means it is done: an `attention` answer (revocation not confirmed) is returned
- * as it is so the window can say Disconnect didn't finish and offer it again.
+ * Google grant). Reads the current revision and matched profile first and names both, so a disconnect
+ * never acts on a connection it didn't see; then reads the projection again and returns it. Only a
+ * projection that says `disconnected` means it is done: an `attention` answer (revocation not confirmed)
+ * is returned as it is so the window can say Disconnect didn't finish and offer it again.
  */
 export async function requestMatrixGoogleAccountDisconnect(
-  resource: string, accessToken: string, signal: AbortSignal
+  resource: string, accessToken: string, signal: AbortSignal, expectedRevision?: number
 ): Promise<MatrixGoogleConnectionResult> {
   const before = await readMatrixGoogleAccount(resource, accessToken, signal)
+  const revision = before.result.status?.accountRevision
 
-  if (!before.result.status || before.revision === undefined || before.result.status.accountState === 'disconnected') {
+  if (revision === undefined || !before.profile || before.result.status?.accountState === 'disconnected') {
     return before.result
   }
 
+  // A fresh status cannot authorize revoking a different grant from the one the person confirmed.
+  if (expectedRevision !== undefined && revision !== expectedRevision) {
+    return { status: null, error: 'conflict' }
+  }
+
+  const profile = before.profile
   let fetched
 
   try {
@@ -342,7 +446,10 @@ export async function requestMatrixGoogleAccountDisconnect(
       url: `${resource}/google/disconnect`,
       method: 'POST',
       token: accessToken,
-      body: { profile: 'atum.google-connection/1', requestId: randomUUID(), expectedRevision: before.revision },
+      ...(profile === MATRIX_GOOGLE_PERSONAL_PROFILE
+        ? { headers: { [MATRIX_GOOGLE_PROFILE_HEADER]: MATRIX_GOOGLE_PERSONAL_PROFILE } }
+        : {}),
+      body: { profile, requestId: randomUUID(), expectedRevision: revision },
       cache: 'no-store',
       credentials: 'omit',
       signal,
@@ -363,20 +470,47 @@ export async function requestMatrixGoogleAccountDisconnect(
 
   const value = record(fetched.value)
 
-  if (!value || value.profile !== 'atum.google-connection/1' || value.state !== 'revoking') {
+  if (!value || value.profile !== profile || value.state !== 'revoking') {
     return { status: null, error: 'network' }
   }
 
   return (await readMatrixGoogleAccount(resource, accessToken, signal)).result
 }
 
-/** Start the existing platform OAuth flow; only main may open the validated Google URL. */
+function validatedGoogleAuthorizeUrl(value: unknown, services?: readonly MatrixGoogleService[]): string {
+  const row = record(value)
+  const expectedProfile = services ? MATRIX_GOOGLE_PERSONAL_PROFILE : MATRIX_GOOGLE_LEGACY_PROFILE
+
+  if (!row || row.profile !== expectedProfile || row.state !== 'authorization_required' || typeof row.authorizeUrl !== 'string') {
+    throw new Error('matrix_google_unavailable')
+  }
+
+  const url = new URL(row.authorizeUrl)
+
+  if (url.origin !== 'https://accounts.google.com' || url.username || url.password) {
+    throw new Error('matrix_google_unavailable')
+  }
+
+  if (services) {
+    const scopes = url.searchParams.getAll('scope')
+    const incremental = url.searchParams.getAll('include_granted_scopes')
+    if (url.pathname !== '/o/oauth2/v2/auth' || scopes.length !== 1 ||
+        !matchesGoogleReadOnlyScopes(scopes[0].split(' '), services) ||
+        incremental.length !== 1 || incremental[0] !== 'false') {
+      throw new Error('matrix_google_unavailable')
+    }
+  }
+
+  return url.href
+}
+
+/** Start the legacy `/1` platform OAuth flow; only main may open the validated Google URL. */
 export async function requestMatrixGoogleAccountConnect(resource: string, accessToken: string, signal: AbortSignal): Promise<string> {
   const fetched = await fetchDomainJson({
     url: `${resource}/google/connect`,
     method: 'POST',
     token: accessToken,
-    body: { profile: 'atum.google-connection/1', requestId: randomUUID(), returnTo: 'desktop' },
+    body: { profile: MATRIX_GOOGLE_LEGACY_PROFILE, requestId: randomUUID(), returnTo: 'desktop' },
     cache: 'no-store',
     credentials: 'omit',
     signal,
@@ -391,19 +525,60 @@ export async function requestMatrixGoogleAccountConnect(resource: string, access
     throw new Error('matrix_google_unavailable')
   }
 
-  const value = record(fetched.value)
+  return validatedGoogleAuthorizeUrl(fetched.value)
+}
 
-  if (!value || value.profile !== 'atum.google-connection/1' || value.state !== 'authorization_required' || typeof value.authorizeUrl !== 'string') {
+/**
+ * Start the hosted `/3` read-only platform OAuth flow for an explicit unique non-empty service
+ * subset at a fresh `expectedRevision`. Never falls back to `/1`; only main may open the URL.
+ */
+export async function requestMatrixGoogleAccountConnectReadOnly(
+  resource: string,
+  accessToken: string,
+  input: { expectedRevision: number; services: readonly MatrixGoogleService[] },
+  signal: AbortSignal
+): Promise<string> {
+  const services = readOnlyServicesSchema.safeParse(input.services)
+
+  if (!services.success || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+    throw new Error('matrix_google_invalid_input')
+  }
+
+  const fetched = await fetchDomainJson({
+    url: `${resource}/google/connect`,
+    method: 'POST',
+    token: accessToken,
+    headers: { [MATRIX_GOOGLE_PROFILE_HEADER]: MATRIX_GOOGLE_PERSONAL_PROFILE },
+    body: {
+      profile: MATRIX_GOOGLE_PERSONAL_PROFILE,
+      requestId: randomUUID(),
+      returnTo: 'desktop',
+      expectedRevision: input.expectedRevision,
+      services: services.data
+    },
+    cache: 'no-store',
+    credentials: 'omit',
+    signal,
+    maxBytes: 32 * 1024
+  })
+
+  if (fetched.status === 401) {
+    throw new Error('matrix_s1_authentication')
+  }
+
+  if (fetched.status === 409) {
+    throw new Error('matrix_google_conflict')
+  }
+
+  if (fetched.status === 403) {
     throw new Error('matrix_google_unavailable')
   }
 
-  const url = new URL(value.authorizeUrl)
-
-  if (url.origin !== 'https://accounts.google.com' || url.username || url.password) {
-    throw new Error('matrix_google_unavailable')
+  if (!fetched.okJson) {
+    throw new Error('matrix_google_network')
   }
 
-  return url.href
+  return validatedGoogleAuthorizeUrl(fetched.value, services.data)
 }
 
 export interface HostedMatrixGoogleConnectOptions {
@@ -414,6 +589,14 @@ export interface HostedMatrixGoogleConnectOptions {
     currentOwner: () => MatrixGoogleConnectionBoundaryOwner | null | undefined
   ): Promise<MatrixGoogleFence>
   requestConnectUrl(signal: AbortSignal): Promise<string>
+  /** When set, executes hosted `/3` read-only consent with strict negotiation & revision checks (never falls back to `/1`). */
+  readOnly?: {
+    input: MatrixGoogleReadOnlyConnectInput
+    requestConnectUrl(
+      params: { expectedRevision: number; services: readonly MatrixGoogleService[] },
+      signal: AbortSignal
+    ): Promise<string>
+  }
   openExternal(url: string): Promise<unknown>
   signal?: AbortSignal
 }
@@ -422,6 +605,10 @@ export interface HostedMatrixGoogleConnectOptions {
  * Hosted Google OAuth boundary (NF-2): publishes `io.atum.google_fence` for the
  * exact captured owner before requesting the authorization URL or opening a
  * browser. Any fence failure or owner handoff fails closed with zero browser opens.
+ *
+ * For `/3` (`options.readOnly`), requires matched `/3` status with `readOnlyConnectEnabled === true`,
+ * a fresh revision matching any caller `expectedRevision`, and confirmed disconnect before downgrading
+ * an existing full grant. Never falls back to `/1` on error, mismatch, or misconfiguration.
  */
 export async function connectHostedMatrixGoogleAccount(
   options: HostedMatrixGoogleConnectOptions
@@ -430,6 +617,21 @@ export async function connectHostedMatrixGoogleAccount(
 
   if (!owner) {
     return { status: null, error: 'cancelled' }
+  }
+
+  let validatedReadOnlyServices: MatrixGoogleService[] | undefined
+  let callerExpectedRevision: number | undefined
+
+  if (options.readOnly) {
+    const parsedServices = readOnlyServicesSchema.safeParse(options.readOnly.input.services)
+    const rev = options.readOnly.input.expectedRevision
+
+    if (!parsedServices.success || (rev !== undefined && (!Number.isSafeInteger(rev) || rev < 0))) {
+      return { status: null, error: 'invalid_input' }
+    }
+
+    validatedReadOnlyServices = parsedServices.data
+    callerExpectedRevision = rev
   }
 
   let current: MatrixGoogleConnectionResult
@@ -446,10 +648,45 @@ export async function connectHostedMatrixGoogleAccount(
     return { status: null, error: 'cancelled' }
   }
 
-  // A disconnected account connects; an account Google wants connected again (`attention`) reconnects
-  // through the same platform flow. A ready account is already connected: nothing opens.
-  if (current.status?.accountState !== 'disconnected' && current.status?.accountState !== 'attention') {
+  if (!current.status) {
     return current
+  }
+
+  if (options.readOnly && validatedReadOnlyServices) {
+    const { accountProfile, accountReadOnlyConnectEnabled, accountRevision, accountState, accountAccessMode, accountReason } = current.status
+
+    if (
+      accountProfile !== MATRIX_GOOGLE_PERSONAL_PROFILE ||
+      accountReadOnlyConnectEnabled !== true ||
+      typeof accountRevision !== 'number' ||
+      !Number.isSafeInteger(accountRevision) ||
+      accountRevision < 0
+    ) {
+      return { status: null, error: 'unavailable' }
+    }
+
+    if (callerExpectedRevision !== undefined && accountRevision !== callerExpectedRevision) {
+      return { status: null, error: 'conflict' }
+    }
+
+    if (accountState !== 'disconnected') {
+      // Existing broad/full connections (or unconfirmed revocations) require a confirmed disconnect before switching to limited /3.
+      if (accountReason === 'revocation_unknown' || accountAccessMode !== 'read_only') {
+        return { status: null, error: 'disconnect_required' }
+      }
+    }
+  } else {
+    // On a negotiated /3 server, bare legacy /1 connect must never silently widen or bypass /3.
+    if (current.status.accountProfile === MATRIX_GOOGLE_PERSONAL_PROFILE) {
+      return { status: null, error: 'unavailable' }
+    }
+
+    // A disconnected account connects; an account Google wants connected again (`attention`) reconnects
+    // through the same legacy `/1` flow. A ready account is already connected: nothing opens.
+    if (current.status.accountReason === 'revocation_unknown' ||
+        (current.status.accountState !== 'disconnected' && current.status.accountState !== 'attention')) {
+      return current
+    }
   }
 
   try {
@@ -472,11 +709,28 @@ export async function connectHostedMatrixGoogleAccount(
   let url: string
 
   try {
-    url = await options.requestConnectUrl(options.signal ?? AbortSignal.timeout(20_000))
-  } catch {
-    return sameMatrixGoogleConnectionOwner(owner, options.currentOwner())
-      ? { status: null, error: 'network' }
-      : { status: null, error: 'cancelled' }
+    const signal = options.signal ?? AbortSignal.timeout(20_000)
+
+    url = options.readOnly && validatedReadOnlyServices
+      ? await options.readOnly.requestConnectUrl(
+          { expectedRevision: current.status.accountRevision!, services: validatedReadOnlyServices },
+          signal
+        )
+      : await options.requestConnectUrl(signal)
+  } catch (error) {
+    if (!sameMatrixGoogleConnectionOwner(owner, options.currentOwner())) {
+      return { status: null, error: 'cancelled' }
+    }
+
+    if (error instanceof Error && error.message === 'matrix_google_conflict') {
+      return { status: null, error: 'conflict' }
+    }
+
+    if (error instanceof Error && error.message === 'matrix_google_unavailable') {
+      return { status: null, error: 'unavailable' }
+    }
+
+    return { status: null, error: 'network' }
   }
 
   if (!sameMatrixGoogleConnectionOwner(owner, options.currentOwner())) {
@@ -491,7 +745,7 @@ export async function connectHostedMatrixGoogleAccount(
       : { status: null, error: 'cancelled' }
   }
 
-  return current
+  return sameMatrixGoogleConnectionOwner(owner, options.currentOwner()) ? current : { status: null, error: 'cancelled' }
 }
 
 /** A pending list carries whole drafts (bodies, a forward's full quote); this bounds it. */

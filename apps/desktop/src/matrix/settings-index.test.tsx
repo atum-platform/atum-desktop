@@ -1,12 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $accountConnections, resetAccountConnections } from '@/app/connections/store'
 import { openWorkPreferences } from '@/app/work/settings-navigation'
 import { $work, $workActive, resetWorkStoreForTests, setWorkActive } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
+import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../shared/account-connections'
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import { MATRIX_SETTINGS_DESTINATIONS } from '../../shared/matrix-settings-revamp-copy'
 import { parseMatrixWorkRequest } from '../../shared/matrix-work'
@@ -356,7 +358,7 @@ describe('app connections and devices', () => {
     window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
     view(<Harness initial="aiPlans" onClosed={onClosed} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Providers & models/u }))
+    fireEvent.click(screen.getByRole('button', { name: /All AI providers & logins/u }))
     expect(onClosed).toHaveBeenCalledOnce()
     expect($workActive.get()).toBe(true)
     const trip = $workSettingsTrip.get()
@@ -385,7 +387,7 @@ describe('app connections and devices', () => {
     window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
     view(<Harness initial="connections" />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Providers & models/u }))
+    fireEvent.click(screen.getByRole('button', { name: /All AI providers & logins/u }))
     await waitFor(() => expect($matrixSettingsRequest.get()?.pane).toBe('aiPlans'))
     expect($workSettingsTrip.get()).toBeNull()
     expect($workActive.get()).toBe(false)
@@ -397,17 +399,22 @@ describe('app connections and devices', () => {
     window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
     view(<Harness initial="aiPlans" />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Providers & models/u }))
+    fireEvent.click(screen.getByRole('button', { name: /All AI providers & logins/u }))
     expect(heading()).toBe('Devices & Macs')
     expect(openSettings).not.toHaveBeenCalled()
     expect($workActive.get()).toBe(false)
   })
 
-  it('keeps a single Mac priority editor beside linked Macs, reachable from Connections', async () => {
+  it('keeps a single Mac priority editor beside linked Macs, reachable from Connections once two Macs hold a plan', async () => {
     const readRelayPriority = vi.fn(async () => ({ ok: true, revision: 1, deviceOrder: [] }))
     const readOwnerMacs = vi.fn(async () => ({ ok: true, macs: [] }))
     window.atumMatrix = { ...window.atumMatrix, work: { readOwnerMacs, readRelayPriority, setRelayPriority: vi.fn() } } as unknown as MatrixUiBridge
+    $accountConnections.set({
+      ...ACCOUNT_CONNECTIONS_FIXTURE, connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.filter(row => row.id !== 'claude')
+    })
     view(<Harness initial="connections" />)
+    expect(screen.queryByRole('button', { name: /Mac priority/u })).toBeNull()
+    act(() => $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE))
     expect(window.document.querySelector('[data-mac-priority]')).toBeNull()
     expect(readRelayPriority).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /Mac priority/u }))
@@ -417,6 +424,7 @@ describe('app connections and devices', () => {
     expect(readRelayPriority).toHaveBeenCalledOnce()
     expect(readOwnerMacs).toHaveBeenCalledOnce()
     expect(SETTINGS_SEARCH_ALIASES.devices?.keywords).toEqual(expect.arrayContaining(['Mac priority', 'Failover', 'Link a Mac']))
+    resetAccountConnections()
   })
 })
 

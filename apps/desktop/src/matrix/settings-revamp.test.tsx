@@ -844,7 +844,7 @@ describe('Settings › Connections', () => {
     const closed = vi.fn()
     view(<Harness initial="connections" onClosed={closed} />)
 
-    expect(await plan('codex').findByText('On this Mac')).toBeTruthy()
+    expect(await plan('codex').findByText('Ready on this Mac · no Protons used')).toBeTruthy()
     expect(plan('claude').getByText('Last seen on Mac mini')).toBeTruthy()
     expect(plan('claude').queryByRole('button')).toBeNull()
     expect(plan('antigravity').getByRole('button', { name: 'Connect' })).toBeTruthy()

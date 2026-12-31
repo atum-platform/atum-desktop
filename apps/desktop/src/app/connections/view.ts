@@ -5,8 +5,16 @@ import {
   type AccountPlan,
   type AccountPlanConnection
 } from '../../../shared/account-connections'
-import type { FirstRunLabel } from '../../../shared/first-run-labels'
+import type { FirstRunLabel, FirstRunLabels } from '../../../shared/first-run-labels'
+import type { MatrixWorkProjection } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS } from '../../../shared/matrix-work-relay'
+import type {
+  WorkLocalPlanActionCode,
+  WorkLocalPlanAuthAction,
+  WorkLocalPlanReadError
+} from '../../../shared/work-local-plans'
+
+import type { ConnectionsWords } from './copy'
 
 /**
  * Account connections as the window draws them. Pure: from the one registry read to rows, lines and the picker's rule. No copy
@@ -119,6 +127,75 @@ export function accountPlanMacNames(row: AccountPlanRow, thisMac: string): strin
   return names.join(', ')
 }
 
+/**
+ * Whether this window knows the account's plans yet. While Work is still starting or the read is out it is `checking`; when
+ * nothing could answer it is `unread`. Neither may ever be shown as "not connected".
+ */
+export type AccountPlansRead = 'checking' | 'unread' | 'known'
+
+export function accountPlansRead(
+  view: AccountConnectionsView | null | undefined,
+  labels: FirstRunLabels | undefined,
+  work?: Pick<MatrixWorkProjection, 'plansReady' | 'view'> | null
+): AccountPlansRead {
+  if (view === undefined || (work?.plansReady === false && (work.view === 'starting' || work.view === 'ready'))) {
+    return 'checking'
+  }
+
+  return view === null && Object.keys(labels ?? {}).length === 0 ? 'unread' : 'known'
+}
+
+/** A plan's one line: where it runs, when it was last seen, or what is missing here. Nothing while its state could not be read. */
+export function accountPlanLine(
+  row: AccountPlanRow,
+  copy: ConnectionsWords,
+  label?: Pick<FirstRunLabel, 'state'>,
+  read: AccountPlansRead = 'known'
+): string | undefined {
+  switch (row.state) {
+    case 'connected': {
+      const fresh = row.macs.filter(mac => !mac.stale)
+
+      return row.here && fresh.every(mac => mac.thisMac) ? copy.readyHere : copy.onMacs(accountPlanMacNames({ ...row, macs: fresh }, copy.thisMac))
+    }
+
+    case 'stale':
+      return copy.lastSeen(accountPlanMacNames(row, copy.thisMac))
+
+    case 'needs_attention':
+      return copy.needsAttention
+  }
+
+  switch (label?.state) {
+    case 'ready':
+      return copy.readyHere
+
+    case 'signed_out':
+      return copy.installedSignedOut
+
+    case 'not_installed':
+      return copy.notInstalled
+  }
+
+  return read === 'checking' ? copy.localPlans.checkingAvailability : read === 'unread' ? undefined : copy.notConnected
+}
+
+/** What a plan that is not ready needs here: its expired sign-in renewed, or a first sign-in in a client already on this Mac. */
+export type AccountPlanSetup = 'sign_in_again' | 'sign_in'
+
+export function accountPlanSetup(row: Pick<AccountPlanRow, 'state'>, label?: Pick<FirstRunLabel, 'state'>): AccountPlanSetup | undefined {
+  return row.state === 'needs_attention' ? 'sign_in_again' : label?.state === 'signed_out' ? 'sign_in' : undefined
+}
+
+export function accountPlanAction(setup: AccountPlanSetup | undefined, copy: ConnectionsWords): string {
+  return setup === 'sign_in_again' ? copy.signInAgain : setup === 'sign_in' ? copy.localPlans.signIn : copy.connect
+}
+
+/** How many of the owner's Macs hold a plan. The order they are tried in only matters from two. */
+export function accountPlanMacCount(view: AccountConnectionsView | null | undefined): number {
+  return new Set((view?.connections ?? []).flatMap(row => (row.kind === 'plan' ? row.devices.map(device => device.deviceServiceId) : []))).size
+}
+
 /** Cloud rows the pane lists itself (Google keeps its own sign-in section). Owner chats always, home hubs as the registry has them. */
 export function accountToolRows(view: AccountConnectionsView | null | undefined): AccountConnection[] {
   const rows = (view?.connections ?? []).filter(
@@ -178,4 +255,45 @@ export const ACCOUNT_PLAN_PICKER_PROVIDER: Record<AccountPlan, string> = {
 
 export function accountPlanOfPickerProvider(provider: string | undefined): AccountPlan | undefined {
   return ACCOUNT_PLANS.find(plan => ACCOUNT_PLAN_PICKER_PROVIDER[plan] === provider)
+}
+
+/**
+ * Pure mapping from a typed local-plan action code (`WorkLocalPlanActionCode`) to its localized
+ * line. Never displays raw English text from Work; preserves cancellation, user-action, out-of-space,
+ * unavailable, and partial-install states across all locales.
+ */
+export function localPlanActionMessage(
+  code: WorkLocalPlanActionCode,
+  action: WorkLocalPlanAuthAction,
+  installedDuringAttempt: boolean,
+  words: ConnectionsWords['localPlans']
+): string {
+  switch (code) {
+    case 'cancelled':
+      return words.cancelled
+
+    case 'user_action_required':
+      return words.userActionRequired
+
+    case 'out_of_space':
+      return words.outOfSpace
+
+    case 'unavailable':
+      return words.unavailable
+
+    case 'failed':
+      return action === 'logout'
+        ? words.signOutFailed
+        : installedDuringAttempt
+          ? words.partial
+          : words.setupFailed
+  }
+}
+
+/** Localized line when `readLocalPlans()` could not confirm this Mac's local plan state. */
+export function localPlanReadErrorMessage(
+  error: WorkLocalPlanReadError,
+  words: ConnectionsWords['localPlans']
+): string {
+  return error === 'unavailable' ? words.unavailable : words.readFailed
 }

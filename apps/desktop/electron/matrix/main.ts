@@ -600,7 +600,7 @@ import {
   matrixFounderView
 } from './founder-chat'
 import { ensureMatrixFullHermes } from './full-hermes'
-import { connectHostedMatrixGoogleAccount, createMatrixGoogleConnectionIpcHandler, createMatrixGoogleWriteIpcHandler, matrixGoogleWriteProposals, publishMatrixGoogleFence, requestMatrixGoogleAccountConnect, requestMatrixGoogleAccountDisconnect, requestMatrixGoogleAccountStatus } from './google-connection-boundary'
+import { connectHostedMatrixGoogleAccount, createMatrixGoogleConnectionIpcHandler, createMatrixGoogleWriteIpcHandler, matrixGoogleWriteProposals, publishMatrixGoogleFence, requestMatrixGoogleAccountConnect, requestMatrixGoogleAccountConnectReadOnly, requestMatrixGoogleAccountDisconnect, requestMatrixGoogleAccountStatus } from './google-connection-boundary'
 import { type MatrixGoogleConnectionOwner, MatrixGoogleConnections } from './google-connections'
 import {
   MatrixGoogleFenceNotices,
@@ -14106,18 +14106,32 @@ async function start() {
             (token, resource) => requestMatrixGoogleAccountConnect(resource, token, signal), signal),
           openExternal: url => shell.openExternal(url)
         }),
+        connectReadOnly: input => connectHostedMatrixGoogleAccount({
+          currentOwner: googleConnectionOwner,
+          readStatus: signal => account.s1Request(
+            (token, resource) => requestMatrixGoogleAccountStatus(resource, token, signal), signal),
+          publishFence: publishMatrixGoogleFence,
+          requestConnectUrl: signal => account.s1Request(
+            (token, resource) => requestMatrixGoogleAccountConnect(resource, token, signal), signal),
+          readOnly: {
+            input,
+            requestConnectUrl: (params, signal) => account.s1Request(
+              (token, resource) => requestMatrixGoogleAccountConnectReadOnly(resource, token, params, signal), signal)
+          },
+          openExternal: url => shell.openExternal(url)
+        }),
         // Hosted Google is one account-wide connection: Disconnect goes to the platform, which revokes the
         // grant. The hosted status carries no per-Mac sources, so the two calls below only ever name a
         // legacy local source group; a hosted mutation never reaches the legacy adapter. The platform has
         // no per-service scope update yet (consent is all-or-nothing), so hosted accounts show no switches.
-        disconnectAccount: async () => {
+        disconnectAccount: async expectedRevision => {
           const owner = account.appScope()
 
           try {
             const signal = AbortSignal.timeout(30_000)
 
             const result = await account.s1Request(
-              (token, resource) => requestMatrixGoogleAccountDisconnect(resource, token, signal), signal)
+              (token, resource) => requestMatrixGoogleAccountDisconnect(resource, token, signal, expectedRevision), signal)
 
             const current = account.appScope()
 

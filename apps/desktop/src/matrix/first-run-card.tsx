@@ -102,17 +102,18 @@ export function MatrixFirstRunCard({
 
   return (
     <div
-      className="flex w-full max-w-[40rem] items-start gap-(--ak-s3) [align-self:safe_center] px-4 py-6"
+      className="@container w-full max-w-[40rem] [align-self:safe_center]"
       data-matrix-first-run={skipped ? 'skipped' : snapshot.firstRun ?? 'open'}
       data-matrix-first-run-stage={stage}
     >
-      <AtumAssistantAvatar
-        brand={Boolean(primary?.isDefault)}
-        className="size-10 shrink-0 rounded-full text-lg"
-        id={primary?.principal ?? 'atum-first-run'}
-        name={name}
-      />
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-(--ak-s3)">
+      {/* In a narrow chat the choices take the full width under the avatar, not the column beside it. */}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start justify-items-start gap-(--ak-s3) px-4 py-6 @max-sm:px-0">
+        <AtumAssistantAvatar
+          brand={Boolean(primary?.isDefault)}
+          className="row-span-2 size-10 rounded-full text-lg @max-sm:row-span-1"
+          id={primary?.principal ?? 'atum-first-run'}
+          name={name}
+        />
         {stage === 'generated' ? (
           <div className={`${BUBBLE} min-w-0`} data-matrix-first-run-greeting="generated">
             <MarkdownContent host={MATRIX_MARKDOWN_HOST} isRunning={false} text={greeting!} />
@@ -138,7 +139,7 @@ export function MatrixFirstRunCard({
         )}
         <FirstRunConnections
           assistantName={name}
-          className="max-w-[32.5rem]"
+          className="col-start-2 max-w-[32.5rem] @max-sm:col-span-full"
           googleAssistant={snapshot.googleAssistant}
           // The welcome's own list admits first learning (a skipped welcome already said Not now).
           learningOffered={!skipped}
