@@ -247,3 +247,26 @@ Act before 2026-12-25 (Asia/Ho_Chi_Minh) so the cut-over does not block unrelate
 | Bundled scan with `ignoreUntil = 2026-12-13` | exit 0 (confirms the start-of-day UTC cut-over) |
 | Workflow: YAML parses; `hermes.needs` = `[hermes-slice, bundled-npm-audit]`; the bundled scan is its own job; `dependency-audit` is unchanged from `main` | pass |
 | `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS (5 new commits) |
+
+## 31 December 2026 · updated pins and two dated glob findings
+
+The repository pins `js-yaml` 4.3.3 and `ws` 8.23.4 in npm and pnpm. The
+pnpm age exception is specific to that ws patch. The regular scan still uses
+`uv.lock` and `package-lock.json` with its existing configuration.
+
+The owner approved [GHSA-ph72-6qx5-m2gq](https://github.com/advisories/GHSA-ph72-6qx5-m2gq)
+and [GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3)
+through the existing cutoff of **9 January 2027 at 00:00 UTC** for the bundled
+npm scan. Directory and prefix matching can select unintended files or miss
+an exclusion. The affected copies are glob 10.5.0 inside browser npm 10.9.9 and
+glob 13.0.6 inside PM's Node npm 11.21.3 and standalone npm 12.2.3. Replace
+the pinned upstream archives once both fixes are available, regenerate the
+three inventories and remove the two entries. Keep the archive contents intact.
+
+Reproduce with `scripts/ci/bundled_npm_lock.py --out` via Python and the two
+OSV steps in `.github/workflows/public-client.yml`. On macOS arm64 OSV 2.3.8
+passed both scans. Expiring just those two entries in a temporary copy made
+the bundled scan exit 1 with three medium and three low findings across the
+three archives. The generator passed 21 tests. A fresh `npm ci --ignore-scripts`
+with Node 24.21.0 passed Desktop type checking, the boundary check and all
+726 selected setup and account tests. The frozen pnpm lockfile check passed.

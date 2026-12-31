@@ -109,7 +109,7 @@ describe('one account projection', () => {
     expect(firstChatState('antigravity')).toBe('ready')
     const row = window.document.querySelector('[data-matrix-settings-section="subscriptions"] [data-atum-connection="antigravity"]')!
     expect(within(row as HTMLElement).queryByRole('button', { name: 'Connect' })).toBeNull()
-    expect(row.textContent).toContain('On this Mac')
+    expect(row.textContent).toContain('Ready on this Mac · no Protons used')
   })
 
   it('a sign-in in flight says "Finish in your browser" in both places, and neither offers a second Connect', async () => {

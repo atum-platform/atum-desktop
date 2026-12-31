@@ -336,10 +336,16 @@ describe('Matrix UI preload consumer browser bridge', () => {
     const context = { origin: 'first_run' as const, locale: 'vi' as const }
     await google.status(context)
     await google.connect('google', context)
+    await google.connectReadOnly!({ services: ['gmail', 'drive'], expectedRevision: 4 }, context)
+    await google.connectReadOnly!({ services: ['calendar'] })
+    await google.disconnectAccount!(4)
     await google.status()
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:google-connections:request', { kind: 'status', context }],
       ['matrix:google-connections:request', { kind: 'connect', grant: 'google', context }],
+      ['matrix:google-connections:request', { kind: 'connect-read-only', services: ['gmail', 'drive'], expectedRevision: 4, context }],
+      ['matrix:google-connections:request', { kind: 'connect-read-only', services: ['calendar'] }],
+      ['matrix:google-connections:request', { kind: 'disconnect-account', expectedRevision: 4 }],
       ['matrix:google-connections:request', { kind: 'status' }]
     ])
   })

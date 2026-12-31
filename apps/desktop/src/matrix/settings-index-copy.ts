@@ -19,6 +19,9 @@ export interface SettingsIndexCopy {
   assistants: string
   workPreferences: string
   workPages: { chat: string; appearance: string; keybindings: string; providers: string }
+  /** Settings › Connections: the way into every provider this Mac supports, and what it says by Work's state. */
+  connectionsProviders: string
+  connectionsProvidersHelp: { ready: string; off: string; unavailable: string }
   /** "All Work preferences": Work's full, searchable page list. */
   moreWork: string
   moreWorkHelp: string
@@ -97,6 +100,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     assistants: 'Assistants',
     workPreferences: 'Work preferences',
     workPages: { chat: 'Threads & composer', appearance: 'Appearance details', keybindings: 'Shortcuts', providers: 'Providers & models' },
+    connectionsProviders: 'All AI providers & logins',
+    connectionsProvidersHelp: {
+      ready: 'Existing CLI logins and sign-in on this Mac.',
+      off: 'Turn on Work in Devices & Macs first.',
+      unavailable: 'Work couldn’t open just now.'
+    },
     moreWork: 'All Work preferences',
     moreWorkHelp: 'Every Work page, with search.',
     workOff: 'Work is off on this Mac',
@@ -158,6 +167,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     assistants: 'Trợ lý',
     workPreferences: 'Tùy chọn Work',
     workPages: { chat: 'Luồng & khung soạn', appearance: 'Chi tiết giao diện', keybindings: 'Phím tắt', providers: 'Nhà cung cấp & mô hình' },
+    connectionsProviders: 'Tất cả nhà cung cấp & đăng nhập AI',
+    connectionsProvidersHelp: {
+      ready: 'Đăng nhập CLI có sẵn và đăng nhập mới trên máy Mac này.',
+      off: 'Hãy bật Work trong Thiết bị & Mac trước.',
+      unavailable: 'Chưa mở được Work lúc này.'
+    },
     moreWork: 'Tất cả tùy chọn Work',
     moreWorkHelp: 'Mọi trang của Work, có tìm kiếm.',
     workOff: 'Work đang tắt trên máy Mac này',
@@ -219,6 +234,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     assistants: 'アシスタント',
     workPreferences: 'Work の環境設定',
     workPages: { chat: 'スレッドと入力欄', appearance: '外観の詳細', keybindings: 'ショートカット', providers: 'プロバイダとモデル' },
+    connectionsProviders: 'すべての AI プロバイダとログイン',
+    connectionsProvidersHelp: {
+      ready: 'この Mac にある CLI ログインと、新しいサインイン。',
+      off: '先に「デバイスと Mac」で Work をオンにしてください。',
+      unavailable: '現在 Work を開けません。'
+    },
     moreWork: 'Work の環境設定をすべて表示',
     moreWorkHelp: 'Work のすべてのページを検索付きで開きます。',
     workOff: 'この Mac では Work がオフです',
@@ -280,6 +301,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     assistants: '助手',
     workPreferences: 'Work 偏好',
     workPages: { chat: '线程与输入框', appearance: '外观细节', keybindings: '快捷键', providers: '提供方与模型' },
+    connectionsProviders: '所有 AI 提供方与登录',
+    connectionsProvidersHelp: {
+      ready: '这台 Mac 上已有的 CLI 登录和新登录。',
+      off: '请先在“设备与 Mac”中开启 Work。',
+      unavailable: '暂时无法打开 Work。'
+    },
     moreWork: '全部 Work 偏好',
     moreWorkHelp: 'Work 的所有页面，可搜索。',
     workOff: '这台 Mac 上的 Work 已关闭',
@@ -341,6 +368,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     assistants: '助理',
     workPreferences: 'Work 偏好',
     workPages: { chat: '討論串與輸入框', appearance: '外觀細節', keybindings: '快速鍵', providers: '供應商與模型' },
+    connectionsProviders: '所有 AI 供應商與登入',
+    connectionsProvidersHelp: {
+      ready: '這台 Mac 上已有的 CLI 登入和新登入。',
+      off: '請先在「裝置與 Mac」中開啟 Work。',
+      unavailable: '暫時無法開啟 Work。'
+    },
     moreWork: '全部 Work 偏好',
     moreWorkHelp: 'Work 的所有頁面，可搜尋。',
     workOff: '這台 Mac 上的 Work 已關閉',

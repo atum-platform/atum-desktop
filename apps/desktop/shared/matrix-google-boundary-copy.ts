@@ -108,6 +108,47 @@ const en = {
 
   'googleBoundary.notShared': 'Not shared: {services}',
 
+  'googleBoundary.shared': 'Shared: {services}',
+
+  'googleBoundary.scopesUnknown': 'Connected — couldn’t confirm which Google services are shared.',
+
+  'googleBoundary.noneShared': 'No Google services are shared yet.',
+
+  'googleBoundary.denied': 'Google access wasn’t allowed. Nothing was connected.',
+
+  'googleBoundary.cancelled': 'Google connection was cancelled.',
+
+  'googleBoundary.revocationUnknown': 'Couldn’t confirm that Google disconnected. Try Disconnect again.',
+
+  /** Show only on flows that actually accept partial service selection (local OAuth today; hosted only after Platform accepts partial scopes). */
+  'googleBoundary.chooseServicesHint': 'On Google’s screen, tick only Gmail, Calendar or Google Drive you want to share.',
+
+  /**
+   * Hosted `atum.google-connection/3` read-only selector copy.
+   * Gate: render ONLY after GET /google/status echoes `profile === "atum.google-connection/3"`
+   * (and `readOnlyConnectEnabled === true` for connecting). Never fall back to `/1`.
+   */
+  'googleBoundary.readOnly.lead':
+    'Choose read-only Google access for your Atum account. No messages are sent and no files or events are changed.',
+  'googleBoundary.readOnly.service.email': 'Read mail only — never sends or deletes',
+  'googleBoundary.readOnly.service.calendar': 'Read events only — never changes your schedule',
+  'googleBoundary.readOnly.service.drive': 'Read files only — never edits or deletes',
+  'googleBoundary.readOnly.selectOne': 'Tick at least one service to continue.',
+  'googleBoundary.readOnly.continue': 'Continue with Google',
+  'googleBoundary.readOnly.verified': 'Verified read-only: {services}',
+  'googleBoundary.readOnly.changeServices': 'Change Google services',
+  'googleBoundary.readOnly.changeServicesHelp':
+    'Reconnect to update which read-only services your Atum account shares.',
+  'googleBoundary.readOnly.fullActiveNote':
+    'Full Google access is active on your Atum account. Disconnect Google first to switch to read-only access.',
+  'googleBoundary.readOnly.changed': 'Your Google connection changed. Refresh and try again.',
+  'googleBoundary.readOnly.connectDisabled':
+    'Connecting Google is turned off for your Atum account right now. Any existing connection stays visible and can still be disconnected.',
+
+  /** Shown before legacy `/1` connecting (`canConnectLegacyFull`): discloses actual broad permissions in direct positive statements. */
+  'googleBoundary.legacyFull.note':
+    'Connecting grants your Atum account broader Google permissions. Atum can read, modify and send Gmail. It can also read and edit Calendar, Google Drive, Docs and Sheets, and read Contacts.',
+
   'googleBoundary.allow': 'Allow',
 
   'googleBoundary.accountMismatch': 'That Google account doesn’t match the one connected to Atum.',
@@ -309,6 +350,40 @@ const vi: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.notShared': 'Chưa chia sẻ: {services}',
 
+  'googleBoundary.shared': 'Đang chia sẻ: {services}',
+
+  'googleBoundary.scopesUnknown': 'Đã kết nối — chưa xác nhận được dịch vụ Google nào đang chia sẻ.',
+
+  'googleBoundary.noneShared': 'Chưa có dịch vụ Google nào được chia sẻ.',
+
+  'googleBoundary.denied': 'Chưa cấp quyền Google. Chưa có gì được kết nối.',
+
+  'googleBoundary.cancelled': 'Đã hủy kết nối Google.',
+
+  'googleBoundary.revocationUnknown': 'Chưa xác nhận được Google đã ngắt kết nối. Hãy thử Ngắt kết nối lại.',
+
+  'googleBoundary.chooseServicesHint': 'Trên màn hình của Google, chỉ đánh dấu Gmail, Lịch hoặc Google Drive bạn muốn chia sẻ.',
+
+  'googleBoundary.readOnly.lead':
+    'Chọn quyền chỉ đọc Google cho tài khoản Atum của bạn. Không gửi tin nhắn và không thay đổi tệp hay sự kiện.',
+  'googleBoundary.readOnly.service.email': 'Chỉ đọc thư — không gửi hay xóa',
+  'googleBoundary.readOnly.service.calendar': 'Chỉ đọc sự kiện — không thay đổi lịch của bạn',
+  'googleBoundary.readOnly.service.drive': 'Chỉ đọc tệp — không sửa hay xóa',
+  'googleBoundary.readOnly.selectOne': 'Chọn ít nhất một dịch vụ để tiếp tục.',
+  'googleBoundary.readOnly.continue': 'Tiếp tục với Google',
+  'googleBoundary.readOnly.verified': 'Đã xác minh chỉ đọc: {services}',
+  'googleBoundary.readOnly.changeServices': 'Đổi dịch vụ Google',
+  'googleBoundary.readOnly.changeServicesHelp':
+    'Kết nối lại để cập nhật những dịch vụ chỉ đọc mà tài khoản Atum của bạn chia sẻ.',
+  'googleBoundary.readOnly.fullActiveNote':
+    'Quyền Google đầy đủ đang bật trên tài khoản Atum của bạn. Hãy ngắt kết nối Google trước để chuyển sang quyền chỉ đọc.',
+  'googleBoundary.readOnly.changed': 'Kết nối Google của bạn đã thay đổi. Hãy làm mới rồi thử lại.',
+  'googleBoundary.readOnly.connectDisabled':
+    'Kết nối Google hiện đang tắt cho tài khoản Atum của bạn. Nếu đã có kết nối, bạn vẫn xem và ngắt kết nối được.',
+
+  'googleBoundary.legacyFull.note':
+    'Kết nối sẽ cấp cho tài khoản Atum của bạn quyền Google rộng hơn. Atum có thể đọc, sửa đổi và gửi Gmail. Atum cũng có thể đọc và chỉnh sửa Lịch, Google Drive, Tài liệu và Trang tính, đồng thời đọc Danh bạ.',
+
   'googleBoundary.allow': 'Cho phép',
 
   'googleBoundary.accountMismatch': 'Tài khoản Google đó không khớp với tài khoản đã kết nối với Atum.',
@@ -509,6 +584,40 @@ const ja: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.notShared': '共有していません：{services}',
 
+  'googleBoundary.shared': '共有中：{services}',
+
+  'googleBoundary.scopesUnknown': '接続済み — 共有されている Google サービスを確認できませんでした。',
+
+  'googleBoundary.noneShared': '共有されている Google サービスはまだありません。',
+
+  'googleBoundary.denied': 'Google へのアクセスは許可されませんでした。接続されていません。',
+
+  'googleBoundary.cancelled': 'Google の接続をキャンセルしました。',
+
+  'googleBoundary.revocationUnknown': 'Google の切断を確認できませんでした。もう一度切断をお試しください。',
+
+  'googleBoundary.chooseServicesHint': 'Google の画面で、共有したい Gmail、カレンダー、Google Drive だけを選んでください。',
+
+  'googleBoundary.readOnly.lead':
+    'Atum アカウント向けの Google 読み取り専用アクセスを選びます。メール送信やファイル・予定の変更は行いません。',
+  'googleBoundary.readOnly.service.email': 'メールの読み取りのみ — 送信や削除はしません',
+  'googleBoundary.readOnly.service.calendar': '予定の読み取りのみ — スケジュールは変更しません',
+  'googleBoundary.readOnly.service.drive': 'ファイルの読み取りのみ — 編集や削除はしません',
+  'googleBoundary.readOnly.selectOne': '続けるには 1 つ以上のサービスを選んでください。',
+  'googleBoundary.readOnly.continue': 'Google で続ける',
+  'googleBoundary.readOnly.verified': '読み取り専用で確認済み：{services}',
+  'googleBoundary.readOnly.changeServices': 'Google サービスを変更',
+  'googleBoundary.readOnly.changeServicesHelp':
+    '再接続して、Atum アカウントで共有する読み取り専用サービスを更新します。',
+  'googleBoundary.readOnly.fullActiveNote':
+    'Atum アカウントでフル Google アクセスが有効です。読み取り専用に切り替えるには、先に Google を切断してください。',
+  'googleBoundary.readOnly.changed': 'Google 接続が変更されました。更新してからもう一度お試しください。',
+  'googleBoundary.readOnly.connectDisabled':
+    '現在、お使いの Atum アカウントでは Google への接続がオフになっています。既存の接続は引き続き確認・切断できます。',
+
+  'googleBoundary.legacyFull.note':
+    '接続すると、Atum アカウントに広い Google 権限が付与されます。Atum は Gmail の読み取り、変更、送信を行えます。また、カレンダー、Google Drive、ドキュメント、スプレッドシートの読み取りと編集、連絡先の読み取りも行えます。',
+
   'googleBoundary.allow': '許可',
 
   'googleBoundary.accountMismatch': 'その Google アカウントは Atum に接続されているものと一致しません。',
@@ -699,6 +808,39 @@ const zh: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.notShared': '未共享：{services}',
 
+  'googleBoundary.shared': '已共享：{services}',
+
+  'googleBoundary.scopesUnknown': '已连接 — 无法确认已共享哪些 Google 服务。',
+
+  'googleBoundary.noneShared': '尚未共享任何 Google 服务。',
+
+  'googleBoundary.denied': '未允许访问 Google，尚未建立连接。',
+
+  'googleBoundary.cancelled': '已取消连接 Google。',
+
+  'googleBoundary.revocationUnknown': '无法确认 Google 是否已断开。请再次尝试断开连接。',
+
+  'googleBoundary.chooseServicesHint': '在 Google 页面上，只勾选你想共享的 Gmail、日历或 Google Drive。',
+
+  'googleBoundary.readOnly.lead':
+    '为你的 Atum 账户选择只读 Google 访问权限。不会发送邮件，也不会更改文件或日程。',
+  'googleBoundary.readOnly.service.email': '仅读取邮件 — 不会发送或删除',
+  'googleBoundary.readOnly.service.calendar': '仅读取日程 — 不会更改你的安排',
+  'googleBoundary.readOnly.service.drive': '仅读取文件 — 不会编辑或删除',
+  'googleBoundary.readOnly.selectOne': '请至少勾选一项服务以继续。',
+  'googleBoundary.readOnly.continue': '前往 Google 继续',
+  'googleBoundary.readOnly.verified': '已验证只读：{services}',
+  'googleBoundary.readOnly.changeServices': '更改 Google 服务',
+  'googleBoundary.readOnly.changeServicesHelp': '重新连接以更新你的 Atum 账户共享哪些只读服务。',
+  'googleBoundary.readOnly.fullActiveNote':
+    '你的 Atum 账户当前开启了完整 Google 权限。请先断开 Google 连接，再切换为只读权限。',
+  'googleBoundary.readOnly.changed': '你的 Google 连接已更改。请刷新后重试。',
+  'googleBoundary.readOnly.connectDisabled':
+    '你的 Atum 账户当前已关闭连接 Google。已有连接仍可查看和断开。',
+
+  'googleBoundary.legacyFull.note':
+    '连接后会为你的 Atum 账户授予更广泛的 Google 权限。Atum 可以读取、修改和发送 Gmail。也可以读取和编辑日历、Google Drive、文档和表格，并读取通讯录。',
+
   'googleBoundary.allow': '允许',
 
   'googleBoundary.accountMismatch': '该 Google 账号与连接到 Atum 的账号不一致。',
@@ -876,6 +1018,39 @@ const zhHant: MatrixGoogleBoundaryTable = {
   'googleBoundary.services.drive': 'Google Drive',
 
   'googleBoundary.notShared': '未分享：{services}',
+
+  'googleBoundary.shared': '已分享：{services}',
+
+  'googleBoundary.scopesUnknown': '已連接 — 無法確認已分享哪些 Google 服務。',
+
+  'googleBoundary.noneShared': '尚未分享任何 Google 服務。',
+
+  'googleBoundary.denied': '未允許存取 Google，尚未建立連線。',
+
+  'googleBoundary.cancelled': '已取消連接 Google。',
+
+  'googleBoundary.revocationUnknown': '無法確認 Google 是否已中斷連線。請再次嘗試中斷連線。',
+
+  'googleBoundary.chooseServicesHint': '在 Google 頁面上，只勾選你想分享的 Gmail、行事曆或 Google Drive。',
+
+  'googleBoundary.readOnly.lead':
+    '為你的 Atum 帳戶選擇唯讀 Google 存取權限。不會傳送郵件，也不會變更檔案或活動。',
+  'googleBoundary.readOnly.service.email': '僅讀取郵件 — 不會傳送或刪除',
+  'googleBoundary.readOnly.service.calendar': '僅讀取活動 — 不會變更你的行程',
+  'googleBoundary.readOnly.service.drive': '僅讀取檔案 — 不會編輯或刪除',
+  'googleBoundary.readOnly.selectOne': '請至少勾選一項服務以繼續。',
+  'googleBoundary.readOnly.continue': '前往 Google 繼續',
+  'googleBoundary.readOnly.verified': '已驗證唯讀：{services}',
+  'googleBoundary.readOnly.changeServices': '變更 Google 服務',
+  'googleBoundary.readOnly.changeServicesHelp': '重新連接以更新你的 Atum 帳戶分享哪些唯讀服務。',
+  'googleBoundary.readOnly.fullActiveNote':
+    '你的 Atum 帳戶目前開啟了完整 Google 權限。請先中斷 Google 連線，再切換為唯讀權限。',
+  'googleBoundary.readOnly.changed': '你的 Google 連線已變更。請重新整理後再試一次。',
+  'googleBoundary.readOnly.connectDisabled':
+    '你的 Atum 帳戶目前已關閉連接 Google。現有連線仍可檢視和中斷。',
+
+  'googleBoundary.legacyFull.note':
+    '連接後會為你的 Atum 帳戶授予更廣泛的 Google 權限。Atum 可以讀取、修改和傳送 Gmail。也可以讀取和編輯行事曆、Google Drive、文件和試算表，並讀取聯絡人。',
 
   'googleBoundary.allow': '允許',
 

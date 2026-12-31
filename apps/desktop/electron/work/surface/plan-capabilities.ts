@@ -42,7 +42,7 @@ function modelEfforts(plan: AccountPlanProvider, capabilities: unknown): Pick<Wo
   return {}
 }
 
-const nativeProvider = z.object({
+export const nativeProvider = z.object({
   instanceId: z.string(),
   driver: z.string(),
   enabled: z.boolean(),

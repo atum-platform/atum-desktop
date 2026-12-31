@@ -425,7 +425,7 @@ const zhHant: WorkConsentWords = {
       plan_paused: plan => `已重新開啟 ${plan}。`
     },
     failed: '無法連線 Atum — 請重試。',
-    accountOff: '你的 AI 方案已關閉。請先在設定 › 連線中開啟。',
+    accountOff: '你的 AI 方案已關閉。請先在設定 › 連接中開啟。',
     tryAgain: '重試'
   },
   fallback: {
@@ -452,10 +452,10 @@ const zhHant: WorkConsentWords = {
   },
   firstRun: {
     title: (plans, name) => (plans ? `讓${name}和定時任務使用你的 ${plans}？` : `讓${name}和定時任務使用你的 AI 方案？`),
-    body: '此設定適用於整個帳戶：你連線的所有 AI 方案、所有 Mac，包括定時任務，直到你在 設定 › 連線 中關閉。',
+    body: '此設定適用於整個帳戶：你連線的所有 AI 方案、所有 Mac，包括定時任務，直到你在 設定 › 連接 中關閉。',
     allow: '允許',
     allowed: '已允許。你的助理和定時任務現在可以使用你的 AI 方案。',
-    configured: '你的帳戶已有 AI 方案設定，可隨時在 設定 › 連線 中變更。',
+    configured: '你的帳戶已有 AI 方案設定，可隨時在 設定 › 連接 中變更。',
     failed: '無法允許使用你的 AI 方案。'
   },
   settings: {

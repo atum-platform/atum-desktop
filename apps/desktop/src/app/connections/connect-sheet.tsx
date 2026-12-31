@@ -1,14 +1,12 @@
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
-import { workCopy } from '@/app/work/copy'
 import { workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work } from '@/app/work/store'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
 import { Check } from '@/lib/icons'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
-import { settingsIndexCopy } from '@/matrix/settings-index-copy'
 import { requestMatrixSettings } from '@/matrix/settings-requests'
 
 import type { AccountPlan } from '../../../shared/account-connections'
@@ -34,8 +32,10 @@ export function AccountPlanMark({ plan, size = 'md' }: { plan: AccountPlan; size
 
 /**
  * The one connect sheet (Work UI spec §3.1, owner Q1). Every Connect opens it. Ask: the plan's mark, "Connect {Plan}"
- * ("Sign in again with {Plan}" when its sign-in expired), one line, and the one account-level sentence that is the consent (no
- * checkbox). Continue shows Work on T3's own sign-in screen for the plan; the Work title band then says "Finish signing in…" and "… is connected". On a device without Work it says where to connect instead.
+ * ("Sign in again with {Plan}" when its sign-in expired), one line, then whose plan pays and the one account-level sentence that is
+ * the consent (no checkbox). Continue shows Work on T3's own sign-in screen for the plan; the Work title band then says "Finish
+ * signing in…" and "… is connected". On a device without Work it says where to connect instead; with Work off or not open, the
+ * title says that and the one button opens its switch.
  *
  * Once and done (REQ-WORK-CONSENT-UX-01): when the account's AI plans are already allowed (a confirmed `on` record) and this plan is
  * not paused, there is nothing to ask, so the sheet never shows: a 2nd or 3rd plan goes straight to its sign-in, and that sign-in never
@@ -90,8 +90,11 @@ export function AccountConnectSheet({
   }
 
   const words = copy.sheet
-  const settings = settingsIndexCopy(locale)
-  const recovery = work?.view === 'off' ? settings.workOffHelp : workCopy(locale).view.unavailable
+  const off = work?.view === 'off'
+
+  const title = blocked
+    ? off ? words.workOffTitle : words.workUnavailableTitle
+    : request.reconnect ? words.reconnectTitle : words.title
 
   return (
     <Dialog onOpenChange={open => !open && closeAccountConnect()} open>
@@ -106,10 +109,15 @@ export function AccountConnectSheet({
             <AccountPlanMark plan={request.plan} />
           </span>
           <DialogTitle className="ak-state-title">
-            {request.reconnect ? words.reconnectTitle(request.plan) : words.title(request.plan)}
+            {title(request.plan)}
           </DialogTitle>
           <DialogDescription className="ak-state-body">
-            {blocked ? recovery : here ? `${words.line(request.plan)} ${words.consent}` : words.needsMac}
+            {blocked ? (off ? words.workOff : words.workUnavailable) : here ? (
+              <>
+                {words.line(request.plan)}{' '}
+                <span className="mt-(--ak-s2) block" data-atum-connect-consent>{words.consent(request.plan)}</span>
+              </>
+            ) : words.needsMac}
           </DialogDescription>
         </div>
         <div className="flex items-center justify-end gap-(--ak-s2) px-(--ak-s4) pb-(--ak-s4)">
@@ -126,7 +134,7 @@ export function AccountConnectSheet({
                 }}
                 type="button"
               >
-                {settings.sections.devices}
+                {words.openDevices}
               </button>
             </>
           ) : here ? (
@@ -158,11 +166,14 @@ export function AccountConnectSheet({
 }
 
 /**
- * The sheet's second and third states, in the Work title band (DOM above the native view, so they never cover T3's sign-in):
- * a spinner and "Finish signing in to Claude", then a check and "Claude is connected", which leaves after a beat. A sign-in that
- * never lands says so once, with Try again.
+ * The sheet's second and third states, in the Work title band (DOM above the native view, so they never cover T3's sign-in) and in
+ * the first chat, for someone who came back before finishing: a spinner and "Finish signing in to Claude…", then a check and "Claude
+ * is connected", which leaves after a beat. A sign-in that never lands says so once, with Try again.
  */
-export function AccountConnectProgress() {
+export function AccountConnectProgress({ wrap = false }: {
+  /** The first chat has room for the whole line; the band truncates it. */
+  wrap?: boolean
+}) {
   const { locale } = useI18n()
   const copy = connectionsCopy(locale).progress
   const progress = useStore($accountConnectProgress)
@@ -181,7 +192,7 @@ export function AccountConnectProgress() {
     >
       {phase === 'signing_in' && <span aria-hidden className="ak-spinner" />}
       {phase === 'done' && <Check aria-hidden className="size-4 text-(--ak-ink)" />}
-      <span className="truncate">
+      <span className={wrap ? undefined : 'truncate'}>
         {phase === 'signing_in' ? copy.signingIn(plan) : phase === 'done' ? copy.done(plan) : copy.failed(plan)}
       </span>
       {phase === 'failed' && (

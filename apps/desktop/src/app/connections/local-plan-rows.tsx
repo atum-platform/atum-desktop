@@ -1,14 +1,25 @@
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { openWorkPreferences } from '@/app/work/settings-navigation'
+import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
+import { $work } from '@/app/work/store'
 import { useI18n } from '@/i18n'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
+import { settingsIndexCopy } from '@/matrix/settings-index-copy'
 import { SettingsRow } from '@/matrix/settings-row'
 
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
-import { WORK_LOCAL_PLANS, type WorkLocalPlan, type WorkLocalPlanAuthAction, type WorkLocalPlanStates } from '../../../shared/work-local-plans'
+import {
+  WORK_LOCAL_PLANS,
+  type WorkLocalPlan,
+  type WorkLocalPlanActionCode,
+  type WorkLocalPlanAuthAction,
+  type WorkLocalPlanState,
+  type WorkLocalPlanStates
+} from '../../../shared/work-local-plans'
 
 import { connectionsCopy, type ConnectionsWords } from './copy'
+import { localPlanActionMessage, localPlanReadErrorMessage } from './view'
 
 const FREE_REQUESTS_LEFT_TODAY = /^(\d+) free requests left today$/u
 
@@ -32,16 +43,30 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
   const { locale } = useI18n()
   const copy = connectionsCopy(locale)
   const words = copy.localPlans
+  const work = useStore($work)
+  // These plans run only in Work: while it is off or could not open, each row says so and offers nothing that would fail.
+  const blocked = workSettingsBlocked(work)
+  const blockedLine = settingsIndexCopy(locale).connectionsProvidersHelp[work?.view === 'off' ? 'off' : 'unavailable']
   const [states, setStates] = useState<WorkLocalPlanStates>({})
   const [busy, setBusy] = useState<WorkLocalPlan>()
-  const [failed, setFailed] = useState<{ plan: WorkLocalPlan; detail: string }>()
+  // How the last sign-in or sign-out ended, and the state it left: it is said only until that plan reads differently.
+  const [ended, setEnded] = useState<{ plan: WorkLocalPlan; code: WorkLocalPlanActionCode; line: string; state?: WorkLocalPlanState }>()
+  const reads = useRef(0)
+
+  const read = useCallback(async (): Promise<WorkLocalPlanStates> => {
+    const started = ++reads.current
+    const next = await bridge?.readLocalPlans?.().catch((): WorkLocalPlanStates => ({ readError: 'read_failed' })) ?? {}
+
+    // Keep confirmed rows from a partial read. A previous login may already have been revoked.
+    if (started === reads.current) {
+      setStates(next)
+    }
+
+    return next
+  }, [bridge])
 
   useEffect(() => {
-    let active = true
-    const refresh = () => void bridge?.readLocalPlans?.().then(
-      next => { if (active) {setStates(next)} },
-      () => undefined
-    )
+    const refresh = () => void read()
 
     refresh()
     const unwatch = bridge?.subscribe?.(projection => {
@@ -51,23 +76,28 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
     window.addEventListener('focus', refresh)
 
     return () => {
-      active = false
       unwatch?.()
       window.removeEventListener('focus', refresh)
     }
-  }, [bridge])
+  }, [bridge, read])
 
   const runAuth = async (plan: WorkLocalPlan, action: WorkLocalPlanAuthAction) => {
     if (busy || !bridge?.localPlanAction) {return}
     setBusy(plan)
-    setFailed(undefined)
-    try {
-      const detail = await bridge.localPlanAction(plan, action)
+    setEnded(undefined)
 
-      if (detail) {setFailed({ plan, detail })}
-      else {setStates(await bridge.readLocalPlans?.() ?? {})}
-    } catch {
-      setFailed({ plan, detail: action === 'logout' ? words.signOutFailed : words.setupFailed })
+    try {
+      const code = await bridge.localPlanAction(plan, action).catch((): WorkLocalPlanActionCode => 'failed')
+      // A failed setup may still have installed the client, so what is on this Mac is read again either way.
+      const next = await read()
+      const state = next[plan]?.state
+
+      // Signed in after all (or signed out): the plan's own line says it.
+      if (code && state !== (action === 'logout' ? 'signed_out' : 'ready')) {
+        const installed = states[plan]?.state === 'not_installed' && state === 'signed_out'
+
+        setEnded({ plan, code, line: localPlanActionMessage(code, action, installed, words), state })
+      }
     } finally {
       setBusy(undefined)
     }
@@ -81,7 +111,13 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
     const state = busy === plan ? 'installing' : status?.state
     const openRouter = plan === 'openrouter-free'
     const ready = state === 'ready'
-    const line = failed?.plan === plan ? failed.detail
+    const outcome = ended?.plan === plan && (!state || ended.state === state) ? ended : undefined
+    // Work's own provider page: where a ready plan is managed, and where a sign-in that needs one more step is finished.
+    const openWork = ready || outcome?.code === 'user_action_required'
+    const unread = !state && !openWork && states.readError
+
+    const line = blocked ? blockedLine : outcome ? outcome.line
+      : unread ? localPlanReadErrorMessage(unread, words)
       : state === 'ready' ? formatAllowance(status?.allowance, words)
         : state === 'installing' ? words.working
           : openRouter && state === 'signed_out' ? words.openRouterFreeHelp
@@ -92,21 +128,22 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
       <SettingsRow
         control={
           <div className="flex flex-wrap justify-end gap-2">
-            {plan === 'kiro' && !ready && state !== 'installing' ? (
+            {plan === 'kiro' && !openWork && !unread && state !== 'installing' ? (
               <>
-                <button className="ak-btn ak-btn--sm" disabled={busy !== undefined} onClick={() => void runAuth(plan, 'setup-google')} type="button">
+                <button className="ak-btn ak-btn--sm" disabled={blocked || busy !== undefined} onClick={() => void runAuth(plan, 'setup-google')} type="button">
                   {words.signInWithGoogle}
                 </button>
-                <button className="ak-btn ak-btn--sm" disabled={busy !== undefined} onClick={() => void runAuth(plan, 'setup-github')} type="button">
+                <button className="ak-btn ak-btn--sm" disabled={blocked || busy !== undefined} onClick={() => void runAuth(plan, 'setup-github')} type="button">
                   {words.signInWithGitHub}
                 </button>
               </>
             ) : (
               <button
                 className={ready ? 'ak-btn ak-btn--sm ak-btn--plain' : 'ak-btn ak-btn--sm'}
-                disabled={busy !== undefined || (openRouter && state === undefined)}
+                disabled={blocked || busy !== undefined || (openRouter && !state && !unread)}
                 onClick={() => {
-                  if (!ready) {void runAuth(plan, 'setup'); return}
+                  if (unread) {void read(); return}
+                  if (!openWork) {void runAuth(plan, 'setup'); return}
                   // Manage opens T3's provider page for this Mac; Back returns to the AI plans rows (S3).
                   const manage = bridge.localPlanAction
 
@@ -114,12 +151,12 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
                 }}
                 type="button"
               >
-                {ready ? manageLabel : state === 'installing' ? words.settingUp
+                {unread ? copy.progress.tryAgain : openWork ? manageLabel : state === 'installing' ? words.settingUp
                   : state === 'not_installed' ? words.installAndSignIn : openRouter ? copy.connect : words.signIn}
               </button>
             )}
             {plan === 'copilot' && ready ? (
-              <button className="ak-btn ak-btn--sm ak-btn--plain" disabled={busy !== undefined} onClick={() => void runAuth(plan, 'logout')} type="button">
+              <button className="ak-btn ak-btn--sm ak-btn--plain" disabled={blocked || busy !== undefined} onClick={() => void runAuth(plan, 'logout')} type="button">
                 {words.signOut}
               </button>
             ) : null}
