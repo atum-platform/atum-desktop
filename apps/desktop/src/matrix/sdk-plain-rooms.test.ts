@@ -54,7 +54,7 @@ import { readCompanyAIJoinedMembers, readCompanyAIQuestion } from './company-ai-
 import { matrixMessage } from './message'
 import { PLAIN_ANSWER_MS } from './plain-room'
 import { MATRIX_ATTACHMENT_UPLOAD_TIMEOUT_MS, startMatrixSdk } from './sdk'
-import { connectMatrixSdk, MATRIX_SDK_COMMAND_TIMEOUT_MS, MatrixSdkHost } from './sdk-host-queue'
+import { connectMatrixSdk, MATRIX_SDK_COMMAND_TIMEOUT_MS, matrixSdkCommandTimeout, MatrixSdkHost } from './sdk-host-queue'
 import { serveMatrixSdk } from './sdk-host-serve'
 
 // The 0.20 shave-down (owner decisions D1 and D2): agent, bot, people and group chats are plain
@@ -3328,6 +3328,63 @@ describe('sending a file', () => {
     expect(content).not.toHaveProperty('url')
     expect(content.file).toMatchObject({ url: 'mxc://test/media1', v: 'v2' })
     expect(server.media.get('mxc://test/media1')).not.toEqual(bytes)
+  })
+
+  it('prepares a document over the host queue as the attachment’s own encrypted file, uploaded without its name and never sent', async () => {
+    const f = await sdkFor(owner, client => holdRoom(client, '!room:test', { encrypted: true }))
+    const server = homeserver(f.client)
+    const sealed: Array<Record<string, unknown>> = []
+    // The crypto backend's seam only: what it is asked to encrypt is the event, and its answer is the wire form.
+    Reflect.set(f.client, 'cryptoBackend', {
+      encryptEvent: async (event: MatrixEvent) => {
+        sealed.push(event.getContent())
+        event.makeEncrypted(EventType.RoomMessageEncrypted, { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'sealed' }, 'curve', 'ed')
+      }
+    })
+    const { port, queue } = connectMatrixSdk({ configuration: vi.fn().mockResolvedValue({}), refresh: vi.fn(), snapshot: vi.fn() })
+    await serveMatrixSdk(port, async () => f.sdk).started
+    const command = { kind: 'prepareDocument', roomId: '!room:test', name: 'Quarterly plan.pdf', bytes }
+
+    expect(matrixSdkCommandTimeout(command)).toBeGreaterThan(MATRIX_ATTACHMENT_UPLOAD_TIMEOUT_MS)
+    await expect(queue.command(command, matrixSdkCommandTimeout(command))).resolves.toEqual({
+      eventType: 'm.room.encrypted',
+      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'sealed' }
+    })
+
+    // One upload: ciphertext, typed as opaque bytes, with no name anywhere in the request. Nothing was sent.
+    expect(server.send).not.toHaveBeenCalled()
+    expect(server.upload).toHaveBeenCalledTimes(1)
+    const [blob, options] = server.upload.mock.calls[0]! as unknown as [Blob, Record<string, unknown>]
+    expect(blob.type).toBe('application/octet-stream')
+    expect(options).toMatchObject({ type: 'application/octet-stream', includeFilename: false })
+    expect(Object.keys(options).sort()).toEqual(['abortController', 'includeFilename', 'type'])
+    const uploaded = server.media.get('mxc://test/media1')!
+    const file = new EncryptedAttachment(uploaded, JSON.stringify(sealed[0]!.file))
+    try {
+      expect(Attachment.decrypt(file)).toEqual(bytes)
+    } finally {
+      file.free()
+    }
+
+    // The same event an ordinary attachment is in this room, which still goes out as before.
+    await f.sdk.command({ kind: 'attach', roomId: '!room:test', name: 'Quarterly plan.pdf', bytes })
+    const shape = ({ file: descriptor, ...rest }: Record<string, unknown>) => ({ ...rest, file: Object.keys(descriptor as object).sort() })
+    expect(server.send).toHaveBeenCalledTimes(1)
+    expect(shape(sealed[0]!)).toEqual(shape(server.send.mock.calls[0]![2] as unknown as Record<string, unknown>))
+    expect(sealed).toHaveLength(1)
+    queue.close()
+  })
+
+  it('refuses to prepare a document for a chat that is not encrypted before anything is uploaded, and is no renderer command', async () => {
+    const f = await sdkFor(owner, client => holdRoom(client, '!room:test'))
+    const server = homeserver(f.client)
+    const command = { kind: 'prepareDocument' as const, roomId: '!room:test', name: 'Quarterly plan.pdf', bytes }
+
+    await expect(f.sdk.command(command)).rejects.toThrow('matrix_encrypted_room_required')
+    await expect(f.sdk.command({ ...command, roomId: '!elsewhere:test' })).rejects.toThrow('matrix_encrypted_room_required')
+    expect(server.upload).not.toHaveBeenCalled()
+    expect(server.send).not.toHaveBeenCalled()
+    expect(() => parseMatrixCommand(command)).toThrow('matrix_command_invalid')
   })
 
   it('lets a progressing 5 MiB upload run past the old 30-second command deadline and posts it once', async () => {

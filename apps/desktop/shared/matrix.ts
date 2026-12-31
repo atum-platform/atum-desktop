@@ -2319,6 +2319,9 @@ export type MatrixSdkCommand =
       jobId: string
       google?: true
     }
+  /** One document as the final encrypted `m.file` event of an encrypted room, uploaded but never sent
+   * (docs/prepare-owner-document.md). Headless hosts only: the renderer's command parser does not have it. */
+  | { kind: 'prepareDocument'; roomId: string; name: string; bytes: Uint8Array }
   | {
       kind: 'publishCron'
       roomId: string

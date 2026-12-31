@@ -27,6 +27,7 @@ export function matrixSdkCommandTimeout(value: unknown): number {
 
   if (
     kind === 'attach' ||
+    kind === 'prepareDocument' ||
     kind === 'download' ||
     kind === 'appBotReadMedia' ||
     kind === 'roomSharedThumbnail' ||
