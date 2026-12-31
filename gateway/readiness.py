@@ -120,24 +120,52 @@ def _probe_session_store(runtime_status: dict[str, Any], state_db_probe: dict[st
     return _check("ok" if state_db_probe.get("status") == "ok" else "unavailable")
 
 
-def _recovery_health(runtime, home, *, skip_db_probe: bool = False):
+def _probe_storage(home: Path, runtime: dict[str, Any], session_db: Any) -> dict[str, Any]:
+    state = _probe_state_db(home, wal_generation_lost=_is_wal_generation_lost(home, session_db))
+    # The container healthcheck may be a separate process, so also inspect the
+    # home permissions there. No files are created and no config fallback runs.
+    storage_paths = [home] + [home / name for name in ("sessions", "logs", "cron", "memories")
+                             if (home / name).exists() or (home / name).is_symlink()]
+    home_storage = _check("ok" if all(
+        path.is_dir() and os.access(path, os.W_OK | os.X_OK) for path in storage_paths
+    ) else "unavailable")
+    return {
+        "state_db": state,
+        "session_store": _probe_session_store(runtime, state),
+        "home_storage": home_storage,
+    }
+
+
+def _process_health(runtime: dict[str, Any], home: Path, storage: dict[str, Any]) -> dict[str, Any]:
     """Attention never requests a process restart. Pauses follow canonical admission state."""
-    platforms = runtime.get('platforms') or {}
+    from hermes_cli.config_home import home_initialization_failed
+
+    detail = storage["state_db"].get("detail")
+    wal_lost = detail == _WAL_GENERATION_LOST_CODE
+    platforms = runtime.get("platforms") or {}
     pauses, wedge, alert = [], None, None
     unknown = None
-    if not skip_db_probe and (home / 'state.db').exists():
+    if not wal_lost and detail != "corrupt" and (home / 'state.db').exists():
         try:
             with closing(sqlite3.connect(f"file:{(home / 'state.db').as_posix()}?mode=ro", uri=True, timeout=1)) as conn:
                 unknown = dict(conn.execute(
                     "SELECT admission_id,target_session_id FROM session_admissions WHERE status='unknown'"))
         except sqlite3.Error:
             pass
-    healthy = runtime.get('gateway_state') in {'running', 'draining'}
+    healthy = (
+        runtime.get("gateway_state") in ("running", "draining")
+        and not home_initialization_failed(home)
+        and all(probe["status"] == "ok" for probe in storage.values())
+    )
+    if not isinstance(platforms, dict):
+        healthy, platforms = False, {}
     for key, value in platforms.items():
         if not isinstance(value, dict):
             continue
-        metrics = value.get('metrics') or {}
-        if metrics.get('process_healthy') is False:
+        metrics = value.get("metrics") or {}
+        if not isinstance(metrics, dict):
+            healthy, metrics = False, {}
+        if metrics.get('process_healthy') is False or value.get('error_code') == 'adapter_unavailable':
             healthy = False
         if str(key).startswith('recovery:') and value.get('state') == 'paused':
             aid = metrics.get('admission_id')
@@ -149,8 +177,19 @@ def _recovery_health(runtime, home, *, skip_db_probe: bool = False):
                            **({'conversation': metrics['conversation']} if metrics.get('conversation') else {})})
         wedge = wedge or metrics.get('wedge')
         alert = alert or metrics.get('alert')
+    if pauses:
+        alert = pauses[0]
+    if wal_lost:
+        alert = {"code": _WAL_GENERATION_LOST_CODE}
     return dict(process_healthy=healthy, paused_conversations=len(set(unknown.values())) if unknown is not None else len(pauses), wedge=wedge,
-                alert=pauses[0] if pauses else alert)
+                alert=alert)
+
+
+def collect_process_health(*, runtime_status: dict[str, Any] | None, session_db: Any = None) -> dict[str, Any]:
+    """Process restart and recovery signals without turn admission, plugins or sleep probes."""
+    home = get_hermes_home()
+    runtime = runtime_status if isinstance(runtime_status, dict) else {}
+    return _process_health(runtime, home, _probe_storage(home, runtime, session_db))
 
 
 def collect_runtime_readiness(
@@ -162,14 +201,13 @@ def collect_runtime_readiness(
     expose status and counts only: never config values, credentials, paths, payloads."""
     home = get_hermes_home()
     runtime = runtime_status if isinstance(runtime_status, dict) else {}
-    wal_generation_lost = _is_wal_generation_lost(home, session_db)
-    state_db_probe = _probe_state_db(home, wal_generation_lost=wal_generation_lost)
+    storage = _probe_storage(home, runtime, session_db)
     from hermes_cli.turn_admission import admission_readiness
 
     checks = {
         "turn_admission": admission_readiness(),
-        "state_db": state_db_probe,
-        "session_store": _probe_session_store(runtime, state_db_probe),
+        "state_db": storage["state_db"],
+        "session_store": storage["session_store"],
         "config": _probe_config(home),
         "model": _check("ok" if str(configured_model or "").strip() else "degraded"),
         "disk": _probe_disk(home),
@@ -179,30 +217,9 @@ def collect_runtime_readiness(
             process_completions=max(0, int(process_completion_queue_depth)),
             active_delegations=max(0, int(active_delegations)),
         ),
+        "home_storage": storage["home_storage"],
     }
-    from hermes_cli.config_home import home_initialization_failed
-    # The container healthcheck may be a separate process, so also inspect the
-    # home permissions there. No files are created and no config fallback runs.
-    storage_paths = [home] + [home / name for name in ("sessions", "logs", "cron", "memories")
-                             if (home / name).exists() or (home / name).is_symlink()]
-    checks["home_storage"] = _check("ok" if all(
-        path.is_dir() and os.access(path, os.W_OK | os.X_OK) for path in storage_paths
-    ) else "unavailable")
-    health = _recovery_health(
-        runtime, home,
-        skip_db_probe=wal_generation_lost or state_db_probe.get("detail") == "corrupt",
-    )
-    platforms = runtime.get("platforms") or {}
-    if (checks["home_storage"]["status"] != "ok"
-            or home_initialization_failed(home)
-            or checks["state_db"]["status"] != "ok"
-            or checks["session_store"]["status"] != "ok"
-            or wal_generation_lost
-            or any(isinstance(v, dict) and v.get("error_code") == "adapter_unavailable"
-                   for v in platforms.values())):
-        health["process_healthy"] = False
-    if wal_generation_lost:
-        health["alert"] = {"code": _WAL_GENERATION_LOST_CODE}
+    health = _process_health(runtime, home, storage)
     from gateway.control_socket import query_gateway_control
     import time
     sleep = dict(idle=False, idle_since=None, observed_at=time.time(),
@@ -219,4 +236,4 @@ def collect_runtime_readiness(
             **health, 'sleep': sleep}
 
 
-__all__ = ["collect_runtime_readiness"]
+__all__ = ["collect_process_health", "collect_runtime_readiness"]
