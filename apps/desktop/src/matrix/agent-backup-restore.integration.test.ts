@@ -56,7 +56,10 @@ async function until(check: () => boolean | Promise<boolean>, label: string) {
   }
 }
 
-async function device(server: TestHomeserver, id: string) {
+async function device(server: TestHomeserver, id: string, resume?: {
+  accessToken: string
+  store: { cryptoDatabasePrefix: string; storageKey: Uint8Array<ArrayBuffer> }
+}) {
   const cache = recoveryKeyCache()
   let uploads = 0
 
@@ -64,7 +67,7 @@ async function device(server: TestHomeserver, id: string) {
     baseUrl: server.baseUrl,
     userId: AGENT,
     deviceId: id,
-    accessToken: server.signIn(id),
+    accessToken: resume?.accessToken ?? server.signIn(id),
     fetchFn: async (input, init) => {
       const response = await server.fetch(input, init)
 
@@ -82,7 +85,7 @@ async function device(server: TestHomeserver, id: string) {
     logger: quiet
   })
 
-  await client.initRustCrypto({
+  await client.initRustCrypto(resume?.store ?? {
     cryptoDatabasePrefix: `backup-${globalThis.crypto.randomUUID()}`,
     storageKey: globalThis.crypto.getRandomValues(new Uint8Array(32))
   })
@@ -162,5 +165,65 @@ it('restores a fresh executor’s pre-existing history from the agent backup (re
     ).not.toBe(true)
   } finally {
     key.privateKey.fill(0)
+  }
+}, 90_000)
+
+it.each([false, true])('reopens the same agent after an interrupted signing upload (accepted=%s)', async accepted => {
+  const server = new TestHomeserver(AGENT)
+
+  const session = {
+    accessToken: server.signIn('ORIGINAL'),
+    store: { cryptoDatabasePrefix: crypto.randomUUID(), storageKey: crypto.getRandomValues(new Uint8Array(32)) }
+  }
+
+  const fetch = server.fetch
+  let uploads = 0
+  let writes = 0
+
+  vi.spyOn(server, 'fetch').mockImplementation(async (input, init = {}) => {
+    const path = new URL(String(input)).pathname
+
+    if (init.method === 'POST' && path.endsWith('/keys/device_signing/upload')) {
+      uploads++
+
+      if (accepted) {expect((await fetch(input, init)).ok).toBe(true)}
+
+      return Response.json({ errcode: 'M_UNKNOWN', error: 'upload interrupted' }, { status: 400 })
+    }
+
+    if ((init.method === 'PUT' && path.includes('/account_data/')) ||
+        (init.method === 'POST' && path.endsWith('/room_keys/version'))) {writes++}
+
+    return fetch(input, init)
+  })
+
+  const first = await device(server, 'ORIGINAL', session)
+  const key = await first.client.getCrypto()!.createRecoveryKeyFromPassphrase()
+  const create = { kind: 'agentIdentityCreate', key: key.encodedPrivateKey! } as const
+
+  try {
+    await expect(first.security.nativeCommand(create)).rejects.toThrow()
+    expect(uploads).toBe(1)
+    expect(writes).toBe(0)
+    first.security.stop()
+    first.client.stopClient()
+
+    const retry = await device(server, 'ORIGINAL', session)
+    const status = await retry.client.getCrypto()!.getCrossSigningStatus()
+    expect(Object.values(status.privateKeysCachedLocally).every(Boolean)).toBe(true)
+
+    if (accepted) {
+      await retry.security.nativeCommand(create)
+      await expect(retry.security.nativeCommand({ kind: 'ownerStatus' }))
+        .resolves.toMatchObject({ signing: true, deviceSigned: true, backup: true })
+    } else {
+      await expect(retry.security.nativeCommand(create)).rejects.toThrow('matrix_recovery_incomplete')
+      expect(writes).toBe(0)
+    }
+
+    expect(uploads).toBe(1)
+  } finally {
+    key.privateKey.fill(0)
+    session.store.storageKey.fill(0)
   }
 }, 90_000)

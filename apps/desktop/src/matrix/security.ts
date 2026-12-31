@@ -436,10 +436,49 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
     }
   }
 
-  async function bootstrapFreshRecovery(key: GeneratedSecretStorageKey, fresh: boolean) {
-    await safeToCreate(fresh)
-    await crypto.bootstrapCrossSigning({ authUploadDeviceSigningKeys: req => req({}) })
+  async function requireEmptyAgentStorage() {
+    if (!client.isInitialSyncComplete()) { throw new Error('matrix_recovery_incomplete') }
+
+    if (storage() !== 'absent' || (await storageNow().getDefaultKeyId()) !== null) { throw new Error('matrix_recovery_exists') }
+    const names = [...SIGNING_SECRETS, BACKUP_SECRET] as const
+    await Promise.all(names.map(async name => {
+      if ((await storageNow().get(name)) !== undefined) { throw new Error('matrix_recovery_exists') }
+    }))
     await requireNoBackup()
+  }
+
+  async function bootstrapFreshRecovery(key: GeneratedSecretStorageKey, agent: boolean) {
+    await safeToCreate(agent)
+    // Rust can keep all three keys after a rejected first upload. The SDK then
+    // skips publishing on retry. Only resume an identity the server also knows.
+    const resume = agent && (await signingPublished())
+
+    if (agent) { await requireEmptyAgentStorage() }
+    requireLive()
+
+    if (!resume) {
+      await crypto.bootstrapCrossSigning({ authUploadDeviceSigningKeys: req => req({}) })
+
+      if (agent && !(await signingPublished())) { throw new Error('matrix_recovery_incomplete') }
+    } else if (!(await ownDeviceSigned())) {
+      // An interruption between the key and signature uploads leaves this
+      // device unsigned. Only sign our own device with the matching identity.
+      requireLive()
+      await crypto.crossSignDevice(client.getDeviceId()!)
+    }
+
+    if (agent) {
+      // Sync delivers the signature after the upload returns.
+      for (let attempt = 0; !(await ownDeviceSigned()); attempt++) {
+        requireLive()
+
+        if (attempt >= 20) { throw new Error('matrix_recovery_incomplete') }
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+
+      await requireEmptyAgentStorage()
+    } else { await requireNoBackup() }
+
     requireLive()
     await crypto.bootstrapSecretStorage({ createSecretStorageKey: async () => key, setupNewKeyBackup: true })
     requireLive()
@@ -449,7 +488,7 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
     }
   }
 
-  async function ownerSigningExists(): Promise<boolean> {
+  async function signingPublished(): Promise<boolean> {
     const me = client.getUserId()!
 
     await crypto.getUserDeviceInfo([me], true)
@@ -509,7 +548,7 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
       if (!(await storage.get(name))) { throw new Error('matrix_recovery_incomplete') }
     }
 
-    if (!(await ownerSigningExists()) || (await unlock(key, true)) !== id) {
+    if (!(await signingPublished()) || (await unlock(key, true)) !== id) {
       throw new Error('matrix_recovery_incomplete')
     }
   }
@@ -538,13 +577,13 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
 
       if (added) { await unlock(key, true, id) }
 
-      if (!(await ownerSigningExists())) {
+      if (!(await signingPublished())) {
         if (added || (await storage.getDefaultKeyId()) !== null) { throw new Error('matrix_recovery_exists') }
         await requireNoBackup()
         requireLive()
         await crypto.bootstrapCrossSigning({ authUploadDeviceSigningKeys: req => req({}) })
 
-        if (!(await ownerSigningExists())) { throw new Error('matrix_recovery_incomplete') }
+        if (!(await signingPublished())) { throw new Error('matrix_recovery_incomplete') }
       }
 
       await requireNoBackup()
@@ -561,7 +600,7 @@ export function matrixSecurity(client: MatrixClient, cache: ReturnType<typeof re
       await storage.setDefaultKeyId(id)
     }
 
-    if ((await unlock(key, true)) !== id || !(await ownerSigningExists())) { throw new Error('matrix_recovery_exists') }
+    if ((await unlock(key, true)) !== id || !(await signingPublished())) { throw new Error('matrix_recovery_exists') }
 
     const hasSecret = async (name: (typeof SIGNING_SECRETS)[number] | typeof BACKUP_SECRET) => {
       const value = await storage.get(name)
