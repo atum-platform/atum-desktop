@@ -36,3 +36,10 @@ first upload on either side of acceptance, closes the client and reopens the
 same device and encrypted store. The separate history test restores an earlier
 message on a replacement device. Live sign-in and server policy are separate
 release checks.
+
+## Assembly with the current client
+
+The gateway process health update changed its Python reader, test and
+notes. The Matrix sources and desktop dependency lock stayed byte-identical
+during integration. The same six focused suites and lint command above
+cover the combined tree.
