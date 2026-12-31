@@ -16485,7 +16485,10 @@ describe("Home's chat (launch night, second wave)", () => {
       emitSnapshot = emit
       bridge.firstRun = { start, allow: vi.fn(async () => {}), decline: vi.fn(async () => {}), finish: vi.fn(async () => {}) }
       let googleReady = false
-      const readyStatus = { status: { available: true, accountState: 'ready' as const, sources: [] } }
+      const readyStatus = { status: {
+        available: true, accountState: 'ready' as const, sources: [],
+        accountCapabilities: { gmail: 'granted' as const, calendar: 'granted' as const, drive: 'granted' as const }
+      } }
       bridge.googleConnections = {
         ...google,
         status: vi.fn(async () => (googleReady ? readyStatus : { status: { sources: [], available: true } })),
@@ -19229,6 +19232,23 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     expect(screen.queryByRole('option', { name: /Chief of Staff/ })).toBeNull()
   })
 
+  /** The threads panel is a lazy chunk: the first test to open it waits for the real panel, then opens the thread from its row. */
+  async function openThreadFromMenu(container: HTMLElement) {
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
+
+    const panel = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-matrix-thread-panel]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    fireEvent.click(await within(panel).findByRole('button', { name: /summarise this/ }))
+
+    return panel
+  }
+
   async function statusThread(
     role: 'admin' | 'member',
     body: string,
@@ -19249,11 +19269,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
       }]
     }, role)
 
-    const conversationOptions = await screen.findByRole('button', { name: 'Conversation options' })
-    fireEvent.keyDown(conversationOptions, { key: 'Enter' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
-    const panel = view.container.querySelector<HTMLElement>('[data-matrix-thread-panel]')!
-    fireEvent.click(within(panel).getByRole('button', { name: /summarise this/ }))
+    const panel = await openThreadFromMenu(view.container)
 
     return { panel, view }
   }
@@ -19680,11 +19696,7 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
 
     const rendered = opened.view
 
-    const conversationOptions = await screen.findByRole('button', { name: 'Conversation options' })
-    fireEvent.keyDown(conversationOptions, { key: 'Enter' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
-    const panel = rendered.container.querySelector<HTMLElement>('[data-matrix-thread-panel]')!
-    fireEvent.click(within(panel).getByRole('button', { name: /summarise this/ }))
+    const panel = await openThreadFromMenu(rendered.container)
     await waitFor(() => expect(panel.querySelector('[data-matrix-message-id="$ask"]')).toBeTruthy())
 
     return Object.assign(panel, { opened })

@@ -35,7 +35,15 @@ import {
   WORK_STARTUP_PLAN_WAIT_MS
 } from '../../../shared/matrix-work'
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
-import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
+import {
+  classifyWorkLocalPlanFailure,
+  isWorkLocalPlanActionCode,
+  type WorkLocalPlan,
+  type WorkLocalPlanAction,
+  type WorkLocalPlanActionCode,
+  type WorkLocalPlanAuthAction,
+  type WorkLocalPlanStates
+} from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
 import { safeReasonCode } from '../session/redact'
 import type { OpenOwnerView } from '../session/session'
@@ -71,7 +79,7 @@ export interface WorkSurfaceParts {
   /** This Mac's four first-run connections and T3's plan names (local only). */
   readPlanLabels?(): Promise<FirstRunLabels>
   readLocalPlans?(): Promise<WorkLocalPlanStates>
-  setupLocalPlan?(plan: WorkLocalPlan, action: WorkLocalPlanAuthAction): Promise<string | void>
+  setupLocalPlan?(plan: WorkLocalPlan, action: WorkLocalPlanAuthAction): Promise<WorkLocalPlanActionCode | void>
   /** The owner's consent client (gate 4b-2 & account-level consent), and this Mac's device-service id so the page can name "This Mac". */
   consent?: Pick<WorkConsentClient, 'read' | 'revoke' | 'set'> &
     Partial<Pick<WorkConsentClient, 'readAccountConsent' | 'setAccountConsent' | 'revokeAccountConsent'>>
@@ -793,12 +801,21 @@ export class WorkSurface {
 
   async readLocalPlans(): Promise<WorkLocalPlanStates> {
     const parts = this.parts
-    const states = await parts?.readLocalPlans?.()
 
-    return this.parts === parts ? states ?? {} : {}
+    if (!parts || !parts.enabled() || !parts.readLocalPlans) {
+      return { readError: 'unavailable' }
+    }
+
+    try {
+      const states = await parts.readLocalPlans()
+
+      return this.parts === parts ? states ?? { readError: 'read_failed' } : { readError: 'unavailable' }
+    } catch {
+      return { readError: 'read_failed' }
+    }
   }
 
-  async localPlanAction(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<string | void> {
+  async localPlanAction(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<WorkLocalPlanActionCode | void> {
     const parts = this.parts
 
     if (action === 'manage') {
@@ -811,10 +828,22 @@ export class WorkSurface {
       clearTimeout(this.prewarmTimer)
       await this.open()
     }
+
     if (this.parts !== parts || !parts?.enabled() || !parts.setupLocalPlan) {
-      throw new Error('work_setup_unavailable')
+      return 'unavailable'
     }
-    return parts.setupLocalPlan(plan, action)
+
+    try {
+      const result = await parts.setupLocalPlan(plan, action)
+
+      if (this.parts !== parts) {
+        return 'unavailable'
+      }
+
+      return result === undefined ? undefined : isWorkLocalPlanActionCode(result) ? result : classifyWorkLocalPlanFailure(result)
+    } catch (error) {
+      return this.parts !== parts ? 'unavailable' : classifyWorkLocalPlanFailure(error)
+    }
   }
 
   /** Project the owner’s account consent and the eligible assistants. */

@@ -255,7 +255,6 @@ export function SubscriptionConnectDialog({
       <DialogContent className="max-w-sm" data-matrix-subscription-dialog={provider}>
         <DialogHeader>
           <DialogTitle>{matrixSubscriptionProviderLabel(provider)}</DialogTitle>
-          <DialogDescription className="sr-only">{copy.opencodeHelp}</DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-3"
@@ -274,9 +273,10 @@ export function SubscriptionConnectDialog({
             type="password"
             value={key}
           />
+          <DialogDescription>{copy.keyHelp}</DialogDescription>
           {keyError && (
             <NoticeBand role="alert" tone="failure">
-              {copy.failed}
+              {copy.keyFailed}
             </NoticeBand>
           )}
           <div className="flex gap-2">

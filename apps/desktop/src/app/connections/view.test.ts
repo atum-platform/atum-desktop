@@ -2,9 +2,21 @@ import { describe, expect, it } from 'vitest'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE, type AccountConnectionsView, localAccountConnections } from '../../../shared/account-connections'
 
-import { accountPlanLine } from './connections-section'
 import { connectionsCopy } from './copy'
-import { accountPickerPlans, accountPlanRow, accountPlanRows, accountToolRows, homeHubName } from './view'
+import {
+  accountPickerPlans,
+  accountPlanAction,
+  accountPlanLine,
+  accountPlanMacCount,
+  accountPlanRow,
+  accountPlanRows,
+  accountPlanSetup,
+  accountPlansRead,
+  accountToolRows,
+  homeHubName,
+  localPlanActionMessage,
+  localPlanReadErrorMessage
+} from './view'
 
 const en = connectionsCopy('en')
 const vi = connectionsCopy('vi')
@@ -20,10 +32,43 @@ describe('account plan rows', () => {
   })
 
   it('says where each plan runs, calling this Mac by its place, in English and Vietnamese', () => {
-    expect(accountPlanLine(accountPlanRow(ACCOUNT_CONNECTIONS_FIXTURE, 'codex'), en)).toBe('On this Mac')
+    expect(accountPlanLine(accountPlanRow(ACCOUNT_CONNECTIONS_FIXTURE, 'codex'), en)).toBe('Ready on this Mac · no Protons used')
     expect(accountPlanLine(accountPlanRow(ACCOUNT_CONNECTIONS_FIXTURE, 'claude'), en)).toBe('Last seen on Mac mini')
     expect(accountPlanLine(accountPlanRow(ACCOUNT_CONNECTIONS_FIXTURE, 'antigravity'), vi)).toBe('Chưa kết nối')
-    expect(accountPlanLine(accountPlanRow(ACCOUNT_CONNECTIONS_FIXTURE, 'codex'), vi)).toBe('Trên máy Mac này')
+    expect(accountPlanLine(accountPlanRow(ACCOUNT_CONNECTIONS_FIXTURE, 'codex'), vi)).toBe('Sẵn sàng trên máy Mac này · không tốn Proton')
+  })
+
+  it('tells a signed-out client, a missing one and an expired sign-in apart, each with its own action', () => {
+    const none = accountPlanRow(null, 'claude')
+    const expired = { ...none, state: 'needs_attention' as const }
+
+    const says = (row: typeof none, label?: { state: 'ready' | 'signed_out' | 'not_installed' }) =>
+      [accountPlanLine(row, en, label), accountPlanAction(accountPlanSetup(row, label), en)]
+
+    expect(says(none, { state: 'signed_out' })).toEqual(['Installed on this Mac · sign in to connect', 'Sign in'])
+    expect(says(none, { state: 'not_installed' })).toEqual(['Not set up on this Mac yet', 'Connect'])
+    expect(says(expired, { state: 'ready' })).toEqual(['Sign in again to keep using', 'Sign in again'])
+    expect(accountPlanLine(none, en, { state: 'ready' })).toBe('Ready on this Mac · no Protons used')
+    expect(accountPlanLine(none, vi, { state: 'signed_out' })).toBe('Đã cài trên máy Mac này · đăng nhập để kết nối')
+  })
+
+  it('never reads an unfinished or failed read as not connected', () => {
+    const none = accountPlanRow(null, 'claude')
+
+    expect(accountPlansRead(undefined, undefined, { view: 'ready' })).toBe('checking')
+    expect(accountPlansRead(null, undefined, { view: 'starting', plansReady: false })).toBe('checking')
+    expect(accountPlansRead(null, {}, { view: 'ready' })).toBe('unread')
+    // Work off never finishes reading its plans: that is not "still checking".
+    expect(accountPlansRead(null, undefined, { view: 'off', plansReady: false })).toBe('unread')
+    expect(accountPlansRead(null, { claude: { state: 'signed_out' } }, { view: 'ready' })).toBe('known')
+    expect(accountPlanLine(none, en, undefined, 'checking')).toBe(en.localPlans.checkingAvailability)
+    expect(accountPlanLine(none, en, undefined, 'unread')).toBeUndefined()
+    expect(accountPlanLine(none, en)).toBe('Not connected')
+  })
+
+  it('counts the Macs that hold a plan, each once', () => {
+    expect(accountPlanMacCount(ACCOUNT_CONNECTIONS_FIXTURE)).toBe(2)
+    expect(accountPlanMacCount(null)).toBe(0)
   })
 
   it('knows when a plan runs natively right here, and only then', () => {
@@ -89,5 +134,39 @@ describe('data and tools', () => {
     expect(accountToolRows(ACCOUNT_CONNECTIONS_FIXTURE).map(row => row.id)).toEqual(['owner_chats', 'home_hub:strap'])
     expect(accountToolRows(null).map(row => row.id)).toEqual(['owner_chats'])
     expect(homeHubName('home_hub:situation-hub')).toBe('Situation hub')
+  })
+})
+
+describe('local plan typed action and read-error copy', () => {
+  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('maps every typed code in %s without raw English', locale => {
+    const words = connectionsCopy(locale).localPlans
+    const english = connectionsCopy('en').localPlans
+
+    expect(localPlanActionMessage('cancelled', 'setup', false, words)).toBe(words.cancelled)
+    expect(localPlanActionMessage('user_action_required', 'setup', false, words)).toBe(words.userActionRequired)
+    expect(localPlanActionMessage('out_of_space', 'setup', false, words)).toBe(words.outOfSpace)
+    expect(localPlanActionMessage('unavailable', 'setup', false, words)).toBe(words.unavailable)
+    expect(localPlanActionMessage('failed', 'setup', true, words)).toBe(words.partial)
+    expect(localPlanActionMessage('failed', 'setup', false, words)).toBe(words.setupFailed)
+    expect(localPlanActionMessage('failed', 'logout', false, words)).toBe(words.signOutFailed)
+    expect(localPlanReadErrorMessage('read_failed', words)).toBe(words.readFailed)
+    expect(localPlanReadErrorMessage('unavailable', words)).toBe(words.unavailable)
+
+    if (locale !== 'en') {
+      for (const line of [
+        words.cancelled,
+        words.userActionRequired,
+        words.outOfSpace,
+        words.unavailable,
+        words.readFailed
+      ]) {
+        expect(line).not.toBe(english.cancelled)
+        expect(line).not.toBe(english.userActionRequired)
+        expect(line).not.toBe(english.outOfSpace)
+        expect(line).not.toBe(english.unavailable)
+        expect(line).not.toBe(english.readFailed)
+        expect(line).not.toMatch(/\bENOSPC\b|disk space|try again/iu)
+      }
+    }
   })
 })

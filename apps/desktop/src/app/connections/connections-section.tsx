@@ -1,12 +1,13 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { openWorkPreferences } from '@/app/work/settings-navigation'
+import { openWorkPreferences, workSettingsBlocked } from '@/app/work/settings-navigation'
 import { $work } from '@/app/work/store'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { Home, Messages } from '@/lib/icons'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
+import { useMatrixSettingsCopy } from '@/matrix/settings-copy'
 import { SettingsRow, SettingsSection, SettingsStatus } from '@/matrix/settings-row'
 import {
   SubscriptionConnectDialog,
@@ -19,7 +20,7 @@ import type { MatrixWorkBridge } from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import { AccountPlanMark } from './connect-sheet'
-import { ACCOUNT_PLAN_NAMES, connectionsCopy, type ConnectionsWords } from './copy'
+import { ACCOUNT_PLAN_NAMES, connectionsCopy } from './copy'
 import { firstRunConnectionsCopy } from './first-run-copy'
 import {
   $firstRunAutoEnabled,
@@ -37,38 +38,25 @@ import {
   $accountConnectProgress,
   accountConnectOrigin,
   type ConnectionsBridge,
+  loadAccountConnections,
   openAccountConnect,
   pauseWorkPlanConsent,
   type WorkAccountConsentBridge
 } from './store'
 import { useAccountConnections } from './use-account-connections'
 import {
-  accountPlanMacNames,
+  accountPlanAction,
+  accountPlanLine,
   type AccountPlanRow,
   accountPlanRows,
+  accountPlanSetup,
+  accountPlansRead,
   type AccountPlanUse,
   accountPlanUse,
   accountToolRows,
   homeHubName
 } from './view'
 import { WorkAccountConsentMaster } from './work-consent-master'
-
-/** A plan row's one line: where it runs, when it was last seen, or that it is not connected. */
-export function accountPlanLine(row: AccountPlanRow, copy: ConnectionsWords): string {
-  switch (row.state) {
-    case 'connected':
-      return copy.onMacs(accountPlanMacNames({ ...row, macs: row.macs.filter(mac => !mac.stale) }, copy.thisMac))
-
-    case 'stale':
-      return copy.lastSeen(accountPlanMacNames(row, copy.thisMac))
-
-    case 'needs_attention':
-      return copy.needsAttention
-
-    default:
-      return copy.notConnected
-  }
-}
 
 /** Which plans the owner's assistants may use now (the account consent), re-read on focus and after Stop using. */
 function usePlansInUse(bridge: Partial<Pick<ConnectionsBridge, 'readPlanConsent'>> | undefined) {
@@ -118,7 +106,9 @@ export function AccountSubscriptionsSection({
 }) {
   const { locale } = useI18n()
   const copy = connectionsCopy(locale)
-  const planStatusRevision = useStore($work)?.planStatusRevision
+  const settings = useMatrixSettingsCopy()
+  const work = useStore($work)
+  const planStatusRevision = work?.planStatusRevision
   const view = useAccountConnections(planStatusRevision)
   const labels = useStore($firstRunLabels)
   const progress = useStore($accountConnectProgress)
@@ -130,6 +120,8 @@ export function AccountSubscriptionsSection({
     .map(row => ({ row, use: accountPlanUse(row, labels?.[row.plan], progress) }))
     .sort((left, right) => useRank[left.use] - useRank[right.use])
 
+  // A device without Work has no plans of its own to read.
+  const read = bridge ? accountPlansRead(view, labels, work) : 'known'
   const opencode = useMatrixSubscriptions(scopeKey)
   const opencodeRead = subscriptionProviderStatus(opencode.status, 'opencode-go')
   const opencodeConnected = opencodeRead ? opencodeRead.connected === true : knownOpenCodeGo
@@ -197,6 +189,27 @@ export function AccountSubscriptionsSection({
   return (
     <SettingsSection data-matrix-settings-section="subscriptions" title={copy.aiPlans}>
       {bridge?.readAccountConsent && <WorkAccountConsentMaster bridge={bridge} onChanged={consentChanged} />}
+      {/* A read that failed says so once, above rows that then claim nothing. With Work off the shortcut above already says why. */}
+      {read === 'unread' && work && !workSettingsBlocked(work) && (
+        <SettingsRow
+          className="atum-settings-row-quiet"
+          control={
+            <button
+              className="ak-btn ak-btn--sm"
+              onClick={() => {
+                void loadAccountConnections()
+                void loadFirstRunLabels(bridge)
+              }}
+              type="button"
+            >
+              {settings.tryAgain}
+            </button>
+          }
+          data-atum-connections-unread
+          role="status"
+          title={settings.statusUnavailable}
+        />
+      )}
       {rows.map(({ row, use }) => (
         <SettingsRow
           control={
@@ -214,10 +227,15 @@ export function AccountSubscriptionsSection({
                 className="ak-btn ak-btn--sm"
                 data-atum-connection-action="connect"
                 disabled={use === 'signing_in'}
-                onClick={() => openAccountConnect(row.plan, 'connect', { origin: accountConnectOrigin('aiPlans') })}
+                onClick={() =>
+                  openAccountConnect(row.plan, 'connect', {
+                    origin: accountConnectOrigin('aiPlans'),
+                    reconnect: row.state === 'needs_attention'
+                  })
+                }
                 type="button"
               >
-                {copy.connect}
+                {accountPlanAction(accountPlanSetup(row, labels?.[row.plan]), copy)}
               </button>
             ) : (row.here || labels?.[row.plan]?.state === 'ready') && bridge ? (
               <button className="ak-btn ak-btn--sm ak-btn--plain" data-atum-connection-action="manage" onClick={() => manage(row)} type="button">
@@ -233,9 +251,7 @@ export function AccountSubscriptionsSection({
               ? firstRun.inUse(labels?.[row.plan]?.label ?? ACCOUNT_PLAN_NAMES[row.plan])
               : use === 'signing_in'
                 ? firstRun.finishInBrowser
-                : use === 'ready' && row.state === 'not_connected'
-                  ? copy.onMacs(copy.thisMac)
-                  : accountPlanLine(row, copy)
+                : accountPlanLine(row, copy, labels?.[row.plan], read)
           }
           key={row.plan}
           lead={<AccountPlanMark plan={row.plan} size="sm" />}
@@ -256,7 +272,7 @@ export function AccountSubscriptionsSection({
         }
         data-atum-connection="opencode_go"
         data-atum-connection-state={opencodeConnected ? 'connected' : 'not_connected'}
-        help={opencodeConnected ? copy.inCloud : copy.notConnected}
+        help={opencodeConnected ? copy.inCloud : opencodeRead && copy.notConnected}
         lead={<ProviderMark provider={{ id: 'opencode-go', label: 'OpenCode Go' }} size="sm" />}
         title="OpenCode Go"
       />
@@ -268,21 +284,21 @@ export function AccountSubscriptionsSection({
                 <button className="ak-btn ak-btn--sm ak-btn--plain"
                   onClick={() => void window.atumMatrix.openLink(`https://openrouter.ai/keys/${free.keyHash}`)}
                   type="button">
-                  Manage key in OpenRouter
+                  {copy.atumFree.manageKey}
                 </button>
               )}
               {free.state === 'connected' && (
                 <button className="ak-btn ak-btn--sm ak-btn--plain" disabled={freeBusy}
                   onClick={() => void disconnectFree()} type="button">
-                  Disconnect OpenRouter
+                  {copy.atumFree.disconnect}
                 </button>
               )}
             </div>
           }
           data-atum-connection="openrouter_free"
           data-atum-connection-state={free.state}
-          help={freeError ? 'Could not disconnect OpenRouter. Try again.'
-            : free.state === 'connected' ? 'Uses your OpenRouter account' : 'Connect from a cloud agent’s model picker'}
+          help={freeError ? copy.atumFree.disconnectFailed
+            : free.state === 'connected' ? copy.atumFree.connectedHelp : copy.atumFree.disconnectedHelp}
           lead={<ProviderMark provider={{ id: 'openrouter', label: 'OpenRouter' }} size="sm" />}
           title="Atum Free"
         />

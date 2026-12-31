@@ -617,8 +617,14 @@ const bridge: MatrixUiBridge = {
   googleConnections: {
     status: context => googleReq('status', { ...(context ? { context } : {}) }),
     connect: (grant, context) => googleReq('connect', { grant, ...(context ? { context } : {}) }),
+    connectReadOnly: (input, context) =>
+      googleReq('connect-read-only', {
+        services: Array.isArray(input?.services) ? [...input.services] : input?.services,
+        ...(input?.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}),
+        ...(context ? { context } : {})
+      }),
     disconnect: groupId => googleReq('disconnect', { groupId }),
-    disconnectAccount: () => googleReq('disconnect-account'),
+    disconnectAccount: expectedRevision => googleReq('disconnect-account', expectedRevision === undefined ? {} : { expectedRevision }),
     setSourcePreferences: preferences => googleReq('preferences', { preferences }),
     writeProposals: () => googleWriteReq('list'),
     writeProposalAction: input => googleWriteReq('action', { input })

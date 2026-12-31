@@ -1,16 +1,22 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $work, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider, type Locale } from '@/i18n'
+import { settingsIndexCopy } from '@/matrix/settings-index-copy'
 import { $workSettingsTrip } from '@/matrix/settings-requests'
 
-import type { MatrixWorkProjection } from '../../../shared/matrix-work'
-import { WORK_LOCAL_PLANS, type WorkLocalPlan } from '../../../shared/work-local-plans'
+import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
+import { WORK_LOCAL_PLANS, type WorkLocalPlan, type WorkLocalPlanStates } from '../../../shared/work-local-plans'
 
+import { AccountSubscriptionsSection } from './connections-section'
 import { connectionsCopy } from './copy'
 import { LocalPlanRows } from './local-plan-rows'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  resetWorkStoreForTests()
+})
 
 describe('local Work plans', () => {
   it('reads local providers after the first Work startup', async () => {
@@ -66,14 +72,174 @@ describe('local Work plans', () => {
   })
 
   it('shows the specific setup failure beside the Kiro sign-in actions', async () => {
-    const localPlanAction = vi.fn().mockResolvedValue('Free up 1.5 GB of disk space to install Kiro.')
+    const localPlanAction = vi.fn().mockResolvedValue('out_of_space')
     const readLocalPlans = vi.fn().mockResolvedValue({ kiro: { state: 'not_installed' } })
     const ui = render(<LocalPlanRows bridge={{ localPlanAction, readLocalPlans }} manageLabel="Manage" />)
 
     fireEvent.click(ui.getByRole('button', { name: 'Sign in with GitHub' }))
 
     expect(localPlanAction).toHaveBeenCalledWith('kiro', 'setup-github')
-    expect(await ui.findByText('Free up 1.5 GB of disk space to install Kiro.')).toBeTruthy()
+    expect(await ui.findByText(connectionsCopy('en').localPlans.outOfSpace)).toBeTruthy()
+    expect(ui.container.textContent).not.toContain('out_of_space')
+  })
+
+  it('says a plain failure in the person’s language, and when only the sign-in is left', async () => {
+    const localPlanAction = vi.fn().mockResolvedValue('failed')
+    const readLocalPlans = vi.fn()
+      .mockResolvedValueOnce({ kiro: { state: 'not_installed' }, copilot: { state: 'not_installed' } })
+      .mockResolvedValueOnce({ kiro: { state: 'not_installed' }, copilot: { state: 'not_installed' } })
+      .mockResolvedValue({ kiro: { state: 'not_installed' }, copilot: { state: 'signed_out' } })
+    const words = connectionsCopy('vi').localPlans
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <LocalPlanRows bridge={{ localPlanAction, readLocalPlans }} manageLabel="Quản lý" />
+      </I18nProvider>
+    )
+    const row = (plan: string) => within(container.querySelector<HTMLElement>(`[data-atum-connection="${plan}"]`)!)
+
+    await act(async () => {})
+    fireEvent.click(row('kiro').getByRole('button', { name: words.signInWithGitHub }))
+    expect(await row('kiro').findByText(words.setupFailed)).toBeTruthy()
+
+    fireEvent.click(row('copilot').getByRole('button', { name: words.installAndSignIn }))
+    expect(await row('copilot').findByText('Đã cài xong nhưng chưa đăng nhập. Hãy đăng nhập để tiếp tục.')).toBeTruthy()
+    expect(row('copilot').getByRole('button', { name: words.signIn })).toBeTruthy()
+    expect(container.textContent).not.toContain('failed')
+  })
+
+  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('says how a sign-in ended, never the raw code, in %s', async locale => {
+    const words = connectionsCopy(locale).localPlans
+    const lines = {
+      cancelled: words.cancelled,
+      user_action_required: words.userActionRequired,
+      out_of_space: words.outOfSpace,
+      unavailable: words.unavailable,
+      failed: words.setupFailed
+    } as const
+    const localPlanAction = vi.fn()
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale={locale}>
+        <LocalPlanRows bridge={{ localPlanAction, readLocalPlans: vi.fn(async () => ({ copilot: { state: 'signed_out' as const } })) }} manageLabel="Manage" />
+      </I18nProvider>
+    )
+    const row = container.querySelector<HTMLElement>('[data-atum-connection="copilot"]')!
+    await act(async () => {})
+
+    for (const code of ['cancelled', 'out_of_space', 'unavailable', 'failed', 'user_action_required'] as const) {
+      localPlanAction.mockResolvedValueOnce(code)
+      await act(async () => { fireEvent.click(within(row).getByRole('button', { name: words.signIn })) })
+      expect(within(row).getByText(lines[code])).toBeTruthy()
+      expect(row.textContent).not.toMatch(/_/u)
+    }
+
+    // One more step in Work: the row's button goes there instead of starting the same sign-in again.
+    expect(within(row).queryByRole('button', { name: words.signIn })).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Manage' }))
+    expect(localPlanAction).toHaveBeenLastCalledWith('copilot', 'manage', expect.any(Number))
+  })
+
+  it('drops an old failure once the plan reads differently', async () => {
+    const words = connectionsCopy('en').localPlans
+    const readLocalPlans = vi.fn(async (): Promise<WorkLocalPlanStates> => ({ copilot: { state: 'signed_out' } }))
+    const { container } = render(<LocalPlanRows bridge={{ localPlanAction: vi.fn(async () => 'cancelled' as const), readLocalPlans }} manageLabel="Manage" />)
+    const row = within(container.querySelector<HTMLElement>('[data-atum-connection="copilot"]')!)
+
+    fireEvent.click(await row.findByRole('button', { name: words.signIn }))
+    expect(await row.findByText(words.cancelled)).toBeTruthy()
+
+    readLocalPlans.mockResolvedValue({ copilot: { state: 'ready' } })
+    await act(async () => { fireEvent.focus(window) })
+    expect(row.queryByText(words.cancelled)).toBeNull()
+    expect(row.getByText(words.connectedOnThisMac)).toBeTruthy()
+  })
+
+  it.each([
+    ['read_failed', 'readFailed'],
+    ['unavailable', 'unavailable']
+  ] as const)('a read that ends %s says so and offers Try again, keeping what is known', async (readError, key) => {
+    const copy = connectionsCopy('vi')
+    const readLocalPlans = vi.fn(async (): Promise<WorkLocalPlanStates> => ({ copilot: { state: 'ready' }, readError }))
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <LocalPlanRows bridge={{ localPlanAction: vi.fn(), readLocalPlans }} manageLabel={copy.manage} />
+      </I18nProvider>
+    )
+    const row = (plan: string) => within(container.querySelector<HTMLElement>(`[data-atum-connection="${plan}"]`)!)
+
+    expect(await row('kiro').findByText(copy.localPlans[key])).toBeTruthy()
+    expect(row('kiro').queryByRole('button', { name: copy.localPlans.signInWithGoogle })).toBeNull()
+    expect(row('copilot').getByText(copy.localPlans.connectedOnThisMac)).toBeTruthy()
+
+    readLocalPlans.mockResolvedValue({ kiro: { state: 'signed_out' }, copilot: { state: 'ready' } })
+    await act(async () => { fireEvent.click(row('kiro').getByRole('button', { name: copy.progress.tryAgain })) })
+    expect(row('kiro').getByText(copy.localPlans.signInToUseInWork)).toBeTruthy()
+    expect(container.textContent).not.toContain(copy.localPlans[key])
+  })
+
+  it('an unread plan loses its old sign-out action while confirmed neighbors remain manageable', async () => {
+    const readLocalPlans = vi.fn()
+      .mockResolvedValueOnce({ copilot: { state: 'ready' } })
+      .mockResolvedValue({ readError: 'read_failed', kiro: { state: 'ready' } })
+    const { container } = render(<LocalPlanRows bridge={{ localPlanAction: vi.fn(), readLocalPlans }} manageLabel="Manage" />)
+    const row = (plan: string) => within(container.querySelector<HTMLElement>(`[data-atum-connection="${plan}"]`)!)
+    await row('copilot').findByRole('button', { name: 'Sign out' })
+    await act(async () => { fireEvent.focus(window) })
+    expect(row('copilot').queryByRole('button', { name: 'Sign out' })).toBeNull()
+    expect(row('copilot').getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(row('kiro').getByRole('button', { name: 'Manage' })).toBeTruthy()
+  })
+
+  it('a rejected read never stays on “checking”, and an older read never replaces a newer one', async () => {
+    const words = connectionsCopy('en').localPlans
+    let late!: (states: WorkLocalPlanStates) => void
+    const readLocalPlans = vi.fn()
+      .mockRejectedValueOnce(new Error('ipc'))
+      .mockReturnValueOnce(new Promise<WorkLocalPlanStates>(resolve => { late = resolve }))
+      .mockResolvedValue({ copilot: { state: 'ready' } })
+    const { container } = render(<LocalPlanRows bridge={{ localPlanAction: vi.fn(), readLocalPlans }} manageLabel="Manage" />)
+    const row = within(container.querySelector<HTMLElement>('[data-atum-connection="copilot"]')!)
+
+    expect(await row.findByText(words.readFailed)).toBeTruthy()
+    await act(async () => { fireEvent.focus(window) })
+    await act(async () => { fireEvent.focus(window) })
+    expect(row.getByText(words.connectedOnThisMac)).toBeTruthy()
+    await act(async () => { late({ copilot: { state: 'not_installed' } }) })
+    expect(row.getByText(words.connectedOnThisMac)).toBeTruthy()
+  })
+
+  it('a sign-in still running for the previous account says nothing on the next one', async () => {
+    const words = connectionsCopy('en').localPlans
+    let finish!: (code: 'cancelled') => void
+    const localPlanAction = vi.fn(() => new Promise<'cancelled'>(resolve => { finish = resolve }))
+    const readLocalPlans = vi.fn(async (): Promise<WorkLocalPlanStates> => ({ copilot: { state: 'signed_out' } }))
+    const bridge = {
+      localPlanAction, readLocalPlans, openPlanConnect: vi.fn(), readConnections: vi.fn(async () => null),
+      readPlanConsent: vi.fn(), revokePlanConsent: vi.fn(), readPlanLabels: vi.fn(async () => ({}))
+    } as unknown as MatrixWorkBridge
+    const settings = (account: string) => (
+      <I18nProvider configClient={null} initialLocale="en"><AccountSubscriptionsSection bridge={bridge} scopeKey={account} /></I18nProvider>
+    )
+    const { container, rerender } = render(settings('@first:test'))
+    const row = () => within(container.querySelector<HTMLElement>('[data-atum-connection="copilot"]')!)
+
+    fireEvent.click(await row().findByRole('button', { name: words.signIn }))
+    readLocalPlans.mockResolvedValue({ copilot: { state: 'not_installed' } })
+    rerender(settings('@second:test'))
+    expect(await row().findByRole('button', { name: words.installAndSignIn })).toHaveProperty('disabled', false)
+
+    await act(async () => { finish('cancelled') })
+    expect(row().queryByText(words.cancelled)).toBeNull()
+    expect(row().getByText(words.installToUseInWork)).toBeTruthy()
+  })
+
+  it.each(['off', 'unavailable'] as const)('offers nothing that would fail while Work is %s', async view => {
+    $work.set({ view, protons: 'ok' })
+    const { container } = render(<LocalPlanRows bridge={{ localPlanAction: vi.fn(), readLocalPlans: vi.fn(async () => ({})) }} manageLabel="Manage" />)
+
+    await act(async () => {})
+    expect([...container.querySelectorAll('button')].every(button => button.disabled)).toBe(true)
+    expect(container.textContent).toContain(settingsIndexCopy('en').connectionsProvidersHelp[view])
+    expect(container.textContent).not.toContain(connectionsCopy('en').localPlans.checkingAvailability)
   })
 
   it('signs out of Copilot and refreshes its local readiness', async () => {
@@ -101,6 +267,7 @@ describe('local Work plans', () => {
 
     const readLocalPlans = vi.fn()
       .mockReturnValueOnce(pendingRead)
+      .mockResolvedValueOnce({ copilot: { state: 'not_installed' } })
       .mockResolvedValue({
         kiro: { state: 'not_installed' },
         copilot: { state: 'ready' },

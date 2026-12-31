@@ -404,7 +404,7 @@ describe('the welcome and the minute-one row (NF-2, owner decision B2)', () => {
   it.each(['account', 'source'])('Connect Google takes one browser trip with %s confirmation and admits first learning once', async confirmation => {
     const { google, set, start } = bridge()
     if (confirmation === 'account') {
-      google.connect.mockResolvedValue({ status: { available: true, accountState: 'ready', sources: [] } })
+      google.connect.mockResolvedValue({ status: { available: true, accountState: 'ready', accountCapabilities: { gmail: 'granted', calendar: 'granted', drive: 'granted' }, sources: [] } })
     }
     show()
 

@@ -97,8 +97,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: 'Your Macs',
-      tip: 'Assistants can use the files, terminal and sources you allow on each Mac while it’s awake and online.',
-      addMac: 'To add another Mac, sign in with this Atum account and choose what assistants can access there.',
+      tip: 'Assistants can use the plans, files, terminal and sources you allow on each Mac while it’s awake and online.',
+      addMac: 'Want an always-on Mac later? Install Atum on another Mac, sign in with this account, and turn on Keep this Mac awake there.',
       thisMac: 'This Mac',
       ready: 'Ready',
       needsPermission: 'Needs permission',
@@ -183,8 +183,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: 'Máy Mac của bạn',
-      tip: 'Khi máy Mac đang thức và trực tuyến, trợ lý có thể dùng các tệp, Terminal và nguồn bạn cho phép trên máy đó.',
-      addMac: 'Để thêm máy Mac khác, hãy đăng nhập bằng tài khoản Atum này và chọn những gì trợ lý được phép truy cập trên máy đó.',
+      tip: 'Khi máy Mac đang thức và trực tuyến, trợ lý có thể dùng các gói AI, tệp, Terminal và nguồn bạn cho phép trên máy đó.',
+      addMac: 'Muốn thêm một máy Mac luôn bật sau này? Cài Atum trên máy Mac khác, đăng nhập bằng tài khoản này rồi bật Giữ máy Mac thức trên máy đó.',
       thisMac: 'Máy này',
       ready: 'Sẵn sàng',
       needsPermission: 'Cần cấp quyền',
@@ -249,7 +249,7 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     retry: '再試行',
     readFailed: 'ソース設定を読み込めませんでした。',
     failed: '切り替えを保存できませんでした。もう一度お試しください。',
-    serviceUpdateRequired: '同期するにはAtumサービスの更新が必要です。オフにした項目は非公開のままです。',
+    serviceUpdateRequired: '同期するには Atum サービスの更新が必要です。オフにした項目は非公開のままです。',
     sectionHelp: 'クラウドのアシスタントがあなたの Mac からこれらを読み取ります。',
     sectionTip:
       'オンにした項目だけを、頼まれたときや毎日の確認のときに読み取ります。読み取った内容は短い結果としてこの Mac からアシスタントに送られます。スケジュールされた作業がメッセージ本文を読むことはありません。設定 › 接続でオフにすると、すぐに読み取りを停止します。',
@@ -269,8 +269,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: 'お使いの Mac',
-      tip: 'Mac が起動中でオンラインのとき、アシスタントはその Mac で許可されたファイル、ターミナル、ソースを使えます。',
-      addMac: '別の Mac で同じ Atum アカウントにサインインし、アシスタントにアクセスを許可する項目を選んでください。',
+      tip: 'Mac が起動中でオンラインのとき、アシスタントはその Mac で許可された AI プラン、ファイル、ターミナル、ソースを使えます。',
+      addMac: '常時稼働の Mac を後から追加できます。別の Mac に Atum をインストールし、このアカウントでサインインして、その Mac をスリープさせない設定をオンにしてください。',
       thisMac: 'この Mac',
       ready: '準備完了',
       needsPermission: '許可が必要',
@@ -353,8 +353,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: '你的 Mac',
-      tip: 'Mac 处于唤醒且在线状态时，助理可以使用你在这台 Mac 上授权的文件、终端和数据源。',
-      addMac: '要添加另一台 Mac，请在那台 Mac 上登录同一个 Atum 账户，然后选择允许助理访问的内容。',
+      tip: 'Mac 处于唤醒且在线状态时，助理可以使用你在这台 Mac 上授权的 AI 方案、文件、终端和数据源。',
+      addMac: '以后想添加一台常开的 Mac？在另一台 Mac 上安装 Atum，登录此账户，然后在那台 Mac 上开启保持唤醒。',
       thisMac: '此 Mac',
       ready: '就绪',
       needsPermission: '需要授权',
@@ -436,8 +436,8 @@ export const matrixKnowledgeSourcesCopy: Record<DesktopLocale, MatrixKnowledgeSo
     },
     macs: {
       title: '你的 Mac',
-      tip: 'Mac 處於喚醒且連線狀態時，助理可以使用你在這台 Mac 上授權的檔案、終端機和資料來源。',
-      addMac: '若要新增另一台 Mac，請在該 Mac 上登入同一個 Atum 帳號，然後選擇允許助理存取的內容。',
+      tip: 'Mac 處於喚醒且連線狀態時，助理可以使用你在這台 Mac 上授權的 AI 方案、檔案、終端機和資料來源。',
+      addMac: '之後想新增一台常開的 Mac？在另一台 Mac 上安裝 Atum，登入此帳號，然後在那台 Mac 上開啟保持喚醒。',
       thisMac: '此 Mac',
       ready: '就緒',
       needsPermission: '需要授權',

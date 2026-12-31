@@ -14,8 +14,12 @@ import {
 import {
   firstRunGoogleConnected,
   type MatrixGoogleConnectionBridge,
+  type MatrixGoogleConnectionError,
   type MatrixGoogleConnectionResult,
-  type MatrixGoogleConnectionStatus
+  type MatrixGoogleConnectionStatus,
+  type MatrixGoogleConnectionViewModel,
+  type MatrixGoogleReadOnlyConnectInput,
+  projectMatrixGoogleConnectionView
 } from '../../shared/matrix-google-connections'
 import type { MatrixGoogleAssistantAccess } from '../../shared/matrix-google-tools'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
@@ -30,8 +34,20 @@ export type FirstRunSourcesBridge = Pick<
 /** A row of the one Connections list: Connect, a spinner, Connected (Ready when it was already on), or Skipped. */
 export type FirstRunRowState = 'connect' | 'connecting' | 'connected' | 'ready' | 'skipped' | 'settings' | 'restart'
 
-/** Why an unconnected row is back on Connect, or a recent Google mismatch notice beside a connected row. */
-export type FirstRunRowNote = 'notAllowed' | 'unavailable' | 'fullDisk' | 'googleMismatch' | 'googleReconnect'
+/** Why an unconnected row is back on Connect. What Google itself answered is `FirstRunGoogle`. */
+export type FirstRunRowNote = 'notAllowed' | 'unavailable' | 'fullDisk'
+
+/** The last answer about this account's Google. */
+export interface FirstRunGoogle {
+  /** The connection as last read. Until one is read, how the last sign-in ended. */
+  view: MatrixGoogleConnectionViewModel
+  /** How the last sign-in ended, when it didn't finish: the connection it left alone stays in `view`. */
+  failed?: MatrixGoogleConnectionError
+  /** A different Google account recently tried to connect and was refused (beside a connected or an open row). */
+  mismatch: boolean
+  /** Google's screen accepts some services and not others: this Mac's own sign-in, never the account's (hosted) one. */
+  choosable: boolean
+}
 
 export interface FirstRunSourceRow {
   key: string
@@ -90,20 +106,14 @@ export function firstRunAutoConnectable(row: Pick<FirstRunSourceRow, 'kind' | 's
   }
 }
 
-type Step = 'working' | 'done' | 'denied' | 'unavailable' | 'googleMismatch' | 'googleReconnect' | 'settings' | 'restart'
+/** `browser`: Google's own sign-in is open. `working` is anything done here, such as reading the account first. */
+type Step = 'working' | 'browser' | 'done' | 'denied' | 'unavailable' | 'settings' | 'restart'
 
-function googleAttentionStep(
-  status: MatrixGoogleConnectionStatus | null | undefined
-): 'googleMismatch' | 'googleReconnect' | undefined {
-  if (status?.accountNotice === 'google_account_mismatch') {
-    return 'googleMismatch'
-  }
-
-  if (status?.accountState === 'attention') {
-    return 'googleReconnect'
-  }
-
-  return undefined
+/** Both a disconnected account and one awaiting renewal can echo the pre-browser state during exchange. */
+export function googleAnswered(status: MatrixGoogleConnectionStatus, afterRevision?: number): boolean {
+  if (status.accountNotice || status.accountReason === 'revocation_unknown') {return true}
+  if (afterRevision !== undefined) {return status.accountRevision !== undefined && status.accountRevision > afterRevision}
+  return status.accountState !== 'disconnected' && (status.accountState !== 'attention' || status.accountRevision === undefined)
 }
 
 const ACCOUNT_KINDS: ReadonlySet<MatrixKnowledgeSourceKind> = new Set(['google'])
@@ -134,7 +144,8 @@ interface FirstRunFullDiskAttempt {
 async function connectFirstRunGoogle(
   bridge: MatrixGoogleConnectionBridge,
   signal: AbortSignal,
-  currentAccount: () => boolean
+  currentAccount: () => boolean,
+  readOnly?: MatrixGoogleReadOnlyConnectInput
 ) {
   let left = false
   let returned!: () => void
@@ -147,14 +158,13 @@ async function connectFirstRunGoogle(
   signal.addEventListener('abort', returned, { once: true })
 
   try {
-    const opened = await bridge.connect('google')
+    const opened: MatrixGoogleConnectionResult = readOnly
+      ? bridge.connectReadOnly
+        ? await bridge.connectReadOnly(readOnly)
+        : { status: null, error: 'unavailable' }
+      : await bridge.connect('google')
 
-    if (
-      opened.status?.accountState !== 'disconnected' ||
-      opened.status?.accountNotice === 'google_account_mismatch' ||
-      signal.aborted ||
-      !currentAccount()
-    ) {
+    if (!opened.status || (!readOnly && googleAnswered(opened.status)) || signal.aborted || !currentAccount()) {
       return opened
     }
 
@@ -175,7 +185,8 @@ const GOOGLE_RETURN_RECHECK_WINDOW_MS = 16_000
 
 export async function recheckHostedGoogleStatus(
   bridge: MatrixGoogleConnectionBridge,
-  current: () => boolean
+  current: () => boolean,
+  afterRevision?: number
 ): Promise<MatrixGoogleConnectionResult | undefined> {
   const expires = Date.now() + GOOGLE_RETURN_RECHECK_WINDOW_MS
   const waiting = () => current() && Date.now() < expires
@@ -187,7 +198,9 @@ export async function recheckHostedGoogleStatus(
 
     const result = await Promise.resolve(bridge.status()).catch(() => undefined)
     if (!waiting()) {return}
-    if (firstRunGoogleConnected(result?.status) || googleAttentionStep(result?.status) !== undefined) {return result}
+    if (result?.status && googleAnswered(result.status, afterRevision)) {
+      return result
+    }
     if (result?.error && result.error !== 'network') {return}
   }
 }
@@ -240,14 +253,48 @@ export function useFirstRunSources({
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
   const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
-  const [googleMismatchNotice, setGoogleMismatchNotice] = useState(false)
+  const [google, setGoogle] = useState<FirstRunGoogle>()
+  const [googleReadFailed, setGoogleReadFailed] = useState(false)
+  const [googleReads, setGoogleReads] = useState(0)
 
-  const recordGoogleNotice = useCallback((status: MatrixGoogleConnectionStatus | null | undefined) => {
-    if (!live.current || !status) {
+  /** `attempt`: the answer to the person's own Connect; otherwise a quiet read, which never hides how that Connect ended. */
+  const recordGoogle = useCallback((result: MatrixGoogleConnectionResult, attempt = false) => {
+    if (!live.current) {
       return
     }
 
-    setGoogleMismatchNotice(status.accountNotice === 'google_account_mismatch')
+    const { error, status } = result
+    setGoogleReadFailed(!attempt && Boolean(error) && error !== 'unavailable')
+
+    if (!attempt && !status) {
+      return
+    }
+
+    const view = projectMatrixGoogleConnectionView(result)
+
+    if (!status) {
+      setGoogle(last => ({ view, choosable: false, ...last, mismatch: false, failed: error }))
+
+      return
+    }
+
+    // Google was withdrawn since: the row asks again instead of staying Connected.
+    if (!firstRunGoogleConnected(status)) {
+      setHostedGoogleReady(false)
+    }
+
+    setGoogle(last => {
+      // A refusal stays beside the connection it left as it was. "Your connection changed" is answered by this read.
+      const kept = !attempt && last?.failed !== 'conflict' && last?.failed !== 'disconnect_required' &&
+        (view.state === 'disconnected' || (view.accountRevision !== undefined && view.accountRevision === last?.view.accountRevision))
+
+      return {
+        view,
+        mismatch: status.accountNotice === 'google_account_mismatch',
+        choosable: status.available && status.accountState === undefined,
+        ...(kept && last?.failed ? { failed: last.failed } : {})
+      }
+    })
   }, [])
 
   const step = useCallback((gate: string, next: Step | undefined) => {
@@ -323,6 +370,9 @@ export function useFirstRunSources({
   const googleReady = localGoogleReady || hostedGoogleReady
   const checkHostedGoogle = Boolean(googleRow) && googleRow?.status !== 'ready' && !localGoogleReady
   const googleSkipped = Boolean(googleRow && skipped.has(googleRow.gate))
+  // Even when connecting is disabled, a grant can be withdrawn in Settings or on another Mac.
+  const watchGoogle = checkHostedGoogle && !googleSkipped
+  const googleOff = google?.view.protocol === 'read_only_v3' && google.view.state === 'disconnected' && !google.view.canConnectReadOnly
 
   const startLearning = useCallback(async () => {
     if (!currentAccount() || learningStarted.current || !learningOffered || !bridge?.firstRun) {
@@ -392,7 +442,8 @@ export function useFirstRunSources({
   const recheckGoogle = useCallback((
     google: MatrixGoogleConnectionBridge,
     gate: MatrixAgentSourceGate,
-    confirmed?: MatrixGoogleConnectionResult
+    confirmed?: MatrixGoogleConnectionResult,
+    afterRevision?: number
   ) => {
     if (googleRecheck.current) {return}
 
@@ -400,84 +451,69 @@ export function useFirstRunSources({
     googleRecheck.current = recheck
     const current = () => live.current && currentAccount() && !recheck.signal.aborted
 
-    void (confirmed ? Promise.resolve(confirmed) : recheckHostedGoogleStatus(google, current)).then(async result => {
+    void (confirmed ? Promise.resolve(confirmed) : recheckHostedGoogleStatus(google, current, afterRevision)).then(async result => {
       if (!current()) {
         return
       }
 
-      recordGoogleNotice(result?.status)
-
-      if (firstRunGoogleConnected(result?.status)) {
-        await enableHostedGoogle(gate, current)
-
+      if (!result) {
         return
       }
 
-      const attention = googleAttentionStep(result?.status)
+      recordGoogle(result)
 
-      if (attention) {
+      if (googleConsentGate.current === gate && firstRunGoogleConnected(result.status)) {
+        await enableHostedGoogle(gate, current)
+      } else {
         googleConsentGate.current = null
-        step(gate, attention)
       }
     }).finally(() => {
       if (googleRecheck.current === recheck) {googleRecheck.current = null}
     })
-  }, [currentAccount, enableHostedGoogle, recordGoogleNotice, step])
+  }, [currentAccount, enableHostedGoogle, recordGoogle])
 
-  const reconcileHostedGoogle = useEffectEvent((google: MatrixGoogleConnectionBridge, result?: MatrixGoogleConnectionResult) => {
+  const reconcileHostedGoogle = useEffectEvent((connections: MatrixGoogleConnectionBridge, result: MatrixGoogleConnectionResult) => {
     const gate = googleConsentGate.current
-    const targetGate = gate ?? googleRow?.gate
 
-    recordGoogleNotice(result?.status)
+    recordGoogle(result)
 
-    if (result && firstRunGoogleConnected(result.status)) {
+    if (firstRunGoogleConnected(result.status)) {
       if (gate) {
-        recheckGoogle(google, gate, result)
+        recheckGoogle(connections, gate, result)
       } else {
         setHostedGoogleReady(true)
       }
-
-      return
-    }
-
-    const attention = googleAttentionStep(result?.status)
-
-    if (attention) {
-      googleConsentGate.current = null
-
-      if (targetGate) {
-        step(targetGate, attention)
+    } else if (gate && result.status) {
+      if (googleAnswered(result.status)) {
+        googleConsentGate.current = null
+      } else {
+        recheckGoogle(connections, gate)
       }
-    } else if (gate && result?.status?.accountState === 'disconnected') {
-      recheckGoogle(google, gate)
     }
   })
 
   useEffect(() => {
     const google = bridge?.googleConnections
-    if (!checkHostedGoogle || !google || googleSkipped || (hostedGoogleReady && !googleMismatchNotice)) {return}
+    if (!watchGoogle || !google) {return}
     let liveEffect = true
 
     const refresh = async () => {
       if (googleAttempt.current || googleRecheck.current || !currentAccount()) {return}
       const version = ++googleReadVersion.current
       const current = () => liveEffect && version === googleReadVersion.current && currentAccount()
-      const result = await Promise.resolve(google.status()).catch(() => undefined)
-      if (current()) {reconcileHostedGoogle(google, result)}
+      const result = await Promise.resolve(google.status()).catch((): MatrixGoogleConnectionResult => ({ status: null, error: 'network' }))
+      if (current() && result) {reconcileHostedGoogle(google, result)}
     }
     const focus = () => void refresh()
 
-    if (!hostedGoogleReady) {
-      focus()
-    }
-
+    focus()
     window.addEventListener('focus', focus)
 
     return () => {
       liveEffect = false
       window.removeEventListener('focus', focus)
     }
-  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount, googleMismatchNotice, googleSkipped, hostedGoogleReady])
+  }, [bridge?.googleConnections, currentAccount, googleReads, watchGoogle])
 
   const connectFullDisk = useCallback(async (gate: MatrixAgentSourceGate) => {
     const permissions = bridge?.permissions
@@ -579,10 +615,10 @@ export function useFirstRunSources({
     }
   }, [bridge?.permissions, currentAccount, setGate, step])
 
-  const connect = useCallback(async (gate: MatrixAgentSourceGate) => {
+  const connect = useCallback(async (gate: MatrixAgentSourceGate, options?: { googleReadOnly?: MatrixGoogleReadOnlyConnectInput }) => {
     const row = projected.find(item => item.gate === gate)
 
-    if (!currentAccount() || !row || !bridge?.agentSources || steps[gate] === 'working' || (row.kind === 'google' && googleAttempt.current)) {
+    if (!currentAccount() || !row || !bridge?.agentSources || steps[gate] === 'working' || steps[gate] === 'browser' || (row.kind === 'google' && googleAttempt.current)) {
       return
     }
 
@@ -612,38 +648,64 @@ export function useFirstRunSources({
         }
       }
 
-      if (row.kind === 'google' && row.status !== 'ready' && !googleReady) {
-        const google = bridge.googleConnections
+      if (row.kind === 'google' && (options?.googleReadOnly || (row.status !== 'ready' && !googleReady))) {
+        const connections = bridge.googleConnections
+        const selection = options?.googleReadOnly
+        const readOnlyInput = selection
+          ? { services: selection.services, expectedRevision: selection.expectedRevision ?? google?.view.accountRevision }
+          : undefined
+
         googleRecheck.current?.abort()
         googleRecheck.current = null
         const attempt = new AbortController()
         googleAttempt.current = attempt
-        googleConsentGate.current = gate
+        // Changing services is not another opt-in. Never undo a source switch turned off during OAuth.
+        googleConsentGate.current = googleReady && row.checked ? null : gate
         googleReadVersion.current++
         const current = () => live.current && currentAccount() && !attempt.signal.aborted
 
         try {
+          // How the account connects decides what the person sees first, so until it is read nothing opens. Only this Mac's own
+          // sign-in then goes straight on: the account's asks for services, or says what it grants, before the next press.
+          if (connections && !readOnlyInput && (google?.view.protocol ?? 'unknown') === 'unknown') {
+            const read = await Promise.resolve(connections.status()).catch(() => undefined) ?? { status: null, error: 'network' as const }
+            if (!current()) {return}
+
+            recordGoogle(read, true)
+
+            if (projectMatrixGoogleConnectionView(read).protocol !== 'local') {
+              googleConsentGate.current = null
+
+              if (firstRunGoogleConnected(read.status)) {
+                await enableHostedGoogle(gate, current)
+              } else {
+                step(gate, undefined)
+              }
+
+              return
+            }
+          }
+
+          step(gate, 'browser')
           const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(180_000)])
-          const result = google ? await connectFirstRunGoogle(google, signal, currentAccount) : undefined
+          const result: MatrixGoogleConnectionResult = connections
+            ? await connectFirstRunGoogle(connections, signal, currentAccount, readOnlyInput)
+            : { status: null, error: 'unavailable' }
           if (!current()) {return}
 
-          recordGoogleNotice(result?.status)
+          recordGoogle(result, true)
 
-          if (firstRunGoogleConnected(result?.status)) {
+          if (result.status && !googleAnswered(result.status, readOnlyInput?.expectedRevision)) {
+            step(gate, undefined)
+            if (connections && !signal.aborted) {
+              recheckGoogle(connections, gate, undefined, readOnlyInput?.expectedRevision)
+            }
+          } else if (googleConsentGate.current === gate && firstRunGoogleConnected(result.status)) {
+            step(gate, 'working')
             await enableHostedGoogle(gate, current)
           } else {
-            const attention = googleAttentionStep(result?.status)
-
-            if (attention) {
-              googleConsentGate.current = null
-              step(gate, attention)
-            } else if (google && result?.status?.accountState === 'disconnected') {
-              step(gate, undefined)
-              if (!signal.aborted) {recheckGoogle(google, gate)}
-            } else {
-              googleConsentGate.current = null
-              step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
-            }
+            step(gate, undefined)
+            googleConsentGate.current = null
           }
         } catch (error) {
           if (current()) {throw error}
@@ -687,7 +749,7 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, connectFullDisk, currentAccount, enableHostedGoogle, folderView, googleReady, projected, recheckGoogle, recordGoogleNotice, setGate, step, steps])
+  }, [bridge, browserImport, connectFullDisk, currentAccount, enableHostedGoogle, folderView, google?.view, googleReady, projected, recheckGoogle, recordGoogle, setGate, step, steps])
 
   const openFullDiskSettings = useCallback(async () => {
     const attempt = fullDiskAttempt.current
@@ -715,7 +777,7 @@ export function useFirstRunSources({
 
     return projected
       // Rows with nothing to offer on this account are hidden, not shown as dead switches.
-      .filter(row => !row.disabled)
+      .filter(row => !row.disabled && !(row.kind === 'google' && googleOff))
       .map(row => {
         const gate = row.gate as MatrixAgentSourceGate
         const current = steps[gate]
@@ -725,7 +787,7 @@ export function useFirstRunSources({
           ? initiallyOn.current?.has(gate) && !connectedGates.includes(gate) && current !== 'done'
             ? 'ready'
             : 'connected'
-          : current === 'working'
+          : current === 'working' || current === 'browser'
             ? 'connecting'
             : current === 'settings'
               ? 'settings'
@@ -736,19 +798,9 @@ export function useFirstRunSources({
                   : 'connect'
 
         const note: FirstRunRowNote | undefined =
-          state !== 'connect'
-            ? row.kind === 'google' && googleMismatchNotice
-              ? 'googleMismatch'
-              : undefined
-            : current === 'denied'
-              ? 'notAllowed'
-              : current === 'unavailable'
-                ? 'unavailable'
-                : current === 'googleMismatch'
-                  ? 'googleMismatch'
-                  : current === 'googleReconnect'
-                    ? 'googleReconnect'
-                    : undefined
+          state !== 'connect' ? undefined
+            : current === 'denied' ? 'notAllowed'
+              : current === 'unavailable' ? 'unavailable' : undefined
 
         return {
           key: row.key,
@@ -764,7 +816,7 @@ export function useFirstRunSources({
           state
         }
       })
-  }, [connectedGates, folderView, googleMismatchNotice, googleReady, projected, skipped, steps])
+  }, [connectedGates, folderView, googleOff, googleReady, projected, skipped, steps])
 
   /** Admits first learning on what is connected here (the automatic pass waits for the person's answer to the ask). */
   const admitLearning = useCallback(async () => {
@@ -871,10 +923,20 @@ export function useFirstRunSources({
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
     settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
-    /** The source read failed (it retries on focus): nothing is known to ask about yet. */
-    unreadable: readFailed,
-    /** A different Google account recently tried to connect and was refused (shown alongside ready or connect). */
-    googleMismatchNotice,
+    /** The sources, or this account's Google, could not be read (it retries on focus): nothing is claimed about them yet. */
+    unreadable: readFailed || (watchGoogle && googleReadFailed),
+    retry: () => {
+      if (readFailed) {
+        void read()
+      } else {
+        setGoogleReads(count => count + 1)
+      }
+    },
+    google,
+    /** Google is being read, signed in to or turned on, also while a connected account changes its services. */
+    googleBusy: Boolean(googleRow && (steps[googleRow.gate] === 'working' || steps[googleRow.gate] === 'browser')),
+    /** Google's own sign-in is open in the browser: only then is there something to finish there. */
+    googleInBrowser: Boolean(googleRow && steps[googleRow.gate] === 'browser'),
     isGoogleReady: () => live.current && googleReady,
     connect,
     autoConnect,

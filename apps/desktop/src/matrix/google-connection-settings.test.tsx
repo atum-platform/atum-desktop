@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider, type Locale } from '@/i18n'
 
 import type { MatrixIdentity } from '../../shared/matrix'
+import { matrixGoogleBoundaryText } from '../../shared/matrix-google-boundary-copy'
 import type {
   MatrixGoogleConnectionBridge,
   MatrixGoogleConnectionError,
@@ -19,6 +20,15 @@ import {
 } from './google-connection-settings'
 
 const firstIdentity: MatrixIdentity = { userId: '@one:atum.test', deviceId: 'ONE' }
+/** An account (hosted) connection, as the platform's granted scopes describe it. */
+const hostedAccount = (overrides: Partial<MatrixGoogleConnectionStatus> = {}): MatrixGoogleConnectionStatus => ({
+  available: true,
+  sources: [],
+  accountState: 'ready',
+  accountCapabilities: { gmail: 'granted', calendar: 'granted', drive: 'granted' },
+  ...overrides
+})
+
 const secondIdentity: MatrixIdentity = { userId: '@two:atum.test', deviceId: 'TWO' }
 
 const connected = (overrides: Partial<MatrixGoogleConnectionStatus> = {}): MatrixGoogleConnectionStatus => ({
@@ -349,14 +359,14 @@ describe('MatrixGoogleConnectionSettings', () => {
     })
 
     it('offers no account Disconnect on a build whose bridge has none', async () => {
-      renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
+      renderSettings({ bridge: bridge(hostedAccount()) })
       await screen.findByText('Connected')
       expect(screen.queryByRole('button', { name: 'Disconnect Google' })).toBeNull()
     })
   })
 
   it('drops the Mac-only wording and keeps Atum Drive separate from Google', async () => {
-    renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
+    renderSettings({ bridge: bridge(hostedAccount()) })
     await screen.findByText('Connected')
     expect(screen.getByText('Gmail, Calendar and Google Drive for your assistants.')).toBeTruthy()
     expect(screen.getByText('Your Atum Drive files and notes stay separate from Google.')).toBeTruthy()
@@ -630,7 +640,7 @@ describe('MatrixGoogleConnectionSettings', () => {
 
 describe('account-wide Google authority', () => {
   it('shows remote ready with an empty Mac vault even for an unavailable assistant', async () => {
-    renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }), assistant: { state: 'unavailable', reason: 'not_configured' } })
+    renderSettings({ bridge: bridge(hostedAccount()), assistant: { state: 'unavailable', reason: 'not_configured' } })
     expect(await screen.findByText('Connected')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
   })
@@ -655,7 +665,7 @@ describe('account-wide Google authority', () => {
     }
   })
   it('keeps the old line for a connection made before the account was pinned', async () => {
-    renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'ready' }) })
+    renderSettings({ bridge: bridge(hostedAccount()) })
     expect(await screen.findByText('Connected')).toBeTruthy()
     expect(screen.queryByText(/doesn.t match the one connected/)).toBeNull()
   })
@@ -729,7 +739,7 @@ describe('account-wide Google authority', () => {
     await act(async () => { opening.resolve(result(disconnected)) })
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Connect Google' }).disabled).toBe(false)
 
-    current.status.mockResolvedValue(result({ ...disconnected, accountState: 'ready' }))
+    current.status.mockResolvedValue(result(hostedAccount()))
     expect(await screen.findByText('Connected')).toBeTruthy()
     expect(current.status).toHaveBeenCalledTimes(3)
     expect(current.connect).toHaveBeenCalledOnce()
@@ -743,5 +753,337 @@ describe('account-wide Google authority', () => {
     fireEvent(window, new Event('focus'))
     await screen.findByText('Couldn’t check your Google connection. Try Refresh.')
     expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+  })
+
+  it.each([
+    ['all of them', hostedAccount(), 'Shared: Gmail, Calendar, Google Drive'],
+    ['some of them', hostedAccount({ accountCapabilities: { gmail: 'granted', calendar: 'not_granted', drive: 'not_granted' } }), 'Shared: Gmail · Not shared: Calendar, Google Drive'],
+    ['none of them', hostedAccount({ accountCapabilities: { gmail: 'not_granted', calendar: 'not_granted', drive: 'not_granted' } }), 'No Google services are shared yet.'],
+    ['an unknown set', hostedAccount({ accountCapabilities: undefined }), 'Connected — couldn’t confirm which Google services are shared.']
+  ] as const)('names only the services the account confirmed: %s', async (_label, status, line) => {
+    renderSettings({ bridge: Object.assign(bridge(status), { disconnectAccount: vi.fn() }) })
+
+    expect(await screen.findByText(line)).toBeTruthy()
+    // The account's sign-in takes all services or none: nothing here offers to allow or untick one.
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
+    expect(screen.queryByText(/tick only/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Disconnect Google' })).toBeTruthy()
+  })
+
+  it('says services can be chosen only for this Mac’s own sign-in, never for the account’s', async () => {
+    renderSettings({ bridge: bridge(connected({ sources: [] })) })
+    expect(await screen.findByText('On Google’s screen, tick only Gmail, Calendar or Google Drive you want to share.')).toBeTruthy()
+
+    cleanup()
+    renderSettings({ bridge: bridge(hostedAccount({ accountState: 'disconnected', accountCapabilities: undefined })) })
+    expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    expect(screen.queryByText(/tick only/)).toBeNull()
+  })
+
+  it('an unconfirmed disconnect asks to finish it, not to reconnect', async () => {
+    const google = Object.assign(bridge(hostedAccount({ accountState: 'attention', accountReason: 'revocation_unknown' })), { disconnectAccount: vi.fn() })
+    renderSettings({ bridge: google })
+
+    expect(await screen.findByText('Couldn’t confirm that Google disconnected. Try Disconnect again.')).toBeTruthy()
+    expect(screen.queryByText(/Reconnect Google/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect Google' }))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(google.connect).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['denied', 'Google access wasn’t allowed. Nothing was connected.'],
+    ['cancelled', 'Google connection was cancelled.'],
+    ['network', 'Couldn’t update your Google connection. Try again.']
+  ] as const)('a %s sign-in says so once and leaves Connect Google there', async (error, line) => {
+    for (const status of [connected({ sources: [] }), hostedAccount({ accountState: 'disconnected' })]) {
+      const google = bridge(status)
+      google.connect.mockResolvedValueOnce(result(null, error))
+      const view = renderSettings({ bridge: google })
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+      expect(await screen.findByText(line)).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
+      expect(screen.queryByText(/Your connection is still saved|Couldn’t check/)).toBeNull()
+
+      // Trying again clears it.
+      google.connect.mockReturnValueOnce(new Promise(() => undefined))
+      fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }))
+      expect(screen.queryByText(line)).toBeNull()
+      view.unmount()
+    }
+  })
+
+  it('a failed read with nothing connected offers Refresh, and never calls a connection saved', async () => {
+    const google = bridge(hostedAccount({ accountState: 'disconnected' }))
+    google.status.mockResolvedValueOnce(result(hostedAccount({ accountState: 'disconnected' }))).mockResolvedValueOnce(result(null, 'network'))
+    renderSettings({ bridge: google })
+    await screen.findByRole('button', { name: 'Connect Google' })
+
+    await act(async () => { fireEvent.focus(window) })
+    expect(screen.getByText('Couldn’t check your Google connection. Try Refresh.')).toBeTruthy()
+    expect(screen.queryByText(/still saved/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
+  })
+
+  it('a sign-in still open for the previous account, and its address, never show on the next one', async () => {
+    const pending = deferred<MatrixGoogleConnectionResult>()
+    const google = bridge(hostedAccount({ accountState: 'attention', accountEmail: 'contact@example.test' }))
+    google.connect.mockReturnValueOnce(pending.promise)
+    const view = renderSettings({ bridge: google })
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconnect Google' }))
+
+    google.status.mockResolvedValue(result(hostedAccount({ accountState: 'disconnected', accountCapabilities: undefined })))
+    view.update({ active: true, bridge: google, identity: secondIdentity })
+    expect(await screen.findByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
+    await act(async () => { pending.resolve(result(hostedAccount({ accountEmail: 'contact@example.test' }))) })
+
+    expect(screen.queryByText(/contact@example\.test|Shared:|Reconnect Google/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy()
+  })
+})
+
+describe('choosing read-only Google services in Settings', () => {
+  const PROFILE = 'atum.google-connection/3' as const
+
+  const readOnly = (overrides: Partial<MatrixGoogleConnectionStatus> = {}) => hostedAccount({
+    accountProfile: PROFILE, accountReadOnlyConnectEnabled: true, accountRevision: 4, accountAccessMode: 'read_only',
+    accountCapabilities: { gmail: 'granted', calendar: 'not_granted', drive: 'not_granted' }, ...overrides
+  })
+
+  const off = (overrides: Partial<MatrixGoogleConnectionStatus> = {}) =>
+    readOnly({ accountState: 'disconnected', accountCapabilities: undefined, accountAccessMode: undefined, ...overrides })
+
+  const account = (status: MatrixGoogleConnectionStatus) => ({
+    ...bridge(status),
+    connectReadOnly: vi.fn().mockResolvedValue(result(status)),
+    disconnectAccount: vi.fn().mockResolvedValue(result(off({ accountRevision: 5 })))
+  })
+
+  const box = (name: RegExp) => screen.getByRole('checkbox', { name })
+  const button = (name: string) => screen.queryByRole('button', { name })
+  const ticks = () => screen.getAllByRole('checkbox').map(item => item.getAttribute('aria-checked'))
+  const NONE = ['false', 'false', 'false']
+
+  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('asks for each service with nothing ticked (%s)', async locale => {
+    const text = (key: 'lead' | 'continue' | 'selectOne' | 'service.email' | 'service.calendar' | 'service.drive') =>
+      matrixGoogleBoundaryText(locale, `googleBoundary.readOnly.${key}`)
+
+    renderSettings({ bridge: account(off()), locale })
+    const next = await screen.findByRole('button', { name: text('continue') })
+
+    expect(ticks()).toEqual(NONE)
+    expect(next).toHaveProperty('disabled', true)
+    expect(document.getElementById(next.getAttribute('aria-describedby')!)?.textContent).toBe(text('selectOne'))
+    expect(screen.getByRole('group', { name: text('lead') })).toBeTruthy()
+
+    for (const kind of ['email', 'calendar', 'drive'] as const) {
+      expect(screen.getByText(text(`service.${kind}`))).toBeTruthy()
+    }
+  })
+
+  it('sends exactly the ticked services and the revision they were ticked against, never a full connect', async () => {
+    const google = account(off())
+    renderSettings({ bridge: google })
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    fireEvent.click(box(/Google Drive/))
+    fireEvent.click(box(/Calendar/))
+    fireEvent.click(box(/Gmail/))
+    fireEvent.click(box(/Calendar/))
+    await act(async () => { fireEvent.click(button('Continue with Google')!) })
+
+    expect(google.connectReadOnly).toHaveBeenCalledExactlyOnceWith({ services: ['gmail', 'drive'], expectedRevision: 4 })
+    expect(google.connect).not.toHaveBeenCalled()
+    // The browser is open and nothing is confirmed: no claim yet, and coming back without an answer keeps the ticks.
+    expect(screen.queryByText(/Verified|Connected/)).toBeNull()
+    await act(async () => { fireEvent.focus(window) })
+    expect(ticks()).toEqual(['true', 'false', 'true'])
+  })
+
+  it('changes services from nothing ticked, and claims the change only once a newer revision confirms it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      const google = account(readOnly())
+      renderSettings({ bridge: google })
+      expect(await screen.findByText('Verified read-only: Gmail · Not shared: Calendar, Google Drive')).toBeTruthy()
+      expect(screen.queryByRole('checkbox')).toBeNull()
+
+      fireEvent.click(button('Change Google services')!)
+      expect(ticks()).toEqual(NONE)
+      expect(document.activeElement).toBe(box(/Gmail/))
+      expect(screen.getByRole('group', { name: 'Reconnect to update which read-only services your Atum account shares.' })).toBeTruthy()
+
+      fireEvent.click(box(/Calendar/))
+      await act(async () => { fireEvent.click(button('Continue with Google')!) })
+      expect(google.connectReadOnly).toHaveBeenCalledExactlyOnceWith({ services: ['calendar'], expectedRevision: 4 })
+      expect(screen.getByText(/Verified read-only: Gmail ·/)).toBeTruthy()
+
+      // Back from the browser before the account has it: still the old line, until the next revision.
+      google.status.mockResolvedValueOnce(result(readOnly())).mockResolvedValue(result(readOnly({
+        accountRevision: 5, accountCapabilities: { gmail: 'not_granted', calendar: 'granted', drive: 'not_granted' }
+      })))
+      await act(async () => { fireEvent.focus(window) })
+      expect(screen.getByText(/Verified read-only: Gmail ·/)).toBeTruthy()
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(await screen.findByText('Verified read-only: Calendar · Not shared: Gmail, Google Drive')).toBeTruthy()
+      expect(screen.queryByRole('checkbox')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Cancel puts the change away, forgets the ticks and returns to where it began', async () => {
+    const google = account(readOnly())
+    renderSettings({ bridge: google })
+    fireEvent.click(await screen.findByRole('button', { name: 'Change Google services' }))
+    fireEvent.click(box(/Drive/))
+    fireEvent.click(button('Cancel')!)
+
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(document.activeElement).toBe(button('Change Google services'))
+    fireEvent.click(button('Change Google services')!)
+    expect(ticks()).toEqual(NONE)
+    expect(google.connectReadOnly).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['conflict', 'Your Google connection changed. Refresh and try again.'],
+    ['disconnect_required', 'Full Google access is active on your Atum account. Disconnect Google first to switch to read-only access.']
+  ] as const)('after %s only a fresh read goes on', async (error, line) => {
+    const google = account(readOnly())
+    google.connectReadOnly.mockResolvedValue(result(null, error))
+    renderSettings({ bridge: google })
+    fireEvent.click(await screen.findByRole('button', { name: 'Change Google services' }))
+    fireEvent.click(box(/Gmail/))
+    await act(async () => { fireEvent.click(button('Continue with Google')!) })
+
+    expect(screen.getByText(line)).toBeTruthy()
+    expect(button('Continue with Google')).toBeNull()
+    google.status.mockResolvedValue(result(readOnly({ accountRevision: 9 })))
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Refresh' }).at(-1)!) })
+    expect(screen.queryByText(line)).toBeNull()
+    fireEvent.click(button('Change Google services')!)
+    expect(ticks()).toEqual(NONE)
+  })
+
+  it('a change that is refused keeps the connection it left, and says nothing was updated', async () => {
+    const google = account(readOnly())
+    google.connectReadOnly.mockResolvedValue(result(null, 'denied'))
+    renderSettings({ bridge: google })
+    fireEvent.click(await screen.findByRole('button', { name: 'Change Google services' }))
+    fireEvent.click(box(/Drive/))
+    await act(async () => { fireEvent.click(button('Continue with Google')!) })
+
+    expect(screen.getByText('Couldn’t update your Google connection. Try again.')).toBeTruthy()
+    expect(screen.getByText(/Verified read-only: Gmail ·/)).toBeTruthy()
+    expect(button('Continue with Google')).toHaveProperty('disabled', false)
+  })
+
+  it('a read-only connection to renew asks for its services right away', async () => {
+    renderSettings({ bridge: account(readOnly({ accountState: 'attention' })) })
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toHaveProperty('disabled', true)
+    expect(ticks()).toEqual(NONE)
+    expect(button('Reconnect Google')).toBeNull()
+    expect(button('Disconnect Google')).toBeTruthy()
+  })
+
+  it.each(['ready', 'attention'] as const)('full access (%s) is disconnected before read-only is offered', async accountState => {
+    const google = account(readOnly({ accountState, accountAccessMode: 'full', accountCapabilities: { gmail: 'granted', calendar: 'granted', drive: 'granted', gmailSend: true } }))
+    renderSettings({ bridge: google })
+    expect(await screen.findByText(/^Full Google access is active/)).toBeTruthy()
+    expect(screen.queryByText(/Verified read-only/)).toBeNull()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(button('Reconnect Google') ?? button('Change Google services')).toBeNull()
+
+    fireEvent.click(button('Disconnect Google')!)
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect Google' }).at(-1)!) })
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeTruthy()
+    expect(ticks()).toEqual(NONE)
+  })
+
+  it('binds Disconnect to the reviewed revision and clears its confirmation when another grant appears', async () => {
+    const google = account(readOnly())
+    renderSettings({ bridge: google })
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google' }))
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Disconnect Google' }).at(-1)!)
+    await screen.findByText(/Google disconnected\./)
+    expect(google.disconnectAccount).toHaveBeenCalledExactlyOnceWith(4)
+    google.status.mockResolvedValue(result(readOnly({ accountRevision: 6 })))
+    await act(async () => { fireEvent.focus(window) })
+    expect(screen.queryByText(/Google disconnected\./)).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google' }))
+    await screen.findByRole('dialog')
+    google.status.mockResolvedValue(result(readOnly({ accountRevision: 8 })))
+    await act(async () => { fireEvent.focus(window) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(google.disconnectAccount).toHaveBeenCalledOnce()
+  })
+
+  it('an unconfirmed disconnect offers only Disconnect, whatever access it had', async () => {
+    renderSettings({ bridge: account(readOnly({ accountState: 'attention', accountReason: 'revocation_unknown', accountAccessMode: 'full' })) })
+    expect(await screen.findByText('Couldn’t confirm that Google disconnected. Try Disconnect again.')).toBeTruthy()
+    expect(button('Disconnect Google')).toBeTruthy()
+    expect(screen.queryByText(/Full Google access/)).toBeNull()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
+  it('with read-only connecting off, a connection stays readable and can be disconnected; nothing else connects', async () => {
+    const view = renderSettings({ bridge: account(readOnly({ accountReadOnlyConnectEnabled: false })) })
+    expect(await screen.findByText(/^Verified read-only: Gmail/)).toBeTruthy()
+    expect(button('Disconnect Google')).toBeTruthy()
+    expect(button('Change Google services')).toBeNull()
+    view.unmount()
+
+    renderSettings({ bridge: account(off({ accountReadOnlyConnectEnabled: false })) })
+    expect(await screen.findByText(matrixGoogleBoundaryText('en', 'googleBoundary.readOnly.connectDisabled'))).toBeTruthy()
+    expect(screen.queryByText(/in this build/)).toBeNull()
+    expect(button('Connect Google') ?? button('Continue with Google')).toBeNull()
+  })
+
+  it('a connection to renew while connecting is off says why, and can still be disconnected', async () => {
+    renderSettings({ bridge: account(readOnly({ accountState: 'attention', accountReadOnlyConnectEnabled: false })) })
+    expect(await screen.findByText(/^Connecting Google is turned off/)).toBeTruthy()
+    expect(button('Disconnect Google')).toBeTruthy()
+    expect(button('Reconnect Google') ?? button('Continue with Google')).toBeNull()
+  })
+
+  it.each((['en', 'vi', 'ja', 'zh', 'zh-hant'] as const).flatMap(locale => (['disconnected', 'attention'] as const).map(state => [locale, state] as const)))(
+    'a broad-access account says what it grants above the one button that opens Google (%s, %s)', async (locale, accountState) => {
+      const google = account(hostedAccount({ accountState }))
+      renderSettings({ bridge: google, locale })
+      const note = await screen.findByText(matrixGoogleBoundaryText(locale, 'googleBoundary.legacyFull.note'))
+      const connect = screen.getByRole('button', {
+        name: matrixGoogleBoundaryText(locale, accountState === 'attention' ? 'googleBoundary.reconnect' : 'googleBoundary.connect')
+      })
+      expect(connect.getAttribute('aria-describedby')).toBe(note.id)
+      expect(note.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(google.connect).not.toHaveBeenCalled()
+      await act(async () => { fireEvent.click(connect) })
+      expect(google.connect).toHaveBeenCalledExactlyOnceWith('google')
+      expect(google.connectReadOnly).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['a connected broad account', () => hostedAccount()],
+    ['this Mac’s own sign-in', () => connected({ sources: [] })],
+    ['a read-only account', () => off()]
+  ])('%s has no broad-access note', async (_, status) => {
+    renderSettings({ bridge: account(status()) })
+    await screen.findByText(/^Connected|unverified app notice/)
+    expect(document.querySelector('[data-matrix-google-legacy-note]')).toBeNull()
+  })
+
+  it('ticks never cross to another account', async () => {
+    const google = account(off())
+    const view = renderSettings({ bridge: google })
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    fireEvent.click(box(/Gmail/))
+    view.update({ active: true, bridge: google, identity: secondIdentity })
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    expect(ticks()).toEqual(NONE)
   })
 })
