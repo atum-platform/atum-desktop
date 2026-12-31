@@ -241,3 +241,60 @@ describe('native first-Mac recovery setup', () => {
     expect(data.get(defaultKey)).toEqual({ key: 'foreign' })
   })
 })
+
+describe('agent signing before recovery storage', () => {
+  const create = { kind: 'agentIdentityCreate', key } as const
+
+  it('refuses local-only or remote-only signing without replacing either identity', async () => {
+    for (const local of [true, false]) {
+      const { launch, server, writes } = account()
+      server.localSigning = local
+      server.signing = !local
+      const { security } = launch()
+
+      await expect(security.nativeCommand(create)).rejects.toThrow(local ? 'matrix_recovery_incomplete' : 'matrix_recovery_exists')
+      expect(writes).toEqual([])
+      security.stop()
+    }
+  })
+
+  it('keeps existing secrets intact and requires a synced, reachable server', async () => {
+    for (const state of ['unsynced', 'unreachable', 'backup', 'secret']) {
+      const { launch, server, data, writes } = account()
+      server.synced = state !== 'unsynced'
+      server.offline = state === 'unreachable'
+      server.backup = state === 'backup'
+
+      if (state === 'secret') {data.set(signing[0], { encrypted: { foreign: {} } })}
+      const { security } = launch()
+
+      await expect(security.nativeCommand(create)).rejects.toThrow()
+      expect(writes).toEqual([])
+      security.stop()
+    }
+  })
+
+  it('requires server confirmation after upload and refuses a concurrent recovery setup', async () => {
+    for (const observed of ['missing', 'backup', 'default'] as const) {
+      const { launch, server, data, writes } = account()
+      const { security, crypto } = launch()
+      const upload = crypto.bootstrapCrossSigning
+
+      crypto.bootstrapCrossSigning = async () => {
+        await upload()
+
+        if (observed === 'missing') {server.signing = false}
+
+        if (observed === 'backup') {server.backup = true}
+
+        if (observed === 'default') {data.set(defaultKey, { key: 'other' })}
+      }
+
+      const storage = vi.spyOn(crypto, 'bootstrapSecretStorage')
+      await expect(security.nativeCommand(create)).rejects.toThrow(observed === 'missing' ? 'matrix_recovery_incomplete' : 'matrix_recovery_exists')
+      expect(storage).not.toHaveBeenCalled()
+      expect(writes).toEqual(['signing'])
+      security.stop()
+    }
+  })
+})
