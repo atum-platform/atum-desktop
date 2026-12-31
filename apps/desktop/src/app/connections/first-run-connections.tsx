@@ -37,6 +37,7 @@ import {
   type FirstRunAskState,
   grantFirstRunWorkAccountConsent,
   hasConnectedAccountPlan,
+  refuseFirstRunAiPlans,
   runFirstRunAutoPass,
   settleFirstRunAsk
 } from './first-run-controller'
@@ -433,15 +434,20 @@ function AccountFirstRunConnections({
     autoLoad: firstRun && hasConnectedPlans && typeof window !== 'undefined' && Boolean(window.atumMatrix?.work?.readAccountConsent)
   })
   const consentWords = workConsentCopy(locale)
-  const [optIn, setOptIn] = useState<WorkConsentPromptPhase | 'configured' | 'dismissed' | null>(null)
+  const [optIn, setOptIn] = useState<WorkConsentPromptPhase | 'configured' | null>(null)
   // Fixed once shown, so the row does not vanish under the person while the write settles.
-  const optInShown = optIn !== null || firstRunAiPlansPending(hasConnectedPlans, consent)
+  const optInShown = !ask.aiPlansRefused && (optIn !== null || firstRunAiPlansPending(hasConnectedPlans, consent))
 
   const allowAiPlans = () => {
     setOptIn('submitting')
     void grantFirstRunWorkAccountConsent(undefined, currentAccount).then(outcome => {
       if (outcome !== 'aborted') {
         setOptIn(outcome === 'granted' ? 'confirmed' : outcome === 'already_configured' ? 'configured' : 'error')
+      }
+
+      // As in Settings: the pick already looked and found no consent. It reads consent, plans and hand picks again itself.
+      if (outcome === 'granted') {
+        requestFirstRunRepick()
       }
     })
   }
@@ -682,7 +688,7 @@ function AccountFirstRunConnections({
 
     return (
       <section aria-label={copy.header} className={cn('flex w-full flex-col gap-(--ak-s2) text-start', className)} data-atum-first-run-connections="ask" ref={list}>
-        {optInShown && optIn !== 'dismissed' && (
+        {optInShown && (
           optIn === 'configured' ? (
             <p className={ASK_NOTE} data-atum-first-run-ai-plans="configured" role="status">
               {consentWords.firstRun.configured}
@@ -698,7 +704,7 @@ function AccountFirstRunConnections({
               marker="data-atum-first-run-ai-plans"
               notNowLabel={copy.ask.notNow}
               onAllow={allowAiPlans}
-              onDismiss={() => setOptIn('dismissed')}
+              onDismiss={refuseFirstRunAiPlans}
               phase={optIn ?? 'asking'}
               title={consentWords.firstRun.title(readyPlans.length ? firstRunJoin(locale, readyPlans) : null, assistantName)}
               tryAgainLabel={consentWords.card.tryAgain}

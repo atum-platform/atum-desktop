@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
-import { $firstRunAsk, recordFirstRunConnectedGates } from '@/app/connections/first-run-controller'
+import { $firstRunAsk, recordFirstRunConnectedGates, settleFirstRunAsk } from '@/app/connections/first-run-controller'
 
 import type { MatrixUiBridge } from '../../shared/matrix'
 import type { MatrixAgentSourceGate, MatrixAgentSourcesView } from '../../shared/matrix-agent-sources'
@@ -252,7 +252,8 @@ export function useFirstRunSources({
   const [folderView, setFolderView] = useState<MatrixFolderAccessView | null>(null)
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
-  const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
+  // A Google connected here stays connected when the card moves into the transcript, until the account says otherwise.
+  const [hostedGoogleReady, setHostedGoogleReady] = useState(() => $firstRunAsk.get().connectedGates.includes('google'))
   const [google, setGoogle] = useState<FirstRunGoogle>()
   const [googleReadFailed, setGoogleReadFailed] = useState(false)
   const [googleReads, setGoogleReads] = useState(0)
@@ -420,6 +421,12 @@ export function useFirstRunSources({
       recordFirstRunConnectedGates([gate])
       step(gate, 'done')
 
+      // Google is the ask's answer. Settle it before learning closes the welcome, or the remounted row falls back to the full list.
+      if (gate === 'google') {
+        setHostedGoogleReady(true)
+        settleFirstRunAsk('done')
+      }
+
       if (admit) {
         await startLearning()
       }
@@ -435,7 +442,6 @@ export function useFirstRunSources({
   const enableHostedGoogle = useCallback(async (gate: MatrixAgentSourceGate, current: () => boolean) => {
     if (current() && await setGate(gate) && current()) {
       googleConsentGate.current = null
-      setHostedGoogleReady(true)
     }
   }, [setGate])
 

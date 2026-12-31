@@ -53,6 +53,8 @@ node apps/desktop/scripts/bench-matrix-startup.mjs /path/to/baseline/dist-matrix
 
 Set `CHROMIUM_PATH` to use an existing Chromium executable. A single build directory runs the same functional check and reports its own timings.
 
+A build from before [Opening straight to a usable chat](#opening-straight-to-a-usable-chat) paints the conversation while the launch gate still holds the shell `inert`. Its gate lifts once the lazy startup screen has loaded, and the app then focuses the composer. Playwright's `fill` does not check `inert`, so typing before that point loses the text. The runner now waits for the app to focus the composer before it types. The launch timing is still taken when the conversation and composer first appear, so it does not include the time until the composer accepts typing.
+
 The canonical build's renderer branding check and 11 focused branding, composition and source-map tests passed. A separate 200-message fixture took about 199 ms median to paint a single updated tail message across 30 cloned snapshots, making transcript refresh the next profiling target.
 
 ## Painting a changed message
@@ -211,6 +213,8 @@ node scripts/first-run-connections-shots.mjs file:///path/to/built-playground /t
 
 The complete desktop UI suite passed 12,282 tests, including the ten real-crypto device approval cases, with three skips. The focused Work, Google and first-run run passed 471 cases. Its two opt-in packaged sidecar cases passed separately with the installed resources and a disposable OS home. The packaged test fixture now waits for child exit before deleting its temporary home after an observed teardown race. Desktop typechecking, the production Matrix build and changed-file lint error checks passed.
 
+The first chat has since replaced “Choose what to connect” with an ask that shows ready plans, the account-wide plan consent and Google. The screenshot runner now drives that ask in English and Vietnamese: one, several, remote, free, missing and unread plans, sign-in in progress, Work off or absent, plans turned off, automatic selection off, read-only and earlier Google accounts, a partial Google grant and “Not now”. It also covers a 1180 × 610 window and the 400 × 620 minimum. Each state asserts its copy, controls and fit. Any off-origin web request, popup or page error fails the run. All 23 states passed in light and dark mode on `1f4be1be0`. The accounts and consents are fixtures.
+
 ### Real empty-profile signup and concurrent selection
 
 A fresh Electron process on `17657d09` exited before presenting sign-in. During startup, the isolation status checked for pending local turns. The turn scope asked the account for its agent enrollment while signed out, raising `matrix_domain_signed_out`. Both a Matrix-only configuration and a configuration with a domain endpoint reproduced the failure. The scope now returns immediately when there is no signed-in user. For an authenticated cloud agent it still uses the roster identity, and only a configuration with a domain service consults local enrollment. The account's existing enrollment and authorization checks remain in the account layer.
@@ -222,6 +226,20 @@ The renderer now passes the revision it observed during plan discovery to the pl
 The retained cold-start regression launches the built app, chooses English and waits for the real sign-in screen. It needs a built `dist-matrix` and `ATUM_TEST_ELECTRON` pointing at the matching Electron executable. The real Work fixture also reports a failed executable launch or early process exit directly.
 
 All 737 focused cases passed with the real Electron and pinned Work binaries enabled. The production build, Desktop typecheck and changed-source lint error checks passed. The 18 full-window signup cases passed again and every Connections block was pixel-identical to the preceding checkpoint. The disposable test realm is stopped and its account was retained for the paid-provider acceptance run.
+
+Connecting Google in the first chat now settles the ask before learning closes the welcome. Previously the row moved into the transcript while the ask was still open. It offered “Connect Google” again and then showed the full source list until the next account read. With a 400 ms account read in the window fixture, that lasted about 470 ms from the first wrong frame. Two component tests cover the moved row and fail on the previous source.
+
+### Allowing the plans picks one
+
+The automatic pick never grants consent. On an untouched account it looks once, finds none and leaves Atum's own model. Settings asks it to look again after a consent change, but Allow in the first chat did not. The native consent write only refreshes the pickers, so the plan stayed unused until something else caused another pass, such as a plan status change or the window regaining focus. A confirmed Allow now makes the same request as Settings. The pick reads the account consent, plan status, current selection and hand picks again before it writes. A failed or refused write, Not now, or an account change makes no request.
+
+Component tests run the real hook beside the first chat. They cover one selection after Allow and none for a hand pick, another device's selection, a disconnected plan, an unread plan status, a revoke before the read, and automatic selection turned off. A plan that reconnects is then selected once. The screenshot runner asserts the selection in every state that allows plans. It also asserts that a ready plan's tick stays beside its label, which previously wrapped below it at the 400 px minimum width.
+
+### Opening straight to a usable chat
+
+An account whose chats were already usable, as on a reload, was painted behind an `inert` shell until the lazy startup screen loaded and reported that there was nothing to show. The chat looked ready but ignored typing. The window now applies the startup screen's own predicates when the account's first snapshot arrives. A ready account opens directly and the composer takes focus as it mounts. Connecting, an account step, a required recovery key and an unreachable account still go through the launch. Until that screen loads, its own night background covers the inert shell.
+
+In seven alternating Chromium launches per build on a development Mac, the median time from navigation to a focused, usable composer fell from 664 to 194 ms. The chat was painted at 193 and 194 ms. Text typed about 150 ms after the chat appeared was lost in every original launch and kept in every changed one. A connecting account showed an uncovered inert chat for 454 ms before and for at most one frame after. The changed build was the existing `1f4be1be0` output with the same edits made to its unminified chunks. A canonical build and the installed app remain to be checked.
 
 ### Time to the first welcome
 
@@ -898,3 +916,53 @@ All 393 focused native tests passed, along with the canonical Desktop build, typ
 Desktop now requests the one-time MCP approval code from Work's authenticated loopback pairing endpoint. Work checks the current owner session and grants only the requested MCP access. The owner cookie stays in the local Work partition. OAuth client registration, PKCE exchange, native discovery and the acknowledged platform lease still follow the same sequence. The CLI still handles session lookup and revocation, including when the Work server has stopped.
 
 Five pairs of fresh profiles compared `6641fbaa` and the candidate with packaged Work 0.1.26, a warmed native compile cache and a simulated healthy tunnel. From the publication request to the lease acknowledgment, median time fell from **668 ms to 344 ms**. The number of Work auth subprocesses fell from two to one. Every profile exchanged one token and published one lease. A separate check exercised the packaged Work authorization endpoint, confirmed that it refused an anonymous request, and verified the authorized OAuth token through native MCP discovery.
+
+### Read the welcome card from its first line in a narrow chat
+
+The Connections list became the welcome card's short question and moved to the top of the ordinary transcript, so the rule that kept its scroll area above the composer no longer matched. The transcript also opened the card at its end. In a 1,180 × 610 window the person first saw the Google services, with the question and the account-wide consent scrolled away, and lines of the card showed behind and below the composer. At 400 × 620 the text column was 160 px wide.
+
+The transcript now opens the welcome card at its first line, through the scroll library's own target option, and follows new messages again once the chat takes over. The card's scroll area ends above the composer. In a narrow card the choices use the full width under the assistant's picture. Ordinary chats keep floating under the composer, and no wording changed.
+
+| Fixture, English / Vietnamese | Before | After |
+| --- | ---: | ---: |
+| Consent text width at 400 × 620 | 160 px | 244 px |
+| Consent text width at 1,180 × 610 | 256 px | 340 px |
+| Form height at 400 × 620 | 813 / 802 px | 620 / 586 px |
+| Form height at 1,180 × 610 | 586 / 586 px | 480 / 530 px |
+| Controls that take keyboard focus out of sight at 400 × 620 | 5 / 5 | 0 / 0 |
+
+The first-run screenshot script now fails when the card opens anywhere but its first line, when its scroll area runs behind the composer, or when a focused control is out of sight. It also covers the smallest window in English.
+
+### Keep a refused AI-plan question refused in the first chat
+
+Not now on the AI-plan question was held by the Connections block itself. Refusing Google next takes that block out of the welcome card and draws it again under the welcome message, so the question the person had just refused came straight back. The refusal now sits in the first run's session state, beside the Google answer that already survived this move. Nothing is written or saved: another account, or the next launch, starts from its own state, and Settings can still allow the plans.
+
+The first-run screenshot script refuses both questions in either order, then sends a message. It fails on the previous build at the first order and passes now with no consent write, no Google request and no plan picked.
+
+## December 31 · First chat and returning to Teams
+
+Keep both setup answers when the welcome card moves into chat. Account
+authorization, plan availability on this Mac and Google access remain separate.
+A ready chat snapshot can skip the launch view. A blocked sign-in, security
+step or missing snapshot still goes through the usual startup path.
+
+The rail test retains the 25 screen transitions for each of the two room
+states. A fresh window per starting screen prevents a slow case from taking
+over the next one. Abort before each click. The pin test waits for the lazy menu
+before checking that revoked permissions hide Unpin. Timeouts are unchanged.
+
+Run on Node 24 with the locked dependencies
+
+```bash
+npm run typecheck --workspace apps/desktop
+cd apps/desktop
+app=src/matrix
+../../node_modules/.bin/vitest run --maxWorkers=1 src/app/connections/ "$app/app.test.tsx" "$app/founder/" "$app"/{first-run,team-space,login-startup,startup,virtualized-transcript}*test.* "$app/company-work/team-space-work.test.tsx" electron/matrix/{account-subscription-flow,google-connections,workspace-startup}.test.ts
+```
+
+All 1,180 checks across 33 files passed. Type checking, the import boundary
+and focused lint passed with 177 warnings and zero errors. The offline
+first-chat harness exercised 26 scenarios across English and Vietnamese in both themes, with
+156 captures, including the answered forms. Nine runs of the ready-chat
+renderer benchmark had a 224.5 ms median and a 485.2 ms maximum. Measure
+packaged cold launch, a real login and live permission changes separately.

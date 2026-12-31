@@ -39,9 +39,11 @@ export interface FirstRunAskState {
   phase: FirstRunAskPhase
   connectedGates: readonly string[]
   autoPass: 'new' | 'running' | 'waiting-for-google' | 'done'
+  /** Not now on the AI-plan opt-in: this account is not asked again here, however often the block is drawn. */
+  aiPlansRefused: boolean
 }
 
-export const FIRST_RUN_ASK_START: FirstRunAskState = { phase: 'ask', connectedGates: [], autoPass: 'new' }
+export const FIRST_RUN_ASK_START: FirstRunAskState = { phase: 'ask', connectedGates: [], autoPass: 'new', aiPlansRefused: false }
 
 export const $firstRunAsk = atom<FirstRunAskState>(FIRST_RUN_ASK_START)
 export const $firstRunAccountVersion = atom(0)

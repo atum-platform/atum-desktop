@@ -25,6 +25,11 @@ function installFixture(mode) {
   }
   let publish
   window.benchmarkSends = []
+  document.addEventListener('focusin', event => {
+    if (event.target.id === 'matrix-composer' && !event.target.closest('[inert]')) {
+      window.composerFocusedMs ??= performance.now()
+    }
+  })
   window.atumMatrix = {
     snapshot: async () => snapshot,
     subscribe: listener => {
@@ -113,7 +118,10 @@ async function measureRoster(page) {
   for (let revision = 1; revision <= 8; revision++) {
     timings.push(await refresh(page, revision))
   }
-  assert.equal(await page.locator('[data-matrix-room]').count(), 500)
+  // The roster retains the first and last keyboard targets while windowing the middle.
+  assert.ok(await page.locator('[data-matrix-room]').count() < 80, 'Roster mounted too many rows')
+  await page.locator('[data-index="0"] [data-matrix-room="!chat:test"]').waitFor()
+  await page.locator('[data-index="499"] [data-matrix-room="!r499:test"]').waitFor()
   const row = page.locator('[data-roster-row][aria-label="Changed 8"]')
   await row.press('Shift+F10')
   await page.getByRole('menuitem').first().waitFor()
@@ -163,7 +171,7 @@ async function measureDriveList(page, directory) {
     const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const opening = performance.now()
     document.querySelector('button[aria-label="Atum Drive"]').click()
-    while (!document.querySelector('[data-matrix-drive-item="f499"]')) {
+    while (!document.querySelector('[data-matrix-drive-item][aria-setsize="500"][aria-posinset="1"]')) {
       if (performance.now() - opening > 10_000) {throw new Error('Drive list did not open')}
       await frame()
     }
@@ -171,7 +179,7 @@ async function measureDriveList(page, directory) {
     const openingMs = performance.now() - opening
     const samples = []
     for (let index = 1; index <= 16; index++) {
-      const row = document.querySelector('[data-matrix-drive-item="f' + index + '"]')
+      const row = document.querySelector('[data-matrix-drive-item][aria-posinset="' + index + '"]')
       const start = performance.now()
       row.click()
       await frame()
@@ -180,7 +188,15 @@ async function measureDriveList(page, directory) {
     }
     return { openingMs, samples }
   })
-  assert.equal(await page.getByRole('option').count(), 500)
+  assert.ok(await page.getByRole('option').count() < 80, 'Drive mounted too many rows')
+  const list = page.locator('[data-matrix-drive-items]')
+  await list.evaluate(element => {
+    const scroller = element.closest('[data-matrix-drive]')
+    scroller.scrollTop = scroller.scrollHeight
+  })
+  const last = list.locator('[data-matrix-drive-item][aria-setsize="500"][aria-posinset="500"]')
+  await last.click()
+  await list.locator('[aria-posinset="500"][aria-selected="true"]').waitFor()
   console.log(JSON.stringify({ directory, openingMs: result.openingMs }))
   return result.samples
 }
@@ -195,8 +211,11 @@ async function measure(directory) {
     await page.route(/^https?:/, route => route.abort())
     await page.addInitScript(installFixture, mode)
     await page.goto(pathToFileURL(path.resolve(directory, 'matrix.html')).href)
-    await page.waitForFunction(() => window.chatReadyMs, undefined, { timeout: 10_000 })
-    const latency = await page.evaluate(() => window.chatReadyMs)
+    // Chat can paint before the gate releases focus. Playwright fill() alone accepts an inert composer.
+    await page.waitForFunction(() => window.chatReadyMs && window.composerFocusedMs &&
+      document.activeElement?.id === 'matrix-composer' && !document.activeElement.closest('[inert]'),
+    undefined, { timeout: 10_000 })
+    const [latency, focused] = await page.evaluate(() => [window.chatReadyMs, window.composerFocusedMs])
     if (interactive) {
       const measureInteraction = { '--roster': measureRoster, '--timeline': measureTimeline, '--drive-list': measureDriveList }[mode]
       const timings = await measureInteraction(page, directory)
@@ -213,6 +232,7 @@ async function measure(directory) {
     await composer.fill('Fixture draft')
     assert.equal(await composer.inputValue(), 'Fixture draft')
     assert.deepEqual(errors, [])
+    console.log(JSON.stringify({ directory, usableMs: Math.max(latency, focused) }))
     return [latency]
   } finally {
     await browser.close()

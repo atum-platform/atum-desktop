@@ -275,6 +275,32 @@ describe('MatrixVirtualTimeline', () => {
     expect(viewport.scrollTop).toBe(4700)
   })
 
+  it('opens the welcome card at its first line, then follows the chat that replaces it', async () => {
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900)
+    const settle = () => act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())) })
+
+    const timeline = (items: TestRow[], startAtTop: boolean) => (
+      <MatrixVirtualTimeline
+        clampToComposer={false}
+        items={items}
+        leading={startAtTop ? <div>Welcome</div> : undefined}
+        renderItem={row => <TestMessage row={row} />}
+        sessionKey="!room:test"
+        startAtTop={startAtTop}
+      />
+    )
+
+    const view = render(timeline([], true))
+    const viewport = view.container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    await settle()
+    expect(viewport.scrollTop).toBe(0)
+
+    view.rerender(timeline(makeMessages(3), false))
+    await settle()
+    expect(viewport.scrollTop).toBe(900)
+    tall.mockRestore()
+  })
+
   it.each([30, 100])('anchors the same event on prepend with %i existing messages', async count => {
     let resolveLoadEarlier!: (hasMore: boolean) => void
 

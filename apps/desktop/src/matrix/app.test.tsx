@@ -877,6 +877,8 @@ describe('Team Space threads', () => {
 
 describe('Team Space shared pins', () => {
   it('gates the message action by live power, marks the message, and opens the header panel', async () => {
+    // Load the lazy workspace first, so the waits below are for the screen and not for its modules.
+    await import('./company-workspace')
     const command = vi.fn(async () => null)
 
     const { emit, view } = fixture(undefined, 'en', undefined, command, undefined,
@@ -915,13 +917,15 @@ describe('Team Space shared pins', () => {
     })
 
     fireEvent.keyDown(actions, { key: 'Enter' })
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin message' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin message' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({
       kind: 'pinMessage', roomId: room.id, eventId: message.id, pinned: false
     }))
 
     emit({ ...state, pinnedMessages: { canChange: false, entries: [{ eventId: message.id, message }] } })
     fireEvent.keyDown(actions, { key: 'Enter' })
+    // The menu is open with its other actions, so a missing Unpin is the permission and not a menu still loading.
+    expect(await screen.findByRole('menuitem', { name: 'Copy' })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: 'Unpin message' })).toBeNull()
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
@@ -18766,26 +18770,30 @@ describe('the rail goes where it is clicked, the first time', () => {
     close()
   })
 
-  it.each([false, true])('returns to the last Chat from every rail screen (retained room: %s)', async retainRoom => {
-    const personalRoom = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true }
+  const places = ['Chats', 'Atum Drive', 'Discover', 'Team space', 'Work']
 
-    const { command, sync } = await launch({
-      drive: readyDrive(), pages: workplacePages(), companies: companyWorkspace(), retainRoom,
-      snapshot: { companyWorkspaceEnabled: true, rooms: [assistantRoom, personalRoom], roomId: personalRoom.id,
-        destination: { kind: 'room', roomId: personalRoom.id } }
-    })
+  // One window per screen left, so a busy Mac spends each limit on five moves, not twenty-five.
+  it.for([false, true].flatMap(retainRoom => places.map(from => ({ from, retainRoom }))))(
+    'returns to the last Chat from every rail screen (from $from, retained room: $retainRoom)',
+    async ({ from, retainRoom }, { signal }) => {
+      const personalRoom = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true }
 
-    act(() => $work.set({ view: 'off', protons: 'ok' }))
+      const { command, sync } = await launch({
+        drive: readyDrive(), pages: workplacePages(), companies: companyWorkspace(), retainRoom,
+        snapshot: { companyWorkspaceEnabled: true, rooms: [assistantRoom, personalRoom], roomId: personalRoom.id,
+          destination: { kind: 'room', roomId: personalRoom.id } }
+      })
 
-    const places = ['Chats', 'Atum Drive', 'Discover', 'Team space', 'Work']
+      act(() => $work.set({ view: 'off', protons: 'ok' }))
 
-    const click = async (name: string) => {
-      fireEvent.click(within(rail()).getByRole('button', { name }))
-      await settle()
-    }
+      const click = async (name: string) => {
+        // Past its limit a test runs on: its next click would land in the next test's window.
+        signal.throwIfAborted()
+        fireEvent.click(within(rail()).getByRole('button', { name }))
+        await settle()
+      }
 
-    try {
-      for (const from of places) {
+      try {
         for (const to of places) {
           await click('Discover')
           await click(from)
@@ -18793,10 +18801,12 @@ describe('the rail goes where it is clicked, the first time', () => {
           await click(to)
           sync()
           await settle()
-          expect(place(to), `${from} → ${to}`).toBe('page')
 
-          for (const other of places.filter(name => name !== to)) {
-            expect(place(other), `${from} → ${to}: ${other}`).toBeNull()
+          const buttons = within(rail())
+
+          for (const name of places) {
+            expect(buttons.getByRole('button', { name }).getAttribute('aria-current'), `${from} → ${to}: ${name}`)
+              .toBe(name === to ? 'page' : null)
           }
 
           if (to === 'Chats') {
@@ -18805,11 +18815,11 @@ describe('the rail goes where it is clicked, the first time', () => {
               .every(([input]) => input.kind === 'select' && input.roomId === personalRoom.id)).toBe(true)
           }
         }
+      } finally {
+        act(() => resetWorkStoreForTests())
       }
-    } finally {
-      act(() => resetWorkStoreForTests())
     }
-  })
+  )
 
   // Owner report (2026-11-24): "Chat screen should not have an empty state. Navigating back to it
   // should show last convo." The last Chat outlives the window; with none, the primary agent's.

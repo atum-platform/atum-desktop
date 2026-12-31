@@ -18,7 +18,9 @@ import { accountPlanAction, type AccountPlansRead } from './view'
 
 const NOTE = 'min-w-0 text-[0.75rem] leading-[1.125rem] text-(--atum-ink-muted) [overflow-wrap:anywhere]'
 const BUTTON = 'ak-btn ak-btn--sm h-7 shrink-0 rounded-[0.5rem] px-3 text-[0.8125rem] font-medium'
-const LINE = 'flex min-h-7 min-w-0 flex-wrap items-center gap-(--ak-s2)'
+const ROW = 'flex min-h-7 min-w-0 items-center gap-(--ak-s2)'
+/** A line with a button lets its text wrap below; a ready plan's tick always stays beside its label. */
+const LINE = `${ROW} flex-wrap`
 
 /**
  * The first chat's plan step: the plans that are ready and where they run, a plan whose client is here but signed out (or whose
@@ -66,7 +68,7 @@ export function FirstRunPlanStep({
   return (
     <div className="flex w-full min-w-0 flex-col gap-1 px-2" data-atum-first-run-plans>
       {ready.map(row => (
-        <span className={LINE} data-atum-first-run-plan={row.provider} key={row.provider}>
+        <span className={ROW} data-atum-first-run-plan={row.provider} key={row.provider}>
           <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-(--ak-ok)" />
           <span className={NOTE}>{`${row.provider === 'opencode' ? 'OpenCode Go' : FIRST_RUN_PROVIDER_NAMES[row.provider]} · ${row.setupLine ?? words.inCloud}`}</span>
         </span>

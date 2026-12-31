@@ -114,6 +114,8 @@ export interface UseTranscriptViewportOptions {
   onPinned?: (viewport: HTMLElement) => void
   /** When true, skip the session-switch bottom pin (e.g., jumping to a specific message). */
   skipSessionPinRef?: React.RefObject<boolean>
+  /** The transcript is a form to read from its first line, such as the welcome card: it opens there and is not followed to its end. */
+  startAtTop?: boolean
   /** Called when scrolled near the top and local hidden items should expand before calling `loadEarlier`. */
   onExpandLocalEarlier?: () => boolean
   /** Called when a prepended page arrives; return true to defer anchor restore until next layout pass. */
@@ -137,11 +139,16 @@ export function useTranscriptViewport({
   restoreDep,
   sessionKey,
   skipSessionPinRef,
+  startAtTop = false,
   virtualized = false
 }: UseTranscriptViewportOptions) {
+  const startAtTopRef = useRef(startAtTop)
+  startAtTopRef.current = startAtTop
+
   const { scrollRef, contentRef, isAtBottom, scrollToBottom, state: follow, stopScroll } = useStickToBottom({
     initial: 'instant',
-    resize: 'instant'
+    resize: 'instant',
+    targetScrollTop: end => (startAtTopRef.current ? 0 : end)
   })
 
   const restoreAnchorRef = useRef<TranscriptAnchor | null>(null)
@@ -201,9 +208,9 @@ export function useTranscriptViewport({
     }
 
     openingRef.current = true
-    el.scrollTop = el.scrollHeight
+    el.scrollTop = startAtTop ? 0 : el.scrollHeight
     void scrollToBottom('instant')
-  }, [scrollRef, scrollToBottom, sessionKey, skipSessionPinRef])
+  }, [scrollRef, scrollToBottom, sessionKey, skipSessionPinRef, startAtTop])
 
   // use-stick-to-bottom follows growth one frame late, so a chat still being laid out (measured rows,
   // the composer dock's height, highlighted code) would paint short of its end and then jump. Until the
@@ -220,7 +227,7 @@ export function useTranscriptViewport({
     const pin = () => {
       const animating = follow.animation && follow.animation.behavior !== 'instant'
 
-      if (!openingRef.current || !follow.isAtBottom || animating || skipSessionPinRef?.current || !el.clientHeight) {
+      if (startAtTopRef.current || !openingRef.current || !follow.isAtBottom || animating || skipSessionPinRef?.current || !el.clientHeight) {
         return
       }
 
@@ -433,7 +440,7 @@ export const TranscriptViewportShell: FC<TranscriptViewportShellProps> = ({
             data-slot="aui_thread-content"
             style={
               dockClearance
-                ? { paddingBottom: 'calc(2rem + var(--thread-empty-dock-clearance, var(--atum-dock-height, 0px)))' }
+                ? { paddingBottom: 'calc(2rem + var(--atum-dock-height, 0px))' }
                 : undefined
             }
           >

@@ -196,6 +196,11 @@ export function settleFirstRunAsk(phase: Exclude<FirstRunAskPhase, 'ask'>): void
   }
 }
 
+/** Not now on the AI-plan opt-in. Kept for this account's session only: nothing is written, and Settings can still allow the plans. */
+export function refuseFirstRunAiPlans(): void {
+  $firstRunAsk.set({ ...$firstRunAsk.get(), aiPlansRefused: true })
+}
+
 export function runFirstRunAutoPass(
   googleReady: () => boolean,
   connect: (onlyGoogle: boolean) => Promise<void>

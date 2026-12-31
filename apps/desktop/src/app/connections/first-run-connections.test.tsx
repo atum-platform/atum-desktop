@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $work, resetWorkStoreForTests } from '@/app/work/store'
@@ -594,6 +595,64 @@ describe('the first chat’s Google step', () => {
     expect(await screen.findByText(line)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
     expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy()
+  })
+
+  describe('when its Connect closes the welcome', () => {
+    /** The card under the welcome, then the same row in the transcript: starting first learning swaps one for the other. */
+    function WelcomeThenTranscript({ status }: { status: () => Promise<MatrixGoogleConnectionResult> }) {
+      const [open, setOpen] = useState(true)
+      const [bridge] = useState(() => ({
+        agentSources: { read: async () => (set.mock.calls.length ? on : view), set },
+        firstRun: { start: vi.fn(async () => setOpen(false)) },
+        googleConnections: { connect: vi.fn(async () => account({ accountState: 'disconnected' })), status, disconnect: vi.fn(), setSourcePreferences: vi.fn() }
+      }))
+
+      return (
+        <I18nProvider initialLocale="en">
+          <FirstRunConnections bridge={bridge as never} googleAssistant={{ state: 'connect' }} key={open ? 'card' : 'transcript'}
+            learningOffered={open} presentation="ask" />
+        </I18nProvider>
+      )
+    }
+
+    /** Connects, and leaves the transcript row waiting on its own read of the account. */
+    async function connectAndReturn() {
+      const granted = account({ accountRevision: 5, accountCapabilities: { gmail: 'granted', calendar: 'not_granted', drive: 'not_granted' } })
+      const pending: Array<(value: MatrixGoogleConnectionResult) => void> = []
+      const status = vi.fn(async (): Promise<MatrixGoogleConnectionResult> => disconnected)
+      const drawn = new Set<string | null>()
+      const watch = new MutationObserver(() => document.querySelectorAll('[data-atum-first-run-connections]').forEach(node => drawn.add(node.getAttribute('data-atum-first-run-connections'))))
+      watch.observe(document.body, { childList: true, subtree: true })
+      render(<WelcomeThenTranscript status={status} />)
+      await connectUnderNote()
+      await screen.findByRole('button', { name: 'Finish in your browser' })
+      status.mockResolvedValueOnce(granted).mockImplementation(() => new Promise(resolve => { pending.push(resolve) }))
+      await act(async () => { fireEvent.blur(window); fireEvent.focus(window) })
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0))
+      await act(async () => undefined)
+
+      return { answer: (value: MatrixGoogleConnectionResult) => act(async () => pending.splice(0).forEach(resolve => resolve(value))), drawn, granted, watch }
+    }
+
+    it('stays the one answered row, never the full list, before the account is read again', async () => {
+      const { answer, drawn, granted, watch } = await connectAndReturn()
+
+      expect(screen.getByText('Google · Connected')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
+      await answer(granted)
+      expect(screen.getByText('Shared: Gmail · Not shared: Calendar, Google Drive')).toBeTruthy()
+      watch.disconnect()
+      expect([...drawn]).toEqual(['ask'])
+    })
+
+    it('asks again when that read says the connection is gone', async () => {
+      const { answer, watch } = await connectAndReturn()
+
+      await answer(account({ accountState: 'disconnected', accountRevision: 6 }))
+      watch.disconnect()
+      expect(screen.queryByText('Google · Connected')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy()
+    })
   })
 
   describe('on an account that offers read-only access', () => {

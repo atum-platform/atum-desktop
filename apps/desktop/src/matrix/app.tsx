@@ -211,7 +211,7 @@ import type { MatrixSettingsPane } from './settings-sheet'
 import { createMatrixSnapshotStore, type MatrixSnapshotStore, MatrixSnapshotStoreProvider, useMatrixSnapshotStore } from './snapshot-atoms'
 import { subscribeMatrixSnapshots } from './snapshot-subscription'
 import { MatrixStartChatButton } from './start-chat-button'
-import { matrixStartupBlocking } from './startup-blocking'
+import { matrixChatReady, matrixStartupBlocking } from './startup-blocking'
 import { $matrixStoreDraft, useMatrixStoreNavigation } from './store/store-nav-atoms'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest, matrixInAppTopUp, openMatrixTopUp } from './store/top-up'
 import { useMatrixSurfaces } from './surface-sources'
@@ -3833,6 +3833,7 @@ const Conversation = memo(function Conversation({
               renderItem={renderMatrixTranscriptRow}
               revealMessageId={historyReveal?.roomId === room.id && !historyReveal.threadRootId && (!historyReveal.owner || historyReveal.accountKey === accountKey) ? historyReveal.eventId : undefined}
               sessionKey={room.id}
+              startAtTop={firstRunHere || firstRunSkippedHere}
             />
           </div>
         </ConversationActions.Provider>
@@ -4344,7 +4345,8 @@ const MatrixChatSearchHost = memo(function MatrixChatSearchHost({ openRef, roomI
 
 const MatrixStartupScreenHost = memo(function MatrixStartupScreenHost({ onDone }: { onDone: () => void }) {
   return (
-    <Suspense fallback={<div className="atum-shell-boot-surface" />}>
+    // The shell behind is inert: until the launch has loaded, its own night covers it, so it never looks ready to use.
+    <Suspense fallback={<div aria-hidden className="atum-launch-nun z-[1200]" data-matrix-startup-cover />}>
       <LazyMatrixStartupScreen onDone={onDone} snapshot={useStore(useMatrixSnapshotStore().$snapshot)} />
     </Suspense>
   )
@@ -4477,10 +4479,16 @@ export function MatrixApp({ children, cloudOnly = AGENT_HOMES_CLOUD_ONLY }: { ch
   }, [receivedSnapshot])
 
   const identityId = snapshot.identity?.userId ?? null
-  const [startupDoneFor, setStartupDoneFor] = useState<string | null>(null)
-  useEffect(() => { if (!identityId) { setStartupDoneFor(null) } }, [identityId])
-  const finishStartup = useCallback(() => setStartupDoneFor(identityId), [identityId])
-  const startupActive = Boolean(receivedSnapshot && identityId && startupDoneFor !== identityId)
+  const [startup, setStartup] = useState<{ identityId: string | null; done: boolean }>({ identityId: null, done: false })
+
+  // Decided once per sign-in, before the first paint of its chats: with them already usable (a reload) there is no launch to
+  // load, so the window opens straight to them. Anything the launch waits for or stops on still goes through it.
+  if (receivedSnapshot && startup.identityId !== identityId) {
+    setStartup({ identityId, done: matrixChatReady(snapshot) && !matrixStartupBlocking(snapshot) })
+  }
+
+  const finishStartup = useCallback(() => setStartup({ identityId, done: true }), [identityId])
+  const startupActive = Boolean(receivedSnapshot && identityId && !(startup.identityId === identityId && startup.done))
   useMatrixWindowMode({ identity: identityId, settled: receivedSnapshot })
 
   return (

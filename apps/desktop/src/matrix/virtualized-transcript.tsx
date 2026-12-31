@@ -97,6 +97,8 @@ export interface MatrixVirtualTimelineProps<T extends MatrixVirtualTimelineRow =
   renderItem: (item: T, index: number) => ReactNode
   revealMessageId?: string
   sessionKey?: string | null
+  /** Opens at its first line and is not followed to its end (the welcome card). */
+  startAtTop?: boolean
   /** Override the row-count threshold for activating virtualization (defaults to 40). */
   virtualizeThreshold?: number
 }
@@ -154,6 +156,7 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
   renderItem,
   revealMessageId,
   sessionKey,
+  startAtTop,
   virtualizeThreshold = MATRIX_VIRTUALIZE_THRESHOLD
 }: MatrixVirtualTimelineProps<T>) {
   const rowKeys = useMemo(() => computeUniqueRowKeys(items), [items])
@@ -217,6 +220,7 @@ function MatrixVirtualTimelineInner<T extends MatrixVirtualTimelineRow>({
     restoreDep: items,
     sessionKey,
     skipSessionPinRef: revealing,
+    startAtTop,
     virtualized
   })
 
