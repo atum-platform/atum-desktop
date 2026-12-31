@@ -298,6 +298,7 @@ import {
 import { changeMatrixMessagePin, matrixPinnedMessages } from './pinned-events'
 import { confirmedPlainRoom, plainRoomAnswer, withJoinedWireType } from './plain-room'
 import { matrixPollCommand } from './poll/model'
+import { prepareMatrixDocument } from './prepare-document'
 import { matrixPresence } from './presence'
 import { confirmedPreview, invalidatedPreview, reconcilePreview } from './preview-reconciliation'
 import { openPreviewSummaries, previewMetadata, type RoomPreviewRecord } from './preview-summary-store'
@@ -3143,7 +3144,7 @@ export async function startMatrixSdk(
 
   async function command(cmd: MatrixSdkCommand): Promise<unknown> {
     const attachmentUploadDeadline =
-      cmd.kind === 'attach' || cmd.kind === 'forward' || (cmd.kind === 'appBotApiSend' && cmd.photo)
+      cmd.kind === 'attach' || cmd.kind === 'forward' || cmd.kind === 'prepareDocument' || (cmd.kind === 'appBotApiSend' && cmd.photo)
         ? Date.now() + MATRIX_ATTACHMENT_UPLOAD_TIMEOUT_MS
         : 0
 
@@ -3316,6 +3317,12 @@ export async function startMatrixSdk(
       case 'sendTurn': return sendMatrixTurn(client, cmd)
       case 'findTurn': return findMatrixTurn(client, cmd)
       case 'prepareCron': return prepareMatrixCron(client, cmd)
+      // Headless hosts only: the renderer's parser (ipc-policy.ts) has no such command. Nothing is sent from here.
+      case 'prepareDocument':
+        return prepareMatrixDocument(client, cmd, {
+          guard: preSendGuard,
+          upload: bytes => uploadMatrixAttachment(client, bytes, { type: 'application/octet-stream', includeFilename: false }, attachmentUploadDeadline)
+        })
       case 'publishCron': return publishMatrixCron(client, cmd)
       case 'publishNotice': return publishMatrixNotice(client, cmd, () => !stopped, configuration.deviceIsolation)
       case 'publishGroupNotice': return publishMatrixGroupNotice(client, cmd, configuration.deviceIsolation)

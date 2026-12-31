@@ -1,0 +1,60 @@
+# Preparing a document without sending it
+
+A headless host can ask the Matrix SDK to turn one document into the final encrypted event of an encrypted room,
+ready for a separate publisher to send once. The SDK uploads the document's ciphertext and encrypts the event. It
+never sends the event.
+
+## Command
+
+```ts
+{ kind: 'prepareDocument', roomId: string, name: string, bytes: Uint8Array }
+// resolves to
+{ eventType: 'm.room.encrypted', content: Record<string, unknown> }
+```
+
+The result is plain JSON. The publisher sends `content` unchanged as an `m.room.encrypted` event, exactly once.
+Sending it twice, or sending a second preparation of the same document, posts the document twice.
+
+The command goes over the existing SDK host queue (`src/matrix/sdk-host-queue.ts`) with the attachment time limit.
+It is not a renderer command: the renderer's parser (`electron/matrix/ipc-policy.ts`) has no such kind and refuses it.
+
+## What it reuses
+
+- `prepareMatrixEvent` (`src/matrix/prepare-event.ts`) for the event: the client's own decision to encrypt, its
+  crypto backend and its room-key sharing.
+- The ordinary attachment path for the file: the native attachment cipher, and the same upload as `attach`
+  (`application/octet-stream`, no file name, the attachment upload deadline).
+- The event is the one `attach` sends for a file in an encrypted room: `m.file` with `body`, `info` and `file`.
+
+Nothing is hooked into `fetch` or the request layer, and no second client is created.
+
+## Refusals
+
+| Code | When |
+| --- | --- |
+| `matrix_command_invalid` | The name is empty, blank, over 200 characters, or has a path separator or control character. |
+| `matrix_file_invalid` | The bytes are not a `Uint8Array`, or exceed the attachment size limit. |
+| `matrix_encrypted_room_required` | The room is not joined, is plain, or cannot be confirmed as encrypted. |
+| the pre-send guard's own code | The room's ordinary pre-send guard refuses (for example a peer identity needs review). |
+| `matrix_prepare_unsupported` | The client cannot produce ciphertext for the room. It crosses the host seam as `matrix_operation_failed`. |
+
+The room and the guard are checked before anything is uploaded, and again after the upload. A room with no answer
+from the crypto store is refused: unlike a send, "not known" does not count as encrypted here.
+
+## What leaves the device
+
+- To the media repository: the document's ciphertext, with no name.
+- To the caller: megolm ciphertext. The name, the media address and the media key are inside it.
+
+A refusal after the upload leaves an unreferenced ciphertext blob on the media repository. Its key was never
+published, so it cannot be read.
+
+## Tests
+
+- `src/matrix/prepare-event.integration.test.ts`: a real Rust-crypto client against the test homeserver. Another
+  session sends the prepared bytes, a second device decrypts the event and opens the uploaded ciphertext with the key
+  from it. The refusals are covered there too, with the upload stubbed as a port.
+- `src/matrix/sdk-plain-rooms.test.ts`: the command over the host queue, the nameless upload, parity with the event
+  `attach` sends in the same room, and the renderer parser's refusal.
+
+Not covered: a live homeserver's media upload, and the publisher itself, which lives outside this repository.
