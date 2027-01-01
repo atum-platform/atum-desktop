@@ -609,6 +609,12 @@ async function launchHermes<T>(
       }),
       process.platform !== 'win32'
     )
+
+    // On EMFILE, Node can return a child with no pipes and emit the spawn error next tick.
+    if (!child.stderr) {
+      child.once('error', () => undefined)
+      throw new Error('matrix_hermes_start_failed')
+    }
   } catch (error) {
     releaseStart()
     throw error
@@ -616,7 +622,7 @@ async function launchHermes<T>(
 
   safeCall(() => input.diagnostics?.spawned())
   child.stdin?.on('error', () => undefined)
-  child.stderr!.resume()
+  child.stderr.resume()
 
   return started({ child, home, workspace, workspaceHome, spawnedAt, releaseStart })
 }

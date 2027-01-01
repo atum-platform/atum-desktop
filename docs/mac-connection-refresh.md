@@ -42,10 +42,16 @@ node ../../node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 \
   electron/matrix/agent-home-placement/*.test.ts
 ```
 
-On 1 January 2027 the 52 files passed locally with 1,269 cases. Electron type
+On 1 January 2027 the 52 files passed locally with 1,270 cases. Electron type
 checking and the changed-file lint checks passed. The Python projection tests
 send real JSON through the TypeScript picker. The process tests cover timeout,
 cancellation, output limits, bad JSON and exit failure.
+
+When the OS refuses a new pipe, Node can return a child without streams and
+report the error on the next tick. Both launch paths now handle that error
+and return their start slot. The regression test fails both starts, then
+opens two simultaneous reads. On Node 22.23.2 a process with a 96-descriptor
+limit and no remaining descriptors reproduced the missing streams and EMFILE.
 
 For an installed comparison, use isolated profiles with matching settings and
 no real data. Compare the ordered routes, model defaults and efforts. Record

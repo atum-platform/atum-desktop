@@ -82,6 +82,31 @@ describe("a starting Hermes that the app's own abort ends (G1-13)", () => {
 describe('a scheduled connection refresh', () => {
   const input = (signal: AbortSignal) => ({ owner: 'owner', executorId: 'executor', signal })
 
+  it('returns both start slots when the OS refuses to create the pipes', async () => {
+    const request = input(new AbortController().signal)
+
+    for (const launch of [readMatrixHermesCatalog, openMatrixHermes]) {
+      const failed = new EventEmitter()
+      mocks.spawn.mockReturnValueOnce(failed)
+      await expect(launch(config, request)).rejects.toThrow('matrix_hermes_start_failed')
+      expect(() => failed.emit('error', new Error('EMFILE'))).not.toThrow()
+      failed.emit('close', -24)
+    }
+
+    const first = starting()
+    const a = readMatrixHermesCatalog(config, request)
+    const second = starting()
+    const b = readMatrixHermesCatalog(config, request)
+    expect(mocks.spawn).toHaveBeenCalledTimes(4)
+
+    for (const child of [first, second]) {
+      child.stdout.write('{}')
+      child.emit('close', 0)
+    }
+
+    await expect(Promise.all([a, b])).resolves.toEqual([{}, {}])
+  })
+
   it('uses the isolated profile and subscription without starting the HTTP or job services', async () => {
     const child = starting()
     const result = readMatrixHermesCatalog(config, input(new AbortController().signal))
