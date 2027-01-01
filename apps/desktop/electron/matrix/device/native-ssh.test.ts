@@ -6,6 +6,8 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import * as sessionFiles from '../../work/session/files'
+
 import { requestS1 } from './cloud-agent'
 import type { DeviceEnrollmentRecord } from './enrollment'
 import { managedKeys, NATIVE_SSH_HEARTBEAT_INTERVAL_MS, NATIVE_SSH_HEARTBEAT_UNSUPPORTED_BACKOFF_MS, NativeMacSsh, type NativeSshSystem } from './native-ssh'
@@ -570,8 +572,8 @@ it('skips identical durable rewrites of session.pl and authorized_keys in steady
   homes.push(home)
   const sshDir = path.join(home, '.ssh')
   const keyFile = path.join(sshDir, 'authorized_keys')
-  const root = path.join(home, 'Library', 'Application Support', 'Atum', 'native-ssh')
-  const sessionFile = path.join(root, 'session.pl')
+  const sessionFile = path.join(home, 'Library', 'Application Support', 'Atum', 'native-ssh', 'session.pl')
+  const inoOf = async (file: string) => (await stat(file)).ino
   await mkdir(sshDir, { mode: 0o700 })
   await writeFile(keyFile, '# keep user line\nssh-ed25519 user-owned-key\n', { mode: 0o600 })
 
@@ -580,13 +582,13 @@ it('skips identical durable rewrites of session.pl and authorized_keys in steady
   const key = authorized[0].publicKey
 
   await system.keys([key])
-  const initialSession = await stat(sessionFile)
-  const initialKeys = await stat(keyFile)
+  const initialSessionIno = await inoOf(sessionFile)
+  const initialKeysIno = await inoOf(keyFile)
   const expectedSession = await readFile(sessionFile, 'utf8')
   const expectedKeys = await readFile(keyFile, 'utf8')
 
-  expect(initialSession.mode & 0o7777).toBe(0o600)
-  expect(initialKeys.mode & 0o7777).toBe(0o600)
+  expect((await stat(sessionFile)).mode & 0o7777).toBe(0o600)
+  expect((await stat(keyFile)).mode & 0o7777).toBe(0o600)
   expect(expectedKeys).toContain('# keep user line\nssh-ed25519 user-owned-key\n')
 
   // Healthy steady-state refreshes must not replace inodes.
@@ -594,56 +596,45 @@ it('skips identical durable rewrites of session.pl and authorized_keys in steady
     await system.keys([key])
   }
 
-  expect((await stat(sessionFile)).ino).toBe(initialSession.ino)
-  expect((await stat(keyFile)).ino).toBe(initialKeys.ino)
+  expect(await inoOf(sessionFile)).toBe(initialSessionIno)
+  expect(await inoOf(keyFile)).toBe(initialKeysIno)
 
   // Widened permissions and special permission bits trigger durable repair back to exact 0600.
   for (const unsafeMode of [0o644, 0o1600]) {
-    const beforeSessionIno = (await stat(sessionFile)).ino
-    const beforeKeysIno = (await stat(keyFile)).ino
+    const [beforeSessionIno, beforeKeysIno] = [await inoOf(sessionFile), await inoOf(keyFile)]
     await chmod(sessionFile, unsafeMode)
     await chmod(keyFile, unsafeMode)
-
     await system.keys([key])
-
-    const afterSession = await stat(sessionFile)
-    const afterKeys = await stat(keyFile)
-    expect(afterSession.ino).not.toBe(beforeSessionIno)
-    expect(afterKeys.ino).not.toBe(beforeKeysIno)
-    expect(afterSession.mode & 0o7777).toBe(0o600)
-    expect(afterKeys.mode & 0o7777).toBe(0o600)
+    expect(await inoOf(sessionFile)).not.toBe(beforeSessionIno)
+    expect(await inoOf(keyFile)).not.toBe(beforeKeysIno)
+    expect((await stat(sessionFile)).mode & 0o7777).toBe(0o600)
+    expect((await stat(keyFile)).mode & 0o7777).toBe(0o600)
     expect(await readFile(keyFile, 'utf8')).toBe(expectedKeys)
   }
 
   // Hardlinks (nlink > 1) are severed by atomic replacement while keeping unrelated user lines.
-  const sessionAlias = path.join(home, 'session-hardlink')
-  const keysAlias = path.join(home, 'keys-hardlink')
-  await link(sessionFile, sessionAlias)
-  await link(keyFile, keysAlias)
-  const hardlinkedSessionIno = (await stat(sessionFile)).ino
-  const hardlinkedKeysIno = (await stat(keyFile)).ino
-
+  await link(sessionFile, path.join(home, 'session-hardlink'))
+  await link(keyFile, path.join(home, 'keys-hardlink'))
+  const [hardlinkedSessionIno, hardlinkedKeysIno] = [await inoOf(sessionFile), await inoOf(keyFile)]
   await system.keys([key])
-
-  expect((await stat(sessionFile)).ino).not.toBe(hardlinkedSessionIno)
+  expect(await inoOf(sessionFile)).not.toBe(hardlinkedSessionIno)
   expect((await stat(sessionFile)).nlink).toBe(1)
-  expect((await stat(keyFile)).ino).not.toBe(hardlinkedKeysIno)
+  expect(await inoOf(keyFile)).not.toBe(hardlinkedKeysIno)
   expect((await stat(keyFile)).nlink).toBe(1)
   expect(await readFile(keyFile, 'utf8')).toBe(expectedKeys)
 
   // Owner mismatch forces rewrite instead of skipping.
-  const foreignOwnerSystem = createNativeSshSystem({
-    home,
-    run,
-    helper: async () => '/test/cloudflared',
-    ownerUid: (process.getuid?.() ?? 0) + 1
-  })
+  const [beforeForeignSessionIno, beforeForeignKeysIno] = [await inoOf(sessionFile), await inoOf(keyFile)]
+  const uidSpy = vi.spyOn(process, 'getuid').mockReturnValue((process.getuid?.() ?? 0) + 1)
 
-  const beforeForeignSessionIno = (await stat(sessionFile)).ino
-  const beforeForeignKeysIno = (await stat(keyFile)).ino
-  await foreignOwnerSystem.keys([key])
-  expect((await stat(sessionFile)).ino).not.toBe(beforeForeignSessionIno)
-  expect((await stat(keyFile)).ino).not.toBe(beforeForeignKeysIno)
+  try {
+    await system.keys([key])
+  } finally {
+    uidSpy.mockRestore()
+  }
+
+  expect(await inoOf(sessionFile)).not.toBe(beforeForeignSessionIno)
+  expect(await inoOf(keyFile)).not.toBe(beforeForeignKeysIno)
 
   // Same-length byte corruption and unreadable session.pl are both repaired.
   await writeFile(sessionFile, 'X' + expectedSession.slice(1), { mode: 0o600 })
@@ -664,16 +655,13 @@ it('skips identical durable rewrites of session.pl and authorized_keys in steady
   // Symlinks are still refused without touching symlink targets.
   const decoy = path.join(home, 'decoy.txt')
   await writeFile(decoy, 'untouched\n', { mode: 0o600 })
-  await rm(sessionFile)
-  await symlink(decoy, sessionFile)
-  await expect(system.keys([key])).rejects.toThrow('native_ssh_symlink')
-  expect(await readFile(decoy, 'utf8')).toBe('untouched\n')
-
-  await rm(sessionFile)
-  await rm(keyFile)
-  await symlink(decoy, keyFile)
-  await expect(system.keys([key])).rejects.toThrow('native_ssh_symlink')
-  expect(await readFile(decoy, 'utf8')).toBe('untouched\n')
+  for (const target of [sessionFile, keyFile]) {
+    await rm(target)
+    await symlink(decoy, target)
+    await expect(system.keys([key])).rejects.toThrow('native_ssh_symlink')
+    expect(await readFile(decoy, 'utf8')).toBe('untouched\n')
+    await rm(target)
+  }
 })
 
 it('verifies every byte of a multi-chunk staged helper on each start, repairs same-length corruption/modes/hardlinks, and rejects mid-copy source drift', async () => {
@@ -738,26 +726,24 @@ it('verifies every byte of a multi-chunk staged helper on each start, repairs sa
   // Cold repair refuses to commit if bundledHelper mutates between digest pass and copy pass.
   const mutated = Buffer.from(payload)
   mutated[300 * 1024] ^= 0xff
-  let mutateOnce = true
+  const realWrite = sessionFiles.writeFileDurablyAsync
+  const writeSpy = vi.spyOn(sessionFiles, 'writeFileDurablyAsync').mockImplementationOnce(async (filePath, data, opts) => {
+    await writeFile(bundledBinary, mutated, { mode: 0o755 })
 
-  const racingSystem = createNativeSshSystem({
-    home,
-    run,
-    bundledHelper: bundledBinary,
-    beforeStageCopy: async () => {
-      if (mutateOnce) {
-        mutateOnce = false
-        await writeFile(bundledBinary, mutated, { mode: 0o755 })
-      }
-    }
+    return realWrite(filePath, data, opts)
   })
 
-  await expect(racingSystem.start(enrollment.deviceServiceId)).rejects.toThrow('native_ssh_helper_changed')
+  try {
+    await expect(system.start(enrollment.deviceServiceId)).rejects.toThrow('native_ssh_helper_changed')
+  } finally {
+    writeSpy.mockRestore()
+  }
+
   expect(await readdir(binDir)).toEqual([])
 
   // Subsequent start stages under the digest matching the actual verified bytes.
   const mutatedDigest = createHash('sha256').update(mutated).digest('hex')
-  await racingSystem.start(enrollment.deviceServiceId)
+  await system.start(enrollment.deviceServiceId)
   const finalFiles = await readdir(binDir)
   expect(finalFiles).toEqual([`cloudflared-${mutatedDigest.slice(0, 12)}`])
   expect((await readFile(path.join(binDir, finalFiles[0]!))).equals(mutated)).toBe(true)

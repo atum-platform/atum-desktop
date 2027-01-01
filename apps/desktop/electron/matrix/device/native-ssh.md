@@ -320,13 +320,14 @@ through a single reused 256 KiB buffer instead of loading whole multi-megabyte
 buffers on the main thread, keeping peak memory and event-loop stalls low while
 still catching missing, truncated, or same-length corrupted bytes.
 
-On cold install or repair, the helper is streamed into an exclusive `O_NOFOLLOW`
-sibling temp file with mode `0755`, hashed as it is written, verified against
-the expected byte length and SHA-256 before `fsync` and atomic `rename`, and
-rejected cleanly if the source changed mid-copy. Staged binaries with wrong
-permissions (including special bits) are repaired to `0755`, while hardlinked,
-foreign-owned, or damaged staged files are atomically replaced; symlinks remain
-refused.
+On cold install or repair, the helper streams fresh 256 KiB chunks directly
+through the shared `writeFileDurablyAsync` helper (`work/session/files.ts`,
+which owns exclusive `O_NOFOLLOW` temp creation, `0755` mode, `fsync`, atomic
+`rename`, failure cleanup, and directory sync), hashing each chunk as it is
+yielded and aborting before commit if the source length or SHA-256 changed
+mid-copy. Staged binaries with wrong permissions (including special bits) are
+repaired to `0755`, while hardlinked, foreign-owned, or damaged staged files
+are atomically replaced; symlinks remain refused.
 
 Routine key reconciliation skips durable temp-file/fsync rewrites of
 `session.pl` and `~/.ssh/authorized_keys` only when the existing file opened

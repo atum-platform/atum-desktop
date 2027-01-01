@@ -81,7 +81,7 @@ export function writeFileDurably(path: string, data: string, options?: DurableWr
 /** Async crash-safe write-then-rename with exclusive no-follow creation, fsync, and parent dir sync. */
 export async function writeFileDurablyAsync(
   filePath: string,
-  data: string | Uint8Array,
+  data: string | Uint8Array | AsyncIterable<Uint8Array>,
   options?: DurableWriteAsyncOptions
 ): Promise<void> {
   const mode = options?.mode ?? 0o600
@@ -107,6 +107,10 @@ export async function writeFileDurablyAsync(
     }
 
     if (options?.writeChunk) {
+      if (typeof data !== 'string' && !ArrayBuffer.isView(data)) {
+        throw new TypeError('writeChunk requires string or Uint8Array data')
+      }
+
       const bytes = typeof data === 'string'
         ? Buffer.from(data, 'utf8')
         : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
