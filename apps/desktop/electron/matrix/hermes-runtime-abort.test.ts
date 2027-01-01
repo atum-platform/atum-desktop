@@ -27,7 +27,7 @@ vi.mock('../../../shared/src/json-rpc-gateway', () => ({
   }
 }))
 
-import { openMatrixHermes } from './hermes-runtime'
+import { openMatrixHermes, readMatrixHermesCatalog } from './hermes-runtime'
 
 const config = { python: '/fixture/python', source: '/fixture/source', profiles: '/fixture/profiles' }
 
@@ -76,6 +76,59 @@ describe("a starting Hermes that the app's own abort ends (G1-13)", () => {
     expect(child.kill).not.toHaveBeenCalled()
     await connection.close()
     expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+  })
+})
+
+describe('a scheduled connection refresh', () => {
+  const input = (signal: AbortSignal) => ({ owner: 'owner', executorId: 'executor', signal })
+
+  it('uses the isolated profile and subscription without starting the HTTP or job services', async () => {
+    const child = starting()
+    const result = readMatrixHermesCatalog(config, input(new AbortController().signal))
+    const [python, args, options] = mocks.spawn.mock.calls[0]!
+    expect(python).toBe(config.python)
+    expect(args).toEqual(['-s', '-P', '-B', '-m', 'hermes_cli.atum_connection_catalog'])
+    expect(options.env.HERMES_HOME).toMatch(/^\/fixture\/profiles\/[a-f0-9]{64}$/u)
+    expect(options.env.HERMES_DESKTOP_CRON).toBe('0')
+    expect(options.env.HERMES_DISABLE_LAZY_INSTALLS).toBe('1')
+    expect(options.env.HERMES_DASHBOARD_SESSION_TOKEN).toBeUndefined()
+    child.stdout.write('{"available":')
+    child.stdout.write('true}')
+    child.emit('close', 0)
+    await expect(result).resolves.toEqual({ available: true })
+    expect(mocks.connect).not.toHaveBeenCalled()
+  })
+
+  it.each(['abort', 'timeout', 'overflow', 'invalid', 'exit'])('waits for close on %s and discards private output', async reason => {
+    vi.useFakeTimers()
+
+    try {
+      const child = starting()
+      const abort = new AbortController()
+      const result = readMatrixHermesCatalog(config, input(abort.signal))
+      const settled = vi.fn()
+      void result.then(settled, settled)
+      child.stderr.write('discard this diagnostic')
+      child.stdout.write(reason === 'invalid' ? 'private diagnostic' : '{}')
+
+      if (reason === 'abort') {abort.abort()}
+
+      if (reason === 'timeout') {vi.advanceTimersByTime(60_000)}
+
+      if (reason === 'overflow') {child.stdout.write(Buffer.alloc(8 * 1024 * 1024))}
+
+      if (!['invalid', 'exit'].includes(reason)) {
+        expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+      }
+
+      await Promise.resolve()
+      expect(settled).not.toHaveBeenCalled()
+      child.emit('close', reason === 'exit' ? 1 : 0)
+      await expect(result).rejects.toThrow(/^matrix_catalog_unavailable$/)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

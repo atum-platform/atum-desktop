@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process'
+import path from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -11,10 +14,12 @@ import {
 import {
   listMatrixModelCatalog,
   type MatrixConnectedModelsAgent,
+  matrixModelCatalogFromSnapshot,
   selectMatrixModelRoute
 } from './connected-models'
 import type { MatrixHermesConnection } from './hermes-runtime'
 import { MatrixPagesManagementTransport } from './pages-management-transport'
+import { MatrixPagesProvidersScope } from './pages-providers'
 import { MatrixHermesTurnLock } from './turn-lock'
 
 const CHATGPT: MatrixConnectedModel = { provider: 'openai-codex', model: 'gpt-5.6-luna' }
@@ -169,6 +174,22 @@ function agent(
 }
 
 describe('the room agent’s unified model catalog', () => {
+  it.each([true, false])('projects the same Python refresh bytes as the live picker with a connected plan = %s', async ready => {
+    const { target, pages } = agent({ ready })
+    const expected = await listMatrixModelCatalog(target)
+    const inputs = await Promise.all(pages.mock.results.map(call => call.value))
+
+    const projected = execFileSync('python3', [
+      '-I', '-B', '-S', '-c',
+      'import json,runpy,sys; project = runpy.run_path(sys.argv[1])["project_catalog"]; json.dump(project(*json.load(sys.stdin)), sys.stdout)',
+      path.resolve(import.meta.dirname, '../../../../hermes_cli/atum_connection_catalog.py')
+    ], { encoding: 'utf8', input: JSON.stringify(inputs), timeout: 10_000 })
+
+    expect(projected).not.toMatch(/secret-never-render|private\.example|api_key|base_url/u)
+    const snapshot = MatrixPagesProvidersScope.fromCatalog(JSON.parse(projected))
+    expect(matrixModelCatalogFromSnapshot(snapshot, target.agentName)).toStrictEqual(expected)
+  })
+
   it('lists every ready provider route with safe labels, exact levels and the current route', async () => {
     const { target } = agent()
     const catalog = await listMatrixModelCatalog(target)

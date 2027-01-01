@@ -384,9 +384,18 @@ export interface MatrixHermesConnection {
   close(): Promise<void>
 }
 
+interface ManagementHome {
+  owner: string
+  executorId: string
+  signal: AbortSignal
+  home?: string
+  sharedCodex?: boolean
+  atumInstructions?: boolean
+}
+
 export async function withMatrixHermes<T>(
   config: MatrixHermesRuntimeConfig,
-  input: { owner: string; executorId: string; signal: AbortSignal; home?: string; sharedCodex?: boolean; atumInstructions?: boolean },
+  input: ManagementHome,
   run: (connection: MatrixHermesConnection) => Promise<T>
 ): Promise<T> {
   const connection = await openMatrixHermes(config, { ...input, runJobs: false, cronHold: undefined })
@@ -452,28 +461,87 @@ function safeCall(fn?: () => void): void {
   try { fn?.() } catch { /* diagnostics never own execution */ }
 }
 
-export async function openMatrixHermes(
-  config: MatrixHermesRuntimeConfig,
-  input: {
-    owner: string
-    executorId: string
-    signal: AbortSignal
-    occurrence?: MatrixHermesOccurrence
-    homeRoom?: string
-    runJobs?: boolean
-    cronHold?: string
-    home?: string
-    google?: NodeJS.ProcessEnv
-    sourcePolicy?: string
-    sharedCodex?: boolean
-    atumInstructions?: boolean
-    diagnostics?: {
-      exit(exit: { code: number | null; signal: NodeJS.Signals | null; intentional: boolean }): void
-      portReady(elapsedMs: number): void
-      spawned(): void
-    }
+interface HermesLaunch extends ManagementHome {
+  occurrence?: MatrixHermesOccurrence
+  homeRoom?: string
+  runJobs?: boolean
+  cronHold?: string
+  google?: NodeJS.ProcessEnv
+  sourcePolicy?: string
+  diagnostics?: {
+    exit(exit: { code: number | null; signal: NodeJS.Signals | null; intentional: boolean }): void
+    portReady(elapsedMs: number): void
+    spawned(): void
   }
-): Promise<MatrixHermesConnection> {
+}
+
+interface HermesChild {
+  child: ReturnType<typeof spawn>
+  home: string
+  workspace: string
+  workspaceHome: string
+  spawnedAt: number
+  releaseStart(): void
+}
+
+export function openMatrixHermes(config: MatrixHermesRuntimeConfig, input: HermesLaunch): Promise<MatrixHermesConnection> {
+  const token = randomBytes(32).toString('hex')
+
+  return launchHermes(config, input, token, started => connectHermes(config, input, token, started))
+}
+
+export function readMatrixHermesCatalog(config: MatrixHermesRuntimeConfig, input: ManagementHome) {
+  return launchHermes(config, { ...input, runJobs: false, cronHold: undefined }, undefined, async ({ child, releaseStart }) => {
+    try { return await catalogOutput(child, input.signal) } finally { releaseStart() }
+  })
+}
+
+// A catalog process has no server, cron, or gateway. Wait for close even after an
+// abort so a queued turn cannot start while this child still owns the profile.
+function catalogOutput(child: ReturnType<typeof spawn>, signal: AbortSignal): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let failed = false
+
+    const stop = () => {
+      failed = true
+
+      if (child.exitCode == null && child.signalCode == null) {child.kill('SIGKILL')}
+    }
+
+    const timer = setTimeout(stop, 60_000)
+    child.once('error', () => { failed = true })
+    child.stdout!.on('error', stop)
+    child.stdout!.on('data', (chunk: Buffer) => {
+      size += chunk.byteLength
+
+      if (size > 8 * 1024 * 1024) {stop()}
+      else {chunks.push(chunk)}
+    })
+    child.once('close', code => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+
+      if (!failed && code === 0 && !signal.aborted) {
+        try { return resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { /* private output */ }
+      }
+
+      reject(new Error('matrix_catalog_unavailable'))
+    })
+    child.stdin!.end()
+    signal.addEventListener('abort', stop, { once: true })
+
+    if (signal.aborted) {stop()}
+  })
+}
+
+async function launchHermes<T>(
+  config: MatrixHermesRuntimeConfig,
+  input: HermesLaunch,
+  token: string | undefined,
+  started: (child: HermesChild) => Promise<T>
+): Promise<T> {
   input.signal.throwIfAborted()
   if (config.beforeOpen) { await awaitAbortable(config.beforeOpen(), input.signal) }
   input.signal.throwIfAborted()
@@ -494,9 +562,6 @@ export async function openMatrixHermes(
         HERMES_SHARED_AUTH_DIR: path.join(home, 'auth')
       }
     : undefined
-  const token = randomBytes(32).toString('hex')
-  const gateway = new JsonRpcGatewayClient()
-  const ended = new AbortController()
   const startPermit = matrixHermesStarts.acquire(input.signal)
   const releaseStart = typeof startPermit === 'function' ? startPermit : await startPermit
 
@@ -516,8 +581,9 @@ export async function openMatrixHermes(
   let child: ReturnType<typeof spawn>
 
   try {
+    const command = token === undefined ? ['hermes_cli.atum_connection_catalog'] : ['hermes_cli.main', ...serveBackendArgs()]
     child = ownedBackgroundChildren.track(
-      spawn(config.python, ['-s', '-P', '-B', '-m', 'hermes_cli.main', ...serveBackendArgs()], {
+      spawn(config.python, ['-s', '-P', '-B', '-m', ...command], {
         cwd: workspace,
         detached: process.platform !== 'win32',
         env: {
@@ -551,6 +617,18 @@ export async function openMatrixHermes(
   safeCall(() => input.diagnostics?.spawned())
   child.stdin?.on('error', () => undefined)
   child.stderr!.resume()
+
+  return started({ child, home, workspace, workspaceHome, spawnedAt, releaseStart })
+}
+
+async function connectHermes(
+  config: MatrixHermesRuntimeConfig,
+  input: HermesLaunch,
+  token: string,
+  { child, home, workspace, workspaceHome, spawnedAt, releaseStart }: HermesChild
+): Promise<MatrixHermesConnection> {
+  const gateway = new JsonRpcGatewayClient()
+  const ended = new AbortController()
   const ready = waitForDashboardPort(child)
   void ready.catch(() => {})
 

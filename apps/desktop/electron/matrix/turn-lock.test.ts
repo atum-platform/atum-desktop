@@ -1,6 +1,49 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { MatrixHermesTurnLock } from './turn-lock'
+
+it('keeps queued turns and checkpoints out until management cleanup settles', async () => {
+  const lock = new MatrixHermesTurnLock()
+  const abort = new AbortController()
+  let close!: () => void
+  const cleanup = new Promise<void>(resolve => { close = resolve })
+
+  const request = lock.manage(abort.signal, () => {}, async () => {
+    try { throw new Error('read failed') } finally { await cleanup }
+  })
+
+  await Promise.resolve()
+  abort.abort()
+  const turn = lock.acquire('!room', 'turn')
+  expect(lock.tryAcquire('home', 'checkpoint')).toBeNull()
+  expect(lock.holder?.label).toBe('management')
+  expect(lock.waiting).toBe(1)
+  close()
+  await expect(request).rejects.toThrow('read failed')
+  const release = await turn
+  expect(lock.holder?.label).toBe('turn')
+  release()
+  expect(lock.holder).toBeUndefined()
+})
+
+it('revalidates the account after waiting for a turn and before returning a result', async () => {
+  const lock = new MatrixHermesTurnLock()
+  const held = await lock.acquire('!room', 'turn')
+  let current = true
+
+  const check = () => { if (!current) {throw new Error('obsolete')} }
+  const signal = new AbortController().signal
+  const run = vi.fn(async () => { current = false })
+  const queued = lock.manage(signal, check, run)
+  current = false
+  held()
+  await expect(queued).rejects.toThrow('obsolete')
+  expect(run).not.toHaveBeenCalled()
+  current = true
+  await expect(lock.manage(signal, check, run)).rejects.toThrow('obsolete')
+  expect(run).toHaveBeenCalledTimes(1)
+  expect(lock.holder).toBeUndefined()
+})
 
 it('grants in FIFO order across paths and rooms, one holder at a time', async () => {
   const lock = new MatrixHermesTurnLock()

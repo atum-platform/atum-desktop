@@ -71,22 +71,13 @@ export class MatrixPagesManagementTransport {
       throw new Error('pages_agent_busy')
     }
 
-    const release = await this.options.lock.acquire('*', 'management', connection.signal)
-
-    try {
-      this.assertCurrent()
-
+    return this.options.lock.manage(connection.signal, () => this.assertCurrent(), () => {
       if (this.options.busy()) {
         throw new Error('pages_agent_busy')
       }
 
-      const result = await action()
-      this.assertCurrent()
-
-      return result
-    } finally {
-      release()
-    }
+      return action()
+    })
   }
 
   async forward(request: MatrixPagesForwardRequest): Promise<unknown> {
