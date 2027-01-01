@@ -56,7 +56,7 @@ export interface AgentHomeAppDeps {
   custody?(agent: string): boolean
   /** Existing sanitized provider adapter; no credential material is returned. */
   connections?: {
-    catalog(agent: string, signal: AbortSignal): Promise<MatrixModelCatalog>
+    catalog(agent: string, signal: AbortSignal, refresh: boolean): Promise<MatrixModelCatalog>
     apply(agent: string, route: MatrixModelRoute, effort: 'low' | 'medium' | 'high' | 'max', signal: AbortSignal): Promise<ModelApplyResult>
     /**
      * Keeps this Mac's executor for an agent it holds without running answerable (rotated ahead of its expiry, or enrolled again

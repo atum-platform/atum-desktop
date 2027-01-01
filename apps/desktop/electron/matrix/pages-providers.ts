@@ -364,6 +364,20 @@ export class MatrixPagesProvidersScope {
     })
     const info = await this.catalogForward('model_info', { path: `/api/model/info${PROFILE}`, method: 'GET' })
 
+    return MatrixPagesProvidersScope.fromCatalog({ options, oauth, env, endpoints, info }, this.deps)
+  }
+
+  /** The dashboard and background refresh share all provider and effort rules. */
+  static fromCatalog(
+    catalog: unknown,
+    deps: Pick<MatrixPagesProvidersScopeDeps, 'surface' | 'readPlanAcknowledgment'> = {
+      surface: 'connections',
+      readPlanAcknowledgment: () => undefined
+    }
+  ): MatrixProviderSnapshot {
+    if (!record(catalog)) {fail()}
+    const { options, oauth, env, endpoints, info } = catalog
+
     if (
       !record(options) ||
       !Array.isArray(options.providers) ||
@@ -483,13 +497,13 @@ export class MatrixPagesProvidersScope {
         supported: Boolean(
           FLOWS[entry.id] &&
           FLOWS[entry.id].flow === entry.flow &&
-          connectionCatalogEntry(entry.id, 'plan')?.surface === this.deps.surface
+          connectionCatalogEntry(entry.id, 'plan')?.surface === deps.surface
         ),
         disconnectable: entry.disconnectable === true && entry.id !== 'nous' && entry.flow !== 'external'
       }
 
       try {
-        const acknowledgment = this.deps.readPlanAcknowledgment(entry.id)
+        const acknowledgment = deps.readPlanAcknowledgment(entry.id)
 
         if (acknowledgment) {
           row.oauth.acknowledgment = {

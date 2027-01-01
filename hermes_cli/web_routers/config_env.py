@@ -343,10 +343,11 @@ async def get_env_vars(profile: Optional[str] = None):
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
-def _get_env_vars_sync(profile: Optional[str] = None):
+def _get_env_vars_sync(profile: Optional[str] = None, *, include_channels: bool = True):
     with _profile_scope(profile):
         env_on_disk = load_env()
-    channel_keys = _channel_managed_env_keys()
+    # Only the dashboard needs channel ownership. Building it imports every messaging adapter.
+    channel_keys = _channel_managed_env_keys() if include_channels else frozenset()
     catalog_meta = _catalog_provider_env_metadata()
 
     def _row(var_name: str, info: dict, *, custom: bool = False) -> dict:

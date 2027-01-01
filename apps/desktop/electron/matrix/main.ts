@@ -463,6 +463,7 @@ import { matrixConfigurationKey, matrixGoogleFullPower } from './config'
 import {
   listMatrixModelCatalog,
   type MatrixConnectedModelsAgent,
+  matrixModelCatalogFromSnapshot,
   selectMatrixModelRoute
 } from './connected-models'
 import {
@@ -622,6 +623,7 @@ import {
   matrixHermesHome,
   type MatrixHermesRuntimeConfig,
   openMatrixHermes,
+  readMatrixHermesCatalog,
   withMatrixHermes
 } from './hermes-runtime'
 import {
@@ -3751,7 +3753,8 @@ function atumInstructionsForMacHome(agentRuntime: MatrixAgentRuntime): boolean {
 function placementConnectedModelAgent(
   agentRuntime: MatrixAgentRuntime,
   identity: NonNullable<MatrixEnrollment['identity']>,
-  connection: MatrixHermesConnection
+  connection: MatrixHermesConnection,
+  current: () => boolean
 ): MatrixConnectedModelsAgent {
   return {
     connected: agentRuntime.connectedModel ?? { provider: MATRIX_ATUM_PROVIDER, model: MATRIX_DEFAULT_MODEL },
@@ -3762,11 +3765,7 @@ function placementConnectedModelAgent(
 
       return connection.pages(request)
     },
-    isCurrent: () =>
-      !closing &&
-      !agentRuntime.closed &&
-      enrollmentOf(agentRuntime).identity?.executorId === identity.executorId &&
-      !connection.signal.aborted,
+    isCurrent: () => current() && !connection.signal.aborted,
     // A background participant may never put a dialog on an unattended Mac. Any provider
     // requiring extra confirmation remains unavailable until the owner acts on that Mac.
     confirmCost: () => false,
@@ -3778,60 +3777,77 @@ function placementConnectedModelAgent(
   }
 }
 
-async function withPlacementConnection<T>(
-  principal: string,
-  signal: AbortSignal,
-  write: boolean,
-  run: (agent: MatrixConnectedModelsAgent, connection: MatrixHermesConnection) => Promise<T>
-): Promise<T> {
-  // Reads a connection catalog from what this Mac already holds; custody is created only for an agent this Mac is
-  // (about to be) the home of, by the placement model's own materialize step.
-  const agentRuntime = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
-  const selectedRuntime = runtime
-  const identity = agentRuntime ? enrollmentOf(agentRuntime).identity : undefined
+/** Use only custody this Mac already has. Only materialization may create it. */
+function placementConnection(principal: string, signal: AbortSignal) {
+  const agent = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
+  const config = runtime
+  const identity = agent && enrollmentOf(agent).identity
+  const owner = agentHomeOwnerScope()
 
-  if (!agentRuntime || !selectedRuntime || !identity || agentRuntime.invocation || agentRuntime.setup) {
-    throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)
+  if (!agent || !config || !identity || !owner) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
+
+  const home = agentHermesHome(agent, identity, config)
+  const sharedCodex = sharedCodexHere()
+
+  // A Mac that keeps a home without running it has no host to renew the executor. The lapsed
+  // credential is still the same enrollment, and reading the local profile needs no token.
+  const current = () =>
+    !signal.aborted && !closing && runtime === config && agentHomeOwnerScope() === owner &&
+    !account.signOutPending() && cloudPrincipal(agent) === principal && sameAgentEnrollment(agent, identity, true) &&
+    agentHermesHome(agent, identity, config) === home && sharedCodexHere() === sharedCodex
+
+  const assertCurrent = () => {
+    if (!current()) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
   }
 
-  const execute = (connection: MatrixHermesConnection) =>
-    run(placementConnectedModelAgent(agentRuntime, identity, connection), connection)
+  const busy = () => agent.operation || agent.invocation || (agent === defaultAgent ? assistantSetup : agent.setup)
 
-  const release = await agentRuntime.lock.acquire('*', 'management', signal)
+  const input = {
+    owner: identity.principal, executorId: identity.executorId, signal, home, sharedCodex,
+    atumInstructions: atumInstructionsForMacHome(agent)
+  }
 
-  try {
-    signal.throwIfAborted()
+  const manage = <T>(run: () => Promise<T>) => {
+    if (busy()) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
 
-    if (agentRuntime.invocation || agentRuntime.setup) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
+    return agent.lock.manage(signal, assertCurrent, () => {
+      if (busy()) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
 
-    return withMatrixHermes(
-      selectedRuntime,
-      {
-        owner: identity.principal,
-        executorId: identity.executorId,
-        signal,
-        home: agentHermesHome(agentRuntime, identity, selectedRuntime),
-        sharedCodex: sharedCodexHere(),
-        atumInstructions: atumInstructionsForMacHome(agentRuntime)
-      },
-      execute
-    )
-  } finally {
-    release()
+      return run()
+    })
+  }
+
+  return {
+    refresh: () => manage(async () => {
+      const raw = await readMatrixHermesCatalog(config, input)
+
+      return matrixModelCatalogFromSnapshot(MatrixPagesProvidersScope.fromCatalog(raw), agent.name)
+    }),
+    backend: <T>(run: (models: MatrixConnectedModelsAgent, connection: MatrixHermesConnection) => Promise<T>) =>
+      manage(() => withMatrixHermes(config, input, connection => {
+        assertCurrent()
+
+        return run(placementConnectedModelAgent(agent, identity, connection, current), connection)
+      }))
   }
 }
 
-async function placementConnectionCatalog(principal: string, signal: AbortSignal) {
-  // The agent's own launch-time set-up holds the same backend slot as a management read; waiting
-  // for it keeps an owner's "set this Mac up" from failing as busy for a few seconds after launch.
-  const agentRuntime = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
+async function placementConnectionCatalog(principal: string, signal: AbortSignal, refresh: boolean) {
+  // Setup needs the same lock. Wait outside it, then resolve the resulting enrollment.
+  const agent = allAgents().find(each => !each.closed && cloudPrincipal(each) === principal)
+  const owner = agentHomeOwnerScope()
 
-  if (agentRuntime) {
-    await waitForAgentSetup(agentRuntime.setup, signal)
-    signal.throwIfAborted()
+  if (!agent || !owner) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
+  await waitForAgentSetup(agent === defaultAgent ? assistantSetup : agent.setup, signal)
+  signal.throwIfAborted()
+
+  if (owner !== agentHomeOwnerScope() || agentOfRole(agent.role) !== agent) {
+    throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)
   }
 
-  return withPlacementConnection(principal, signal, false, agent => listMatrixModelCatalog(agent))
+  const connection = placementConnection(principal, signal)
+
+  return refresh ? connection.refresh() : connection.backend(listMatrixModelCatalog)
 }
 
 async function applyPlacementConnectionChoice(
@@ -3840,13 +3856,14 @@ async function applyPlacementConnectionChoice(
   effort: 'low' | 'medium' | 'high' | 'max',
   signal: AbortSignal
 ) {
-  return withPlacementConnection(principal, signal, true, async (agent, connection) => {
+  return placementConnection(principal, signal).backend(async (agent, connection) => {
     const selected = await selectMatrixModelRoute(agent, route.id)
 
     if (selected.status !== 'applied') {
       return { status: 'unavailable' as const, reason: 'connection_needs_attention' as const }
     }
 
+    if (!agent.isCurrent()) {throw new Error(MATRIX_CONNECTED_MODEL_ERRORS.busy)}
     await connection.api('/api/config', {
       config: { agent: { reasoning_effort: effort, atum_instructions: true } }
     })
@@ -10981,11 +10998,15 @@ function agentHermesHome(
   })
 }
 
-function sameAgentEnrollment(agent: MatrixAgentRuntime, identity: NonNullable<MatrixEnrollment['identity']>): boolean {
+function sameAgentEnrollment(
+  agent: MatrixAgentRuntime,
+  identity: NonNullable<MatrixEnrollment['identity']>,
+  lapsed = false
+): boolean {
   if (agent.closed || agentOfRole(agent.role) !== agent) {return false}
   const live = enrollmentOf(agent)
 
-  return live.state === 'ready' && live.identity?.executorId === identity.executorId &&
+  return (live.state === 'ready' || (lapsed && live.state === 'expired')) && live.identity?.executorId === identity.executorId &&
     live.identity.principal === identity.principal && live.identity.agentPrincipal === identity.agentPrincipal &&
     live.identity.userId === identity.userId && live.identity.deviceId === identity.deviceId
 }

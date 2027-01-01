@@ -88,7 +88,7 @@ export interface AgentHomeConnectionParticipantOptions {
   /** Current account-generation scope; raw scope stays only in the encrypted local key. */
   scope(): string | null
   me(): string | null
-  catalog(agent: string, signal: AbortSignal): Promise<MatrixModelCatalog>
+  catalog(agent: string, signal: AbortSignal, refresh: boolean): Promise<MatrixModelCatalog>
   /**
    * Whether this Mac already holds the agent (an enrollment and a Hermes home, or one it kept): its catalog is read from
    * what is there and nothing is created for it. A Mac only creates custody for an agent it is the home of, or is about
@@ -398,15 +398,19 @@ export class AgentHomeConnectionParticipant {
   }
 
   /** What this Mac's connections look like now, as the sanitized catalog; new opaque references are kept at once. */
-  private async localCatalog(agent: string, me: string, signal: AbortSignal) {
-    const catalog = await this.options.catalog(agent, signal)
+  private async localCatalog(agent: string, me: string, signal: AbortSignal, refresh = false) {
+    const scope = this.options.scope()
+    const catalog = await this.options.catalog(agent, signal, refresh)
+    const current = () => !signal.aborted && !!scope && scope === this.options.scope() && me === this.options.me()
+
+    if (!current()) {throw new Error('catalog_scope_unavailable')}
     const journal = this.journal(agent, me)
     const refs = JSON.stringify(journal.refs)
     const connections = this.sanitize(agent, catalog, journal)
 
     if (JSON.stringify(journal.refs) !== refs) {this.save(agent, journal)}
 
-    return { journal, connections, contentSha256: macConnectionCatalogContentSha256(connections) }
+    return { scope, current, journal, connections, contentSha256: macConnectionCatalogContentSha256(connections) }
   }
 
   async publish(agent: string, placement: HomePlacement, signal: AbortSignal, force = false): Promise<MacConnectionCatalogReceiptV25 | null> {
@@ -436,7 +440,12 @@ export class AgentHomeConnectionParticipant {
     let local: Awaited<ReturnType<AgentHomeConnectionParticipant['localCatalog']>>
 
     try {
-      local = await this.localCatalog(agent, me, signal)
+      // Only routine renewals can skip opening a full server. They still read
+      // the live profile. Discovery, moves, forced reads and application stay on the backend.
+      const refresh = !force && !placement.activeMove && known.publishedAt !== undefined &&
+        known.binding === bound.key && !this.staleBinding.has(agent)
+
+      local = await this.localCatalog(agent, me, signal, refresh)
     } catch (error) {
       this.pacer.failed(pace)
       this.options.log?.(`[Home] ${agent.slice(0, 8)} connection catalog not read: ${error instanceof Error ? error.message : 'unknown'}`)
@@ -447,6 +456,8 @@ export class AgentHomeConnectionParticipant {
     // A retry of this same publication (the answer never came) is the same operation: the same ids and, while its
     // signature is still valid, the same signed bytes. A changed binding or content is a new operation.
     const operation = RetryLedger.key('publish', agent, {
+      scope: local.scope,
+      deviceServiceId: me,
       homeId: placement.homeId,
       homeEpoch: bound.homeEpoch,
       activeMoveId: bound.activeMoveId,
@@ -489,10 +500,14 @@ export class AgentHomeConnectionParticipant {
           { requestId: identity.ids[0]! }
         )
       ) as MacConnectionCatalogIngestV25
+
+      if (!local.current()) {return { status: 'failed' }}
       this.ledger.sent(identity, body, body.meta.expiresAt)
     }
 
     const result = await this.options.platform.publishCatalog(agent, body, signal)
+
+    if (!local.current()) {return { status: 'failed' }}
 
     if (outcomeIsDefinitive(result)) {this.ledger.settle(operation)}
 

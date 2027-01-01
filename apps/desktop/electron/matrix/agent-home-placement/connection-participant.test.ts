@@ -112,6 +112,7 @@ interface Fixture {
 function fixture(
   options: {
     me?: string
+    scope?: string
     /** The device the Secure Enclave key signs as, when it is no longer the one `me` named first. */
     signAs?: string
     custody?: boolean
@@ -267,7 +268,7 @@ function fixture(
     owner,
     holds,
     store,
-    scope: () => 'account:1',
+    scope: () => options.scope ?? 'account:1',
     me: () => options.me ?? MINI,
     catalog: catalogReads,
     custody: () => custody.value,
@@ -449,6 +450,7 @@ describe('publishing the Mac catalog', () => {
     ])
     // Identical connection content: the platform's revision moves once (the first publication), never for a binding.
     expect(f.receipts().map(receipt => receipt.catalogRevision)).toEqual([2, 2, 2])
+    expect(f.catalogReads.mock.calls.map(args => args[2])).toEqual([false, false, false])
     expect(f.receipts().map(receipt => receipt.contentChanged)).toEqual([true, false, false])
   })
 
@@ -471,9 +473,41 @@ describe('publishing the Mac catalog', () => {
     f.clock.now = T0 + 245_000
     await f.participant.reconcile(AGENT, placement, signal())
     expect(f.published()).toHaveLength(2)
+    expect(f.catalogReads).toHaveBeenCalledWith(AGENT, expect.any(AbortSignal), true)
     // Freshness asked for is the platform's own maximum (five minutes), and the refresh comes before it ends.
     const second = f.published()[1]!
     expect((second.freshUntilPlatform as number) - (second.generatedAtPlatformEstimate as number)).toBe(300_000)
+  })
+
+  it('reads current credentials after restart and keeps explicit discovery on the server', async () => {
+    const f = fixture()
+    await f.participant.publish(AGENT, cloudHome(), signal())
+    f.clock.now += 240_000
+    const participant = f.restart()
+    f.catalogReads.mockResolvedValueOnce({ ...catalog, routes: [] })
+    await participant.publish(AGENT, cloudHome(), signal())
+    expect(f.published()[1]!.connections).toEqual([])
+    await participant.publish(AGENT, cloudHome(), signal(), true)
+    expect(f.catalogReads.mock.calls.map(args => args[2])).toEqual([false, true, false])
+  })
+
+  it.each(['device', 'account', 'abort'])('discards a read after a change to %s', async change => {
+    const options = { me: MINI, scope: 'account:1' }
+    const f = fixture(options)
+    const controller = new AbortController()
+    f.catalogReads.mockImplementationOnce(async () => {
+      if (change === 'device') {options.me = LAPTOP}
+
+      if (change === 'account') {options.scope = 'account:2'}
+
+      if (change === 'abort') {controller.abort()}
+
+      return catalog
+    })
+    await f.participant.publish(AGENT, cloudHome(), controller.signal)
+    expect(f.published()).toHaveLength(0)
+    expect(f.signed).toHaveLength(0)
+    expect(f.store.values.size).toBe(0)
   })
 
   it('spreads the catalogs of a Mac with several agents out', async () => {

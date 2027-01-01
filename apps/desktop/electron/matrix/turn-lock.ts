@@ -24,6 +24,24 @@ export class MatrixHermesTurnLock {
     return this.queue.length
   }
 
+  /** A queued update can outlive its account. Keep the lock until the whole
+   * operation, including any backend shutdown, has actually settled. */
+  async manage<T>(signal: AbortSignal, assertCurrent: () => void, run: () => Promise<T>): Promise<T> {
+    const release = await this.acquire('*', 'management', signal)
+
+    try {
+      assertCurrent()
+      signal.throwIfAborted()
+      const result = await run()
+      assertCurrent()
+      signal.throwIfAborted()
+
+      return result
+    } finally {
+      release()
+    }
+  }
+
   /** Resolves with a release function once this caller holds the lock; rejects if aborted first. */
   acquire(roomId: string, label: string, signal?: AbortSignal): Promise<() => void> {
     signal?.throwIfAborted()
