@@ -15,6 +15,19 @@ const fixture = JSON.parse(
   await readFile(new URL('./native-ssh-fixtures/native-authorized-positive.json', import.meta.url), 'utf8')
 )
 
+// The supervisor can exit while the kernel is still retiring its children.
+function expectSessionClosed(group: number, descendant?: number) {
+  return expect.poll(async () => {
+    const snapshot = await exec('/bin/ps', ['-axo', 'pid=,pgid=,stat='])
+
+    return snapshot.stdout.split('\n').filter(line => {
+      const [pid, pgid, state] = line.trim().split(/\s+/)
+
+      return (Number(pgid) === group || Number(pid) === descendant) && !state?.startsWith('Z')
+    })
+  }, { timeout: 3000 }).toEqual([])
+}
+
 it.each(['withdraw', 'stop'] as const)(
   'closes a real managed command on %s, preserving unrelated processes',
   async action => {
@@ -56,11 +69,9 @@ it.each(['withdraw', 'stop'] as const)(
       }
 
       expect(await exited).toBe(126)
-      expect(unrelated.exitCode).toBeNull()
       expect(descendant).toBeGreaterThan(0)
-      // A killed child may briefly remain a zombie until the OS reaps it.
-      const state = await exec('/bin/ps', ['-o', 'stat=', '-p', String(descendant)]).catch(() => ({ stdout: '' }))
-      expect(state.stdout.trim() === '' || state.stdout.trim().startsWith('Z')).toBe(true)
+      await expectSessionClosed(session.pid!, descendant)
+      expect(unrelated.exitCode).toBeNull()
       expect(await readdir(path.join(root, 'sessions'))).toEqual([])
     } finally {
       session?.kill('SIGKILL')
@@ -130,15 +141,7 @@ it.each(['orphan', 'fork loop'])('revocation kills a real %s in the owned proces
     await new Promise(resolve => setTimeout(resolve, 100))
     await system.keys([])
     await exited
-    await expect.poll(async () => {
-      const snapshot = await exec('/bin/ps', ['-axo', 'pid=,pgid=,stat='])
-
-      return snapshot.stdout.split('\n').filter(line => {
-        const fields = line.trim().split(/\s+/)
-
-        return Number(fields[1]) === group && !fields[2]?.startsWith('Z')
-      })
-    }, { timeout: 3000 }).toEqual([])
+    await expectSessionClosed(group)
   } finally {
     if (group) { try { process.kill(-group, 'SIGKILL') } catch { /* The process group has already exited. */ } }
     session?.kill('SIGKILL')

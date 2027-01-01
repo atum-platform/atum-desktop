@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { type FileHandle, mkdir, open, rename, rm } from 'node:fs/promises'
+import { type FileHandle, mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 export interface DurableWriteOptions {
@@ -126,7 +126,7 @@ export async function writeFileDurablyAsync(
         offset += written
       }
     } else {
-      await handle.writeFile(data)
+      await writeFile(handle, data)
     }
 
     await handle.sync()

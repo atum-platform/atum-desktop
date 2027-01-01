@@ -348,3 +348,20 @@ electron/matrix/device/native-ssh-session.test.ts
 electron/work/session/files.test.ts`. The fixtures use temporary homes and
 substitute the service manager. Check both repeated refresh and repair after a
 changed file. Stable content alone is insufficient when the mode is wrong.
+
+Use the `node:fs/promises` overload `writeFile(handle, data)` for the
+exclusive temporary file. It accepts an asynchronous sequence in the pinned
+Node type declarations and keeps the original file descriptor open for
+sync. Run `npm run typecheck --workspace apps/desktop` from the repo root
+alongside the runtime tests.
+
+The macOS command and Drive tests await the same temporary directory
+lookup as Desktop startup before caching the first sandbox profile.
+Without it, both `mktemp` and a control write to a test folder outside
+the temporary home fail. The tests keep the production policy and the
+original assertions.
+
+Revocation tests check the detached group and the reported child with the
+same three-second deadline used for orphan cleanup. A supervisor can exit
+before the OS finishes removing its children. A failed process listing
+can no longer count as evidence that the command is gone.
