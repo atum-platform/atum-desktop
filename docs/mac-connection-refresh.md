@@ -19,6 +19,12 @@ when the account, device or enrollment changes. A retry belongs to the same
 account generation and device. Cadence, five-minute maximum freshness and
 existing backoff are unchanged.
 
+A Mac that keeps an agent's home without running it has no host to renew the
+executor, so that credential lapses after an hour. The lapsed credential is
+still the same enrollment. Both paths keep reading and publishing for it, as
+they did before this change. A replaced or withdrawn enrollment still discards
+the read. Reading the local profile needs no executor token.
+
 ## Verification
 
 Use a disposable home, a complete Python runtime and a clean source tree.
@@ -36,7 +42,7 @@ node ../../node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 \
   electron/matrix/agent-home-placement/*.test.ts
 ```
 
-On 1 January 2027 the 51 files passed locally with 1,266 cases. Electron type
+On 1 January 2027 the 52 files passed locally with 1,269 cases. Electron type
 checking and the changed-file lint checks passed. The Python projection tests
 send real JSON through the TypeScript picker. The process tests cover timeout,
 cancellation, output limits, bad JSON and exit failure.

@@ -3789,9 +3789,11 @@ function placementConnection(principal: string, signal: AbortSignal) {
   const home = agentHermesHome(agent, identity, config)
   const sharedCodex = sharedCodexHere()
 
+  // A Mac that keeps a home without running it has no host to renew the executor. The lapsed
+  // credential is still the same enrollment, and reading the local profile needs no token.
   const current = () =>
     !signal.aborted && !closing && runtime === config && agentHomeOwnerScope() === owner &&
-    !account.signOutPending() && cloudPrincipal(agent) === principal && sameAgentEnrollment(agent, identity) &&
+    !account.signOutPending() && cloudPrincipal(agent) === principal && sameAgentEnrollment(agent, identity, true) &&
     agentHermesHome(agent, identity, config) === home && sharedCodexHere() === sharedCodex
 
   const assertCurrent = () => {
@@ -10996,11 +10998,15 @@ function agentHermesHome(
   })
 }
 
-function sameAgentEnrollment(agent: MatrixAgentRuntime, identity: NonNullable<MatrixEnrollment['identity']>): boolean {
+function sameAgentEnrollment(
+  agent: MatrixAgentRuntime,
+  identity: NonNullable<MatrixEnrollment['identity']>,
+  lapsed = false
+): boolean {
   if (agent.closed || agentOfRole(agent.role) !== agent) {return false}
   const live = enrollmentOf(agent)
 
-  return live.state === 'ready' && live.identity?.executorId === identity.executorId &&
+  return (live.state === 'ready' || (lapsed && live.state === 'expired')) && live.identity?.executorId === identity.executorId &&
     live.identity.principal === identity.principal && live.identity.agentPrincipal === identity.agentPrincipal &&
     live.identity.userId === identity.userId && live.identity.deviceId === identity.deviceId
 }
