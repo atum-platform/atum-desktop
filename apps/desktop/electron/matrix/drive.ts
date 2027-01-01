@@ -177,13 +177,13 @@ class BoundedTimers<K extends string> {
   }
 }
 
-async function pathExistsAsync(target: string): Promise<boolean> {
+async function pathMissing(target: string): Promise<boolean> {
   try {
     await lstat(target)
 
-    return true
-  } catch {
     return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
   }
 }
 
@@ -2640,8 +2640,22 @@ export class MatrixDrive {
           }
 
           if (cachedSavedProblem === 'folder_unavailable') {
-            // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
-            // its own `~/Atum/Drive` instead of asking for a folder.
+            // A picker spelling saved by an older Mac build can differ from the engine's on-disk
+            // name. Only switch away from a chosen folder when we know it is gone.
+            const binding = this.binding
+
+            if (binding.root !== this.options.defaultFolder) {
+              const missing = await pathMissing(binding.root)
+
+              if (!this.current(revision) || this.binding !== binding) { throw new Error('matrix_drive_cancelled') }
+
+              if (!missing) {
+                this.finishFolderRecovery('connect', 'identity', false)
+
+                return this.publish()
+              }
+            }
+
             await this.forgetSavedFolderAsync(revision)
             this.log('saved folder unavailable; using the default folder')
           }
@@ -3318,7 +3332,7 @@ export class MatrixDrive {
     if (!engine) { return false }
 
     const configDir = path.join(this.options.userData, 'drive-engine', key)
-    if (!(await pathExistsAsync(configDir))) { return true }
+    if (await pathMissing(configDir)) { return true }
     if (!(await isPlainRealDirAsync(configDir))) { return false }
 
     const child = (this.options.spawn ?? spawnMatrixDriveEngine)(engine)

@@ -908,6 +908,18 @@ it('keeps ordinary quit stop bounded at 12 seconds', async () => {
   }
 })
 
+it('keeps cleanup pending if the engine directory cannot be checked', async () => {
+  const f = fixture(atumDrive)
+  const key = 'drive-cleanup:' + ownerKey(f)
+  f.store.set(key, 'pending')
+  writeFileSync(path.join(f.home, 'drive-engine'), 'not a directory')
+
+  await expect(f.drive.connect()).rejects.toThrow('matrix_drive_cleanup_pending')
+  expect(f.store.get(key)).toBe('pending')
+  expect(f.options.spawn).not.toHaveBeenCalled()
+  expect(existsSync(path.join(f.home, 'Atum'))).toBe(false)
+})
+
 it('does not accept a disconnected acknowledgment with a nonzero exit or clear its cleanup marker', async () => {
   const f = fixture()
   await f.enrolled()
@@ -3031,6 +3043,57 @@ it('a folder swapped for another while it is checked is refused at Turn on: noth
   expect(view).toMatchObject({ state: 'disconnected', problem: 'folder_unavailable' })
   expect(f.options.spawn).not.toHaveBeenCalled()
   expect(f.store.get('drive-root:' + key) ?? '').toBe('')
+})
+
+it('keeps the chosen folder when its saved spelling differs from the engine marker', async () => {
+  const f = fixture(atumDrive)
+  f.bindSaved()
+  writeFileSync(path.join(f.root, 'report.txt'), 'still here')
+  const key = 'drive-root:' + ownerKey(f)
+  // Qt records the on-disk spelling. Earlier clients saved the picker spelling on APFS.
+  // On case-sensitive volumes use a redundant component to name the very same directory.
+  const alias = path.join(f.home, 'files')
+  const root = existsSync(alias) ? alias : f.home + '/./Files'
+  const saved = JSON.stringify({ ...JSON.parse(f.store.get(key)!), root })
+  f.store.set(key, saved)
+  const marker = path.join(f.root, '.atum-drive-binding.json')
+  const before = readFileSync(marker)
+
+  f.drive.activate()
+  await vi.waitFor(async () => expect((await f.drive.read()).problem).toBe('folder_changed'))
+  expect(await f.drive.connect()).toMatchObject({ state: 'disconnected', problem: 'folder_changed' })
+  expect(f.store.get(key)).toBe(saved)
+  expect(f.options.spawn).not.toHaveBeenCalled()
+  expect(existsSync(path.join(f.home, 'Atum'))).toBe(false)
+
+  expect(await f.drive.chooseFolder()).toMatchObject({ state: 'connecting', rootLabel: 'Files' })
+  f.send(engineHello)
+  f.send({ kind: 'state', state: 'ready' })
+  await vi.waitFor(async () => expect((await f.drive.read()).rows).toMatchObject([{ name: 'report.txt' }]))
+  expect((await f.drive.search('report', 'drive', 'found')).rows).toMatchObject([{ name: 'report.txt' }])
+  expect(JSON.parse(f.store.get(key)!)).toMatchObject({ root: f.root })
+  expect(readFileSync(marker)).toEqual(before)
+  expect(readFileSync(path.join(f.root, 'report.txt'), 'utf8')).toBe('still here')
+})
+
+it('does not treat a path lookup error as a missing chosen folder', async () => {
+  const f = fixture(atumDrive)
+  const key = ownerKey(f)
+  const parent = path.join(f.home, 'Existing')
+  const root = path.join(parent, 'Vault')
+  mkdirSync(root, { recursive: true })
+  const { dev, ino } = lstatSync(root)
+  const saved = JSON.stringify({ root, dev, ino })
+  f.store.set('drive-root:' + key, saved)
+  f.store.set('drive-enabled:' + key, 'yes')
+  renameSync(parent, parent + '-moved')
+  writeFileSync(parent, 'not a directory')
+
+  f.drive.activate()
+  await vi.waitFor(async () => expect((await f.drive.read()).problem).toBe('folder_changed'))
+  expect(f.store.get('drive-root:' + key)).toBe(saved)
+  expect(f.options.spawn).not.toHaveBeenCalled()
+  expect(existsSync(path.join(f.home, 'Atum'))).toBe(false)
 })
 
 it('a saved folder that is gone: the launch reconnect makes ~/Atum/Drive and connects there, with no picker', async () => {
