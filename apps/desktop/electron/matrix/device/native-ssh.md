@@ -338,3 +338,13 @@ drift triggers the existing atomic durable repair while preserving unrelated
 lines outside the managed block and refusing symlinks. Token handling, refresh
 schedules, readiness checks, key lifecycle, and revocation semantics are
 unchanged.
+
+### Rechecking unchanged helper state
+
+From `apps/desktop`, run `node ../../node_modules/vitest/vitest.mjs run
+--maxWorkers 1 --no-file-parallelism --project electron
+electron/matrix/device/native-ssh.test.ts
+electron/matrix/device/native-ssh-session.test.ts
+electron/work/session/files.test.ts`. The fixtures use temporary homes and
+substitute the service manager. Check both repeated refresh and repair after a
+changed file. Stable content alone is insufficient when the mode is wrong.

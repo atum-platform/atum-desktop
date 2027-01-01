@@ -9,7 +9,7 @@ import {
   readSync,
   realpathSync
 } from 'node:fs'
-import { cp, type FileHandle, lstat, mkdir, open, readdir, realpath, rmdir, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, open, readdir, realpath, rmdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -48,9 +48,12 @@ import {
   type MatrixDriveFolderChoice,
   matrixDriveFolderIssue,
   matrixDriveFolderProblem,
+  matrixDriveMacMarkerAlias,
+  matrixDriveMarkerSpace,
   matrixDrivePrepareFolder,
   matrixDriveResolveDirectory,
-  matrixDriveRootEnrolled
+  matrixDriveRootEnrolled,
+  readMatrixDriveSpace
 } from './drive-folder'
 import { executeNativeDriveImport } from './drive-import-native'
 import { searchDriveNames } from './drive-search'
@@ -177,13 +180,13 @@ class BoundedTimers<K extends string> {
   }
 }
 
-async function pathExistsAsync(target: string): Promise<boolean> {
+async function pathMissing(target: string): Promise<boolean> {
   try {
     await lstat(target)
 
-    return true
-  } catch {
     return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
   }
 }
 
@@ -439,8 +442,8 @@ export class MatrixDrive {
     this.options.log?.(`[Matrix] drive ${line}`)
   }
 
-  private identity(): { issuer: string; subject: string; origin: string } {
-    return { issuer: this.owner!.issuer, subject: this.owner!.subject, origin: this.engine!.origin }
+  private identity(owner = this.owner!): { issuer: string; subject: string; origin: string } {
+    return { issuer: owner.issuer, subject: owner.subject, origin: this.engine!.origin }
   }
 
   private trackTransition(task: () => Promise<void>): Promise<void> {
@@ -448,24 +451,6 @@ export class MatrixDrive {
     this.pendingTransition = next
 
     return next
-  }
-
-  /** Async marker open for IPC and lifecycle hot paths. */
-  private async openBindingMarkerAsync(root: string): Promise<FileHandle | null> {
-    const file = path.join(root, '.atum-drive-binding.json')
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-
-    try {
-      if ((await handle.stat()).isFile()) {
-        return handle
-      }
-    } catch {
-      // Treated as not a regular file below.
-    }
-
-    await handle.close().catch(() => {})
-
-    return null
   }
 
   private async hasSavedBindingMarkerAsync(): Promise<boolean> {
@@ -1465,58 +1450,12 @@ export class MatrixDrive {
     return this.view
   }
 
-  private validateBindingMarker(marker: Record<string, unknown>, binding: Binding, owner: Owner): string {
-    if (
-      marker.version !== 1 ||
-      marker.canonicalRoot !== binding.root ||
-      marker.issuer !== owner.issuer ||
-      marker.subject !== owner.subject ||
-      marker.origin !== this.engine?.origin ||
-      marker.journal !== '.atum-drive-journal.db' ||
-      typeof marker.space !== 'string' ||
-      !marker.space.includes('$')
-    ) {
-      throw new Error('matrix_drive_root_changed')
-    }
-
-    return marker.space
-  }
-
   private async bindingSpaceAsync(binding: Binding, owner: Owner): Promise<string> {
-    let handle: FileHandle | null
+    const space = await readMatrixDriveSpace(binding.root, this.identity(owner), binding)
 
-    try {
-      handle = await this.openBindingMarkerAsync(binding.root)
-    } catch {
-      throw new Error('matrix_drive_root_changed')
-    }
+    if (!space) { throw new Error('matrix_drive_root_changed') }
 
-    if (handle === null) {
-      throw new Error('matrix_drive_root_changed')
-    }
-
-    let marker: Record<string, unknown>
-
-    try {
-      const stat = await handle.stat()
-
-      if (!stat.isFile() || stat.size > 16_384) {
-        throw new Error('matrix_drive_root_changed')
-      }
-
-      const bytes = Buffer.alloc(16_385)
-      const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-
-      if (bytesRead > 16_384) {
-        throw new Error('matrix_drive_root_changed')
-      }
-
-      marker = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')) as Record<string, unknown>
-    } finally {
-      await handle.close().catch(() => {})
-    }
-
-    return this.validateBindingMarker(marker, binding, owner)
+    return space
   }
 
   private bindingSpace(binding: Binding, owner: Owner): string {
@@ -1556,7 +1495,16 @@ export class MatrixDrive {
       closeSync(handle)
     }
 
-    return this.validateBindingMarker(marker, binding, owner)
+    const recorded = marker.canonicalRoot
+
+    const sameRoot = recorded === binding.root || (matrixDriveMacMarkerAlias(binding.root, recorded) &&
+      matchesBindingDirectory({ ...binding, root: recorded }))
+
+    const space = sameRoot && matrixDriveMarkerSpace(marker, this.identity(owner))
+
+    if (!space) { throw new Error('matrix_drive_root_changed') }
+
+    return space
   }
 
   private async rootAsync(enrolled = true): Promise<string> {
@@ -2640,8 +2588,22 @@ export class MatrixDrive {
           }
 
           if (cachedSavedProblem === 'folder_unavailable') {
-            // The saved folder is gone (deleted, moved, or never made on this Mac): Drive goes back to
-            // its own `~/Atum/Drive` instead of asking for a folder.
+            // A picker spelling saved by an older Mac build can differ from the engine's on-disk
+            // name. Only switch away from a chosen folder when we know it is gone.
+            const binding = this.binding
+
+            if (binding.root !== this.options.defaultFolder) {
+              const missing = await pathMissing(binding.root)
+
+              if (!this.current(revision) || this.binding !== binding) { throw new Error('matrix_drive_cancelled') }
+
+              if (!missing) {
+                this.finishFolderRecovery('connect', 'identity', false)
+
+                return this.publish()
+              }
+            }
+
             await this.forgetSavedFolderAsync(revision)
             this.log('saved folder unavailable; using the default folder')
           }
@@ -3318,7 +3280,7 @@ export class MatrixDrive {
     if (!engine) { return false }
 
     const configDir = path.join(this.options.userData, 'drive-engine', key)
-    if (!(await pathExistsAsync(configDir))) { return true }
+    if (await pathMissing(configDir)) { return true }
     if (!(await isPlainRealDirAsync(configDir))) { return false }
 
     const child = (this.options.spawn ?? spawnMatrixDriveEngine)(engine)

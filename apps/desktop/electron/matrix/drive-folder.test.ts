@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -25,7 +26,8 @@ import {
   matrixDriveFolderPrompt,
   matrixDrivePrepareFolder,
   matrixDriveResolveDirectory,
-  matrixDriveRootEnrolled
+  matrixDriveRootEnrolled,
+  readMatrixDriveSpace
 } from './drive-folder'
 
 // A path replaced by another directory between two of the checks on it is made real here: the hook
@@ -84,6 +86,25 @@ function sandbox() {
 
   return { base, home, folder, bind }
 }
+
+it('accepts the engine’s composed spelling only when it names the same Mac directory', async () => {
+  const s = sandbox()
+  const root = s.folder('Tài liệu'.normalize('NFD'))
+  const composed = root.normalize('NFC')
+  const { dev, ino } = lstatSync(root)
+
+  const mountedAlias = process.platform === 'darwin' && existsSync(composed) && realpathSync.native(composed) === root
+
+  s.bind(root, { canonicalRoot: composed })
+  expect(await matrixDriveRootEnrolled(root, identity)).toBe(mountedAlias)
+  expect(await matrixDriveFolderProblem(root, identity, s.home)).toBe(mountedAlias ? undefined : 'folder_other_drive')
+  expect(await readMatrixDriveSpace(root, identity, { root, dev, ino: ino + 1 })).toBeUndefined()
+
+  s.bind(root, { canonicalRoot: composed, subject: 'another-person' })
+  expect(await matrixDriveRootEnrolled(root, identity)).toBe(false)
+  s.bind(root, { canonicalRoot: composed.toUpperCase() })
+  expect(await matrixDriveRootEnrolled(root, identity)).toBe(false)
+})
 
 it('accepts an empty folder, also with only Finder’s or the engine’s own bookkeeping in it', async () => {
   const s = sandbox()
