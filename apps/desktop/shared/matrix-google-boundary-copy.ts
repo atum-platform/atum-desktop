@@ -100,7 +100,7 @@ const en = {
 
   'googleBoundary.reconnect': 'Reconnect Google',
 
-  'googleBoundary.disclosureWarning': 'If Google shows an unverified app notice, choose Advanced → Continue.',
+  'googleBoundary.disclosureWarning': 'If Google says this app isn’t verified, go back.',
 
   'googleBoundary.services.email': 'Gmail',
   'googleBoundary.services.calendar': 'Calendar',
@@ -342,7 +342,7 @@ const vi: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.reconnect': 'Kết nối lại Google',
 
-  'googleBoundary.disclosureWarning': 'Nếu Google hiện thông báo ứng dụng chưa xác minh, chọn Nâng cao → Tiếp tục.',
+  'googleBoundary.disclosureWarning': 'Nếu Google báo ứng dụng chưa được xác minh, hãy quay lại.',
 
   'googleBoundary.services.email': 'Gmail',
   'googleBoundary.services.calendar': 'Lịch',
@@ -576,7 +576,7 @@ const ja: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.reconnect': 'Google に再接続',
 
-  'googleBoundary.disclosureWarning': '未確認アプリの通知が Google に表示されたら、「詳細」→「続行」を選んでください。',
+  'googleBoundary.disclosureWarning': 'Google でこのアプリが未確認と表示されたら、戻ってください。',
 
   'googleBoundary.services.email': 'Gmail',
   'googleBoundary.services.calendar': 'カレンダー',
@@ -800,7 +800,7 @@ const zh: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.reconnect': '重新连接 Google',
 
-  'googleBoundary.disclosureWarning': '如果 Google 显示未验证应用提示，请选择“高级”→“继续”。',
+  'googleBoundary.disclosureWarning': '如果 Google 提示此应用未经验证，请返回。',
 
   'googleBoundary.services.email': 'Gmail',
   'googleBoundary.services.calendar': '日历',
@@ -1011,7 +1011,7 @@ const zhHant: MatrixGoogleBoundaryTable = {
 
   'googleBoundary.reconnect': '重新連接 Google',
 
-  'googleBoundary.disclosureWarning': '如果 Google 顯示未驗證應用程式提示，請選擇「進階」→「繼續」。',
+  'googleBoundary.disclosureWarning': '如果 Google 提示此應用程式未經驗證，請返回。',
 
   'googleBoundary.services.email': 'Gmail',
   'googleBoundary.services.calendar': '行事曆',
