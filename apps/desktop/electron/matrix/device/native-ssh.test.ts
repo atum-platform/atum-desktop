@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -560,8 +561,206 @@ it('stages bundled cloudflared outside the .app bundle, reuses it idempotently, 
   expect(secondPlist).not.toBe(firstPlist)
   expect(secondPlist).not.toContain('Atum.app')
   expect(run.mock.calls.some((call: any[]) => call[1]?.[0] === 'bootstrap')).toBe(true)
-  const stagedFiles = (await import('node:fs/promises')).readdir(binDir)
-  expect(await stagedFiles).toHaveLength(1)
+  const stagedFiles = await readdir(binDir)
+  expect(stagedFiles).toHaveLength(1)
+})
+
+it('skips identical durable rewrites of session.pl and authorized_keys in steady state while repairing unsafe files and rejecting symlinks', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'atum-native-ssh-steady-keys-'))
+  homes.push(home)
+  const sshDir = path.join(home, '.ssh')
+  const keyFile = path.join(sshDir, 'authorized_keys')
+  const root = path.join(home, 'Library', 'Application Support', 'Atum', 'native-ssh')
+  const sessionFile = path.join(root, 'session.pl')
+  await mkdir(sshDir, { mode: 0o700 })
+  await writeFile(keyFile, '# keep user line\nssh-ed25519 user-owned-key\n', { mode: 0o600 })
+
+  const run = vi.fn(async () => ({ stdout: '', stderr: '' })) as any
+  const system = createNativeSshSystem({ home, run, helper: async () => '/test/cloudflared' })
+  const key = authorized[0].publicKey
+
+  await system.keys([key])
+  const initialSession = await stat(sessionFile)
+  const initialKeys = await stat(keyFile)
+  const expectedSession = await readFile(sessionFile, 'utf8')
+  const expectedKeys = await readFile(keyFile, 'utf8')
+
+  expect(initialSession.mode & 0o7777).toBe(0o600)
+  expect(initialKeys.mode & 0o7777).toBe(0o600)
+  expect(expectedKeys).toContain('# keep user line\nssh-ed25519 user-owned-key\n')
+
+  // Healthy steady-state refreshes must not replace inodes.
+  for (let i = 0; i < 4; i += 1) {
+    await system.keys([key])
+  }
+
+  expect((await stat(sessionFile)).ino).toBe(initialSession.ino)
+  expect((await stat(keyFile)).ino).toBe(initialKeys.ino)
+
+  // Widened permissions and special permission bits trigger durable repair back to exact 0600.
+  for (const unsafeMode of [0o644, 0o1600]) {
+    const beforeSessionIno = (await stat(sessionFile)).ino
+    const beforeKeysIno = (await stat(keyFile)).ino
+    await chmod(sessionFile, unsafeMode)
+    await chmod(keyFile, unsafeMode)
+
+    await system.keys([key])
+
+    const afterSession = await stat(sessionFile)
+    const afterKeys = await stat(keyFile)
+    expect(afterSession.ino).not.toBe(beforeSessionIno)
+    expect(afterKeys.ino).not.toBe(beforeKeysIno)
+    expect(afterSession.mode & 0o7777).toBe(0o600)
+    expect(afterKeys.mode & 0o7777).toBe(0o600)
+    expect(await readFile(keyFile, 'utf8')).toBe(expectedKeys)
+  }
+
+  // Hardlinks (nlink > 1) are severed by atomic replacement while keeping unrelated user lines.
+  const sessionAlias = path.join(home, 'session-hardlink')
+  const keysAlias = path.join(home, 'keys-hardlink')
+  await link(sessionFile, sessionAlias)
+  await link(keyFile, keysAlias)
+  const hardlinkedSessionIno = (await stat(sessionFile)).ino
+  const hardlinkedKeysIno = (await stat(keyFile)).ino
+
+  await system.keys([key])
+
+  expect((await stat(sessionFile)).ino).not.toBe(hardlinkedSessionIno)
+  expect((await stat(sessionFile)).nlink).toBe(1)
+  expect((await stat(keyFile)).ino).not.toBe(hardlinkedKeysIno)
+  expect((await stat(keyFile)).nlink).toBe(1)
+  expect(await readFile(keyFile, 'utf8')).toBe(expectedKeys)
+
+  // Owner mismatch forces rewrite instead of skipping.
+  const foreignOwnerSystem = createNativeSshSystem({
+    home,
+    run,
+    helper: async () => '/test/cloudflared',
+    ownerUid: (process.getuid?.() ?? 0) + 1
+  })
+
+  const beforeForeignSessionIno = (await stat(sessionFile)).ino
+  const beforeForeignKeysIno = (await stat(keyFile)).ino
+  await foreignOwnerSystem.keys([key])
+  expect((await stat(sessionFile)).ino).not.toBe(beforeForeignSessionIno)
+  expect((await stat(keyFile)).ino).not.toBe(beforeForeignKeysIno)
+
+  // Same-length byte corruption and unreadable session.pl are both repaired.
+  await writeFile(sessionFile, 'X' + expectedSession.slice(1), { mode: 0o600 })
+  await writeFile(keyFile, expectedKeys.replace('no-user-rc', 'no-user-XX'), { mode: 0o600 })
+  await system.keys([key])
+  expect(await readFile(sessionFile, 'utf8')).toBe(expectedSession)
+  expect(await readFile(keyFile, 'utf8')).toBe(expectedKeys)
+
+  await chmod(sessionFile, 0o000)
+  await system.keys([key])
+  expect((await stat(sessionFile)).mode & 0o7777).toBe(0o600)
+  expect(await readFile(sessionFile, 'utf8')).toBe(expectedSession)
+
+  // Revocation still removes only the managed block and preserves unrelated user lines.
+  await system.keys([])
+  expect(await readFile(keyFile, 'utf8')).toBe('# keep user line\nssh-ed25519 user-owned-key\n')
+
+  // Symlinks are still refused without touching symlink targets.
+  const decoy = path.join(home, 'decoy.txt')
+  await writeFile(decoy, 'untouched\n', { mode: 0o600 })
+  await rm(sessionFile)
+  await symlink(decoy, sessionFile)
+  await expect(system.keys([key])).rejects.toThrow('native_ssh_symlink')
+  expect(await readFile(decoy, 'utf8')).toBe('untouched\n')
+
+  await rm(sessionFile)
+  await rm(keyFile)
+  await symlink(decoy, keyFile)
+  await expect(system.keys([key])).rejects.toThrow('native_ssh_symlink')
+  expect(await readFile(decoy, 'utf8')).toBe('untouched\n')
+})
+
+it('verifies every byte of a multi-chunk staged helper on each start, repairs same-length corruption/modes/hardlinks, and rejects mid-copy source drift', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'atum-native-ssh-stream-stage-'))
+  homes.push(home)
+  const fakeBundleDir = path.join(home, 'Applications', 'Atum.app', 'Contents', 'Resources', 'app.asar.unpacked')
+  const bundledBinary = path.join(fakeBundleDir, 'cloudflared')
+  await mkdir(fakeBundleDir, { recursive: true })
+
+  // Multi-chunk synthetic helper (> 256 KiB chunk size) so streaming reads cross chunk boundaries.
+  const payload = Buffer.alloc(600 * 1024, 0x41)
+  payload.write('ATUM-SYNTH-V1', 300 * 1024)
+  await writeFile(bundledBinary, payload, { mode: 0o755 })
+  const expectedDigest = createHash('sha256').update(payload).digest('hex')
+
+  const run = vi.fn(async () => ({ stdout: '', stderr: '' })) as any
+  const system = createNativeSshSystem({ home, run, bundledHelper: bundledBinary })
+  const binDir = path.join(home, 'Library', 'Application Support', 'Atum', 'native-ssh', 'bin')
+  const stagedBinary = path.join(binDir, `cloudflared-${expectedDigest.slice(0, 12)}`)
+
+  await system.start(enrollment.deviceServiceId)
+  const stagedStat = await stat(stagedBinary)
+  expect(stagedStat.mode & 0o7777).toBe(0o755)
+  expect((await readFile(stagedBinary)).equals(payload)).toBe(true)
+
+  // Steady-state start re-verifies full bytes without replacing the healthy inode.
+  await system.start(enrollment.deviceServiceId)
+  expect((await stat(stagedBinary)).ino).toBe(stagedStat.ino)
+
+  // Same-length 1-byte corruption in a later chunk is detected and repaired.
+  const corrupted = Buffer.from(payload)
+  corrupted[400 * 1024] ^= 0xff
+  await writeFile(stagedBinary, corrupted, { mode: 0o755 })
+  const corruptIno = (await stat(stagedBinary)).ino
+  await system.start(enrollment.deviceServiceId)
+  expect((await stat(stagedBinary)).ino).not.toBe(corruptIno)
+  expect((await readFile(stagedBinary)).equals(payload)).toBe(true)
+
+  // Special permission bits and widened/narrowed modes on staged binary are repaired to exact 0755.
+  for (const unsafeMode of [0o644, 0o1755]) {
+    await chmod(stagedBinary, unsafeMode)
+    await system.start(enrollment.deviceServiceId)
+    expect((await stat(stagedBinary)).mode & 0o7777).toBe(0o755)
+  }
+
+  // Hardlinked staged binary is replaced with a fresh unlinked inode.
+  const stagedAlias = path.join(home, 'staged-hardlink')
+  await link(stagedBinary, stagedAlias)
+  const hardlinkedIno = (await stat(stagedBinary)).ino
+  await system.start(enrollment.deviceServiceId)
+  expect((await stat(stagedBinary)).ino).not.toBe(hardlinkedIno)
+  expect((await stat(stagedBinary)).nlink).toBe(1)
+
+  // Symlink at staged binary path is refused.
+  const decoy = path.join(home, 'staged-decoy')
+  await writeFile(decoy, 'decoy', { mode: 0o755 })
+  await rm(stagedBinary)
+  await symlink(decoy, stagedBinary)
+  await expect(system.start(enrollment.deviceServiceId)).rejects.toThrow('native_ssh_symlink')
+  await rm(stagedBinary)
+
+  // Cold repair refuses to commit if bundledHelper mutates between digest pass and copy pass.
+  const mutated = Buffer.from(payload)
+  mutated[300 * 1024] ^= 0xff
+  let mutateOnce = true
+
+  const racingSystem = createNativeSshSystem({
+    home,
+    run,
+    bundledHelper: bundledBinary,
+    beforeStageCopy: async () => {
+      if (mutateOnce) {
+        mutateOnce = false
+        await writeFile(bundledBinary, mutated, { mode: 0o755 })
+      }
+    }
+  })
+
+  await expect(racingSystem.start(enrollment.deviceServiceId)).rejects.toThrow('native_ssh_helper_changed')
+  expect(await readdir(binDir)).toEqual([])
+
+  // Subsequent start stages under the digest matching the actual verified bytes.
+  const mutatedDigest = createHash('sha256').update(mutated).digest('hex')
+  await racingSystem.start(enrollment.deviceServiceId)
+  const finalFiles = await readdir(binDir)
+  expect(finalFiles).toEqual([`cloudflared-${mutatedDigest.slice(0, 12)}`])
+  expect((await readFile(path.join(binDir, finalFiles[0]!))).equals(mutated)).toBe(true)
 })
 
 it('protects the token file and removes it on revoke without putting it in argv', async () => {

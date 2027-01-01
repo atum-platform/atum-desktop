@@ -310,3 +310,30 @@ Verification (Node 22, existing shared dependencies only):
 - Public guard is run against the committed source separately and reported in the final handoff.
 
 No push, PR, CI, deployment, cloud/prod access, credentials or nested agents.
+
+## Steady-state helper verification and text-file I/O
+
+Each routine refresh continues to read and SHA-256 verify every byte of both
+the bundled `cloudflared` helper and the staged `cloudflared-<digest12>` copy
+without relying on `stat` shortcuts or digest caches. Verification now streams
+through a single reused 256 KiB buffer instead of loading whole multi-megabyte
+buffers on the main thread, keeping peak memory and event-loop stalls low while
+still catching missing, truncated, or same-length corrupted bytes.
+
+On cold install or repair, the helper is streamed into an exclusive `O_NOFOLLOW`
+sibling temp file with mode `0755`, hashed as it is written, verified against
+the expected byte length and SHA-256 before `fsync` and atomic `rename`, and
+rejected cleanly if the source changed mid-copy. Staged binaries with wrong
+permissions (including special bits) are repaired to `0755`, while hardlinked,
+foreign-owned, or damaged staged files are atomically replaced; symlinks remain
+refused.
+
+Routine key reconciliation skips durable temp-file/fsync rewrites of
+`session.pl` and `~/.ssh/authorized_keys` only when the existing file opened
+with `O_NOFOLLOW` is a single-link regular file owned by the current user, has
+exact mode `0600` (including zero special bits), and already matches the exact
+expected UTF-8 bytes. Any byte, permission, link-count, owner, or file-type
+drift triggers the existing atomic durable repair while preserving unrelated
+lines outside the managed block and refusing symlinks. Token handling, refresh
+schedules, readiness checks, key lifecycle, and revocation semantics are
+unchanged.

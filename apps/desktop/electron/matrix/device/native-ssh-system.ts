@@ -1,18 +1,22 @@
 import { execFile } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { access, chmod, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { constants as fsConstants, type Stats } from 'node:fs'
+import { access, chmod, type FileHandle, lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
-import { writeFileDurablyAsync } from '../../work/session/files'
+import { syncDirectoryAsync, writeFileDurablyAsync } from '../../work/session/files'
 
 import { managedKeys, type NativeSshSystem } from './native-ssh'
 import { nativeSshSession } from './native-ssh-session'
 
 const exec = promisify(execFile)
 const LABEL = 'com.atum.desktop.native-ssh'
+const HASH_CHUNK_BYTES = 256 * 1024
+const READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0)
+const READ_NOFOLLOW_FLAGS = READ_FLAGS | (fsConstants.O_NOFOLLOW ?? 0)
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 async function absent(error: unknown): Promise<string> {
@@ -42,6 +46,265 @@ async function atomic(file: string, content: string, mode: number): Promise<void
   await writeFileDurablyAsync(file, content, { mode, ensureParentDir: false })
 }
 
+function isOwnedBy(info: Stats, expectedUid?: number): boolean {
+  const uid = expectedUid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined)
+
+  return uid === undefined || info.uid === uid
+}
+
+function isSafeOwnedFile(info: Stats, mode: number, expectedUid?: number): boolean {
+  return info.isFile() && (info.mode & 0o7777) === mode && info.nlink === 1 && isOwnedBy(info, expectedUid)
+}
+
+interface ExistingTextFile {
+  bytes: Buffer
+  text: string
+  safe: boolean
+}
+
+async function readRegularTextNoFollow(
+  file: string,
+  mode: number,
+  options: { expectedUid?: number; expectedSize?: number; repairUnreadable?: boolean } = {}
+): Promise<ExistingTextFile | null> {
+  await noSymlink(file)
+
+  let handle: FileHandle
+
+  try {
+    handle = await open(file, READ_NOFOLLOW_FLAGS)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+
+    if (code === 'ENOENT') {
+      return null
+    }
+
+    if (code === 'ELOOP') {
+      throw new Error('native_ssh_symlink')
+    }
+
+    if (options.repairUnreadable && code === 'EACCES') {
+      return null
+    }
+
+    throw new Error('native_ssh_file_failed')
+  }
+
+  try {
+    const info = await handle.stat()
+
+    if (!info.isFile()) {
+      if (options.repairUnreadable) {
+        return null
+      }
+
+      throw new Error('native_ssh_file_failed')
+    }
+
+    if (options.expectedSize !== undefined && info.size !== options.expectedSize) {
+      return null
+    }
+
+    const bytes = await handle.readFile()
+
+    return {
+      bytes,
+      text: bytes.toString('utf8'),
+      safe: isSafeOwnedFile(info, mode, options.expectedUid)
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+async function writeTextIfChanged(
+  file: string,
+  content: string,
+  mode: number,
+  expectedUid?: number
+): Promise<void> {
+  const expected = Buffer.from(content, 'utf8')
+
+  const existing = await readRegularTextNoFollow(file, mode, {
+    expectedUid,
+    expectedSize: expected.byteLength,
+    repairUnreadable: true
+  })
+
+  if (existing?.safe && existing.bytes.equals(expected)) {
+    return
+  }
+
+  await atomic(file, content, mode)
+}
+
+async function hashOpenFile(
+  handle: FileHandle,
+  buffer: Buffer,
+  onChunk?: (slice: Buffer) => Promise<void>
+): Promise<{ digest: string; size: number }> {
+  const hash = createHash('sha256')
+  let size = 0
+
+  while (true) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+
+    if (bytesRead <= 0) {
+      break
+    }
+
+    const slice = buffer.subarray(0, bytesRead)
+    hash.update(slice)
+
+    if (onChunk) {
+      await onChunk(slice)
+    }
+
+    size += bytesRead
+  }
+
+  return { digest: hash.digest('hex'), size }
+}
+
+async function hashRegularFile(filePath: string, buffer: Buffer): Promise<{ digest: string; size: number }> {
+  const handle = await open(filePath, READ_FLAGS)
+
+  try {
+    const info = await handle.stat()
+
+    if (!info.isFile()) {
+      throw new Error('native_ssh_file_failed')
+    }
+
+    return await hashOpenFile(handle, buffer)
+  } finally {
+    await handle.close()
+  }
+}
+
+async function verifyStagedBinary(
+  stagedBinary: string,
+  expectedSize: number,
+  expectedDigest: string,
+  buffer: Buffer,
+  expectedUid?: number
+): Promise<boolean> {
+  let handle: FileHandle
+
+  try {
+    handle = await open(stagedBinary, READ_NOFOLLOW_FLAGS)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+
+    if (code === 'ENOENT' || code === 'EACCES') {
+      return false
+    }
+
+    if (code === 'ELOOP') {
+      throw new Error('native_ssh_symlink')
+    }
+
+    throw error
+  }
+
+  try {
+    const info = await handle.stat()
+
+    if (!info.isFile() || info.nlink !== 1 || !isOwnedBy(info, expectedUid) || info.size !== expectedSize) {
+      return false
+    }
+
+    const { digest, size } = await hashOpenFile(handle, buffer)
+
+    if (size !== expectedSize || digest !== expectedDigest) {
+      return false
+    }
+
+    if ((info.mode & 0o7777) !== 0o755) {
+      await handle.chmod(0o755)
+    }
+
+    return true
+  } finally {
+    await handle.close()
+  }
+}
+
+async function writeAll(handle: FileHandle, slice: Buffer): Promise<void> {
+  let offset = 0
+
+  while (offset < slice.byteLength) {
+    const { bytesWritten } = await handle.write(slice, offset, slice.byteLength - offset)
+
+    if (bytesWritten <= 0) {
+      throw new Error('native_ssh_file_failed')
+    }
+
+    offset += bytesWritten
+  }
+}
+
+async function stageHelperDurably(
+  sourceBinary: string,
+  stagedBinary: string,
+  expectedSize: number,
+  expectedDigest: string,
+  buffer: Buffer
+): Promise<void> {
+  const directory = path.dirname(stagedBinary)
+  const temporary = path.join(directory, `.atum-save-${randomBytes(16).toString('hex')}.tmp`)
+  const writeFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0)
+  let sourceHandle: FileHandle | null = null
+  let tempHandle: FileHandle | null = null
+  let ownsTemporary = false
+
+  try {
+    sourceHandle = await open(sourceBinary, READ_FLAGS)
+    const sourceInfo = await sourceHandle.stat()
+
+    if (!sourceInfo.isFile()) {
+      throw new Error('native_ssh_file_failed')
+    }
+
+    tempHandle = await open(temporary, writeFlags, 0o755)
+    ownsTemporary = true
+
+    if (process.platform !== 'win32') {
+      await tempHandle.chmod(0o755)
+    }
+
+    const { digest: copiedDigest, size: copiedSize } = await hashOpenFile(sourceHandle, buffer, slice =>
+      writeAll(tempHandle!, slice)
+    )
+
+    await sourceHandle.close()
+    sourceHandle = null
+
+    if (copiedSize !== expectedSize || copiedDigest !== expectedDigest) {
+      throw new Error('native_ssh_helper_changed')
+    }
+
+    await tempHandle.sync()
+    await tempHandle.close()
+    tempHandle = null
+    await noSymlink(stagedBinary)
+    await rename(temporary, stagedBinary)
+    ownsTemporary = false
+  } catch (error) {
+    await sourceHandle?.close().catch(() => {})
+    await tempHandle?.close().catch(() => {})
+
+    if (ownsTemporary) {
+      await rm(temporary, { force: true }).catch(() => {})
+    }
+
+    throw error
+  }
+
+  await syncDirectoryAsync(directory)
+}
+
 export interface NativeSshSystemOptions {
   home?: string
   run?: typeof exec
@@ -52,6 +315,10 @@ export interface NativeSshSystemOptions {
   bundledHelper?: string
   /** Bounded retry delays (ms) when `launchctl bootstrap` races async `bootout` teardown. */
   bootstrapRetryDelaysMs?: readonly number[]
+  /** Expected file owner UID override, overridden only in tests. */
+  ownerUid?: number
+  /** Test seam invoked before cold/repair helper copy. */
+  beforeStageCopy?: () => Promise<void> | void
 }
 
 export function createNativeSshSystem(options: NativeSshSystemOptions = {}): NativeSshSystem {
@@ -197,7 +464,7 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
         await chmod(root, 0o700)
         await mkdir(markers, { recursive: true, mode: 0o700 })
         await chmod(markers, 0o700)
-        await atomic(sessionScript, nativeSshSession, 0o600)
+        await writeTextIfChanged(sessionScript, nativeSshSession, 0o600, options.ownerUid)
 
         for (const [index, key] of keys.entries()) {
           const marker = path.join(markers, hashes[index])
@@ -217,8 +484,8 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
         file = path.join(dir, 'authorized_keys')
 
       await noSymlink(dir)
-      await noSymlink(file)
-      const current = await readFile(file, 'utf8').catch(absent)
+      const existing = await readRegularTextNoFollow(file, 0o600, { expectedUid: options.ownerUid })
+      const current = existing?.text ?? ''
 
       if (!keys.length && !current.includes('# BEGIN ATUM MANAGED SSH KEYS')) {
         return
@@ -226,11 +493,13 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
 
       await mkdir(dir, { recursive: true, mode: 0o700 })
       await chmod(dir, 0o700)
-      await atomic(
-        file,
-        managedKeys(current, keys, key => commands.get(key)!),
-        0o600
-      )
+      const next = managedKeys(current, keys, key => commands.get(key)!)
+
+      if (existing?.safe && existing.bytes.equals(Buffer.from(next, 'utf8'))) {
+        return
+      }
+
+      await atomic(file, next, 0o600)
     },
     async start(id) {
       await noSymlink(root)
@@ -244,10 +513,9 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
         binary = await options.helper()
       } else {
         const sourceBinary = options.bundledHelper ?? path.join(process.resourcesPath, 'app.asar.unpacked', 'cloudflared')
-
-        await access(sourceBinary)
-        const sourceBytes = await readFile(sourceBinary)
-        const digest = createHash('sha256').update(sourceBytes).digest('hex')
+        const hashBuffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+        const source = await hashRegularFile(sourceBinary, hashBuffer)
+        const digest = source.digest
         const binDir = path.join(root, 'bin')
         const stagedName = `cloudflared-${digest.slice(0, 12)}`
         const stagedBinary = path.join(binDir, stagedName)
@@ -257,27 +525,11 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
         await chmod(binDir, 0o700)
         await noSymlink(stagedBinary)
 
-        let stagedMatches = false
-
-        try {
-          const existingStat = await lstat(stagedBinary)
-
-          if (existingStat.isFile() && existingStat.size === sourceBytes.length) {
-            const existingDigest = createHash('sha256').update(await readFile(stagedBinary)).digest('hex')
-
-            stagedMatches = existingDigest === digest
-            if (stagedMatches && (existingStat.mode & 0o777) !== 0o755) {
-              await chmod(stagedBinary, 0o755)
-            }
-          }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-            throw error
-          }
-        }
+        const stagedMatches = await verifyStagedBinary(stagedBinary, source.size, digest, hashBuffer, options.ownerUid)
 
         if (!stagedMatches) {
-          await writeFileDurablyAsync(stagedBinary, sourceBytes, { mode: 0o755, ensureParentDir: false })
+          await options.beforeStageCopy?.()
+          await stageHelperDurably(sourceBinary, stagedBinary, source.size, digest, hashBuffer)
         }
 
         binary = stagedBinary
