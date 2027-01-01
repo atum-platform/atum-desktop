@@ -751,6 +751,8 @@ describe('account-wide Google authority', () => {
     await screen.findByRole('button', { name: 'Connect Google' })
     current.status.mockResolvedValue({ status: null, error: 'network' })
     fireEvent(window, new Event('focus'))
+    // The visible account must already be listening: this focus itself starts the refresh.
+    expect(current.status).toHaveBeenCalledTimes(2)
     await screen.findByText('Couldn’t check your Google connection. Try Refresh.')
     expect(screen.queryByRole('button', { name: 'Connect Google' })).toBeNull()
   })
