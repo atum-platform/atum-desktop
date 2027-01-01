@@ -310,3 +310,58 @@ Verification (Node 22, existing shared dependencies only):
 - Public guard is run against the committed source separately and reported in the final handoff.
 
 No push, PR, CI, deployment, cloud/prod access, credentials or nested agents.
+
+## Steady-state helper verification and text-file I/O
+
+Each routine refresh continues to read and SHA-256 verify every byte of both
+the bundled `cloudflared` helper and the staged `cloudflared-<digest12>` copy
+without relying on `stat` shortcuts or digest caches. Verification now streams
+through a single reused 256 KiB buffer instead of loading whole multi-megabyte
+buffers on the main thread, keeping peak memory and event-loop stalls low while
+still catching missing, truncated, or same-length corrupted bytes.
+
+On cold install or repair, the helper streams fresh 256 KiB chunks directly
+through the shared `writeFileDurablyAsync` helper (`work/session/files.ts`,
+which owns exclusive `O_NOFOLLOW` temp creation, `0755` mode, `fsync`, atomic
+`rename`, failure cleanup, and directory sync), hashing each chunk as it is
+yielded and aborting before commit if the source length or SHA-256 changed
+mid-copy. Staged binaries with wrong permissions (including special bits) are
+repaired to `0755`, while hardlinked, foreign-owned, or damaged staged files
+are atomically replaced; symlinks remain refused.
+
+Routine key reconciliation skips durable temp-file/fsync rewrites of
+`session.pl` and `~/.ssh/authorized_keys` only when the existing file opened
+with `O_NOFOLLOW` is a single-link regular file owned by the current user, has
+exact mode `0600` (including zero special bits), and already matches the exact
+expected UTF-8 bytes. Any byte, permission, link-count, owner, or file-type
+drift triggers the existing atomic durable repair while preserving unrelated
+lines outside the managed block and refusing symlinks. Token handling, refresh
+schedules, readiness checks, key lifecycle, and revocation semantics are
+unchanged.
+
+### Rechecking unchanged helper state
+
+From `apps/desktop`, run `node ../../node_modules/vitest/vitest.mjs run
+--maxWorkers 1 --no-file-parallelism --project electron
+electron/matrix/device/native-ssh.test.ts
+electron/matrix/device/native-ssh-session.test.ts
+electron/work/session/files.test.ts`. The fixtures use temporary homes and
+substitute the service manager. Check both repeated refresh and repair after a
+changed file. Stable content alone is insufficient when the mode is wrong.
+
+Use the `node:fs/promises` overload `writeFile(handle, data)` for the
+exclusive temporary file. It accepts an asynchronous sequence in the pinned
+Node type declarations and keeps the original file descriptor open for
+sync. Run `npm run typecheck --workspace apps/desktop` from the repo root
+alongside the runtime tests.
+
+The macOS command and Drive tests await the same temporary directory
+lookup as Desktop startup before caching the first sandbox profile.
+Without it, both `mktemp` and a control write to a test folder outside
+the temporary home fail. The tests keep the production policy and the
+original assertions.
+
+Revocation tests check the detached group and the reported child with the
+same three-second deadline used for orphan cleanup. A supervisor can exit
+before the OS finishes removing its children. A failed process listing
+can no longer count as evidence that the command is gone.

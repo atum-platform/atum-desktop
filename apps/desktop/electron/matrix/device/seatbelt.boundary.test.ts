@@ -32,6 +32,7 @@ import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { DeviceProtectedCapability } from './contracts'
+import { prewarmDarwinUserTemporaryDirectory } from './guard/profile'
 import { classifyCommand } from './policy'
 import { resolveProtectedPaths } from './protected-paths'
 import { generateSeatbeltProfile, makeBestEffortResolver } from './seatbelt'
@@ -137,6 +138,8 @@ describe.skipIf(!darwin)('the Seatbelt floor holds at the real sandbox boundary'
     ).stdout.trim()
 
   beforeAll(async () => {
+    // Match main.ts before caching the first profile used by macOS commands.
+    await prewarmDarwinUserTemporaryDirectory()
     root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'atum-sb-')))
     home = path.join(root, 'home')
     userData = path.join(home, 'Library', 'Application Support', 'Atum')

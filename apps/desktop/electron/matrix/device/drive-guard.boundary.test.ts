@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { DeviceGrant } from './contracts'
 import { DriveLinkScanner } from './guard/drive-links'
+import { prewarmDarwinUserTemporaryDirectory } from './guard/profile'
 import { DeviceHostSupervisor } from './host'
 import { classifyExecute } from './policy'
 import { DriveWorkspaceCopies } from './workspace'
@@ -70,6 +71,7 @@ describe.skipIf(!darwin)('the owner’s Drive at the real sandbox boundary', () 
   }
 
   beforeEach(async () => {
+    await prewarmDarwinUserTemporaryDirectory()
     base = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'atum-dg-')))
     home = path.join(base, 'home')
     current = path.join(home, 'Atum', 'Drive')
