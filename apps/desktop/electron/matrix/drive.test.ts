@@ -3045,6 +3045,34 @@ it('a folder swapped for another while it is checked is refused at Turn on: noth
   expect(f.store.get('drive-root:' + key) ?? '').toBe('')
 })
 
+it.runIf(process.platform === 'darwin')('reopens a decomposed folder with the sync engine’s composed marker', async () => {
+  const f = fixture(atumDrive)
+  f.bindSaved()
+  const picked = path.join(f.home, 'Tài liệu')
+  const root = picked.normalize('NFD')
+  renameSync(f.root, root)
+  const file = path.join(root, '.atum-drive-binding.json')
+  const marker = JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), canonicalRoot: picked })
+  writeFileSync(file, marker)
+  writeFileSync(path.join(root, 'report.txt'), 'preserve')
+  const key = 'drive-root:' + ownerKey(f)
+  const saved = JSON.stringify({ ...JSON.parse(f.store.get(key)!), root })
+  f.store.set(key, saved)
+
+  f.drive.activate()
+  await vi.waitFor(() => expect(f.options.spawn).toHaveBeenCalledTimes(1))
+  f.send(engineHello)
+  f.send({ kind: 'state', state: 'ready' })
+  await vi.waitFor(async () => expect((await f.drive.read()).rows).toMatchObject([{ name: 'report.txt' }]))
+  expect((await f.drive.search('report', 'drive', 'found')).rows).toMatchObject([{ name: 'report.txt' }])
+  expect(f.store.get(key)).toBe(saved)
+  expect(readFileSync(file, 'utf8')).toBe(marker)
+  expect(f.options.chooseFolder).not.toHaveBeenCalled()
+  const closing = f.drive.dispose()
+  f.child.emit('close', 0, null)
+  await closing
+})
+
 it('keeps the chosen folder when its saved spelling differs from the engine marker', async () => {
   const f = fixture(atumDrive)
   f.bindSaved()
