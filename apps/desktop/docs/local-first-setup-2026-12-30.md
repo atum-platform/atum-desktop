@@ -25,6 +25,8 @@ account and browser handoff in `electron/matrix/google-connection-boundary.ts`.
 - The first press during a pending account read only checks status. Always
   disclose the requested access before opening Google. An unavailable source
   or a failed read cannot prove that an account is disconnected.
+- If Google says the app isn’t verified, first chat and Settings tell the
+  person to go back. Never explain how to continue past that warning.
 - A hosted `atum.google-connection/1` server requires the full grant. Show
   the full-access notice. Service switches in the app control usage separately.
 - Offer read-only service selection only after an explicit

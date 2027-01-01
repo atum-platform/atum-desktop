@@ -159,11 +159,11 @@ describe('MatrixGoogleDisclosure', () => {
   })
 
   it.each([
-    ['en', 'Connect Google', 'If Google shows an unverified app notice, choose Advanced → Continue.'],
-    ['vi', 'Kết nối Google', 'Nếu Google hiện thông báo ứng dụng chưa xác minh, chọn Nâng cao → Tiếp tục.'],
-    ['zh', '连接 Google', '如果 Google 显示未验证应用提示，请选择“高级”→“继续”。'],
-    ['zh-hant', '連接 Google', '如果 Google 顯示未驗證應用程式提示，請選擇「進階」→「繼續」。'],
-    ['ja', 'Google に接続', '未確認アプリの通知が Google に表示されたら、「詳細」→「続行」を選んでください。']
+    ['en', 'Connect Google', 'If Google says this app isn’t verified, go back.'],
+    ['vi', 'Kết nối Google', 'Nếu Google báo ứng dụng chưa được xác minh, hãy quay lại.'],
+    ['zh', '连接 Google', '如果 Google 提示此应用未经验证，请返回。'],
+    ['zh-hant', '連接 Google', '如果 Google 提示此應用程式未經驗證，請返回。'],
+    ['ja', 'Google に接続', 'Google でこのアプリが未確認と表示されたら、戻ってください。']
   ] as const)('shows one direct action and one warning line in %s', (locale, action, warning) => {
     render(
       <I18nProvider configClient={null} initialLocale={locale}>
@@ -186,7 +186,7 @@ describe('MatrixGoogleConnectionSettings', () => {
 
     await screen.findByRole('button', { name: 'Connect Google' })
     expect(screen.queryByText('Connect Google for Gmail, Calendar and Google Drive.')).toBeNull()
-    expect(screen.getByText('If Google shows an unverified app notice, choose Advanced → Continue.')).toBeTruthy()
+    expect(screen.getByText('If Google says this app isn’t verified, go back.')).toBeTruthy()
     const button = screen.getByRole('button', { name: 'Connect Google' }) as HTMLButtonElement
     expect(button.disabled).toBe(false)
     fireEvent.click(button)
@@ -632,9 +632,9 @@ describe('MatrixGoogleConnectionSettings', () => {
     }
   )
 
-  it('tells Vietnamese speakers how to pass Google’s warning in their language', async () => {
+  it('tells Vietnamese speakers to go back from Google’s warning in their language', async () => {
     renderSettings({ bridge: bridge(connected({ sources: [] })), locale: 'vi', assistant: { state: 'connect' } })
-    expect(await screen.findByText('Nếu Google hiện thông báo ứng dụng chưa xác minh, chọn Nâng cao → Tiếp tục.')).toBeTruthy()
+    expect(await screen.findByText('Nếu Google báo ứng dụng chưa được xác minh, hãy quay lại.')).toBeTruthy()
   })
 })
 
@@ -1073,7 +1073,7 @@ describe('choosing read-only Google services in Settings', () => {
     ['a read-only account', () => off()]
   ])('%s has no broad-access note', async (_, status) => {
     renderSettings({ bridge: account(status()) })
-    await screen.findByText(/^Connected|unverified app notice/)
+    await screen.findByText(/^Connected|isn’t verified/)
     expect(document.querySelector('[data-matrix-google-legacy-note]')).toBeNull()
   })
 

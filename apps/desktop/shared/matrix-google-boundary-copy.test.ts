@@ -94,7 +94,16 @@ describe('the Google boundary, attestation and sync pill copy', () => {
     }
   })
 
-  it('keeps the locked English and Vietnamese lines exactly', () => {
+  it('keeps the locked lines exactly', () => {
+    expect(Object.fromEntries(DESKTOP_LOCALES.map(locale =>
+      [locale, MATRIX_GOOGLE_BOUNDARY_COPY[locale]['googleBoundary.disclosureWarning']]
+    ))).toEqual({
+      en: 'If Google says this app isn’t verified, go back.',
+      vi: 'Nếu Google báo ứng dụng chưa được xác minh, hãy quay lại.',
+      ja: 'Google でこのアプリが未確認と表示されたら、戻ってください。',
+      zh: '如果 Google 提示此应用未经验证，请返回。',
+      'zh-hant': '如果 Google 提示此應用程式未經驗證，請返回。'
+    })
     expect(en['googleBoundary.disconnectDescription']).toBe(
       'Your assistants stop accessing Gmail, Calendar and Google Drive right away, and Atum removes its searchable copy of your Google Drive files. Your files in Google, your Atum Drive, your notes and your past chats stay untouched.'
     )

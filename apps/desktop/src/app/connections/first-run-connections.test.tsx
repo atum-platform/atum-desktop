@@ -590,7 +590,7 @@ describe('the first chat’s Google step', () => {
   ] as const)('says %s, and Connect Google stays', async (error, line) => {
     draw(async () => view, vi.fn(async () => ({ status: null, error })))
 
-    expect((await screen.findByText(/unverified app notice/u)).textContent).toContain('Advanced')
+    expect(await screen.findByText('If Google says this app isn’t verified, go back.')).toBeTruthy()
     await connectUnderNote()
     expect(await screen.findByText(line)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Connect Google' })).toHaveProperty('disabled', false)
@@ -881,6 +881,7 @@ describe('the first chat’s Google step', () => {
     it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('says what connecting grants above the button that opens Google (%s)', async locale => {
       const connect = offer(async () => disconnected, { locale })
       expect(await screen.findByText(matrixGoogleBoundaryText(locale, 'googleBoundary.legacyFull.note'))).toBe(legacyNote())
+      expect(screen.getByText(matrixGoogleBoundaryText(locale, 'googleBoundary.disclosureWarning'))).toBeTruthy()
       expect(connect).not.toHaveBeenCalled()
       await connectUnderNote()
       expect(connect).toHaveBeenCalledOnce()
