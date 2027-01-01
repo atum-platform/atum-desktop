@@ -69,6 +69,9 @@ async function readMarker(root: string): Promise<Record<string, unknown> | null>
 
     const bytes = Buffer.alloc(16_385)
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+
+    if (bytesRead > 16_384) { return null }
+
     const value = JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')) as unknown
 
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
@@ -123,32 +126,57 @@ async function hasMarker(folder: string): Promise<boolean> {
   }
 }
 
-/**
- * True when `root` carries this owner's Atum Drive binding, written by the engine on its first
- * successful enrollment. Such a root holds sync state, so the desktop never drops it on its own.
- */
-export async function matrixDriveRootEnrolled(root: string, identity: MatrixDriveFolderIdentity): Promise<boolean> {
-  try {
-    if (!(await hasMarker(root))) {
-      return false
-    }
+// Qt on macOS writes NFC even when Node's realpath returns decomposed characters.
+// Only consider that exact spelling, and still prove it names the original directory.
+export function matrixDriveMacMarkerAlias(root: string, recorded: unknown): recorded is string {
+  return process.platform === 'darwin' && typeof recorded === 'string' && recorded === root.normalize('NFC')
+}
 
+/** The sync engine's owner and space checks are shared by the folder picker and live reads. */
+export function matrixDriveMarkerSpace(marker: Record<string, unknown>, identity: MatrixDriveFolderIdentity): string | undefined {
+  if (
+    marker.version === 1 &&
+    marker.issuer === identity.issuer &&
+    marker.subject === identity.subject &&
+    marker.origin === identity.origin &&
+    marker.journal === '.atum-drive-journal.db' &&
+    typeof marker.space === 'string' &&
+    marker.space.includes('$')
+  ) {
+    return marker.space
+  }
+}
+
+export async function readMatrixDriveSpace(
+  root: string,
+  identity: MatrixDriveFolderIdentity,
+  saved?: MatrixDriveDirectory
+): Promise<string | undefined> {
+  try {
     const binding = await readMarker(root)
 
-    return Boolean(
-      binding &&
-      binding.version === 1 &&
-      binding.canonicalRoot === root &&
-      binding.issuer === identity.issuer &&
-      binding.subject === identity.subject &&
-      binding.origin === identity.origin &&
-      binding.journal === '.atum-drive-journal.db' &&
-      typeof binding.space === 'string' &&
-      binding.space.includes('$')
-    )
+    if (!binding) { return undefined }
+
+    const space = matrixDriveMarkerSpace(binding, identity)
+    const recorded = binding.canonicalRoot
+
+    if (!space || recorded === root) { return space }
+
+    if (!matrixDriveMacMarkerAlias(root, recorded)) { return undefined }
+
+    const dir = await matrixDriveResolveDirectory(recorded)
+
+    if (dir?.root !== root || (saved && (dir.dev !== saved.dev || dir.ino !== saved.ino))) { return undefined }
+
+    return space
   } catch {
-    return false
+    return undefined
   }
+}
+
+/** An enrolled root holds sync state, so the desktop never drops it on its own. */
+export async function matrixDriveRootEnrolled(root: string, identity: MatrixDriveFolderIdentity): Promise<boolean> {
+  return Boolean(await readMatrixDriveSpace(root, identity))
 }
 
 async function emptyForEnrollment(root: string): Promise<boolean> {

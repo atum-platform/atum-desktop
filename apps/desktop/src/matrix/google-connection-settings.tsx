@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -609,7 +609,9 @@ export function MatrixGoogleConnectionSettings({
   }, [active, bridge, identityKey, refresh])
 
   // Platform OAuth finishes in the browser; returning to Atum reconciles the account projection.
-  useEffect(() => {
+  // A layout effect attaches the listener in the same commit that shows the account, so a focus
+  // that arrives before passive effects flush still refreshes instead of leaving a stale Connect.
+  useLayoutEffect(() => {
     if (!active || !status?.accountState || pending === 'disconnect:account') {
       return
     }
