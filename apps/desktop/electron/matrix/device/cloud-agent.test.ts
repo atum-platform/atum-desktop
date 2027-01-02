@@ -1790,13 +1790,12 @@ it('still rotates or re-enrolls on 4401 when controller pins, server revocation,
 })
 
 it('does not treat unavailable registry, timeout, or Matrix device change during 4401 wait as a confirmed redial', async () => {
-  // 1. Unavailable registry (503) stays quiet and marks repair needed.
-  {
+  for (const failure of [new DeviceRegistryError(503), Object.assign(new Error('timed out'), { name: 'TimeoutError' })]) {
     const { subject, da, sockets } = identity()
     await subject.activate()
     const baseImpl = da.call.getMockImplementation()!
     da.call.mockImplementation(async resource => {
-      if (resource.kind === 'device-services') { throw new DeviceRegistryError(503) }
+      if (resource.kind === 'device-services') { throw failure }
 
       return baseImpl(resource)
     })
@@ -1812,30 +1811,7 @@ it('does not treat unavailable registry, timeout, or Matrix device change during
     subject.signOut()
   }
 
-  // 2. Timeout during 4401 live check stays quiet.
-  {
-    const { subject, da, sockets } = identity()
-    await subject.activate()
-    const baseImpl = da.call.getMockImplementation()!
-    da.call.mockImplementation(async resource => {
-      if (resource.kind === 'device-services') {
-        const timeout = new Error('timed out')
-        timeout.name = 'TimeoutError'
-        throw timeout
-      }
-
-      return baseImpl(resource)
-    })
-
-    sockets[0]!.onclose?.({ code: 4401 })
-    await settle()
-    expect(sockets).toHaveLength(1)
-    expect(subject.connection()?.needsRepair()).toBe(true)
-    subject.signOut()
-  }
-
-  // 3. Matrix device changing while 4401 live verification is in flight does not confirm the old registration.
-  {
+  for (const mode of ['unchanged', 'rotated'] as const) {
     let owner = {
       userId: '@owner-3f9a1c7e5b2d:atumplatform.com',
       deviceId: 'MACBOOKWAIT1',
@@ -1845,10 +1821,20 @@ it('does not treat unavailable registry, timeout, or Matrix device change during
     const { subject, da, sockets } = identity({ owner: async () => owner })
     await subject.activate()
     const baseImpl = da.call.getMockImplementation()!
+    const extraSpki = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' })
+    const extraKey = { kid: keyId(extraSpki), alg: 'Ed25519' as const, publicKey: b64u(extraSpki), state: 'active' as const, createdAt: 2 }
     let releaseList!: () => void
     const listGate = new Promise<void>(resolve => { releaseList = resolve })
     let gated = true
     da.call.mockImplementation(async resource => {
+      if (resource.kind === 'controller-keys' && mode === 'rotated') {
+        const result = await baseImpl(resource)
+
+        if ('keys' in result && Array.isArray(result.keys)) {
+          return { keys: [...result.keys, extraKey] }
+        }
+      }
+
       if (resource.kind === 'device-services' && gated) {
         gated = false
         await listGate
@@ -1864,6 +1850,16 @@ it('does not treat unavailable registry, timeout, or Matrix device change during
     await settle()
     expect(sockets).toHaveLength(1)
     expect(subject.connection()?.needsRepair()).toBe(true)
+    subject.connection()?.start()
+    subject.suspend()
+    subject.resume()
+    expect(sockets).toHaveLength(1)
+
+    // Subsequent activation for the real new Matrix device re-binds and dials cleanly.
+    await subject.activate()
+    expect(subject.enrollment()?.matrixDeviceId).toBe('MACBOOKWAIT2')
+    expect(sockets).toHaveLength(2)
+    expect(subject.connection()?.needsRepair()).toBe(false)
     subject.signOut()
   }
 })

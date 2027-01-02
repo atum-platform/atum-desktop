@@ -829,22 +829,24 @@ export class DeviceConnection {
     this.registrationRefreshUsed = true
     this.rejectedRegistration = key
     this.refreshingRegistration = true
-    let confirmed = false
+    let result: boolean | void
 
     try {
       if (first) {
-        confirmed = (await this.deps.refreshRegistration?.()) === true
+        result = await this.deps.refreshRegistration?.()
       }
     } catch {
       this.log('device registration refresh failed; repair required')
     } finally {
       this.refreshingRegistration = false
 
-      if (confirmed && this.rejectedRegistration === key) {
+      if (this.rejectedRegistration === key) {
         const current = this.deps.enrollment.current()
 
-        if (current?.state === 'active' && this.registrationKey(current) === key) {
+        if (result === true && current?.state === 'active' && this.registrationKey(current) === key) {
           this.rejectedRegistration = undefined
+        } else if (result === false && current?.state === 'active') {
+          this.rejectedRegistration = this.registrationKey(current)
         }
       }
 

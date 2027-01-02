@@ -1709,14 +1709,22 @@ it('redials once when live confirmation keeps the same registration, stays quiet
 })
 
 it('does not redial when 4401 refresh returns false, throws, or finds enrollment revoked during wait', async () => {
-  for (const outcome of ['false', 'throw', 'revoked'] as const) {
+  for (const outcome of ['false', 'changed_false', 'throw', 'revoked'] as const) {
     let refreshes = 0
+    let activeRecord: DeviceEnrollmentRecord | null = null
 
     const h = harness({
       refreshRegistration: async () => {
         refreshes++
 
         if (outcome === 'throw') { throw new Error('device_enrollment_unavailable') }
+
+        if (outcome === 'changed_false') {
+          activeRecord = { ...h.record, enrollmentEpoch: h.record.enrollmentEpoch + 1 }
+          vi.spyOn(h.enrollment, 'current').mockImplementation(() => activeRecord)
+
+          return false
+        }
 
         if (outcome === 'revoked') {
           h.enrollment.applyRevoke({
@@ -1743,6 +1751,13 @@ it('does not redial when 4401 refresh returns false, throws, or finds enrollment
     h.connection.suspend()
     h.connection.resume()
     expect(h.sockets).toHaveLength(1)
+
+    if (outcome === 'changed_false') {
+      activeRecord = { ...h.record, enrollmentEpoch: h.record.enrollmentEpoch + 2 }
+      h.connection.start()
+      expect(h.sockets).toHaveLength(2)
+    }
+
     h.connection.stop()
   }
 })

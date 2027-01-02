@@ -20,11 +20,14 @@
 - In `apps/desktop/electron/matrix/device/connection.ts`,
   `DeviceConnection.authenticationRejected` allows exactly one automatic redial
   after an explicit `true` live confirmation even when enrollment facts did not
-  rotate. No-op/`undefined`, `false`, or failed refreshes remain quiet; a second
-  `4401` before an accepted `Status` exchange remains quiet across periodic
-  `start()` calls and sleep/wake (`suspend()`/`resume()`); the one automatic
-  refresh re-arms only after an accepted `Status` exchange (`status_exchanged`)
-  or explicit `repair()`.
+  rotate. An explicit `false` result suppresses immediate redial and holds the
+  current stale registration key across unsolicited periodic `start()` and
+  sleep/wake (`suspend()`/`resume()`) even if enrollment rotated during the
+  wait, while still allowing a subsequent legitimate registration update or
+  explicit `repair()`. Legacy `void` refreshes preserve existing changed-fact
+  redial and unchanged-fact quiet behavior; a second `4401` before an accepted
+  `Status` exchange remains quiet, and the one automatic refresh re-arms only
+  after `status_exchanged` or explicit `repair()`.
 
 ## Verification
 
