@@ -175,7 +175,7 @@ function harness(
     sink?: DeviceFrameSink
     extraPins?: { kid: string; publicKey: string }[]
     log?: string[]
-    refreshRegistration?: () => Promise<void>
+    refreshRegistration?: () => Promise<boolean | void>
     hello?: () => DeviceHelloFacts
     enabled?: () => boolean | undefined
     random?: () => number
@@ -1654,6 +1654,112 @@ it('tries a changed registration once after refresh, then requires explicit repa
   h.connection.repair()
   expect(h.sockets).toHaveLength(3)
   h.connection.stop()
+})
+
+it('redials once when live confirmation keeps the same registration, stays quiet on a second 4401 before Status, and re-arms only after Status', async () => {
+  let refreshes = 0
+
+  const h = harness({
+    refreshRegistration: async () => {
+      refreshes++
+
+      return true
+    }
+  })
+
+  h.connection.start()
+  h.sockets[0].onclose?.({ code: 4401 })
+  await settle()
+  expect(refreshes).toBe(1)
+  expect(h.sockets).toHaveLength(2)
+  expect(h.connection.needsRepair()).toBe(false)
+
+  // Reaching Ready without an accepted Status does NOT re-arm the automatic refresh.
+  await h.handshake(h.sockets[1], 'ready')
+  h.sockets[1].onclose?.({ code: 4401 })
+  await settle()
+  expect(refreshes).toBe(1)
+  expect(h.sockets).toHaveLength(2)
+  expect(h.connection.needsRepair()).toBe(true)
+
+  for (let i = 0; i < 5; i++) {
+    h.connection.start()
+    h.advance(60_000)
+  }
+
+  h.connection.suspend()
+  h.connection.resume()
+  expect(h.sockets).toHaveLength(2)
+  expect(refreshes).toBe(1)
+
+  // Explicit repair re-arms and dials; once Status is exchanged, a later 4401 re-arms one refresh.
+  h.connection.repair()
+  expect(h.sockets).toHaveLength(3)
+  await h.handshake(h.sockets[2], 'ready')
+  h.sockets[2].deliver(envelope(h.hub, 'StatusQuery', { commandIds: [] }))
+  await settle()
+  expect(h.connection.state()).toBe('status_exchanged')
+
+  h.sockets[2].onclose?.({ code: 4401 })
+  await settle()
+  expect(refreshes).toBe(2)
+  expect(h.sockets).toHaveLength(4)
+  expect(h.connection.needsRepair()).toBe(false)
+  h.connection.stop()
+})
+
+it('does not redial when 4401 refresh returns false, throws, or finds enrollment revoked during wait', async () => {
+  for (const outcome of ['false', 'changed_false', 'throw', 'revoked'] as const) {
+    let refreshes = 0
+    let activeRecord: DeviceEnrollmentRecord | null = null
+
+    const h = harness({
+      refreshRegistration: async () => {
+        refreshes++
+
+        if (outcome === 'throw') { throw new Error('device_enrollment_unavailable') }
+
+        if (outcome === 'changed_false') {
+          activeRecord = { ...h.record, enrollmentEpoch: h.record.enrollmentEpoch + 1 }
+          vi.spyOn(h.enrollment, 'current').mockImplementation(() => activeRecord)
+
+          return false
+        }
+
+        if (outcome === 'revoked') {
+          h.enrollment.applyRevoke({
+            deviceServiceId: h.record.deviceServiceId,
+            enrollmentEpoch: h.record.enrollmentEpoch,
+            revokeSeq: h.record.revokeSeq + 1
+          })
+
+          return true
+        }
+
+        return false
+      }
+    })
+
+    h.connection.start()
+    h.sockets[0].onclose?.({ code: 4401 })
+    await settle()
+    expect(refreshes).toBe(1)
+    expect(h.sockets).toHaveLength(1)
+    expect(h.connection.needsRepair()).toBe(outcome !== 'revoked')
+
+    h.connection.start()
+    h.connection.suspend()
+    h.connection.resume()
+    expect(h.sockets).toHaveLength(1)
+
+    if (outcome === 'changed_false') {
+      activeRecord = { ...h.record, enrollmentEpoch: h.record.enrollmentEpoch + 2 }
+      h.connection.start()
+      expect(h.sockets).toHaveLength(2)
+    }
+
+    h.connection.stop()
+  }
 })
 
 it('dials for an S2-only cloud roster, waits while the roster is unknown, and stops when no cloud-answering agent remains', async () => {

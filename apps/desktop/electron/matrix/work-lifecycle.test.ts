@@ -7,6 +7,13 @@ import { MatrixWorkLifecycle, type MatrixWorkLifecyclePorts, type WorkAccount, w
 
 const LUNA: WorkAccount = { key: 'k1', generation: 1, root: '/w/k1', accountId: '67000000-0000-4000-8000-0000000000a1' }
 
+function gate() {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => {release = resolve})
+
+  return { pending, release }
+}
+
 function lab(initial: WorkAccount | null = LUNA, firstRun?: WorkAccount) {
   const events: string[] = []
   const state = { account: initial ?? undefined as WorkAccount | undefined, prepareFails: false }
@@ -15,6 +22,7 @@ function lab(initial: WorkAccount | null = LUNA, firstRun?: WorkAccount) {
 
   const ports: MatrixWorkLifecyclePorts = {
     account: () => state.account,
+    deviceServiceId: () => state.account && 'mac',
     prepareFirstRun: () => firstRun,
     startFirstRun: () => void events.push('warm'),
     retireFirstRun: async account => void events.push(`retire-warm:${account.key}.${account.generation}`),
@@ -32,7 +40,7 @@ function lab(initial: WorkAccount | null = LUNA, firstRun?: WorkAccount) {
     log: line => void events.push(`log:${line}`)
   }
 
-  return { lifecycle: new MatrixWorkLifecycle(ports), events, state }
+  return { lifecycle: new MatrixWorkLifecycle(ports), events, state, ports }
 }
 
 describe('workAccountFor', () => {
@@ -153,13 +161,13 @@ describe('MatrixWorkLifecycle', () => {
   })
 
   it('a sign-out that arrives while the account is still being bound waits for the bind and binds nothing', async () => {
-    const { events, lifecycle, state } = lab()
-    const ports = (lifecycle as unknown as { ports: MatrixWorkLifecyclePorts }).ports
+    const { events, lifecycle, state, ports } = lab()
     const prepare = ports.prepare
     let release!: () => void
     const gate = new Promise<void>(resolve => (release = resolve))
-    ports.prepare = async () => {
-      await prepare()
+
+    ports.prepare = async current => {
+      await prepare(current)
       await gate
     }
 
@@ -191,19 +199,157 @@ describe('MatrixWorkLifecycle', () => {
   })
 
   it('an account that signed out while services started is never bound', async () => {
-    const { events, lifecycle, state } = lab()
-    state.prepareFails = false
-
-    const ports = (lifecycle as unknown as { ports: MatrixWorkLifecyclePorts }).ports
+    const { events, lifecycle, state, ports } = lab()
     const prepare = ports.prepare
-    ports.prepare = async () => {
-      await prepare()
+
+    ports.prepare = async current => {
+      await prepare(current)
       state.account = undefined
     }
 
     await lifecycle.activate()
     expect(events).toEqual(['prepare'])
     expect(lifecycle.boundAccount()).toBeUndefined()
+  })
+
+  it('retires the original enrollment again after failed cleanup, before opening another account', async () => {
+    const { lifecycle, events, ports, state } = lab()
+    let device = 'old'
+    ports.deviceServiceId = () => device
+    const retire = vi.fn(ports.retire).mockRejectedValueOnce(new Error('stop_failed'))
+    ports.retire = retire
+    await lifecycle.activate()
+    device = 'new'
+    state.account = { ...LUNA, key: 'k2', root: '/w/k2' }
+
+    await lifecycle.activate()
+    expect(lifecycle.boundAccount()).toBeUndefined()
+    expect(events.at(-1)).toContain('stop_failed')
+    await lifecycle.activate()
+
+    expect(retire.mock.calls).toEqual([[LUNA, 'old'], [LUNA, 'old']])
+    expect(events.slice(-3)).toEqual(['retire:k1.1', 'prepare', 'attach:k2'])
+  })
+
+  it('keeps a failed first-run stop private and retries it before enrollment', async () => {
+    const { lifecycle, ports, events, state } = lab(null, LUNA)
+    const retire = vi.fn(ports.retireFirstRun!).mockRejectedValueOnce(new Error('stop_failed'))
+    ports.retireFirstRun = retire
+    await lifecycle.activate()
+    await expect(lifecycle.retire()).rejects.toThrow('stop_failed')
+    expect(lifecycle.preparingAccount()).toBeUndefined()
+    state.account = LUNA
+    await lifecycle.activate()
+    expect(events).toEqual(['warm', 'retire-warm:k1.1', 'prepare', 'attach:k1'])
+  })
+
+  it('detaches immediately and waits for explicit retirement before preparing another owner', async () => {
+    const { lifecycle, ports, events, state } = lab()
+    const entered = gate()
+    const wait = gate()
+
+    ports.retire = async () => {
+      entered.release()
+      await wait.pending
+      events.push('stopped')
+    }
+
+    await lifecycle.activate()
+    const closing = lifecycle.retire()
+    const atSignOut = lifecycle.boundAccount()
+    await entered.pending
+    state.account = { ...LUNA, key: 'k2', root: '/w/k2' }
+    const opening = lifecycle.activate()
+    await new Promise(resolve => setImmediate(resolve))
+    wait.release()
+    await Promise.all([closing, opening])
+    expect(events).toEqual(['prepare', 'attach:k1', 'detach', 'stopped', 'prepare', 'attach:k2'])
+    expect(atSignOut).toBeUndefined()
+  })
+
+  it('ignores an old activation after sign-out even when the account getter still names the old owner', async () => {
+    const { lifecycle, events, ports } = lab()
+    const entered = gate()
+    const wait = gate()
+
+    ports.prepare = () => {
+      entered.release()
+
+      return wait.pending
+    }
+
+    const opening = lifecycle.activate()
+    await entered.pending
+    const retiring = lifecycle.retire()
+    wait.release()
+    await Promise.all([opening, retiring])
+    expect(events).not.toContain('attach:k1')
+  })
+
+  it('retires an interrupted recovery using the device it started for', async () => {
+    const { lifecycle, ports } = lab()
+    const entered = gate()
+    const wait = gate()
+    const retire = vi.fn(ports.retire)
+
+    ports.retire = retire
+
+    ports.prepare = async () => {
+      entered.release()
+      await wait.pending
+
+      return true
+    }
+
+    const binding = lifecycle.activate()
+    await entered.pending
+    const retiring = lifecycle.retire('replacement')
+    wait.release()
+    const [, stopped] = await Promise.all([binding, retiring])
+    expect(stopped).toBe(true)
+    expect(retire.mock.calls).toEqual([[LUNA, 'mac']])
+    expect(lifecycle.boundAccount()).toBeUndefined()
+  })
+
+  it('warms the next unenrolled owner after retiring the previous one', async () => {
+    const { lifecycle, ports, events } = lab(null, LUNA)
+    const next = { ...LUNA, key: 'k2', root: '/w/k2' }
+
+    await lifecycle.activate()
+    ports.prepareFirstRun = () => next
+    await lifecycle.activate()
+    expect(lifecycle.preparingAccount()).toBe(next)
+    expect(events).toEqual(['warm', 'retire-warm:k1.1', 'warm'])
+    await lifecycle.retire()
+  })
+
+  it('does not warm an intermediate owner after a slow stop', async () => {
+    const { lifecycle, ports, state, events } = lab()
+    await lifecycle.activate()
+    state.account = { ...LUNA, generation: 2 }
+
+    ports.retire = async () => {state.account = undefined}
+    await lifecycle.activate()
+    expect(events).toEqual(['prepare', 'attach:k1', 'detach'])
+  })
+
+  it('drains an in-flight prepare before stopping once on quit', async () => {
+    const { lifecycle, ports, events } = lab()
+    const entered = gate()
+    const wait = gate()
+
+    ports.prepare = async () => {
+      entered.release()
+      await wait.pending
+      events.push('prepared')
+    }
+
+    const opening = lifecycle.activate()
+    await entered.pending
+    const closing = Promise.all([lifecycle.quit(), lifecycle.quit()])
+    wait.release()
+    await Promise.all([opening, closing])
+    expect(events.filter(value => value !== 'detach')).toEqual(['prepared', 'quit'])
   })
 
   it('quit is not a revocation: detach and close, with no retire, and nothing binds afterwards', async () => {

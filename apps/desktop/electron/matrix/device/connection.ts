@@ -456,7 +456,7 @@ export interface DeviceConnectionDeps {
   }
   signer: Pick<DeviceSigner, 'signIdentity'>
   epochs: Pick<DeviceEpochs, 'accountEpoch' | 'bootId' | 'localGeneration' | 'bumpLocalGeneration'>
-  refreshRegistration?(): Promise<void>
+  refreshRegistration?(): Promise<boolean | void>
   hello(): DeviceHelloFacts
   sink?: DeviceFrameSink
   origin?: { unreceipted(limit?: number): OriginReceiptBody[]; receipted(receipts: OriginReceiptBody[]): void }
@@ -803,7 +803,11 @@ export class DeviceConnection {
   needsRepair(): boolean {
     const record = this.deps.enrollment.current()
 
-    return Boolean(record && this.rejectedRegistration === this.registrationKey(record) && !this.refreshingRegistration)
+    return Boolean(
+      record?.state === 'active' &&
+        this.rejectedRegistration === this.registrationKey(record) &&
+        !this.refreshingRegistration
+    )
   }
 
   repair(): void {
@@ -825,13 +829,27 @@ export class DeviceConnection {
     this.registrationRefreshUsed = true
     this.rejectedRegistration = key
     this.refreshingRegistration = true
+    let result: boolean | void
 
     try {
-      if (first) { await this.deps.refreshRegistration?.() }
+      if (first) {
+        result = await this.deps.refreshRegistration?.()
+      }
     } catch {
       this.log('device registration refresh failed; repair required')
     } finally {
       this.refreshingRegistration = false
+
+      if (this.rejectedRegistration === key) {
+        const current = this.deps.enrollment.current()
+
+        if (result === true && current?.state === 'active' && this.registrationKey(current) === key) {
+          this.rejectedRegistration = undefined
+        } else if (result === false && current?.state === 'active') {
+          this.rejectedRegistration = this.registrationKey(current)
+        }
+      }
+
       this.enter('closed', 'authentication')
     }
 

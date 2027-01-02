@@ -1109,10 +1109,33 @@ export class MacDeviceIdentity {
       socket: this.options.socket,
       enrollment,
       refreshRegistration: async () => {
+        const epoch = this.epochs.accountEpoch()
         const bound = await this.bound()
 
-        if ('refused' in bound || bound.device.enrollment !== enrollment) { return }
-        await enrollment.ensure(bound.owner, AbortSignal.timeout(30_000), { refreshPins: true, verifyRegistry: true })
+        if ('refused' in bound || bound.device.enrollment !== enrollment) { return false }
+        const confirmed = await enrollment.ensure(bound.owner, AbortSignal.timeout(30_000), { verifyRegistry: true })
+
+        if (this.device !== bound.device || epoch !== this.epochs.accountEpoch()) { return false }
+        const current = await this.bound()
+
+        if (
+          'refused' in current ||
+          current.device !== bound.device ||
+          current.owner.userId !== bound.owner.userId ||
+          current.owner.deviceId !== bound.owner.deviceId ||
+          current.owner.fingerprint !== bound.owner.fingerprint
+        ) {
+          return false
+        }
+
+        const active = enrollment.activeFor(current.owner)
+
+        return Boolean(
+          active &&
+            active.deviceServiceId === confirmed.deviceServiceId &&
+            active.enrollmentEpoch === confirmed.enrollmentEpoch &&
+            active.identityKid === confirmed.identityKid
+        )
       },
       signer: keys,
       epochs: this.epochs,

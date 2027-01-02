@@ -1641,6 +1641,229 @@ it('dials the hub for S2-only accounts when hubWanted is true while suppressing 
   expect(sockets).toHaveLength(count)
 })
 
+it('re-verifies live registry on 4401 without rotating an active matching enrollment, redials once, and stays quiet on a second 4401', async () => {
+  const { subject, da, sockets } = identity()
+  await subject.activate()
+  const initial = subject.enrollment()!
+  expect(initial.enrollmentEpoch).toBe(1)
+  expect(sockets).toHaveLength(1)
+
+  da.call.mockClear()
+  sockets[0]!.onclose?.({ code: 4401 })
+  await settle()
+
+  // Live pins + registry read confirmed the active matching registration without POST /device-services or epoch rotation.
+  expect(da.call.mock.calls.map(([resource]) => resource.kind)).toEqual(['controller-keys', 'device-services'])
+  expect(subject.enrollment()).toMatchObject({
+    deviceServiceId: initial.deviceServiceId,
+    enrollmentEpoch: 1,
+    state: 'active'
+  })
+  expect(sockets).toHaveLength(2)
+  expect(subject.connection()?.needsRepair()).toBe(false)
+
+  // A second 4401 stays quiet across periodic starts and wake until explicit repair.
+  da.call.mockClear()
+  sockets[1]!.onclose?.({ code: 4401 })
+  await settle()
+  expect(da.call).not.toHaveBeenCalled()
+  expect(sockets).toHaveLength(2)
+  expect(subject.connection()?.needsRepair()).toBe(true)
+
+  subject.connection()?.start()
+  subject.suspend()
+  subject.resume()
+  await subject.activate()
+  expect(da.call).not.toHaveBeenCalled()
+  expect(sockets).toHaveLength(2)
+
+  // Explicit repair stays intact and forces a fresh dial.
+  await subject.repairConnection()
+  expect(sockets).toHaveLength(3)
+  expect(subject.connection()?.needsRepair()).toBe(false)
+  subject.signOut()
+})
+
+it('re-arms automatic 4401 live verification only after an accepted Status handshake without rotating', async () => {
+  const { subject, da, sockets } = identity()
+  await subject.activate()
+  const initial = subject.enrollment()!
+
+  da.call.mockClear()
+  sockets[0]!.onclose?.({ code: 4401 })
+  await settle()
+  expect(da.call.mock.calls.map(([resource]) => resource.kind)).toEqual(['controller-keys', 'device-services'])
+  expect(sockets).toHaveLength(2)
+
+  await hubHandshake(sockets[1]!, da)
+  expect(subject.connection()?.state()).toBe('status_exchanged')
+
+  da.call.mockClear()
+  sockets[1]!.onclose?.({ code: 4401 })
+  await settle()
+  expect(da.call.mock.calls.map(([resource]) => resource.kind)).toEqual(['controller-keys', 'device-services'])
+  expect(subject.enrollment()).toMatchObject({
+    deviceServiceId: initial.deviceServiceId,
+    enrollmentEpoch: 1,
+    state: 'active'
+  })
+  expect(sockets).toHaveLength(3)
+  subject.signOut()
+})
+
+it('still rotates or re-enrolls on 4401 when controller pins, server revocation, or Matrix device actually changed', async () => {
+  // 1. Missing active controller key pin -> rotates epoch with both keys pinned.
+  {
+    const { subject, da, sockets } = identity()
+    await subject.activate()
+    const initial = subject.enrollment()!
+    const { publicKey } = generateKeyPairSync('ed25519')
+    const extraSpki = publicKey.export({ format: 'der', type: 'spki' })
+    const extraKey = { kid: keyId(extraSpki), alg: 'Ed25519' as const, publicKey: b64u(extraSpki), state: 'active' as const, createdAt: 2 }
+    const baseImpl = da.call.getMockImplementation()!
+    da.call.mockImplementation(async resource => {
+      if (resource.kind === 'controller-keys') {
+        const result = await baseImpl(resource)
+
+        if ('keys' in result && Array.isArray(result.keys)) {
+          return { keys: [...result.keys, extraKey] }
+        }
+      }
+
+      return baseImpl(resource)
+    })
+
+    da.call.mockClear()
+    sockets[0]!.onclose?.({ code: 4401 })
+    await settle()
+    expect(da.call.mock.calls.map(([resource]) => resource.kind)).toEqual(['controller-keys', 'device-services', 'device-enroll'])
+    expect(subject.enrollment()).toMatchObject({ deviceServiceId: initial.deviceServiceId, enrollmentEpoch: 2 })
+    expect(subject.enrollment()?.pinnedControllerKeys).toContain(extraKey.kid)
+    expect(sockets).toHaveLength(2)
+    subject.signOut()
+  }
+
+  // 2. Revoked in the registry -> discards keys and enrolls afresh at epoch 1.
+  {
+    const { subject, da, sockets } = identity()
+    await subject.activate()
+    const initial = subject.enrollment()!
+    da.rows[0]!.state = 'revoked'
+
+    da.call.mockClear()
+    sockets[0]!.onclose?.({ code: 4401 })
+    await settle()
+    expect(da.call.mock.calls.map(([resource]) => resource.kind)).toEqual(['controller-keys', 'device-services', 'device-enroll'])
+    expect(subject.enrollment()?.deviceServiceId).not.toBe(initial.deviceServiceId)
+    expect(subject.enrollment()?.identityKid).not.toBe(initial.identityKid)
+    expect(subject.enrollment()?.enrollmentEpoch).toBe(1)
+    expect(sockets).toHaveLength(2)
+    subject.signOut()
+  }
+
+  // 3. Matrix device changed -> rotates epoch bound to the new Matrix device.
+  {
+    let owner = {
+      userId: '@owner-3f9a1c7e5b2d:atumplatform.com',
+      deviceId: 'MACBOOKOLD1',
+      fingerprint: 'aI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho'
+    }
+
+    const { subject, da, sockets } = identity({ owner: async () => owner })
+    await subject.activate()
+    const initial = subject.enrollment()!
+    owner = { ...owner, deviceId: 'MACBOOKNEW2', fingerprint: 'bI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho' }
+
+    da.call.mockClear()
+    sockets[0]!.onclose?.({ code: 4401 })
+    await settle()
+    expect(da.call.mock.calls.map(([resource]) => resource.kind)).toEqual(['controller-keys', 'device-services', 'device-enroll'])
+    expect(subject.enrollment()).toMatchObject({
+      deviceServiceId: initial.deviceServiceId,
+      enrollmentEpoch: 2,
+      matrixDeviceId: 'MACBOOKNEW2',
+      matrixFingerprint: 'bI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho'
+    })
+    expect(sockets).toHaveLength(2)
+    subject.signOut()
+  }
+})
+
+it('does not treat unavailable registry, timeout, or Matrix device change during 4401 wait as a confirmed redial', async () => {
+  for (const failure of [new DeviceRegistryError(503), Object.assign(new Error('timed out'), { name: 'TimeoutError' })]) {
+    const { subject, da, sockets } = identity()
+    await subject.activate()
+    const baseImpl = da.call.getMockImplementation()!
+    da.call.mockImplementation(async resource => {
+      if (resource.kind === 'device-services') { throw failure }
+
+      return baseImpl(resource)
+    })
+
+    sockets[0]!.onclose?.({ code: 4401 })
+    await settle()
+    expect(sockets).toHaveLength(1)
+    expect(subject.connection()?.needsRepair()).toBe(true)
+    subject.connection()?.start()
+    subject.suspend()
+    subject.resume()
+    expect(sockets).toHaveLength(1)
+    subject.signOut()
+  }
+
+  for (const mode of ['unchanged', 'rotated'] as const) {
+    let owner = {
+      userId: '@owner-3f9a1c7e5b2d:atumplatform.com',
+      deviceId: 'MACBOOKWAIT1',
+      fingerprint: 'aI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho'
+    }
+
+    const { subject, da, sockets } = identity({ owner: async () => owner })
+    await subject.activate()
+    const baseImpl = da.call.getMockImplementation()!
+    const extraSpki = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' })
+    const extraKey = { kid: keyId(extraSpki), alg: 'Ed25519' as const, publicKey: b64u(extraSpki), state: 'active' as const, createdAt: 2 }
+    let releaseList!: () => void
+    const listGate = new Promise<void>(resolve => { releaseList = resolve })
+    let gated = true
+    da.call.mockImplementation(async resource => {
+      if (resource.kind === 'controller-keys' && mode === 'rotated') {
+        const result = await baseImpl(resource)
+
+        if ('keys' in result && Array.isArray(result.keys)) {
+          return { keys: [...result.keys, extraKey] }
+        }
+      }
+
+      if (resource.kind === 'device-services' && gated) {
+        gated = false
+        await listGate
+      }
+
+      return baseImpl(resource)
+    })
+
+    sockets[0]!.onclose?.({ code: 4401 })
+    await settle()
+    owner = { ...owner, deviceId: 'MACBOOKWAIT2', fingerprint: 'bI0n6ZGXFokRaoRUNI2blPYRIkCBcXfENFad4dxrhho' }
+    releaseList()
+    await settle()
+    expect(sockets).toHaveLength(1)
+    expect(subject.connection()?.needsRepair()).toBe(true)
+    subject.connection()?.start()
+    subject.suspend()
+    subject.resume()
+    expect(sockets).toHaveLength(1)
+
+    // Subsequent activation for the real new Matrix device re-binds and dials cleanly.
+    await subject.activate()
+    expect(subject.enrollment()?.matrixDeviceId).toBe('MACBOOKWAIT2')
+    expect(sockets).toHaveLength(2)
+    expect(subject.connection()?.needsRepair()).toBe(false)
+    subject.signOut()
+  }
+})
+
 describe('createCoalescedS1Call in-flight read coalescing (Wave 1C)', () => {
   const AGENT_1 = '00000000-0000-4000-8000-159badba71c1'
   const AGENT_2 = '00000000-0000-4000-8000-159badba71c2'
