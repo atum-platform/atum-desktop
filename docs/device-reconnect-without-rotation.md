@@ -92,3 +92,6 @@ access to the packaged runtime resources and both temporary-directory
 prefixes redirected inside the test sandbox in a disposable source copy.
 That compatibility run preceded the last model and revocation checks.
 It did not install, replace or activate a user's runtime.
+
+The integration base includes the reduced runtime and room participation
+changes from Desktop #479. No package pins or release settings change here.
