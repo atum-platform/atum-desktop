@@ -513,7 +513,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   // Resolve once per signed-in generation. A late /me answer cannot bind another account's Work.
   let owner: { accountKey: string; generation: number; principal: string } | undefined
-  let resolving: Promise<void> | undefined
+  let resolving: { accountKey: string; generation: number; done: Promise<void> } | undefined
   let resumed = false
   let updatePrepared = false
 
@@ -533,13 +533,23 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  /** One owner read at a time: activation and the first launch's update resume share the read in flight. */
+  /** Share owner reads only within a sign-in. An earlier lookup must not consume the next account's activation. */
   const resolveOwnerShared = (): Promise<void> => {
-    resolving ??= resolveOwner().catch(() => {
-      deps.log('[atum-work] account_identity_unavailable')
-    }).finally(() => { resolving = undefined })
+    const scope = deps.scope()
 
-    return resolving
+    if (!scope || sameScope(scope)) {return Promise.resolve()}
+
+    if (resolving?.accountKey === scope.accountKey && resolving.generation === scope.generation) {return resolving.done}
+
+    const done = resolveOwner().catch(() => {
+      deps.log('[atum-work] account_identity_unavailable')
+    }).finally(() => {
+      if (resolving?.done === done) {resolving = undefined}
+    })
+
+    resolving = { ...scope, done }
+
+    return done
   }
 
   let startingUpdate = Boolean(deps.plannedUpdate)
@@ -551,9 +561,31 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       rootFor
     }
   }
-  const account = () => workAccountFor({ ...ownerInput(), deviceServiceId: deps.deviceServiceId() })
+
+  const revokedDevices = new Map<string, Promise<void>>()
+  let retiringSignOut = false
+
+  let signOutFence:
+    | {
+        accountKey?: string
+        generation?: number
+        done: Promise<void>
+      }
+    | undefined
+
   let lifecycle: MatrixWorkLifecycle
+
+  const account = () => {
+    const deviceServiceId = deps.deviceServiceId()
+
+    return deviceServiceId && !revokedDevices.has(deviceServiceId)
+      ? workAccountFor({ ...ownerInput(), deviceServiceId })
+      : undefined
+  }
+
+  const blocked = () => signOutFence || retiringSignOut || lifecycle?.blocked()
   const runtimeAccount = (): WorkAccount | undefined => {
+    if (blocked()) {return undefined}
     const enrolled = account()
     if (enrolled) {return enrolled}
     const preparing = lifecycle?.preparingAccount()
@@ -818,7 +850,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   let floorRetryTimer: ReturnType<typeof setTimeout> | undefined
   let floorTimeoutRetry: { key: string; attempt: number } | undefined
   let sleeping = false
-  const revokedDevices = new Map<string, Promise<void>>()
   let workStopping = false
   let facts: { key: string; reporter: WorkPlanFacts } | undefined
   let activeRelay: ReturnType<typeof createOwnerRelay> | undefined
@@ -1708,15 +1739,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return 1
     }
   }
-
-  let retiringSignOut = false
-  let signOutFence:
-    | {
-        accountKey?: string
-        generation?: number
-        done: Promise<void>
-      }
-    | undefined
 
   // The personal host owns the local connector. Company Work has a separate child and
   // connector, and host.enabled() also checks custody and the personal acceptance floor.
@@ -2660,6 +2682,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     : host.stop()
   lifecycle = new MatrixWorkLifecycle({
     account,
+    deviceServiceId: () => deps.deviceServiceId(),
     prepareFirstRun: current => {
       if (!deps.firstRunNeedsWork?.() || deps.localDeviceServiceId() || startingUpdate || updatePrepared ||
           !runtimeStaged() || !deps.model.baseUrl()) {return undefined}
@@ -2690,19 +2713,25 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     // A build without the staged runtime or the owner-view preload cannot run Work: draw nothing rather than an entry
     // that fails on click. Proxy availability belongs to runtime startup, not discovery.
-    prepare: async () => {
+    prepare: async current => {
       if (!(await runtimeStagedAsync())) {
         throw new Error('work_not_in_this_build')
       }
-      if (host.enabled() && session.held()) {
+
+      if (current() && host.enabled() && session.held()) {
         await session.start().catch(() => deps.log('[atum-work] recovery_pending'))
+
+        return true
       }
+
+      return false
     },
     // Retirement and quit drop the model key (and cancel its forwards) synchronously, before any await.
-    async retire(bound, deviceServiceId = deps.deviceServiceId()) {
+    async retire(bound, deviceServiceId) {
       firstRunPrepared = undefined
+      const revoked = deviceServiceId && revokedDevices.has(deviceServiceId)
       const hadLiveTunnel = Boolean(
-        deviceServiceId && (host.current() || t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
+        deviceServiceId && !revoked && (host.current() || t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
       )
       stopT3Mcp()
       if (hadLiveTunnel) {
@@ -2713,14 +2742,18 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       await Promise.all([
         peerClear,
-        clearT3Mcp(bound, deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined),
+        revoked ? clearT3Mcp(bound, undefined, deviceServiceId) : clearT3Mcp(bound, deviceServiceId),
         withdrawPlanFacts(bound, deviceServiceId)
       ])
       await retireHome(bound)
     },
     quit: () => host.stop(),
     attach: value => {
-      if (!value) {activeRelay = undefined}
+      if (!value) {
+        activeRelay = undefined
+        modelKeys.forget()
+      }
+
       surface.attach(value)
     },
     parts,
@@ -2847,12 +2880,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     enabled: () => host.enabled(),
     attention: () => host.attention(),
     notifyPetChanged: () => host.notifyPetChanged(),
-    attached: () => {
-      const bound = lifecycle.boundAccount()
-      const owner = deps.scope()
-
-      return Boolean(bound && owner && bound.key === owner.accountKey && bound.generation === owner.generation)
-    },
+    attached: () => lifecycle.attached(deps.scope()),
     warmCompileCache: () => {
       if (!deps.closing() && !host.pendingStart() && !host.current()) {void compileCache.warm()}
     },
@@ -2860,7 +2888,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       // keys() drops a key whose account or generation is no longer the signed-in one, and cancels its forwards
       modelKeys.keys()
 
-      const boundBefore = lifecycle.boundAccount()
       const currentScope = deps.scope()
 
       if (
@@ -2871,37 +2898,41 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         signOutFence = undefined
       }
 
-      if (
-        boundBefore &&
-        (!currentScope || boundBefore.key !== currentScope.accountKey || boundBefore.generation !== currentScope.generation)
-      ) {
+      const changed = lifecycle.boundAccount() && !lifecycle.attached(currentScope)
+
+      if (changed) {lifecycle.fence()}
+      const revision = lifecycle.generation()
+
+      if (changed) {
         closeConnector()
         cancelFloorReads()
         void stopPeers()
         await retireCompanyWork()
       }
 
+      if (signOutFence || retiringSignOut || revision !== lifecycle.generation()) {return}
       await resolveOwnerShared()
 
+      if (revision !== lifecycle.generation()) {return}
       if (account() && sameScope(currentScope)) {
         await companyWorkRuntime.recoverOnStartup()
         await readPersonalFloor()
       }
 
-      await lifecycle.activate()
+      await lifecycle.activate(revision)
 
-      if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
+      if (revision === lifecycle.generation() && deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
-    beginSignOut: () => {
+    beginSignOut: deviceServiceId => {
       void retireCompanyWork().catch(() => deps.log('[atum-company-work] seal_failed'))
       void fencePeersForSignOut().catch(() => undefined)
+      lifecycle.fence(deviceServiceId)
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       const retireCompany = retireCompanyWork()
       deps.onWorkEnabledChanged?.(false)
       const scope = deps.scope() ?? owner
       const peerStop = fencePeersForSignOut()
-      const currentFence = signOutFence
       retiringSignOut = true
       stopProviderUpdates()
       stopT3Mcp()
@@ -2918,10 +2949,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
         await Promise.all([peerStop, retireCompany])
       } finally {
+        // The same scope may remain readable until Matrix finishes signing out.
+        // Only a new generation or a different account can lift its fence.
         retiringSignOut = false
-        if (signOutFence === currentFence) {
-          signOutFence = undefined
-        }
       }
     },
     revokeT3Mcp(deviceServiceId) {
@@ -2942,7 +2972,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         ended,
         stopPeers(),
         retireCompanyWork(),
-        Promise.resolve().then(() => bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined)
+        lifecycle.retire(deviceServiceId).then(retired =>
+          !retired && bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined
+        ).catch(() => deps.log('[atum-work] revoked_device_cleanup_pending'))
       ]).then(() => undefined)
       revokedDevices.set(deviceServiceId, revoke)
 
@@ -3104,8 +3136,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     modelKeys: () => {
       const keys = modelKeys.keys()
-      return account() ? keys : []
+
+      return !blocked() && account() ? keys : []
     },
-    modelRoute: () => account() ? 'open' : 'refused'
+    modelRoute: () => !blocked() && account() ? 'open' : 'refused'
   }
 }

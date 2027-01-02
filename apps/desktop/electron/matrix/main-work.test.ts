@@ -467,6 +467,118 @@ describe('createMatrixWork', () => {
     await work.quit()
   })
 
+  it('keeps a second sign-in responsive while the previous owner lookup is still in flight', async () => {
+    let generation = 1
+    let answer!: (value: string) => void
+    const first = new Promise<string>(resolve => {answer = resolve})
+    const identity = vi.fn().mockReturnValueOnce(first).mockResolvedValue('67000000-0000-4000-8000-0000000000a2')
+    const { work } = build({ scope: () => ({ accountKey: 'a'.repeat(64), generation }), ownerPrincipal: identity }, true)
+
+    try {
+      const previous = work.activate()
+      generation++
+      const next = work.activate()
+      answer('67000000-0000-4000-8000-0000000000a1')
+      await Promise.all([previous, next])
+      expect(identity).toHaveBeenCalledTimes(2)
+      expect(work.attached()).toBe(true)
+    } finally {
+      await work.quit()
+    }
+  })
+
+  it('withdraws Work when the enrollment changes even within the same Matrix generation', async () => {
+    let device = '67000000-0000-4000-8000-0000000000d1'
+    const { work } = build({ deviceServiceId: () => device }, true)
+
+    try {
+      await work.activate()
+      expect(work.attached()).toBe(true)
+      device = '67000000-0000-4000-8000-0000000000d2'
+      const next = work.activate()
+      const during = work.attached()
+      await next
+      expect(during).toBe(false)
+      expect(work.attached()).toBe(true)
+    } finally {
+      await work.quit()
+    }
+  })
+
+  it('removes Work synchronously before SSH teardown, even with the old sign-in still readable', async () => {
+    let generation = 1
+    const { work, deps } = build({ scope: () => ({ accountKey: 'a'.repeat(64), generation }) }, true)
+
+    try {
+      await work.activate()
+      expect(work.attached()).toBe(true)
+      work.beginSignOut(deps.deviceServiceId())
+      expect(work.modelRoute()).toBe('refused')
+      expect(work.attached()).toBe(false)
+      await work.activate()
+      expect(await read()).toBeNull()
+      await work.retire(deps.deviceServiceId())
+      await work.activate()
+      expect(work.attached()).toBe(false)
+      generation++
+      await work.activate()
+      expect(work.attached()).toBe(true)
+    } finally {
+      await work.quit()
+    }
+  })
+
+  it('withdraws local Work immediately on a matching revocation and waits for a different enrollment', async () => {
+    let device = '67000000-0000-4000-8000-0000000000d1'
+    const { work } = build({ deviceServiceId: () => device, localDeviceServiceId: () => device }, true)
+    const stop = vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+
+    try {
+      await work.activate()
+      await work.revokeT3Mcp('elsewhere')
+      expect(work.attached()).toBe(true)
+      expect(work.modelRoute()).toBe('open')
+      const revoked = work.revokeT3Mcp(device)
+      const attached = work.attached()
+      const route = work.modelRoute()
+      await revoked
+      expect(attached).toBe(false)
+      expect(route).toBe('refused')
+      expect(stop).toHaveBeenCalledOnce()
+      await work.activate()
+      expect(work.attached()).toBe(false)
+      device = '67000000-0000-4000-8000-0000000000d2'
+      await work.activate()
+      expect(work.attached()).toBe(true)
+    } finally {
+      stop.mockRestore()
+      await work.quit()
+    }
+  })
+
+  it('keeps the new account detached when the prior server failed to stop', async () => {
+    let generation = 1
+    const { work } = build({ scope: () => ({ accountKey: 'a'.repeat(64), generation }) }, true)
+    const stop = vi.spyOn(WorkHost.prototype, 'stop').mockRejectedValue(new Error('stop_failed'))
+
+    try {
+      await work.activate()
+      expect(work.attached()).toBe(true)
+      generation++
+      await work.activate()
+      await work.activate()
+      expect(work.attached()).toBe(false)
+      expect(await read()).toBeNull()
+      expect(work.modelRoute()).toBe('refused')
+      stop.mockResolvedValue(undefined)
+      await work.activate()
+      expect(work.attached()).toBe(true)
+    } finally {
+      stop.mockRestore()
+      await work.quit()
+    }
+  })
+
   it('discards a late identity answer after the signed-in account changes', async () => {
     let answer!: (value: string) => void
     let scope = { accountKey: 'a'.repeat(64), generation: 1 }

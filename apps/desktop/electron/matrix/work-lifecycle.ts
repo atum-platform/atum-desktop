@@ -1,4 +1,5 @@
 import { WORK_STARTUP_PLAN_READY_WAIT_MS } from '../../shared/matrix-work'
+import { Serial } from '../work/session/serial'
 import type { WorkSurfaceParts } from '../work/surface'
 
 // How the Matrix composition holds Work for one signed-in account: `MatrixWorkLifecycle` binds Work to the account the
@@ -47,12 +48,13 @@ export function workOwnerFor(input: {
 export interface MatrixWorkLifecyclePorts {
   /** The current account's Work identity, or undefined while signed out or not yet enrolled. Read on every call. */
   account(): WorkAccount | undefined
+  deviceServiceId(): string | undefined
   /** A verified first-run owner whose private runtime can start before the Mac enrolls. */
   prepareFirstRun?(current: WorkAccount | undefined): WorkAccount | undefined
   startFirstRun?(): void
   retireFirstRun?(account: WorkAccount): Promise<void>
-  /** Check the staged runtime and finish pending owner session recovery. */
-  prepare(): Promise<void>
+  /** Report whether recovery started a native session, even if it never acquired a view. */
+  prepare(current: () => boolean): Promise<boolean | void>
   retire(account: WorkAccount, deviceServiceId?: string): Promise<void>
   quit(): Promise<void>
   /** `WorkSurface.attach`. Called with the account's parts, or undefined to detach. */
@@ -65,150 +67,169 @@ export interface MatrixWorkLifecyclePorts {
 const sameAccount = (a: WorkAccount, b: WorkAccount) =>
   a.key === b.key && a.generation === b.generation && a.root === b.root && a.accountId === b.accountId
 
+interface WorkBinding {
+  account: WorkAccount
+  deviceServiceId?: string
+  preparing: boolean
+  retiring?: boolean
+}
+
 export class MatrixWorkLifecycle {
-  private current: WorkAccount | undefined
-  private warming: WorkAccount | undefined
+  private readonly serial = new Serial()
+  private held?: WorkBinding
   private warmExpiry?: ReturnType<typeof setTimeout>
-  private binding: Promise<void> | undefined
-  private closed = false
+  private revision = 0
+  private quitting?: Promise<void>
 
   constructor(private readonly ports: MatrixWorkLifecyclePorts) {}
 
-  /** The account Work is bound to now. */
+  blocked(): boolean {
+    return Boolean(this.quitting || this.held?.retiring)
+  }
+
   boundAccount(): WorkAccount | undefined {
-    return this.current
+    const held = this.held
+
+    return held && !held.retiring && !held.preparing ? held.account : undefined
+  }
+
+  attached(scope: MatrixWorkScope | null): boolean {
+    const bound = this.boundAccount()
+
+    return Boolean(bound && scope && bound.key === scope.accountKey && bound.generation === scope.generation &&
+      this.held?.deviceServiceId === this.ports.deviceServiceId())
   }
 
   preparingAccount(): WorkAccount | undefined {
-    return this.warming
+    const held = this.held
+
+    return held?.preparing && !held.retiring ? held.account : undefined
   }
 
-  /**
-   * Whenever the window may have become ready, or the account may have changed. Idempotent and cheap: the first
-   * call for an account builds its parts and turns the surface on; later calls notice a different account and retire the old one first.
-   */
-  activate(): Promise<void> {
-    if (this.closed) {
-      return Promise.resolve()
-    }
-
-    const next = this.ports.account()
-    const bound = this.current
-
-    if (bound && next && sameAccount(bound, next)) {
-      return this.binding ?? Promise.resolve()
-    }
-
-    if (!bound && !next) {
-      const preparing = this.ports.prepareFirstRun?.(this.warming)
-      if ((!preparing && !this.warming) || (preparing && this.warming && sameAccount(preparing, this.warming))) {
-        return this.binding ?? Promise.resolve()
-      }
-    }
-
-    this.binding = (this.binding ?? Promise.resolve())
-      .then(() => this.rebind())
-      .catch(error => this.ports.log?.(`[atum-work] bind_failed ${(error as Error)?.message?.slice(0, 80) ?? 'unknown'}`))
-
-    return this.binding
+  /** Invalidate even a startup still waiting for Main's owner or floor lookup. */
+  generation(): number {
+    return this.revision
   }
 
-  private async rebind(): Promise<void> {
-    const bound = this.current
+  activate(revision = this.revision): Promise<void> {
+    return this.serial.run(async () => {
+      if (!this.quitting && this.revision === revision) {await this.rebind(revision)}
+    }).catch(error => this.ports.log?.(`[atum-work] bind_failed ${(error as Error)?.message?.slice(0, 80) ?? 'unknown'}`))
+  }
+
+  private async rebind(revision: number): Promise<void> {
+    const held = this.held
     const next = this.ports.account()
+    const deviceServiceId = this.ports.deviceServiceId()
 
-    if (bound && next && sameAccount(bound, next)) {
-      return
+    if (held) {
+      const candidate = next ?? (held.preparing && this.ports.prepareFirstRun?.(held.account))
+
+      const reusable = !held.retiring && candidate && sameAccount(held.account, candidate) &&
+        (held.preparing || held.deviceServiceId === deviceServiceId)
+
+      if (!reusable) {await this.release()}
+      else if (!held.preparing || !next) {return}
     }
 
-    if (bound) {
-      await this.retireBound()
-    }
-
-    if (this.warming && (!next || !sameAccount(this.warming, next))) {
-      const preparing = !next && this.ports.prepareFirstRun?.(this.warming)
-      if (!preparing || !sameAccount(this.warming, preparing)) {await this.retirePrepared()}
-    }
-
-    if (this.closed) {return}
-
+    if (revision !== this.revision) {return}
     if (!next) {
-      if (!bound && !this.warming && !this.ports.account()) {
+      if ((!held || held.preparing) && !this.ports.account()) {
         const candidate = this.ports.prepareFirstRun?.(undefined)
         if (candidate) {this.startPreparing(candidate)}
       }
       return
     }
 
-    // Services first: a Work whose model path cannot start is not drawn at all (no entry that fails on click).
-    await this.ports.prepare()
+    const current = () => {
+      const now = this.ports.account()
 
-    const again = this.ports.account()
+      return revision === this.revision && !!now && sameAccount(now, next) && deviceServiceId === this.ports.deviceServiceId()
+    }
 
-    if (this.closed || !again || !sameAccount(again, next)) {
+    if (!current()) {return}
+
+    const recovered = await this.ports.prepare(current)
+
+    if (!current()) {
+      // A recovered native server belongs to the original account even if its view never opened.
+      if (recovered && !this.held) {
+        this.held = { account: next, deviceServiceId, preparing: false, retiring: true }
+        // A queued sign-out owns this cleanup. Quit alone only stops the host.
+
+        if (revision === this.revision) {await this.release()}
+      }
+
       return
     }
 
-    this.current = next
     clearTimeout(this.warmExpiry)
-    this.warming = undefined
-    this.ports.attach(this.ports.parts(next))
-  }
+    this.held = { account: next, deviceServiceId, preparing: false }
 
-  private async retireBound(deviceServiceId?: string): Promise<boolean> {
-    const account = this.current
-    this.current = undefined
-
-    if (!account) {
-      return false
+    try {
+      this.ports.attach(this.ports.parts(next))
+    } catch (error) {
+      this.detach()
+      throw error
     }
-
-    this.ports.attach(undefined)
-    await this.ports.retire(account, deviceServiceId)
-
-    return true
-  }
-
-  private async retirePrepared(): Promise<boolean> {
-    const account = this.warming
-    clearTimeout(this.warmExpiry)
-    this.warming = undefined
-    if (!account) {return false}
-
-    if (this.ports.retireFirstRun) {await this.ports.retireFirstRun(account)}
-    else {await this.ports.retire(account)}
-    return true
   }
 
   private startPreparing(account: WorkAccount): void {
-    this.warming = account
+    const held = { account, preparing: true }
+    this.held = held
     this.warmExpiry = setTimeout(() => {
-      this.binding = (this.binding ?? Promise.resolve()).then(async () => {
-        if (this.warming === account && !this.ports.account()) {await this.retirePrepared()}
+      void this.serial.run(async () => {
+        if (!this.quitting && this.held === held && !this.ports.account()) {await this.release()}
       }).catch(() => this.ports.log?.('[atum-work] first_run_prepare_cleanup_failed'))
     }, WORK_STARTUP_PLAN_READY_WAIT_MS).unref()
     this.ports.startFirstRun?.()
   }
 
-  /**
-   * The sign-in ended (sign-out, a session the server revoked, an account switch): everything Work holds for this
-   * account is torn down, alongside its owner view. Safe to call with nothing bound, and to call twice.
-   */
-  async retire(deviceServiceId?: string): Promise<boolean> {
-    const pending = this.binding ?? Promise.resolve()
-    this.binding = pending.then(() => undefined)
-    await pending.catch(() => undefined)
-
-    return (await this.retireBound(deviceServiceId)) || this.retirePrepared()
+  /** Synchronous, including the interval before SSH has finished disconnecting. */
+  fence(deviceServiceId?: string): void {
+    this.revision++
+    this.detach(deviceServiceId)
   }
 
-  /** App quit: not a revocation. Stop the native server after detaching the owner view. */
-  async quit(): Promise<void> {
-    this.closed = true
-    this.current = undefined
+  private detach(deviceServiceId?: string): void {
+    const held = this.held
+
+    if (!held || held.retiring) {return}
     clearTimeout(this.warmExpiry)
-    this.warming = undefined
-    this.ports.attach(undefined)
-    await this.ports.quit()
+    held.retiring = true
+    held.deviceServiceId ??= deviceServiceId
+
+    if (!held.preparing) {this.ports.attach(undefined)}
+  }
+
+  /** Keep the old identity private until its cleanup succeeds. A later activation retries that cleanup first. */
+  private async release(): Promise<boolean> {
+    const held = this.held
+
+    if (!held) {return false}
+    this.detach()
+
+    if (held.preparing && this.ports.retireFirstRun) {await this.ports.retireFirstRun(held.account)}
+    else {await this.ports.retire(held.account, held.deviceServiceId)}
+
+    this.held = undefined
+
+    return true
+  }
+
+  retire(deviceServiceId?: string): Promise<boolean> {
+    this.fence(deviceServiceId)
+
+    return this.serial.run(() => this.release())
+  }
+
+  /** Quit drains work already in flight. It does not revoke a signed-in owner's session. */
+  quit(): Promise<void> {
+    if (!this.quitting) {
+      this.fence()
+      this.quitting = this.serial.run(() => this.ports.quit())
+    }
+
+    return this.quitting
   }
 }

@@ -51,3 +51,44 @@ node ../../node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 \
   `tsc -p tsconfig.electron.json --noEmit`, ESLint on modified device files
   (0 errors; 0 warnings on added/modified lines), `git diff --check`, and
   `scripts/public_guard.py --base main --head HEAD` exited 0.
+
+## The local Work session follows the same device boundary
+
+Work now binds to a Matrix account generation, principal, storage root and
+enrollment. A change of device invalidates even a session with an unchanged
+account. Sign-out, local device removal and account changes detach the old
+surface and refuse model access immediately. A slow lookup or native startup
+can no longer attach the old account after that point. An explicit sign-out
+holds until Matrix supplies a new generation or a different account.
+
+The existing Work session queue serializes startup and cleanup. An unsuccessful
+stop retains the original binding privately, including its device ID, so the
+next activation must finish that cleanup before opening another account.
+First-run preparation observes the same rule. Ordinary quit drains an in-flight
+start and stops once without revoking the signed-in account. This covers the
+existing local runtime in one app process. Recovery of a persistent service
+across process restarts is a separate test.
+
+### Reproduction on macOS
+
+From `apps/desktop` with Node 24, the workspace dependencies and the packaged
+Python test dependencies available to the device tests, run in a test home:
+
+```bash
+../../node_modules/.bin/vitest run --no-cache --maxWorkers 1 \
+  --testTimeout=25000 --hookTimeout=30000 \
+  electron/matrix/{work-lifecycle,main-work}.test.ts electron/work/ \
+  electron/matrix/device/{enrollment,connection,cloud-agent,native-ssh,native-ssh-session,device-key,epochs}.test.ts
+../../node_modules/.bin/tsc -p tsconfig.electron.json --noEmit
+../../node_modules/.bin/eslint electron/matrix/{main-work,work-lifecycle}{,.test}.ts
+```
+
+The two lifecycle suites passed 93 tests. The wider run passed 1,078 tests
+with five opt-in runtime cases skipped. Electron types passed, with no ESLint
+errors or warnings on changed lines. The opt-in cases also ran separately
+against the 0.1.56 packaged binary with disposable homes and loopback-only
+networking. Three real-server cases passed. Two sidecar cases passed with
+access to the packaged runtime resources and both temporary-directory
+prefixes redirected inside the test sandbox in a disposable source copy.
+That compatibility run preceded the last model and revocation checks.
+It did not install, replace or activate a user's runtime.
