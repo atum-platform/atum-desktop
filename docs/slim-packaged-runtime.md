@@ -32,3 +32,16 @@ node ../../node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 \
   scripts/slim-runtime.test.mjs scripts/stage-bundled-runtime.test.mjs \
   scripts/audit-runtime-licenses.test.mjs
 ```
+
+## Combined check with the invitation fix
+
+The desktop and packaging paths were unchanged by the invitation fix.
+The combined macOS run passed 320 tests in 15 files. Use the command above
+with the packaged interpreter, add the following paths and keep one worker.
+Set `ATUM_SYNC_PYTHON` to a local Python 3.14 and block outbound requests.
+
+```sh
+electron/matrix/desktop-proofs.test.ts shared/room-participation/ \
+electron/matrix/groups/ electron/matrix/{invocation,local-authority}.test.ts \
+src/matrix/{group-chain-publish,group-settled,room-policy}.test.ts
+```

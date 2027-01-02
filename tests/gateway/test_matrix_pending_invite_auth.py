@@ -143,7 +143,7 @@ async def test_invite_membership_follows_existing_allowlist(path, is_direct, inv
     with caplog.at_level(logging.INFO):
         if path == "live":
             await adapter._on_invite(SimpleNamespace(
-                room_id=room_id, sender=sender,
+                room_id=room_id, sender=sender, state_key="@hermes:example.org",
                 content=SimpleNamespace(is_direct=is_direct, body="private invite content"),
             ))
         else:
@@ -178,7 +178,8 @@ async def test_live_and_pending_rejection_share_one_leave(caplog):
     room_id = "!pending_room:example.org"
     with caplog.at_level(logging.INFO):
         await adapter._on_invite(SimpleNamespace(
-            room_id=room_id, sender=sender, content=SimpleNamespace(is_direct=True),
+            room_id=room_id, sender=sender, state_key="@hermes:example.org",
+            content=SimpleNamespace(is_direct=True),
         ))
         adapter._schedule_pending_invite_joins(_invite_sync_data(invite_state={
             "events": [_member_invite_event(sender=sender)],
@@ -202,8 +203,10 @@ async def test_invite_declines_only_on_explicit_authorization_no(path, authoriza
     a._authorization_check = check
     with caplog.at_level(logging.WARNING):
         if path == 'live':
-            await a._on_invite(SimpleNamespace(room_id='!pending_room:example.org', sender='@alice:example.org',
-                content=SimpleNamespace(is_direct=True)))
+            await a._on_invite(SimpleNamespace(
+                room_id='!pending_room:example.org', sender='@alice:example.org',
+                state_key='@hermes:example.org', content=SimpleNamespace(is_direct=True),
+            ))
         else:
             a._schedule_pending_invite_joins(_invite_sync_data(invite_state={'events': [_member_invite_event()]}))
         await _drain_invite_tasks(a)
@@ -214,3 +217,36 @@ async def test_invite_declines_only_on_explicit_authorization_no(path, authoriza
     else:
         a._client.leave_room.assert_not_awaited()
         assert 'pending' in caplog.text.lower()
+
+
+@pytest.mark.parametrize("sender", ["@alice:example.org", "@mallory:evil.example"])
+@pytest.mark.parametrize("joined", [True, False])
+@pytest.mark.parametrize(("local_id", "target"), [
+    ("@hermes:example.org", "@other:example.org"),
+    ("@hermes:example.org", "@HERMES:example.org"),
+    ("@hermes:example.org", "@hermes:example.org "),
+    ("@hermes:example.org", None),  # Missing state_key
+    ("@hermes:example.org", ["@hermes:example.org"]),
+    (None, None),
+    ("", ""),
+    ("@a:", "@a:"),
+])
+@pytest.mark.asyncio
+async def test_live_invite_requires_exact_recipient(sender, joined, local_id, target):
+    adapter = _make_adapter()
+    adapter._user_id = local_id
+    adapter._authorize_invite = MagicMock(wraps=adapter._authorize_invite)
+    room_id = "!shared_group:example.org"
+    if joined:
+        adapter._joined_rooms.add(room_id)
+    event = SimpleNamespace(room_id=room_id, sender=sender, content=SimpleNamespace(is_direct=True))
+    if target is not None:
+        event.state_key = target
+    await adapter._on_invite(event)
+    await _drain_invite_tasks(adapter)
+
+    adapter._authorize_invite.assert_not_called()
+    adapter._join_room_by_id.assert_not_awaited()
+    adapter._client.leave_room.assert_not_awaited()
+    adapter._record_dm_room.assert_not_awaited()
+    assert (room_id in adapter._joined_rooms) == joined
