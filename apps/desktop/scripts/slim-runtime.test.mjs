@@ -61,7 +61,11 @@ test('pruning removes tests, docs, app sources and website generator but keeps r
     'utils/__init__.py',
     'skills/AGENTS.md',
     'LICENSE',
+    'NOTICE',
+    'THIRD-PARTY.json',
     'pyproject.toml',
+    'pnpm-lock.yaml',
+    'uv.lock',
     'tests/agent/test_x.py',
     'tests-js/a.test.ts',
     'docs/plans/p.md',
@@ -70,11 +74,46 @@ test('pruning removes tests, docs, app sources and website generator but keeps r
     'apps/desktop/assets/icon.png',
     'apps/shared/index.ts',
     'packages/device-protocol/index.ts',
+    'ui-tui/src/index.tsx',
+    'ui-tui/packages/hermes-ink/index.js',
+    'ui-tui/scripts/bench-history-scroll.tsx',
+    'ui-tui/scripts/clipboard_image.py',
+    'ui-tui/scripts/gateway_bootstrap.py',
+    'web/src/App.tsx',
+    'web/vite.config.ts',
+    'web/public/fonts/Collapse-Regular.woff2',
     'website/docs/user-guide/features/x.md',
     'website/static/api/model-catalog.json',
     'website/static/img/big.png',
     'website/i18n/vi/x.md',
     'website/package.json',
+    'scripts/ci/classify_changes.py',
+    'scripts/code_health/guard_runner.py',
+    'scripts/desktop_rig/harness.py',
+    'scripts/s1-acceptance/seatbelt-proof.sh',
+    'scripts/sandbox/generate-e2e-matrix.mjs',
+    'scripts/tests/test-install-ps1-utf8.ps1',
+    'scripts/test_public_guard.py',
+    'scripts/update-test/hermes-update-rehearsal.sh',
+    'scripts/upstream-watch/cli.mjs',
+    'scripts/whatsapp-bridge/index.js',
+    'scripts/whatsapp-bridge/package-lock.json',
+    'scripts/build/tui.mjs',
+    'scripts/desktop-update/posix.sh',
+    'scripts/install.sh',
+    'scripts/run_tests.sh',
+    '.env.example',
+    '.dockerignore',
+    '.hadolint.yaml',
+    'Dockerfile',
+    'docker/entrypoint.sh',
+    'docker-compose.yml',
+    'docker-compose.windows.yml',
+    'flake.lock',
+    'flake.nix',
+    'nix/packages.nix',
+    'package-lock.json',
+    'release/contracts/atum-release-gate-result-1.schema.json',
     'contributors/emails/a',
     '.github/workflows/ci.yml',
     'sqlite_leak_fix.png'
@@ -101,10 +140,23 @@ test('pruning removes tests, docs, app sources and website generator but keeps r
     'utils/__init__.py',
     'skills/AGENTS.md',
     'LICENSE',
+    'NOTICE',
+    'THIRD-PARTY.json',
     'pyproject.toml',
+    'pnpm-lock.yaml',
+    'uv.lock',
     'apps/desktop/assets/pets/mochi/pet.json',
+    'ui-tui/scripts/clipboard_image.py',
+    'ui-tui/scripts/gateway_bootstrap.py',
+    'web/public/fonts/Collapse-Regular.woff2',
     'website/docs/user-guide/features/x.md',
-    'website/static/api/model-catalog.json'
+    'website/static/api/model-catalog.json',
+    'scripts/whatsapp-bridge/index.js',
+    'scripts/whatsapp-bridge/package-lock.json',
+    'scripts/build/tui.mjs',
+    'scripts/desktop-update/posix.sh',
+    'scripts/install.sh',
+    'scripts/run_tests.sh'
   ]) {
     assert.ok(exists(kept), `${kept} must survive pruning`)
   }
@@ -117,9 +169,35 @@ test('pruning removes tests, docs, app sources and website generator but keeps r
     'apps/desktop/assets/icon.png',
     'apps/shared',
     'packages',
+    'ui-tui/src',
+    'ui-tui/packages',
+    'ui-tui/scripts/bench-history-scroll.tsx',
+    'web/src',
+    'web/vite.config.ts',
     'website/static/img',
     'website/i18n',
     'website/package.json',
+    'scripts/ci',
+    'scripts/code_health',
+    'scripts/desktop_rig',
+    'scripts/s1-acceptance',
+    'scripts/sandbox',
+    'scripts/tests',
+    'scripts/test_public_guard.py',
+    'scripts/update-test',
+    'scripts/upstream-watch',
+    '.env.example',
+    '.dockerignore',
+    '.hadolint.yaml',
+    'Dockerfile',
+    'docker',
+    'docker-compose.yml',
+    'docker-compose.windows.yml',
+    'flake.lock',
+    'flake.nix',
+    'nix',
+    'package-lock.json',
+    'release',
     'contributors',
     '.github',
     'sqlite_leak_fix.png'
@@ -180,8 +258,10 @@ test('preview Google API descriptions are recognised by version, GA ones are kep
   for (const preview of [
     'aiplatform.v1beta1.json',
     'compute.alpha.json',
+    'compute.preview.json',
     'discoveryengine.v1alpha.json',
-    'securitycenter.v1beta2.json'
+    'securitycenter.v1beta2.json',
+    'vertexai.v1preview1.json'
   ]) {
     assert.equal(isPreviewDiscoveryDocument(preview), true, preview)
   }
@@ -189,10 +269,13 @@ test('preview Google API descriptions are recognised by version, GA ones are kep
   for (const stable of [
     'gmail.v1.json',
     'calendar.v3.json',
+    'compute.v1.json',
     'drive.v3.json',
     'dfareporting.v3.4.json',
     'alphabetical.v1.json',
     'betastore.v2.json',
+    'linkpreview.v1.json',
+    'previewapi.v2.json',
     'README.md'
   ]) {
     assert.equal(isPreviewDiscoveryDocument(stable), false, stable)
@@ -206,13 +289,21 @@ test('pruning Google preview descriptions only touches the discovery documents d
 
   touch(pythonRoot, `${documents}/gmail.v1.json`)
   touch(pythonRoot, `${documents}/drive.v3.json`)
+  touch(pythonRoot, `${documents}/compute.v1.json`)
+  touch(pythonRoot, `${documents}/previewapi.v1.json`)
   touch(pythonRoot, `${documents}/compute.beta.json`)
+  touch(pythonRoot, `${documents}/compute.preview.json`)
   touch(pythonRoot, `${documents}/aiplatform.v1beta1.json`)
   touch(pythonRoot, `${site}/other/thing.beta.json`)
+  touch(pythonRoot, `${site}/other/compute.preview.json`)
 
-  assert.equal(pruneGooglePreviewDiscoveryDocuments(pythonRoot), 2)
-  assert.deepEqual(fs.readdirSync(path.join(pythonRoot, documents)).sort(), ['drive.v3.json', 'gmail.v1.json'])
+  assert.equal(pruneGooglePreviewDiscoveryDocuments(pythonRoot), 3)
+  assert.deepEqual(
+    fs.readdirSync(path.join(pythonRoot, documents)).sort(),
+    ['compute.v1.json', 'drive.v3.json', 'gmail.v1.json', 'previewapi.v1.json']
+  )
   assert.ok(fs.existsSync(path.join(pythonRoot, `${site}/other/thing.beta.json`)))
+  assert.ok(fs.existsSync(path.join(pythonRoot, `${site}/other/compute.preview.json`)))
   assert.equal(pruneGooglePreviewDiscoveryDocuments(path.join(pythonRoot, 'missing')), 0)
 })
 
@@ -229,6 +320,10 @@ const symlinkFixture = () => {
   touch(outside, 'assets/icon.png')
   touch(outside, 'static/api/model-catalog.json')
   touch(outside, 'static/img/big.png')
+  touch(outside, 'ui-scripts/clipboard_image.py')
+  touch(outside, 'ui-scripts/bench.tsx')
+  touch(outside, 'web-dir/public/fonts/f.woff2')
+  touch(outside, 'web-dir/src/App.tsx')
 
   return { root, outside }
 }
@@ -241,7 +336,11 @@ const outsideIntact = outside => {
     'assets/pets/p.json',
     'assets/icon.png',
     'static/api/model-catalog.json',
-    'static/img/big.png'
+    'static/img/big.png',
+    'ui-scripts/clipboard_image.py',
+    'ui-scripts/bench.tsx',
+    'web-dir/public/fonts/f.woff2',
+    'web-dir/src/App.tsx'
   ]) {
     assert.ok(fs.existsSync(path.join(outside, file)), `${file} outside the staged tree must survive`)
   }
@@ -251,6 +350,8 @@ for (const [label, link, target] of [
   ['apps', 'apps', ''],
   ['apps/desktop', 'apps/desktop', 'desktop'],
   ['apps/desktop/assets', 'apps/desktop/assets', 'assets'],
+  ['ui-tui/scripts', 'ui-tui/scripts', 'ui-scripts'],
+  ['web', 'web', 'web-dir'],
   ['website/static', 'website/static', 'static']
 ]) {
   test(`pruning refuses to traverse a symlinked ${label} on the way to a kept path`, () => {
