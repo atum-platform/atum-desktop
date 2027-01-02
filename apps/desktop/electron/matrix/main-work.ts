@@ -628,9 +628,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   /** Tells the running Work child about peer access that ended. What it cannot confirm stays owed for the next one. */
-  const flushPeerRevocations = async (bound: { key: string; root: string }): Promise<void> => {
+  const flushPeerRevocations = async (
+    bound: { key: string; root: string }, running = host.current() ?? null
+  ): Promise<void> => {
     const journal = peerRevocationsFor(bound)
-    const running = host.current()
     const secret = activeConnectorToken
 
     if (!journal?.owed().length || !running || !secret || running.accountKey !== bound.key) {return}
@@ -642,11 +643,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
    * their own custody (`ForwardGrantsStore`) and their own rotation grace. Sleep, quit and outages never come here.
    */
   const endPeerAccess = async (
-    bound: { key: string; root: string } | null | undefined, reason: PeerRevokedReason
+    bound: { key: string; root: string } | null | undefined, reason: PeerRevokedReason,
+    running = host.current() ?? null
   ): Promise<void> => {
     if (!bound) {return}
     peerRevocationsFor(bound)?.revokeAll(reason)
-    await flushPeerRevocations(bound)
+    await flushPeerRevocations(bound, running)
   }
 
   const closeConnector = () => {
@@ -792,9 +794,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       const running = host.current()
       const activeAccountKey = account()?.key ?? lifecycle.boundAccount()?.key
-      let nativeDisconnected = true
+      let nativeDisconnected: boolean | undefined
 
-      if (running && activeAccountKey === accountKey) {
+      if (running?.accountKey === accountKey && activeAccountKey === accountKey) {
         const ownerLoopback = ownerFetchFor(accountKey, running)
         const loopbackFetch = createWorkLoopbackFetch(
           running.origin,
@@ -824,7 +826,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         clearAcknowledgedHeartbeat()
       }
 
-      deps.log(nativeDisconnected ? '[atum-work] managed_link_released' : '[atum-work] managed_link_unlink_failed')
+      if (nativeDisconnected !== undefined) {
+        deps.log(nativeDisconnected ? '[atum-work] managed_link_released' : '[atum-work] managed_link_unlink_failed')
+      }
 
       return deps.onWorkManagedLinkReleased?.(accountKey)
     },
@@ -2771,6 +2775,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       return signOutFence.done
     }
 
+    // current() closes with the gate. Use this child only for synchronous withdrawal, never for a new pairing.
+    const running = host.current()
+
+    const bound = lifecycle.boundAccount() ?? (scope && {
+      key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey)
+    })
+
+    const child = scope && bound?.key === scope.accountKey && bound.generation === scope.generation &&
+      running?.accountKey === scope.accountKey && running.generation === scope.generation ? running : null
     const retireBearer = peerSession && scope ? deps.bearer().catch(() => undefined) : undefined
     const fence = {
       accountKey: scope?.accountKey,
@@ -2782,7 +2795,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     // invalidate native admission now, while the retiring identity is still known.
     t3Mcp.stop()
     cancelFloorReads()
-    const bound = lifecycle.boundAccount() ?? (scope && { key: scope.accountKey, root: rootFor(scope.accountKey) })
     if (bound && existsSync(workSessionPaths(bound).work)) {
       try {
         forwardGrantsFor(bound).revokeAll()
@@ -2792,8 +2804,22 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
     }
 
-    const ended = endPeerAccess(bound, 'signed_out')
-    fence.done = Promise.all([stopPeers(retireBearer), ended]).then(() => undefined)
+    const ended = endPeerAccess(bound, 'signed_out', child)
+
+    const unlink = child && (managedLink.isHeld(child.accountKey) || managedLink.isPending(child.accountKey))
+      ? managedLink.releaseAll(child.accountKey, async () => {
+        // Never open a new owner view or arrange a fresh pairing while retiring.
+        const ok = await managedLink.disconnectNativeTunnel({
+          origin: child.origin, ownerFetch: ownerFetchFor(child.accountKey, child).fetch
+        })
+
+        deps.log(ok ? '[atum-work] managed_link_released' : '[atum-work] managed_link_unlink_failed')
+      }).catch(() => deps.log('[atum-work] managed_link_unlink_failed'))
+      : undefined
+
+    fence.done = Promise.all([stopPeers(retireBearer), ended, unlink]).then(() => undefined)
+    // Direct retire also has to wait for withdrawal before stopping this child.
+    peerClear = fence.done.catch(() => undefined)
 
     return fence.done
   }
