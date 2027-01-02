@@ -30,9 +30,37 @@ export const NON_RUNTIME_SOURCE_PATHS = Object.freeze([
   // compiled into app.asar / separate services. Python never imports them.
   'apps',
   'packages',
+  // Unbuilt Ink TUI and Vite dashboard project sources; runtime scripts/assets stay in NON_RUNTIME_KEEP.
+  'ui-tui',
+  'web',
   // Docusaurus site: translations, theme, build config. Only website/docs and the model-catalog
   // seed are read (see NON_RUNTIME_KEEP).
   'website',
+  // Inert CI, lint, acceptance and test harnesses under scripts/ (runtime/developer helpers such
+  // as scripts/whatsapp-bridge, scripts/build and scripts/desktop-update stay untouched).
+  'scripts/ci',
+  'scripts/code_health',
+  'scripts/desktop_rig',
+  'scripts/s1-acceptance',
+  'scripts/sandbox',
+  'scripts/tests',
+  'scripts/test_public_guard.py',
+  'scripts/update-test',
+  'scripts/upstream-watch',
+  'scripts/__pycache__',
+  // Dev/container/Nix/release-contract definitions never read by the macOS desktop runtime.
+  '.env.example',
+  '.dockerignore',
+  '.hadolint.yaml',
+  'Dockerfile',
+  'docker',
+  'docker-compose.yml',
+  'docker-compose.windows.yml',
+  'flake.lock',
+  'flake.nix',
+  'nix',
+  'package-lock.json',
+  'release',
   // Design/marketing/eval material.
   'design-prototypes',
   'infograficos',
@@ -47,12 +75,18 @@ export const NON_RUNTIME_SOURCE_PATHS = Object.freeze([
 /**
  * Files and folders inside NON_RUNTIME_SOURCE_PATHS that ARE read at run time. They are kept and
  * every sibling is removed.
- *   apps/desktop/assets/pets        electron/matrix/pet-assets.ts (`<runtime.source>/apps/desktop/assets/pets`)
- *   website/static/api              hermes_cli/model_catalog.py seed_cache_from_checkout
- *   website/docs                    the bundled hermes-agent skill points the agent at these feature docs
+ *   apps/desktop/assets/pets            electron/matrix/pet-assets.ts (`<runtime.source>/apps/desktop/assets/pets`)
+ *   ui-tui/scripts/clipboard_image.py   Python clipboard helper referenced by TUI helpers
+ *   ui-tui/scripts/gateway_bootstrap.py Python gateway attach helper referenced by TUI/gateway attach
+ *   web/public                          hermes_cli/web_server_static_assets.py font fallback
+ *   website/static/api                  hermes_cli/model_catalog.py seed_cache_from_checkout
+ *   website/docs                        the bundled hermes-agent skill points the agent at these feature docs
  */
 export const NON_RUNTIME_KEEP = Object.freeze([
   'apps/desktop/assets/pets',
+  'ui-tui/scripts/clipboard_image.py',
+  'ui-tui/scripts/gateway_bootstrap.py',
+  'web/public',
   'website/static/api',
   'website/docs'
 ])
@@ -193,12 +227,12 @@ export function pruneNonRuntimeSource(stagedSourceRoot, { paths = NON_RUNTIME_SO
 
 const GOOGLE_DISCOVERY_DOCUMENTS = ['googleapiclient', 'discovery_cache', 'documents']
 
-/** `gmail.v1.json` is kept; `aiplatform.v1beta1.json` / `compute.alpha.json` are preview-only APIs. */
+/** `gmail.v1.json` is kept; `aiplatform.v1beta1.json` / `compute.alpha.json` / `compute.preview.json` are preview-only APIs. */
 export const isPreviewDiscoveryDocument = name => {
-  // `<api>.<version>.json`: judge the version only, so an API that merely has "beta" in its name stays.
+  // `<api>.<version>.json`: judge the version only, so an API that merely has "alpha"/"beta"/"preview" in its name stays.
   const match = /^[^.]+\.(.+)\.json$/u.exec(name)
 
-  return match !== null && /(?:alpha|beta)/u.test(match[1])
+  return match !== null && /(?:alpha|beta|preview)/u.test(match[1])
 }
 
 /**
