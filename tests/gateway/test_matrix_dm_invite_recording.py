@@ -48,6 +48,7 @@ def _make_invite_event(
     return SimpleNamespace(
         room_id=room_id,
         sender=sender,
+        state_key="@hermes:example.org",
         content=content,
     )
 
