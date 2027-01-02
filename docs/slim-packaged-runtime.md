@@ -1,63 +1,34 @@
-# Lean packaged macOS runtime pruning (2027-01-02)
+# Smaller Mac runtime, 2 January 2027
 
-## Change
+Prune unbuilt TUI and web sources from the packaged copy. Keep the two
+gateway and clipboard helpers, web fonts, bundled documentation and
+model seed. Omit CI, test and container inputs and preview-only Google
+API versions. Stable schemas remain available offline. Changes apply
+after source composition and before probing, compilation and signing.
+The archive has no bytecode caches. Compilation still produces the
+relocatable caches needed by the signed runtime.
 
-Extended the existing `NON_RUNTIME_SOURCE_PATHS`, `NON_RUNTIME_KEEP`, and
-`isPreviewDiscoveryDocument` rules in `apps/desktop/scripts/slim-runtime.mjs`
-(and companion tests in `apps/desktop/scripts/slim-runtime.test.mjs`) without
-adding new staging machinery or altering application TypeScript/UI, code
-signing, release manifests, or license/notice files:
+For comparison, copy a Mac runtime's `python` and `hermes-agent` to a
+temporary directory with `cp -cRp`. Never prune the installed bundle.
+Run `pruneNonRuntimeSource` and `pruneGooglePreviewDiscoveryDocuments`
+on those copies. Sum file sizes and allocated blocks by walking regular
+files with lstat, excluding symlinks, before and after.
 
-1. **Google Discovery preview documents (`isPreviewDiscoveryDocument`):**
-   - Extended the version-segment match from `/(?:alpha|beta)/u` to
-     `/(?:alpha|beta|preview)/u` so `compute.preview.json` and other preview
-     version documents are pruned from `googleapiclient/discovery_cache/documents`.
-   - Continues to judge only `<version>` in `<api>.<version>.json`, keeping
-     stable GA schemas (`compute.v1.json`, `gmail.v1.json`, `drive.v3.json`,
-     etc.) and any API whose name contains `preview`, `alpha`, or `beta`.
-2. **Unbuilt `ui-tui` and `web` project sources (with runtime keeps):**
-   - Added `ui-tui` and `web` to `NON_RUNTIME_SOURCE_PATHS`.
-   - Added `ui-tui/scripts/clipboard_image.py`,
-     `ui-tui/scripts/gateway_bootstrap.py`, and `web/public` (font fallback
-     read by `hermes_cli/web_server_static_assets.py`) to `NON_RUNTIME_KEEP`.
-3. **Inert CI, lint, and test harnesses under `scripts/`:**
-   - Added `scripts/ci`, `scripts/code_health`, `scripts/desktop_rig`,
-     `scripts/s1-acceptance`, `scripts/sandbox`, `scripts/tests`,
-     `scripts/test_public_guard.py`, `scripts/update-test`,
-     `scripts/upstream-watch`, and `scripts/__pycache__` to
-     `NON_RUNTIME_SOURCE_PATHS`.
-   - Explicitly preserved `scripts/whatsapp-bridge`, `scripts/build`,
-     `scripts/desktop-update`, `scripts/run_tests`, and top-level helper
-     scripts (`install.sh`, `run_tests.sh`, `hermes-gateway`, etc.).
-4. **Dev-only container, Nix, and release-contract inputs:**
-   - Added `.env.example`, `.dockerignore`, `.hadolint.yaml`, `Dockerfile`,
-     `docker`, `docker-compose.yml`, `docker-compose.windows.yml`, `flake.lock`,
-     `flake.nix`, `nix`, `package-lock.json`, and `release` to
-     `NON_RUNTIME_SOURCE_PATHS`.
-   - Preserved `LICENSE`, `LICENSES/`, `NOTICE`, `THIRD-PARTY.json`,
-     `pyproject.toml`, `pnpm-lock.yaml`, `uv.lock`, and all Python runtime
-     packages, browser/Matrix/permission/rollback assets.
+The local arm64 fixture lost 1,280 files, 17,941,682 logical bytes and
+20,828,160 allocated bytes. This measures the two staged directories
+before re-signing. It does not measure installer size or free space.
+The isolated import probe resolved 11 runtime modules and all three
+setup methods. With network access disabled, Python 3.14.7 built static
+Discovery clients using anonymous credentials for Gmail, Calendar,
+Drive, Docs, Sheets, People, Chat and Compute. The staged client
+removed only `compute.preview.json` from 381 schemas.
 
-## Verification
-
-Run from `apps/desktop` using Node 24 and local dependencies only (note:
-`scripts/slim-runtime.test.mjs` imports `{ afterEach, test } from 'vitest'`,
-so Vitest executes the suite; direct `node --test` fails with Vitest's suite
-guard):
+For the full source probe, set `ATUM_SLIM_RUNTIME_PYTHON` to the path
+of a packaged Python with the runtime dependencies. From `apps/desktop`
+run the following command with Node 24 after installing locked dependencies.
 
 ```sh
 node ../../node_modules/vitest/vitest.mjs run --no-cache --maxWorkers=1 \
-  scripts/slim-runtime.test.mjs \
-  scripts/stage-bundled-runtime.test.mjs \
+  scripts/slim-runtime.test.mjs scripts/stage-bundled-runtime.test.mjs \
   scripts/audit-runtime-licenses.test.mjs
 ```
-
-- **Vitest:** 59 passed, 1 skipped across 3 files (`scripts/slim-runtime.test.mjs`:
-  23 passed, 1 skipped opt-in `ATUM_SLIM_RUNTIME_PYTHON` whole-repo archive probe;
-  `scripts/stage-bundled-runtime.test.mjs`: 25 passed;
-  `scripts/audit-runtime-licenses.test.mjs`: 11 passed).
-- **Lint & diff hygiene:** ESLint (`node ../../node_modules/.bin/eslint
-  scripts/slim-runtime.mjs scripts/slim-runtime.test.mjs`) and `git diff --check`
-  passed with 0 errors and 0 warnings.
-- **Public boundary:** `python3 -Bs scripts/public_guard.py --base main --head HEAD`
-  passed cleanly.

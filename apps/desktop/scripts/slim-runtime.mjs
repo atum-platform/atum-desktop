@@ -47,7 +47,6 @@ export const NON_RUNTIME_SOURCE_PATHS = Object.freeze([
   'scripts/test_public_guard.py',
   'scripts/update-test',
   'scripts/upstream-watch',
-  'scripts/__pycache__',
   // Dev/container/Nix/release-contract definitions never read by the macOS desktop runtime.
   '.env.example',
   '.dockerignore',

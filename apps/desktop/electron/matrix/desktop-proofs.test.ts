@@ -15,5 +15,6 @@ it('passes public hiring descriptors to the Python validator without private ins
       PYTHON: process.env.ATUM_SYNC_PYTHON || process.env.HERMES_PYTHON || process.env.PYTHON || 'python3'
     }
   })
+
   expect(output).toContain('PASS ordinary employee and selected-skill task descriptors')
 })
