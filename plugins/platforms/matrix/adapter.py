@@ -2827,6 +2827,10 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _on_invite(self, event: Any) -> None:
         """Auto-join rooms when invited, recording DM rooms in m.direct."""
+        # The dispatcher also sends invitations for other people in joined rooms.
+        target = getattr(event, "state_key", None)
+        if not isinstance(target, str) or target != self._user_id or not re.fullmatch(r"@[^:\s]+:\S+", target):
+            return
         room_id = str(getattr(event, "room_id", ""))
         is_direct = bool(getattr(getattr(event, "content", None), "is_direct", False))
         inviter = str(getattr(event, "sender", ""))
