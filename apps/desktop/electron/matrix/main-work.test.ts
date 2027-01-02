@@ -2381,6 +2381,105 @@ describe('createMatrixWork', () => {
   })
 
   describe('Work managed-link and desktop peer lifecycle', () => {
+    /**
+     * Keeps `WorkHost` and `WorkSidecar.current()` (including the real `runtimeAccount()` gate)
+     * intact while replacing only child-process launch with an in-memory incarnation.
+     */
+    function stubPersonalWorkHost(config: {
+      id: string
+      origin: string
+      home: string
+      pid: number
+      bootstrapToken: string
+      onStart?: (ctx: {
+        gateway: Record<string, string>
+        host: WorkHost
+        incarnation: WorkIncarnation
+        peerEnvironments?: (refresh: boolean) => Promise<WorkPeerEnvironmentsSnapshot>
+      }) => void
+    }) {
+      let host: WorkHost | undefined
+      let live: WorkIncarnation | undefined
+      const realHostStart = WorkHost.prototype.start
+
+      vi.spyOn(t3Auth, 'createT3AuthCli').mockReturnValue({
+        sessionIds: async () => [], revokeSession: async () => {}, pairingIds: async () => [], revokePairing: async () => true
+      })
+
+      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: WorkHost, input) {
+        host = this
+        // Only the synchronous launch check needs the supported target. Restore before any async work.
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+        const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+
+        try {
+          Object.defineProperties(process, { platform: { value: 'darwin' }, arch: { value: 'arm64' } })
+
+          return realHostStart.call(this, input)
+        } finally {
+          Object.defineProperties(process, { platform, arch })
+        }
+      })
+
+      vi.spyOn(sidecarProcess.WorkSidecar.prototype, 'start').mockImplementation(async function (this: unknown) {
+        const self = this as {
+          options: {
+            account: { key: string; generation: number; root: string }
+            prepare?(signal: AbortSignal): Promise<void>
+            gatewayEnvironment(): Record<string, string>
+            revokeCredentials(): void
+            ready?(): void
+            current(): boolean
+          }
+          live?: WorkIncarnation
+          teardown?: Promise<void>
+          controller?: AbortController
+        }
+
+        if (!self.options.current()) {
+          throw new Error('work_unavailable')
+        }
+
+        const controller = new AbortController()
+        self.controller = controller
+        await self.options.prepare?.(controller.signal)
+        const gateway = self.options.gatewayEnvironment()
+        mkdirSync(config.home, { recursive: true })
+        let finish!: () => void
+        const exited = new Promise<void>(resolve => { finish = resolve })
+        controller.signal.addEventListener('abort', () => {
+          self.options.revokeCredentials()
+          self.live = undefined
+          finish()
+        }, { once: true })
+
+        live = {
+          id: config.id,
+          accountKey: self.options.account.key,
+          generation: self.options.account.generation,
+          origin: config.origin,
+          home: config.home,
+          pid: config.pid,
+          exited,
+          takePairingUrl: () => undefined,
+          desktopBootstrapToken: () => config.bootstrapToken
+        }
+        self.live = live
+        self.teardown = exited
+
+        const hostOptions = host as unknown as {
+          options: { peerEnvironments?(refresh: boolean): Promise<WorkPeerEnvironmentsSnapshot> }
+        }
+
+        config.onStart?.({ gateway, host: host!, incarnation: live, peerEnvironments: hostOptions.options.peerEnvironments })
+        self.options.ready?.()
+
+        return live
+      })
+
+      return { host: () => host, incarnation: () => live }
+    }
+
     it('heals lost Connect config at startup, publishes MCP and peer, and respects Disconnect this Mac', async () => {
       const environmentId = '67000000-0000-4000-8000-0000000000e1'
       const guest = vi.spyOn(workSurface, 'createWorkGuestHost')
@@ -2401,6 +2500,7 @@ describe('createMatrixWork', () => {
       let readPeerSnapshot!: (refresh: boolean) => Promise<WorkPeerEnvironmentsSnapshot>
       const releasedAccounts: string[] = []
       const operations: string[] = []
+      let unlinkCalls = 0
       const tunnelHostname = 'mac-link.work-tunnel.atumplatform.com'
       const linkState = { linked: false, linkRevoked: false, linkableHere: true, tunnelHostname: '' }
       const relayIssuer = 'https://relay.atumplatform.com'
@@ -2437,6 +2537,7 @@ describe('createMatrixWork', () => {
             return Response.json({ ok: true })
 
           case '/api/connect/unlink':
+            unlinkCalls += 1
             Object.assign(linkState, { linked: false, tunnelHostname: '' })
 
             return Response.json({ ok: true })
@@ -2503,14 +2604,19 @@ describe('createMatrixWork', () => {
         return Response.json({ ok: true })
       })
 
+      const accountKey = 'a'.repeat(64)
+      let activeScope: { accountKey: string; generation: number } = { accountKey, generation: 1 }
+      let activeDeviceId: string | undefined = '67000000-0000-4000-8000-0000000000d1'
+
       const { work, deps } = build({
+        scope: () => activeScope,
+        deviceServiceId: () => activeDeviceId,
         connectAssertion: async () => 'assertion',
-        onWorkManagedLinkReleased: accountKey => {
-          releasedAccounts.push(accountKey)
+        onWorkManagedLinkReleased: releasedAccount => {
+          releasedAccounts.push(releasedAccount)
         }
       }, true)
 
-      const accountKey = 'a'.repeat(64)
       const account = { root: join(deps.userData, 'work-accounts', 'a'.repeat(32)) }
       const paths = workSessionPaths(account)
       createKeychainSecretStore({ account, safeStorage: deps.safeStorage }).set('t3-mcp-desktop-link', 'linked')
@@ -2526,37 +2632,25 @@ describe('createMatrixWork', () => {
         linkOwner = this.linkOwner()
         await refresh.call(this, target)
       })
-      vi.spyOn(t3Auth, 'createT3AuthCli').mockReturnValue({
-        sessionIds: async () => [], revokeSession: async () => {}, pairingIds: async () => [], revokePairing: async () => true
-      })
       vi.spyOn(WorkSession.prototype, 'openOwnerView').mockImplementation(async () => ({
         state: 'paired', incarnation: liveIncarnation!,
         view: { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
       }))
-      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
-      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
-        const options = (this as {
-          options: {
-            prepare?(signal: AbortSignal): Promise<void>; gatewayEnvironment(): Record<string, string>; ready?(): void
-            peerEnvironments(refresh: boolean): Promise<WorkPeerEnvironmentsSnapshot>
-          }
-        }).options
 
-        await options.prepare?.(new AbortController().signal)
-        gateway = options.gatewayEnvironment()
-        readPeerSnapshot = options.peerEnvironments
-        mkdirSync(paths.home, { recursive: true })
-
-        liveIncarnation = {
-          id: 'peer-disconnect', accountKey, generation: 1, origin: 'http://127.0.0.1:34319', home: paths.home, pid: 519,
-          exited: new Promise(() => {}), takePairingUrl: () => undefined, desktopBootstrapToken: () => 'loopback-link-token'
+      const hostStub = stubPersonalWorkHost({
+        id: 'peer-disconnect',
+        origin: 'http://127.0.0.1:34319',
+        home: paths.home,
+        pid: 519,
+        bootstrapToken: 'loopback-link-token',
+        onStart: ctx => {
+          gateway = ctx.gateway
+          liveIncarnation = ctx.incarnation
+          readPeerSnapshot = ctx.peerEnvironments!
         }
-        options.ready?.()
-
-        return liveIncarnation
       })
+
       vi.spyOn(WorkPlanFacts.prototype, 'withdraw').mockResolvedValue(undefined)
-      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
       vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
       vi.stubGlobal('fetch', mockFetch)
 
@@ -2700,10 +2794,50 @@ describe('createMatrixWork', () => {
           expect(operations).toContain('work_t3_mcp_set')
           expect(operations).toContain('work_desktop_peer_host_set')
         })
-        work.beginSignOut()
+        // Sign-out immediately fences normal host/UI/account access while still telling the retiring
+        // personal Work child about peer revocation and unlinking when the last managed-link holder releases.
+        const signOutDeviceId = activeDeviceId!
+        const unlinksBeforeSignOut = unlinkCalls
+        await linkOwner!.releaseAll('b'.repeat(64))
+        expect(unlinkCalls).toBe(unlinksBeforeSignOut)
+        expect(linkState.linked).toBe(true)
+        work.beginSignOut(signOutDeviceId)
         expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
-        await vi.waitFor(() => expect(revocations.at(-1)).toMatchObject({ reason: 'signed_out', callerDeviceId: null }))
+        expect(work.enabled()).toBe(false)
+        expect(hostStub.host()?.current()).toBeUndefined()
+        expect(await work.linkedRelay(new AbortController().signal)).toBeNull()
         expect(await check()).toBe('unavailable')
+
+        // A wrong account must never receive retiring child access or unlink rights.
+        const savedScope = activeScope
+        activeScope = { accountKey: 'b'.repeat(64), generation: 2 }
+        expect(allowed(liveIncarnation!, remote.endpoint)).toBe(false)
+        expect(hostStub.host()?.current()).toBeUndefined()
+        activeScope = savedScope
+        // Repeated sign-out or another account releasing its link must not cause a second unlink.
+        work.beginSignOut(signOutDeviceId)
+        await linkOwner!.releaseAll('b'.repeat(64))
+        expect(unlinkCalls).toBe(unlinksBeforeSignOut + 1)
+
+        // Match real sign-out ordering: device identity signs out before work.retire(workDevice).
+        activeDeviceId = undefined
+        await work.retire(signOutDeviceId)
+        const owedAfterSignOut = (JSON.parse(readFileSync(join(paths.work, 'peer-revocations.json'), 'utf8')) as { owed: unknown[] }).owed
+        expect({
+          revocationReason: revocations.at(-1)?.reason,
+          revocationCaller: revocations.at(-1)?.callerDeviceId,
+          owedAfterSignOut: owedAfterSignOut.length,
+          unlinksDuringSignOut: unlinkCalls - unlinksBeforeSignOut,
+          linked: linkState.linked,
+          holders: linkOwner!.holders(accountKey)
+        }).toEqual({
+          revocationReason: 'signed_out',
+          revocationCaller: null,
+          owedAfterSignOut: 0,
+          unlinksDuringSignOut: 1,
+          linked: false,
+          holders: []
+        })
       } finally {
         vi.unstubAllGlobals()
         await work.quit().catch(() => undefined)
@@ -2794,45 +2928,27 @@ describe('createMatrixWork', () => {
 
       const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
       const paths = workSessionPaths({ root: accountRoot })
-      let liveIncarnation: WorkIncarnation | undefined
       let capturedLinkOwner: ReturnType<WorkT3McpPublication['linkOwner']> | undefined
       const fakeView = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
 
       const openOwnerSpy = vi.spyOn(WorkSession.prototype, 'openOwnerView').mockImplementation(async () => {
         ownerPaired = true
 
-        return { state: 'paired', incarnation: liveIncarnation!, view: fakeView }
+        return { state: 'paired', incarnation: hostStub.incarnation()!, view: fakeView }
       })
+
       vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async function (this: WorkT3McpPublication) {
         capturedLinkOwner = this.linkOwner()
       })
-      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
-      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
-        const options = (this as {
-          options: {
-            prepare?(signal: AbortSignal): Promise<void>
-            gatewayEnvironment(): Record<string, string>
-            ready?(): void
-          }
-        }).options
-        await options.prepare?.(new AbortController().signal)
-        options.gatewayEnvironment()
-        liveIncarnation = {
-          id: 'peer-headless-unlink',
-          accountKey: 'a'.repeat(64),
-          generation: 1,
-          origin: 'http://127.0.0.1:34318',
-          home: paths.home,
-          pid: 518,
-          exited: new Promise(() => {}),
-          takePairingUrl: () => undefined,
-          desktopBootstrapToken: () => 'loopback-link-token'
-        }
-        options.ready?.()
 
-        return liveIncarnation
+      const hostStub = stubPersonalWorkHost({
+        id: 'peer-headless-unlink',
+        origin: 'http://127.0.0.1:34318',
+        home: paths.home,
+        pid: 518,
+        bootstrapToken: 'loopback-link-token'
       })
-      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+
       vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
       vi.stubGlobal('fetch', mockFetch)
 
@@ -2862,7 +2978,7 @@ describe('createMatrixWork', () => {
       }
     })
 
-    it('clears peer host on suspend, gates post-wake re-publication on external tunnel 200, and aborts wake retries on sign-out', async () => {
+    it.each(['sign-out', 'direct retirement'])('gates post-wake re-publication on tunnel 200 and stops retries on %s', async path => {
       const environmentId = '67000000-0000-4000-8000-0000000000e9'
       const realFetch = globalThis.fetch
       const tunnelHostname = 'mac-wake.work-tunnel.atumplatform.com'
@@ -2873,6 +2989,8 @@ describe('createMatrixWork', () => {
       let unlinkCalls = 0
       let suspendDuringSet = false
       let online = true
+      let release!: () => void
+      const unlinkResponse = new Promise<void>(resolve => {release = resolve})
 
       const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
@@ -2897,8 +3015,9 @@ describe('createMatrixWork', () => {
 
         if (url === 'http://127.0.0.1:34320/api/connect/unlink') {
           unlinkCalls += 1
+          await unlinkResponse
 
-          return Response.json({ ok: true })
+          return path === 'sign-out' ? Response.json({ ok: true }) : new Response(null, { status: 401 })
         }
 
         if (url.startsWith('http://127.0.0.1:')) {
@@ -2931,42 +3050,23 @@ describe('createMatrixWork', () => {
         return Response.json({ ok: true })
       })
 
-      const { work, deps } = build({ online: () => online }, true)
+      const { work, deps, logs } = build({ online: () => online }, true)
       const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
       const paths = workSessionPaths({ root: accountRoot })
-      let liveIncarnation: WorkIncarnation | undefined
       let capturedLinkOwner: ReturnType<WorkT3McpPublication['linkOwner']> | undefined
 
       vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async function (this: WorkT3McpPublication) {
         capturedLinkOwner = this.linkOwner()
       })
-      vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
-      vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
-        const options = (this as {
-          options: {
-            prepare?(signal: AbortSignal): Promise<void>
-            gatewayEnvironment(): Record<string, string>
-            ready?(): void
-          }
-        }).options
-        await options.prepare?.(new AbortController().signal)
-        options.gatewayEnvironment()
-        liveIncarnation = {
-          id: 'peer-wake-gate',
-          accountKey: 'a'.repeat(64),
-          generation: 1,
-          origin: 'http://127.0.0.1:34320',
-          home: paths.home,
-          pid: 520,
-          exited: new Promise(() => {}),
-          takePairingUrl: () => undefined,
-          desktopBootstrapToken: () => 'loopback-wake-token'
-        }
-        options.ready?.()
 
-        return liveIncarnation
+      const hostStub = stubPersonalWorkHost({
+        id: 'peer-wake-gate',
+        origin: 'http://127.0.0.1:34320',
+        home: paths.home,
+        pid: 520,
+        bootstrapToken: 'loopback-wake-token'
       })
-      vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
+
       vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh: new Promise(() => {}) })
       vi.stubGlobal('fetch', mockFetch)
 
@@ -3026,8 +3126,32 @@ describe('createMatrixWork', () => {
         await vi.waitFor(() => {
           expect(externalProbes).toBeGreaterThan(probesBeforeSecondWake)
         })
-        work.beginSignOut()
-        await work.retire()
+        const exited = vi.fn()
+        void hostStub.incarnation()!.exited.then(exited)
+        const pair = vi.spyOn(WorkSession.prototype, 'openOwnerView')
+        logs.length = 0
+
+        if (path === 'sign-out') {work.beginSignOut()}
+        const retired = work.retire()
+
+        try {
+          expect(work.enabled()).toBe(false)
+          expect(hostStub.host()?.current()).toBeUndefined()
+          await delay(0)
+          expect(unlinkCalls).toBe(1)
+          expect(exited).not.toHaveBeenCalled()
+        } finally {
+          release()
+          await retired
+        }
+
+        expect(exited).toHaveBeenCalledOnce()
+        expect(unlinkCalls).toBe(1)
+        expect(pair).not.toHaveBeenCalled()
+        expect(logs.filter(line => /managed_link_(released|unlink_failed)/.test(line))).toEqual([
+          path === 'sign-out' ? '[atum-work] managed_link_released' : '[atum-work] managed_link_unlink_failed'
+        ])
+        expect(capturedLinkOwner?.holders('a'.repeat(64))).toEqual([])
         externalStatus = 200
         const probesAfterRetire = externalProbes
         await delay(50)
